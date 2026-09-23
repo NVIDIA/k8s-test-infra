@@ -24,7 +24,7 @@
         "memory": {"total_bytes": 199715979264, "reserved_bytes": 1073741824, "memory_bus_width": 8192},
         "pci": {"device_id": 692130014, "subsystem_id": 541462750},
         "fabric": {"cluster_uuid": "00000000-0000-0000-0000-000000000002", "clique_id": 1, "state": "completed"},
-        "platform": {"chassis_serial_number": "1822725100200", "slot_number": 21, "tray_index": 11, "host_id": 1, "peer_type": "switch_connected"},
+        "platform": {"chassis_serial_number": "1822725100200", "slot_number": 21, "tray_index": 11, "host_id": 1, "peer_type": "switch_connected", "gpu_fabric_guid": "pdi"},
         "cpu": {"type": "grace", "cores": 72, "memory_gb": 480, "coherent_memory": true}
       },
       "devices": [
