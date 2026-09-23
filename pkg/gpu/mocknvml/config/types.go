@@ -228,7 +228,7 @@ type DeviceConfig struct {
 	Topology *TopologyConfig `json:"topology,omitempty"`
 
 	// Processes
-	Processes []ProcessConfig `json:"processes,omitempty"`
+	Processes []ProcessConfig `json:"processes,omitzero"`
 
 	// MemoryLimits holds the GPU memory limits set on this device, keyed by the
 	// cgroup path nvmlDeviceSetMemoryLimits_v1 names. A null entry is a cgroup
