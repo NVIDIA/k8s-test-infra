@@ -83,7 +83,7 @@ func (d *ConfigurableDevice) GetMockPlatformInfo() (PlatformInfo, nvml.Return) {
 	}
 	info := buildPlatformInfo(cfg.Platform)
 	if guid := cfg.Platform.GPUFabricGUID; guid != nil {
-		info.FabricGUID = guid.resolve(d.pdi(cfg))
+		info.FabricGUID = guid.Resolve(d.pdi(cfg))
 	}
 	debugLog("[NVML] nvmlDeviceGetPlatformInfo -> slot=%d tray=%d host=%d module=%d fabric_guid=%#016x\n",
 		info.SlotNumber, info.TrayIndex, info.HostID, info.ModuleID, info.FabricGUID)

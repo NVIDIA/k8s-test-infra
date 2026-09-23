@@ -426,14 +426,14 @@ func (d *ConfigurableDevice) clockOffsetConfig(clockType nvml.ClockType, pstate 
 	if c.Clocks == nil {
 		return nil, nvml.ERROR_NOT_SUPPORTED
 	}
-	if off := c.Clocks.Offsets.domain(clockType); off != nil {
+	if off := clockOffsetForDomain(c.Clocks.Offsets, clockType); off != nil {
 		return off, nvml.SUCCESS
 	}
 	return nil, nvml.ERROR_NOT_SUPPORTED
 }
 
 // domain returns the offset block a clock type reads, nil when it has none.
-func (o *ClockOffsetsConfig) domain(clockType nvml.ClockType) *ClockOffsetConfig {
+func clockOffsetForDomain(o *ClockOffsetsConfig, clockType nvml.ClockType) *ClockOffsetConfig {
 	if o == nil {
 		return nil
 	}

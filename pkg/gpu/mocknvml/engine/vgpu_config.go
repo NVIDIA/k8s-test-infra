@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"math/bits"
 	"time"
+
+	nvmlconfig "github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/config"
 )
 
 const (
@@ -20,7 +22,7 @@ const (
 	// physical GPU running the vGPU manager and the declared instances.
 	VirtualizationModeHostVGPU = "host_vgpu"
 	// VirtualizationModeVGPU makes a GPU the vGPU a VM sees.
-	VirtualizationModeVGPU = "vgpu"
+	VirtualizationModeVGPU = nvmlconfig.VirtualizationModeVGPU
 
 	// maxVgpuInstancesPerGPU is bounded by the instance ID scheme, which gives
 	// each physical GPU a block of vgpuInstanceIDStride IDs.
@@ -34,22 +36,6 @@ const (
 	// productName field of nvmlGridLicensableFeature_t.
 	gridLicenseProductMaxLength = 127
 )
-
-// Guest returns the guest block when the GPU is a vGPU guest, and nil
-// otherwise — including for mode vgpu with no block, which reports the mode
-// and nothing else.
-func (v *VirtualizationConfig) Guest() *VGPUGuestConfig {
-	if v == nil || v.Mode != VirtualizationModeVGPU || v.VGPU == nil {
-		return nil
-	}
-	return v.VGPU.Guest
-}
-
-// Licensed reports whether the guest holds its license. A license block with
-// no state is licensed: declaring a product is the common case.
-func (l *VGPULicenseConfig) Licensed() bool {
-	return l != nil && (l.State == "" || l.State == "licensed")
-}
 
 // validateVGPUConfig checks the virtualization block for the two vGPU modes.
 // Every other mode ignores the block and reports its own virtualization mode
