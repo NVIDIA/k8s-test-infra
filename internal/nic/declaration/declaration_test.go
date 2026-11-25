@@ -97,7 +97,7 @@ func TestProfileValidate(t *testing.T) {
 		{"function type without a driver", func(p *v1alpha1.SNICProfile) {
 			ft, _ := p.Spec.FunctionType("network")
 			ft.Driver = ""
-		}, "driver is empty"},
+		}, `driver "" is not a kernel driver name`},
 		{"uppercase PCI ID", func(p *v1alpha1.SNICProfile) {
 			ft, _ := p.Spec.FunctionType("network")
 			ft.DeviceID = "A2DC"

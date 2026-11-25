@@ -82,7 +82,19 @@ func TestShapesMatchTheCRD(t *testing.T) {
 		"subsystem ID too short": func(p *v1alpha1.SNICProfile) {
 			setType(p, func(f *v1alpha1.NICFunctionType) { f.SubsystemDeviceID = "208" })
 		},
-		"driver empty":       func(p *v1alpha1.SNICProfile) { setType(p, func(f *v1alpha1.NICFunctionType) { f.Driver = "" }) },
+		"driver empty": func(p *v1alpha1.SNICProfile) { setType(p, func(f *v1alpha1.NICFunctionType) { f.Driver = "" }) },
+		"driver with a path": func(p *v1alpha1.SNICProfile) {
+			setType(p, func(f *v1alpha1.NICFunctionType) { f.Driver = "../../etc" })
+		},
+		"driver uppercase": func(p *v1alpha1.SNICProfile) {
+			setType(p, func(f *v1alpha1.NICFunctionType) { f.Driver = "MLX5_core" })
+		},
+		"RDMA name prefix with a slash": func(p *v1alpha1.SNICProfile) {
+			setType(p, func(f *v1alpha1.NICFunctionType) { f.RDMANamePrefix = "mlx5/" })
+		},
+		"RDMA name prefix with a dot": func(p *v1alpha1.SNICProfile) {
+			setType(p, func(f *v1alpha1.NICFunctionType) { f.RDMANamePrefix = ".." })
+		},
 		"revision one digit": func(p *v1alpha1.SNICProfile) { setType(p, func(f *v1alpha1.NICFunctionType) { f.Revision = "0x0" }) },
 		"RDMA attribute unknown": func(p *v1alpha1.SNICProfile) {
 			setType(p, func(f *v1alpha1.NICFunctionType) { f.RDMAOmit = []v1alpha1.RDMAAttribute{"node_guid"} })
@@ -270,6 +282,13 @@ func TestRawDocumentsMatchTheCRD(t *testing.T) {
 		"function zero":              {valid: true, mutate: func(r map[string]any) { get(r, pf0).(map[string]any)["function"] = 0 }},
 		"planes omitted":             {mutate: func(r map[string]any) { delete(get(r, port).(map[string]any), "planes") }},
 		"planes zero":                {valid: true, mutate: func(r map[string]any) { get(r, port).(map[string]any)["planes"] = 0 }},
+		// An optional field set to its empty value means the same in both.
+		"rdmaNamePrefix empty": {valid: true, mutate: func(r map[string]any) {
+			get(r, "spec.functionTypes.0").(map[string]any)["rdmaNamePrefix"] = ""
+		}},
+		"rdmaNamePrefix not a kernel name": {mutate: func(r map[string]any) {
+			get(r, "spec.functionTypes.0").(map[string]any)["rdmaNamePrefix"] = "../mlx5_"
+		}},
 		"a function's port repeated": {mutate: func(r map[string]any) { m := get(r, pf0).(map[string]any); m["ports"] = []any{"p0", "p0"} }},
 		"configuration repeated": {mutate: func(r map[string]any) {
 			s := get(r, "spec").(map[string]any)
