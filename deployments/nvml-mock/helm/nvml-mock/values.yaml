@@ -535,9 +535,10 @@ infiniband:
 
 # NICs as data (MEP-0016). A GPU profile that has captured NICs (gb300,
 # vrnvl72) declares them as NIC slots: each slot names an SNICProfile, a NIC
-# model in the chart's nics/ directory, and places its PCI devices. The chart
-# appends the profiles the slots name, and the configuration choices, to the
-# node agent's config document. Profiles without slots keep their infiniband block.
+# model in the chart's profiles/nics/ directory, and places its PCI devices.
+# The chart appends the profiles the slots name, and the configuration choices,
+# to the node agent's config document. Profiles without slots keep their
+# infiniband block.
 nics:
   # -- NIC slots that replace the GPU profile's, for a platform the profile doesn't describe. Same schema as `nics.slots` in profiles/gb300.yaml. Setting them also drops the profile's `nics.rootPorts` and `nics.gpuParents`, whose addresses belong to its own slots.
   slots: []
@@ -549,7 +550,7 @@ nics:
   configurations: []
   # -- Changes to the GPU profile's `software.rdma`, merged over it field by field: `umad`, `ipoib`, `umadMode` and `driverVersion`. For example `{ipoib: false}` keeps ib_ipoib unloaded on a profile that loads it.
   rdma: {}
-  # -- SNICProfiles for NIC models the chart doesn't ship, in the schema of the files in nics/, `apiVersion` included. A name must not repeat a shipped profile's.
+  # -- SNICProfiles for NIC models the chart doesn't ship, in the schema of the files in profiles/nics/, `apiVersion` included. A name must not repeat a shipped profile's.
   customProfiles: []
 
 imex:

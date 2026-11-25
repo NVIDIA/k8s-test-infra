@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	chartNICs = "../../../deployments/nvml-mock/helm/nvml-mock/nics"
+	chartNICs = "../../../deployments/nvml-mock/helm/nvml-mock/profiles/nics"
 	// testNICs holds NIC profiles the chart doesn't ship, which test
 	// fixtures use: the AWS ones.
 	testNICs     = "../testdata/nicprofiles"

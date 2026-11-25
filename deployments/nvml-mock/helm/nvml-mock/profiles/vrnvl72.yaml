@@ -636,11 +636,10 @@ pcie_topology:
 # =============================================================================
 # NICs (MEP-0016): four ConnectX-9 NICs and a BlueField-4 with two host
 # links, as captured on a VR NVL72 tray (tests/hardware-captures/vr-nvl72).
-# Each slot names a NIC profile in the chart's nics/ directory and places its
-# PCI devices. GPUs, NIC devices and NIC switch ports share one PCIe tree
-# below the root ports. The same slots, root ports and GPU parents are in
-# internal/nic/testdata/rackprofiles/vrnvl72.yaml, and a test keeps them
-# equal.
+# Each slot names a NIC profile in the chart's profiles/nics/ directory and
+# places its PCI devices. GPUs, NIC devices and NIC switch ports share one PCIe
+# tree below the root ports. The same slots, root ports and GPU parents are in
+# internal/nic/testdata/rackprofiles/vrnvl72.yaml, and a test keeps them equal.
 #
 # The node agent resolves these slots into its NIC state, which it reports but
 # doesn't render yet: the infiniband block above still drives what the node
