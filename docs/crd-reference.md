@@ -1202,6 +1202,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `name` _string_ | Name is the Kubernetes Node name. |  | MinLength: 1 <br /> |
 | `uid` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#uid-types-pkg)_ | UID distinguishes this Node instance from a replacement with the same name. |  |  |
+| `assignmentGeneration` _integer_ | AssignmentGeneration is this binding's generation in the Node's<br />assignment annotation. It grows each time this Node UID is bound, moved,<br />or released, so readers can tell a newer assignment from an older one.<br />Bindings recorded before assignment generations have none. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 
 
 #### SGPURack
@@ -1223,6 +1224,24 @@ spec.inventoryRef.
 | `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
 | `spec` _[SGPURackSpec](#sgpurackspec)_ | Spec is the rendered rack definition and its logical Node bindings. |  |  |
 | `status` _[SGPURackStatus](#sgpurackstatus)_ | Status summarizes the rack's durable Node assignments. |  | Optional: \{\} <br /> |
+
+
+#### SGPURackDependency
+
+
+
+SGPURackDependency pins an input of a rack's published state to an exact
+object revision.
+
+
+
+_Appears in:_
+- [SGPURackPublication](#sgpurackpublication)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `uid` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#uid-types-pkg)_ | UID identifies the exact object instance. |  |  |
+| `generation` _integer_ | Generation is the object's metadata.generation. |  | Minimum: 1 <br /> |
 
 
 #### SGPURackGPU
@@ -1336,6 +1355,25 @@ _Appears in:_
 | `runtime` _[RuntimeState](#runtimestate)_ | Runtime provides initial sparse runtime settings for newly materialized GPUs. |  | Optional: \{\} <br /> |
 
 
+#### SGPURackProfileDependency
+
+
+
+SGPURackProfileDependency pins a rack's published state to an exact profile
+revision.
+
+
+
+_Appears in:_
+- [SGPURackPublication](#sgpurackpublication)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `uid` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#uid-types-pkg)_ | UID identifies the exact profile instance. |  |  |
+| `generation` _integer_ | Generation is the profile's metadata.generation. |  | Minimum: 1 <br /> |
+| `revision` _string_ | Revision identifies the rendered profile content. |  | Pattern: `^[0-9a-f]\{64\}$` <br /> |
+
+
 #### SGPURackProfileReference
 
 
@@ -1372,6 +1410,28 @@ _Appears in:_
 | `node` _[SGPUNode](#sgpunode)_ | Node describes the shared simulated hardware for each rack Node. |  |  |
 | `software` _[SGPUSoftware](#sgpusoftware)_ | Software records optional driver, NVML, and CUDA versions. |  | Optional: \{\} <br /> |
 | `defaults` _[SGPURackProfileDefaults](#sgpurackprofiledefaults)_ | Defaults provides initial runtime settings for newly materialized GPUs. |  | Optional: \{\} <br /> |
+
+
+#### SGPURackPublication
+
+
+
+SGPURackPublication is a rack's published generation and its dependency
+manifest: the exact rack, inventory, profile, and accepted-policy revisions
+the published state was computed from. It holds no runtime state itself.
+
+
+
+_Appears in:_
+- [SGPURackStatus](#sgpurackstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `generation` _integer_ | Generation grows whenever a binding in the rack or an input in its<br />manifest changes, and is never reused for this rack UID. Readers order<br />rack state by it. |  | Minimum: 1 <br /> |
+| `rackSpecGeneration` _integer_ | RackSpecGeneration is the rack metadata.generation the state was<br />computed from. |  | Minimum: 1 <br /> |
+| `inventoryRef` _[SGPURackDependency](#sgpurackdependency)_ | InventoryRef is the inventory revision the state was computed from. |  |  |
+| `profileRef` _[SGPURackProfileDependency](#sgpurackprofiledependency)_ | ProfileRef is the profile revision the state was computed from. |  |  |
+| `acceptedPolicies` _[SGPURackDependency](#sgpurackdependency) array_ | AcceptedPolicies are the accepted runtime policies that apply to the<br />rack, at the revisions the state was computed from. Readers apply these<br />policies and no others. |  | Optional: \{\} <br /> |
 
 
 #### SGPURackShape
@@ -1425,6 +1485,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `observedGeneration` _integer_ | ObservedGeneration is the latest spec generation reflected by this status. |  | Minimum: 0 <br />Optional: \{\} <br /> |
 | `assignedNodes` _integer_ | AssignedNodes is the number of logical Nodes with an exact Kubernetes<br />Node binding. |  | Minimum: 0 <br />Optional: \{\} <br /> |
+| `published` _[SGPURackPublication](#sgpurackpublication)_ | Published identifies the rack state that control-plane replicas may<br />serve: its generation and the exact inputs it was computed from. It does<br />not record which node daemons applied that state. It is absent until the<br />control plane first publishes the rack's state. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#condition-v1-meta) array_ | Conditions report whether the rendered assignment is ready for agents. |  | Optional: \{\} <br /> |
 
 

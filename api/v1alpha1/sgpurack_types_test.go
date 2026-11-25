@@ -4,6 +4,7 @@
 package v1alpha1
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -66,6 +67,10 @@ func TestSGPURackDeepCopyDoesNotAliasBindings(t *testing.T) {
 			}},
 		},
 		Status: SGPURackStatus{
+			Published: &SGPURackPublication{
+				Generation:       12,
+				AcceptedPolicies: []SGPURackDependency{{UID: "policy-uid", Generation: 4}},
+			},
 			Conditions: []metav1.Condition{{Type: RackConditionReady}},
 		},
 	}
@@ -74,12 +79,133 @@ func TestSGPURackDeepCopyDoesNotAliasBindings(t *testing.T) {
 	clone.OwnerReferences[0].UID = types.UID("different-inventory")
 	clone.Spec.Nodes[0].NodeRef.UID = types.UID("different-node")
 	clone.Spec.Nodes[0].GPUs[0].Serial = "different-serial"
+	clone.Status.Published.Generation = 13
+	clone.Status.Published.AcceptedPolicies[0].UID = "different-policy"
 	clone.Status.Conditions[0].Type = "Changed"
 
 	require.Equal(t, types.UID("inventory-uid"), rack.OwnerReferences[0].UID)
 	require.Equal(t, types.UID("node-uid"), rack.Spec.Nodes[0].NodeRef.UID)
 	require.Equal(t, "serial-0", rack.Spec.Nodes[0].GPUs[0].Serial)
+	require.Equal(t, int64(12), rack.Status.Published.Generation)
+	require.Equal(t, types.UID("policy-uid"), rack.Status.Published.AcceptedPolicies[0].UID)
 	require.Equal(t, RackConditionReady, rack.Status.Conditions[0].Type)
+}
+
+func TestSGPURackWrittenBeforeVersioningRoundTripsUnchanged(t *testing.T) {
+	t.Parallel()
+
+	const stored = `{
+		"apiVersion": "mokka.nvidia.com/v1alpha1",
+		"kind": "SGPURack",
+		"metadata": {
+			"name": "dev-training-0-cf4957078095",
+			"uid": "7f6db22d-f91b-4f98-a0d2-a408bc3b78a2",
+			"generation": 2,
+			"creationTimestamp": "2026-08-05T10:39:00Z",
+			"finalizers": ["mokka.nvidia.com/rack-cleanup"]
+		},
+		"spec": {
+			"inventoryRef": {"name": "dev", "uid": "2d50c972-39d4-4f63-ae42-ea2d639a17a1"},
+			"profileRef": {
+				"name": "one-gpu-ci",
+				"uid": "26fc3c9b-a857-4320-863d-334af5a5d768",
+				"generation": 3,
+				"revision": "5a683f0d9ad8d10e5a683f0d9ad8d10e5a683f0d9ad8d10e5a683f0d9ad8d10e"
+			},
+			"identity": {
+				"rackGroup": "training",
+				"rackIndex": 0,
+				"fabricUUID": "612ee4ea-82ff-5045-bb7e-04c5f9617370",
+				"cliqueID": 0
+			},
+			"nodes": [{
+				"index": 0,
+				"nodeRef": {"name": "worker-06", "uid": "33427206-1021-4bd9-a6fb-c23737696e98"},
+				"gpus": [{
+					"index": 0,
+					"uuid": "GPU-18c43468-a120-56a8-acce-00213dc46934",
+					"serial": "13714374014097840417",
+					"minorNumber": 0,
+					"pciAddress": "0000:0a:00.0",
+					"rootComplex": "pci0000:00",
+					"numaNode": 0,
+					"hostProcessorIndex": 0
+				}]
+			}]
+		},
+		"status": {
+			"observedGeneration": 2,
+			"assignedNodes": 1,
+			"conditions": [{
+				"type": "Ready",
+				"status": "True",
+				"reason": "Ready",
+				"message": "Rack bindings are valid.",
+				"observedGeneration": 2,
+				"lastTransitionTime": "2026-08-05T10:40:00Z"
+			}]
+		}
+	}`
+
+	var rack SGPURack
+	require.NoError(t, json.Unmarshal([]byte(stored), &rack))
+	require.Zero(t, rack.Spec.Nodes[0].NodeRef.AssignmentGeneration)
+	require.Nil(t, rack.Status.Published)
+
+	encoded, err := json.Marshal(&rack)
+	require.NoError(t, err)
+	require.JSONEq(t, stored, string(encoded))
+}
+
+func TestSGPURackVersioningFieldsRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	requireJSONRoundTrip(t,
+		SGPUNodeReference{Name: "worker-06", UID: "node-uid", AssignmentGeneration: 7},
+		`{"name":"worker-06","uid":"node-uid","assignmentGeneration":7}`,
+	)
+	requireJSONRoundTrip(t,
+		SGPURackPublication{
+			Generation:         12,
+			RackSpecGeneration: 2,
+			InventoryRef:       SGPURackDependency{UID: "inventory-uid", Generation: 3},
+			ProfileRef:         SGPURackProfileDependency{UID: "profile-uid", Generation: 3, Revision: "profile-revision"},
+			AcceptedPolicies:   []SGPURackDependency{{UID: "policy-uid", Generation: 4}},
+		},
+		`{
+			"generation": 12,
+			"rackSpecGeneration": 2,
+			"inventoryRef": {"uid": "inventory-uid", "generation": 3},
+			"profileRef": {"uid": "profile-uid", "generation": 3, "revision": "profile-revision"},
+			"acceptedPolicies": [{"uid": "policy-uid", "generation": 4}]
+		}`,
+	)
+	requireJSONRoundTrip(t,
+		SGPURackPublication{
+			Generation:         1,
+			RackSpecGeneration: 1,
+			InventoryRef:       SGPURackDependency{UID: "inventory-uid", Generation: 1},
+			ProfileRef:         SGPURackProfileDependency{UID: "profile-uid", Generation: 1, Revision: "profile-revision"},
+		},
+		`{
+			"generation": 1,
+			"rackSpecGeneration": 1,
+			"inventoryRef": {"uid": "inventory-uid", "generation": 1},
+			"profileRef": {"uid": "profile-uid", "generation": 1, "revision": "profile-revision"}
+		}`,
+	)
+}
+
+func requireJSONRoundTrip[T any](t *testing.T, value T, wire string) {
+	t.Helper()
+
+	encoded, err := json.Marshal(value)
+	require.NoError(t, err)
+	require.JSONEq(t, wire, string(encoded))
+
+	var decoded T
+	require.NoError(t, json.Unmarshal([]byte(wire), &decoded))
+	require.Equal(t, value, decoded)
 }
 
 func TestSGPURackInventoryOwner(t *testing.T) {

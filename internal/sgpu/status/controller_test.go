@@ -528,6 +528,30 @@ func TestConvergedRackStatusEventsAvoidLiveRequestsAtScale(t *testing.T) {
 	require.Zero(t, writer.updates)
 }
 
+func TestRackStatusUpdateKeepsPublishedRecord(t *testing.T) {
+	now := metav1.NewTime(time.Unix(200, 0))
+	input := singleProjectedRackInput(t)
+	published := &mokkav1alpha1.SGPURackPublication{
+		Generation:         12,
+		RackSpecGeneration: 2,
+		InventoryRef:       mokkav1alpha1.SGPURackDependency{UID: input.Rack.Spec.InventoryRef.UID, Generation: 3},
+		ProfileRef: mokkav1alpha1.SGPURackProfileDependency{
+			UID: input.Rack.Spec.ProfileRef.UID, Generation: 3, Revision: input.Rack.Spec.ProfileRef.Revision,
+		},
+		AcceptedPolicies: []mokkav1alpha1.SGPURackDependency{{UID: "policy-uid", Generation: 4}},
+	}
+	input.Rack.Status.Published = published.DeepCopy()
+	writer := &fakeRackWriter{object: input.Rack.DeepCopy()}
+
+	changed, err := NewReconciler(nil, writer, func() metav1.Time { return now }).
+		ReconcileRack(t.Context(), input)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, 1, writer.updates)
+	require.Equal(t, published, writer.object.Status.Published,
+		"a status update that dropped the record would let the published generation restart")
+}
+
 func TestRackStatusRechecksLiveObjectWhenInformerCacheIsStale(t *testing.T) {
 	now := metav1.NewTime(time.Unix(200, 0))
 	input := singleProjectedRackInput(t)
