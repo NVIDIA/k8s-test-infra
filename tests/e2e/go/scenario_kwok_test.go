@@ -21,7 +21,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/config"
 )
 
-var _ = Describe("KWOK rack binding", Label("kwok"), func() {
+var _ = Describe("KWOK rack binding", Label("kwok", "kwok-binding"), func() {
 	It("runs the data plane on a real worker with an untainted annotation-only KWOK node present", func(ctx SpecContext) {
 		h := setupCluster(ctx, "kwok")
 
