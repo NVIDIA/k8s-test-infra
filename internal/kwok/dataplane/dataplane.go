@@ -105,6 +105,9 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 	podWatch := cache.NewReflectorWithOptions(cache.ToListWatcherWithWatchListSemantics(lw, kube), &corev1.Pod{}, pods, cache.ReflectorOptions{Name: "bound Pods"})
 	nodeResources := newNodeResourcePublisher(kube, racks)
 	nodeResources.dra = c.GPUPublishing == "DRA"
+	if nodeResources.dra {
+		nodeResources.slices = &gpuSlices{client: kube.ResourceV1().ResourceSlices(), driver: c.GPUDriver}
+	}
 	views := newRackViews(pods, nodeResources.queue.Add)
 	nodeResources.views = views
 	fetcher, err := newRackFetcher(c, views)
@@ -113,6 +116,7 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 	}
 
 	allocator := &rackAllocator{
+		slices:  nodeResources.slices,
 		dra:     nodeResources.dra,
 		records: mokka.MokkaV1alpha1().SGPURackAllocations(),
 		rackAPI: mokka.MokkaV1alpha1().SGPURacks(),
@@ -157,6 +161,9 @@ func (r *Replica) Run(ctx context.Context) error {
 	recorder := b.NewRecorder(scheme.Scheme, corev1.EventSource{Component: FieldManager})
 	r.nodeResources.recorder = recorder
 	r.allocator.recorder = recorder
+	if r.nodeResources.slices != nil {
+		group.Go(func() error { return r.nodeResources.watchSlices(ctx, r.kube) })
+	}
 	group.Go(func() error { return r.nodeResources.run(ctx) })
 	group.Go(func() error { return r.fetcher.run(ctx) })
 	group.Go(func() error { r.racks.RunWithContext(ctx); return nil })
