@@ -1,7 +1,8 @@
 # Copyright 2026 NVIDIA CORPORATION
 # SPDX-License-Identifier: Apache-2.0
 
-load('ext://helm_resource', 'helm_resource')
+load('ext://helm_resource', 'helm_repo', 'helm_resource')
+load('../dra/dra.tiltfile', dra_install='install')
 load('../nvml_mock.tiltfile', 'CONTROL_PLANE_IMAGE', 'NVML_MOCK_IMAGE',
      'build_control_plane_image', 'build_nvml_mock_image', 'install_control_plane_crds', 'split_image')
 
@@ -9,7 +10,7 @@ _IMAGE = 'ghcr.io/nvidia/mokka-kwok'
 _RELEASE = 'https://github.com/kubernetes-sigs/kwok/releases/download/v0.8.0'
 _FIXTURE = 'tests/e2e/kwok'
 
-def install(nvmlmock_image):
+def install(nvmlmock_image, dra):
     context = k8s_context()
     if not context.startswith('kind-'):
         fail('The KWOK scenario needs a kind cluster. Select one with tilt --context.')
@@ -44,16 +45,26 @@ def install(nvmlmock_image):
         kubectl + 'wait --for=condition=Ready node/kwok-worker --timeout=3m',
     ]
     rack_files = [_FIXTURE + '/resources.yaml']
+    rack_deps = ['kwok-controller', 'mokka-crds']
+    if dra:
+        helm_repo('nvidia', 'https://helm.ngc.nvidia.com/nvidia', labels=['kwok'])
+        dra_install([], extra_values=['local/compute-domain/dra-driver.values.yaml'], wait=True)
+        rack_deps.append('nvidia-dra-driver')
+        rack_commands = [_FIXTURE + '/dra-rack.sh "$KWOK_CONTEXT"']
+        rack_files = [_FIXTURE + '/dra-rack.sh', 'internal/sgpu/rackstate/testdata/gb300-nvl72.yaml']
     local_resource('kwok-rack',
         cmd=' && '.join([
             kubectl + 'wait --for=condition=Established crd/sgpuinventories.mokka.nvidia.com crd/sgpurackprofiles.mokka.nvidia.com --timeout=90s',
         ] + rack_commands),
-        env=env, deps=rack_files, resource_deps=['kwok-controller', 'mokka-crds'], labels=['kwok'])
+        env=env, deps=rack_files, resource_deps=rack_deps, labels=['kwok'])
 
     flags = ['--values', _FIXTURE + '/values.yaml', '--wait', '--timeout', '5m']
     images = [CONTROL_PLANE_IMAGE, _IMAGE]
     keys = [('controlPlane.image.repository', 'controlPlane.image.tag'), ('kwok.image.repository', 'kwok.image.tag')]
-    if nvmlmock_image:
+    if dra:
+        # All GPU nodes in this fixture are virtual. No node daemon runs on them.
+        flags += ['--set', 'kwok.dataPlane.gpuPublishing=DRA', '--set', 'kwok.dataPlane.computeDomains.enabled=true']
+    elif nvmlmock_image:
         repo, tag, digest = split_image(nvmlmock_image)
         flags += ['--set-string', 'image.repository=' + repo, '--set-string', 'image.tag=' + tag,
                   '--set-string', 'image.digest=' + digest]

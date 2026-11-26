@@ -11,15 +11,19 @@ _REPO_RESOURCE = 'nvidia'
 _CHART = 'nvidia/dra-driver-nvidia-gpu'
 _CHART_VERSION = '0.5.0'
 
-def install(nvml_mock_releases, extra_values=[]):
+def install(nvml_mock_releases, extra_values=[], wait=False):
     values_flags = ['--values', 'local/dra/dra-driver.values.yaml']
     for v in extra_values:
         values_flags += ['--values', v]
+
+    if wait:
+        values_flags.append('--wait')
 
     helm_resource(
         'nvidia-dra-driver',
         _CHART,
         namespace='nvidia',
+        deps=['local/dra/dra-driver.values.yaml'] + extra_values,
         flags=['--create-namespace', '--version', _CHART_VERSION] + values_flags + ['--timeout', '300s'],
         resource_deps=[_REPO_RESOURCE] + nvml_mock_releases,
         labels=['dra'],
