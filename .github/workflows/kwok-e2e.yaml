@@ -74,7 +74,7 @@ jobs:
         run: kind load docker-image --name "$KIND_CLUSTER_NAME" nvml-mock:e2e
       - name: Install KWOK and Mokka with Tilt
         run: MOKKA_IMAGE_GOAUTH_FILE="${GOAUTH:-}" make e2e-kwok-setup KWOK_E2E_IMAGE=nvml-mock:e2e
-      - name: Test rack binding and discovery labels
+      - name: Test rack binding, discovery labels and GPU scheduling
         run: make e2e-kwok
       - name: Show cluster state on failure
         if: failure()

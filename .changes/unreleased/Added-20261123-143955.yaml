@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  mokka-kwok: The data plane publishes simulated GPU capacity on bound KWOK nodes so the Kubernetes scheduler can place Pods that request whole GPUs.
+time: 2026-11-23T12:39:55Z
