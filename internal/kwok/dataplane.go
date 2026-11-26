@@ -136,7 +136,7 @@ func (m dataPlane) run(ctx context.Context, c config) error {
 		if reason := prerequisites.Load().(string); reason != "" {
 			return health.Unhealthy("%s", reason)
 		}
-		if c.computeDomains && (!m.nodeResources.slices.domains.watch.HasSynced() || !m.nodeResources.slices.domains.reports.watch.HasSynced()) {
+		if c.computeDomains && !m.nodeResources.slices.domains.hasSynced() {
 			return health.Unhealthy("waiting for ComputeDomain cache")
 		}
 		if !m.claimsSynced() {
