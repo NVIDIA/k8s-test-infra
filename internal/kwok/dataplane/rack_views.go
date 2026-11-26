@@ -5,6 +5,7 @@ package dataplane
 
 import (
 	"context"
+	"slices"
 	"sync"
 
 	"go.uber.org/zap"
@@ -334,7 +335,7 @@ func sameDiscoverySlot(a, b nodeState) bool {
 	return rackKey(a.rack) == rackKey(b.rack) &&
 		a.rack.Rack.Identity.RackGroup == b.rack.Rack.Identity.RackGroup &&
 		a.rack.Rack.Identity.RackIndex == b.rack.Rack.Identity.RackIndex &&
-		*a.NodeRef == *b.NodeRef && a.Index == b.Index && a.Releasing == b.Releasing && len(a.GPUs) == len(b.GPUs)
+		*a.NodeRef == *b.NodeRef && a.Index == b.Index && a.Releasing == b.Releasing && sameSliceDevices(a.GPUs, b.GPUs)
 }
 
 // Preserve a newer accepted slot if the server offers an older revision for this rack.
@@ -385,4 +386,9 @@ func (v *rackViews) detachNode(old nodeState) {
 	item := v.owned[old.rack.Rack.Name]
 	delete(item.members, old.NodeRef.UID)
 	v.pods.removeRackNode(item.ref.Name, old.NodeRef.Name)
+}
+
+// Runtime policy changes do not alter DRA device identity or topology.
+func sameSliceDevices(a, b []state.GPU) bool {
+	return slices.EqualFunc(a, b, func(x, y state.GPU) bool { return x.SGPURackGPU == y.SGPURackGPU })
 }

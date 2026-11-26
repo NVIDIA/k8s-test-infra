@@ -6,6 +6,7 @@ package dataplane
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"go.uber.org/zap"
 	corev1 "k8s.io/api/core/v1"
@@ -36,6 +37,7 @@ type labelTarget struct {
 }
 
 type nodeResourcePublisher struct {
+	slices   *gpuSlices
 	dra      bool
 	nodes    coreclient.NodeInterface
 	views    *rackViews
@@ -91,6 +93,10 @@ func (p *nodeResourcePublisher) processNext(ctx context.Context) bool {
 var errWaitingForAssignment = errors.New("the live assignment and rack slot do not yet match")
 
 func (p *nodeResourcePublisher) reconcile(ctx context.Context, target labelTarget) error {
+	if p.slices != nil {
+		p.slices.mu.Lock()
+		defer p.slices.mu.Unlock()
+	}
 	obj, exists, err := p.racks.GetStore().GetByKey(target.rack.Name)
 	if err != nil || !exists {
 		return err
@@ -122,6 +128,9 @@ func (p *nodeResourcePublisher) reconcileSlot(ctx context.Context, target labelT
 	if err != nil || node == nil {
 		return err
 	}
+	if node.DeletionTimestamp != nil {
+		return nil
+	}
 	a, err := assignment.DecodeAssignment(node.Annotations[metadata.AssignmentAnnotation])
 	if err != nil {
 		return errWaitingForAssignment
@@ -140,7 +149,24 @@ func (p *nodeResourcePublisher) publishBinding(ctx context.Context, target label
 		return errWaitingForAssignment
 	}
 	p.views.confirmBinding(n)
-	return p.publishResources(ctx, node, metadata.DiscoveryLabels(len(n.GPUs), n.rack.Node.GPUs, n.rack.Software))
+	return p.publishHardware(ctx, node, n)
+}
+
+func (p *nodeResourcePublisher) publishHardware(ctx context.Context, node *corev1.Node, n nodeState) error {
+	if p.slices != nil {
+		updated, err := p.markSlice(ctx, node, sliceName(node.UID))
+		if err != nil {
+			return err
+		}
+		node = updated
+	}
+	if err := p.publishResources(ctx, node, metadata.DiscoveryLabels(len(n.GPUs), n.rack.Node.GPUs, n.rack.Software)); err != nil {
+		return err
+	}
+	if p.slices != nil {
+		return p.slices.publish(ctx, node, n)
+	}
+	return nil
 }
 
 func matchesBinding(n nodeState, a assignment.Assignment) bool {
@@ -156,6 +182,19 @@ func (p *nodeResourcePublisher) warnDRACapacity(node *corev1.Node) {
 }
 
 func (p *nodeResourcePublisher) publishResources(ctx context.Context, node *corev1.Node, desired map[string]string) error {
+	if desired == nil && p.slices != nil {
+		if err := p.slices.remove(ctx, node.Name, node.UID); err != nil {
+			return err
+		}
+		var err error
+		node, err = p.markSlice(ctx, node, "")
+		if err != nil {
+			return err
+		}
+	}
+	if !p.dra && node.Annotations[gpuSliceKey] != "" {
+		return fmt.Errorf("node %s still has a DRA pool: release its rack slot in DRA mode before enabling device-plugin capacity", node.Name)
+	}
 	capacity := desired[metadata.GPUCountLabel]
 	if p.dra {
 		capacity = ""
