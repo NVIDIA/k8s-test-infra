@@ -179,6 +179,23 @@ docker build -f deployments/control-plane/Dockerfile \
 For local Tilt development, pass `--control-plane`; the control plane and its
 CRDs are otherwise disabled and existing Tilt defaults are unchanged.
 
+## Enable the KWOK data plane
+
+Install the Mokka CRDs and provide a running KWOK controller and virtual nodes.
+Set both flags in the nvml-mock chart values for a new installation.
+
+```yaml
+controlPlane:
+  enabled: true
+kwok:
+  enabled: true
+```
+
+Helm starts one [KWOK data-plane](components/mokka-kwok.md) Pod. The node daemon
+excludes nodes labeled `mokka.nvidia.com/node-type=KWOK` from its placement.
+The data plane watches rack assignments and bound Pods. GPU capacity
+publication and per-Pod GPU allocation are future work.
+
 ## Declare capacity
 
 Apply the [example profile](https://github.com/NVIDIA/k8s-test-infra/blob/main/examples/controlplane-crds/sgpu-rack-profile.yaml)
