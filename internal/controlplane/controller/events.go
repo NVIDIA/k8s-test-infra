@@ -344,6 +344,7 @@ func (r *eventRouter) inventoryAdd(object any) {
 	// separately reports every incumbent displaced by timestamp/name/UID order,
 	// while initial informer delivery remains linear before a snapshot exists.
 	r.routeInventory(inventory)
+	r.routeInventoryRacks(inventory)
 }
 
 func (r *eventRouter) inventoryUpdate(oldObject, newObject any) {
@@ -370,6 +371,7 @@ func (r *eventRouter) inventoryUpdate(oldObject, newObject any) {
 	} else {
 		r.routeInventory(newInventory)
 	}
+	r.routeInventoryRacks(newInventory)
 }
 
 func (r *eventRouter) inventoryDelete(object any) {
@@ -400,6 +402,52 @@ func (r *eventRouter) routeRuntimePolicies(inventoryName string) {
 	r.queues.addStatus(statusKey{kind: statusRuntimePolicies, name: inventoryName})
 }
 
+// routeInventoryRacks queues the status of each of the inventory's racks.
+// Policy conflicts are settled across the whole inventory, so a change to it,
+// one of its profiles or one of its runtime policies can change the accepted
+// policies of racks the change does not re-render. A rack whose inputs did not
+// change costs one policy evaluation and no API call.
+func (r *eventRouter) routeInventoryRacks(inventory *mokkav1alpha1.SGPUInventory) {
+	objects, err := r.racks.ByIndex(sgpuinventory.RackByInventoryUIDIndex, string(inventory.UID))
+	if err != nil {
+		zap.L().Error("Look up racks for inventory", zap.Error(err), zap.String("inventory", inventory.Name))
+		return
+	}
+	for _, object := range objects {
+		if rack, ok := object.(*mokkav1alpha1.SGPURack); ok {
+			r.queues.addStatus(statusKey{kind: statusRack, name: rack.Name, uid: rack.UID})
+		}
+	}
+}
+
+// routeTargetRacks queues the racks of a runtime policy's target inventory.
+func (r *eventRouter) routeTargetRacks(inventoryName string) {
+	object, exists, err := r.inventories.GetByKey(inventoryName)
+	if err != nil {
+		zap.L().Error("Look up the target inventory of a runtime policy",
+			zap.Error(err),
+			zap.String("inventory", inventoryName),
+		)
+		return
+	}
+	if inventory, ok := object.(*mokkav1alpha1.SGPUInventory); exists && ok {
+		r.routeInventoryRacks(inventory)
+	}
+}
+
+// routeProfileRacks queues the racks of every inventory with a rack group that
+// uses the profile. The profile's shape bounds the GPUs a policy target selects
+// in those rack groups, so racks with other profiles can change too.
+func (r *eventRouter) routeProfileRacks(profileName string) {
+	usesProfile := func(group mokkav1alpha1.RackGroup) bool { return group.ProfileRef.Name == profileName }
+	for _, object := range r.inventories.List() {
+		inventory, ok := object.(*mokkav1alpha1.SGPUInventory)
+		if ok && slices.ContainsFunc(inventory.Spec.RackGroups, usesProfile) {
+			r.routeInventoryRacks(inventory)
+		}
+	}
+}
+
 func (r *eventRouter) runtimePolicyAdd(object any) {
 	policy, ok := eventObject[*mokkav1alpha1.SGPURuntimePolicy](object)
 	if !ok {
@@ -407,6 +455,7 @@ func (r *eventRouter) runtimePolicyAdd(object any) {
 	}
 	zap.L().Debug("Received informer event", eventFields("SGPURuntimePolicy", "add", policy)...)
 	r.routeRuntimePolicies(policy.Spec.TargetRef.Name)
+	r.routeTargetRacks(policy.Spec.TargetRef.Name)
 }
 
 func (r *eventRouter) runtimePolicyUpdate(oldObject, newObject any) {
@@ -419,9 +468,18 @@ func (r *eventRouter) runtimePolicyUpdate(oldObject, newObject any) {
 	if runtimePolicyUnchanged(oldPolicy, newPolicy) {
 		return
 	}
-	r.routeRuntimePolicies(newPolicy.Spec.TargetRef.Name)
+	targets := []string{newPolicy.Spec.TargetRef.Name}
 	if oldPolicy.Spec.TargetRef.Name != newPolicy.Spec.TargetRef.Name {
-		r.routeRuntimePolicies(oldPolicy.Spec.TargetRef.Name)
+		targets = append(targets, oldPolicy.Spec.TargetRef.Name)
+	}
+	// Rack manifests record policy generations, not status, so a status-only
+	// update changes no rack.
+	specChanged := !equality.Semantic.DeepEqual(oldPolicy.Spec, newPolicy.Spec)
+	for _, target := range targets {
+		r.routeRuntimePolicies(target)
+		if specChanged {
+			r.routeTargetRacks(target)
+		}
 	}
 }
 
@@ -432,6 +490,7 @@ func (r *eventRouter) runtimePolicyDelete(object any) {
 	}
 	zap.L().Debug("Received informer event", eventFields("SGPURuntimePolicy", "delete", policy)...)
 	r.routeRuntimePolicies(policy.Spec.TargetRef.Name)
+	r.routeTargetRacks(policy.Spec.TargetRef.Name)
 }
 
 func (r *eventRouter) routeInventoryKey(inventory placementInventoryKey) {
@@ -457,6 +516,7 @@ func (r *eventRouter) profileAdd(object any) {
 	zap.L().Debug("Received informer event", eventFields("SGPURackProfile", "add", profile)...)
 	r.invalidateTopology()
 	r.routeAllInventories()
+	r.routeProfileRacks(profile.Name)
 }
 
 func (r *eventRouter) profileUpdate(oldObject, newObject any) {
@@ -471,6 +531,7 @@ func (r *eventRouter) profileUpdate(oldObject, newObject any) {
 	}
 	r.invalidateTopology()
 	r.routeAllInventories()
+	r.routeProfileRacks(newProfile.Name)
 }
 
 func (r *eventRouter) profileDelete(object any) {
@@ -481,6 +542,7 @@ func (r *eventRouter) profileDelete(object any) {
 	zap.L().Debug("Received informer event", eventFields("SGPURackProfile", "delete", profile)...)
 	r.invalidateTopology()
 	r.routeAllInventories()
+	r.routeProfileRacks(profile.Name)
 }
 
 func (r *eventRouter) nodeAdd(object any) {

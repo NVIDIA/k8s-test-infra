@@ -397,8 +397,7 @@ Stage 1 has no agent or driver, workload GPU injection, REST API, Redis,
 heartbeat-based reclamation, Node lease, or cross-rack switch graph. The only
 Lease is Kubernetes leader election. A rack's
 [published state](crd-reference.md#sgpurackpublication) in `SGPURack.status.published`
-advances when the rack spec changes, such as when a Node is bound, moved or
-released. An inventory, profile or runtime policy change that leaves the rack
-spec unchanged is not published until another change updates the rack's status,
-so there is no bound on the delay. The assignment generation in
+advances when a Node is bound, moved or released, and when an inventory, profile
+or runtime policy change alters the inputs the rack's state is built from. The
+assignment generation in
 `spec.nodes[].nodeRef.assignmentGeneration` stays unset.

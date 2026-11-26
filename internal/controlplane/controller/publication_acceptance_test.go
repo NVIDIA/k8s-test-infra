@@ -26,25 +26,12 @@ import (
 )
 
 func TestControllerPublishesRackStateWhenBindingsChange(t *testing.T) {
-	nodes := newAcceptanceNodeClient()
-	mokka := mokkafake.NewSimpleClientset()
-	installAcceptanceAPIReactors(t, mokka)
-	publications := watchPublications(t, mokka)
-	runAcceptanceController(t, nodes, mokka)
+	nodes, mokka, publications := startPublicationAcceptance(t)
 
 	profile := acceptanceProfile(1)
 	inventory := acceptanceInventory()
-	inventory.Spec.RackGroups = append(inventory.Spec.RackGroups, mokkav1alpha1.RackGroup{
-		ID: "spare", Count: 1,
-		ProfileRef: mokkav1alpha1.ProfileReference{Name: profile.Name},
-		Placement: &mokkav1alpha1.RackPlacement{NodeSelector: &mokkav1alpha1.RackNodeSelector{
-			MatchLabels: map[string]string{"pool": "spare"},
-		}},
-	})
-	_, err := mokka.MokkaV1alpha1().SGPURackProfiles().Create(t.Context(), profile, metav1.CreateOptions{})
-	require.NoError(t, err)
-	_, err = mokka.MokkaV1alpha1().SGPUInventories().Create(t.Context(), inventory, metav1.CreateOptions{})
-	require.NoError(t, err)
+	inventory.Spec.RackGroups = append(inventory.Spec.RackGroups, spareRackGroup(profile.Name))
+	createAcceptanceInventory(t, mokka, inventory, profile)
 	compute := rackrender.RackName(inventory.Name, inventory.UID, "compute", 0)
 	spare := rackrender.RackName(inventory.Name, inventory.UID, "spare", 0)
 	freeCompute := waitForPublishedRack(t, mokka, compute, inventory.Generation, "")
@@ -135,6 +122,270 @@ func TestControllerPublishedGenerationSurvivesALeaderChange(t *testing.T) {
 	publications.requireNeverReused(t)
 }
 
+func TestControllerPublishesEachRackAPolicySelectsOnce(t *testing.T) {
+	_, mokka, publications := startPublicationAcceptance(t)
+	profile := acceptanceProfile(1)
+	inventory := acceptanceInventory()
+	inventory.Spec.RackGroups[0].Count = 3
+	inventory.Spec.RackGroups = append(inventory.Spec.RackGroups, spareRackGroup(profile.Name))
+	createAcceptanceInventory(t, mokka, inventory, profile)
+	compute := make([]*mokkav1alpha1.SGPURack, 0, inventory.Spec.RackGroups[0].Count)
+	for index := range inventory.Spec.RackGroups[0].Count {
+		name := rackrender.RackName(inventory.Name, inventory.UID, "compute", index)
+		compute = append(compute, waitForPublishedRack(t, mokka, name, inventory.Generation, ""))
+	}
+	spare := rackrender.RackName(inventory.Name, inventory.UID, "spare", 0)
+	waitForPublishedRack(t, mokka, spare, inventory.Generation, "")
+	clearSettledActions(t, mokka)
+
+	warm := createAcceptancePolicy(t, mokka, "compute-warm", 1,
+		mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"compute"}}, 50)
+
+	affected := make([]string, 0, len(compute))
+	for _, before := range compute {
+		after := waitForPublishedPolicies(t, mokka, before.Name, inventory.Generation, warm.UID)
+		require.Equal(t, before.Status.Published.Generation+1, after.Status.Published.Generation)
+		affected = append(affected, before.Name)
+	}
+	requireStatusUpdates(t, mokka, affected, spare)
+	publications.requireNeverReused(t)
+}
+
+func TestControllerPublishesTheRejectedPolicyADeletionLetsTakeEffect(t *testing.T) {
+	_, mokka, publications := startPublicationAcceptance(t)
+	profile := acceptanceProfile(1)
+	inventory := acceptanceInventory()
+	inventory.Spec.RackGroups[0].Count = 2
+	createAcceptanceInventory(t, mokka, inventory, profile)
+	rackZero := rackrender.RackName(inventory.Name, inventory.UID, "compute", 0)
+	rackOne := rackrender.RackName(inventory.Name, inventory.UID, "compute", 1)
+
+	// Both policies set the same field on rack 0, so the younger one is
+	// rejected while the older one stays.
+	rackZeroTarget := mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"compute"}, RackIndexes: []int32{0}}
+	hot := createAcceptancePolicy(t, mokka, "hot", 1, rackZeroTarget, 90)
+	cool := createAcceptancePolicy(t, mokka, "cool", 2, rackZeroTarget, 40)
+	before := waitForPublishedPolicies(t, mokka, rackZero, inventory.Generation, hot.UID)
+	waitForPublishedRack(t, mokka, rackOne, inventory.Generation, "")
+	clearSettledActions(t, mokka)
+
+	require.NoError(t, mokka.MokkaV1alpha1().SGPURuntimePolicies().Delete(t.Context(), hot.Name, metav1.DeleteOptions{}))
+
+	after := waitForPublishedPolicies(t, mokka, rackZero, inventory.Generation, cool.UID)
+	require.Equal(t, before.Status.Published.Generation+1, after.Status.Published.Generation)
+	requireStatusUpdates(t, mokka, []string{rackZero}, rackOne)
+	publications.requireNeverReused(t)
+}
+
+func TestControllerPublishesAProfileChangeToRacksOfAnotherProfile(t *testing.T) {
+	_, mokka, publications := startPublicationAcceptance(t)
+	computeProfile := acceptanceProfile(2)
+	spareProfile := acceptanceProfile(1)
+	spareProfile.Name, spareProfile.UID = "spare-profile", "spare-profile-uid"
+	inventory := acceptanceInventory()
+	inventory.Spec.RackGroups = append(inventory.Spec.RackGroups, spareRackGroup(spareProfile.Name))
+	createAcceptanceInventory(t, mokka, inventory, computeProfile, spareProfile)
+	compute := rackrender.RackName(inventory.Name, inventory.UID, "compute", 0)
+	spare := rackrender.RackName(inventory.Name, inventory.UID, "spare", 0)
+
+	// Spare racks have one Node, so Node 1 exists only in compute racks:
+	// spare-node-1 selects nothing and is invalid, and every-node applies to
+	// both rack groups.
+	spareNodeOne := createAcceptancePolicy(t, mokka, "spare-node-1", 1,
+		mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"spare"}, NodeIndexes: []int32{1}}, 90)
+	everyNode := createAcceptancePolicy(t, mokka, "every-node", 2,
+		mokkav1alpha1.PolicyTargetRef{NodeIndexes: []int32{0, 1}}, 40)
+	before := waitForPublishedPolicies(t, mokka, compute, inventory.Generation, everyNode.UID)
+	waitForPublishedPolicies(t, mokka, spare, inventory.Generation, everyNode.UID)
+	clearSettledActions(t, mokka)
+
+	// With two Nodes in spare racks, the older spare-node-1 becomes valid and
+	// rejects every-node in every rack group, compute included.
+	updateAcceptanceProfile(t, mokka, spareProfile.Name, func(profile *mokkav1alpha1.SGPURackProfile) {
+		profile.Spec = acceptanceProfile(2).Spec
+	})
+
+	waitForPublishedPolicies(t, mokka, spare, inventory.Generation, spareNodeOne.UID)
+	after := waitForPublishedPolicies(t, mokka, compute, inventory.Generation)
+	require.Equal(t, before.Generation, after.Generation, "the compute rack is not re-rendered")
+	require.Equal(t, before.Status.Published.Generation+1, after.Status.Published.Generation)
+	requireStatusUpdates(t, mokka, []string{compute})
+	publications.requireNeverReused(t)
+}
+
+func TestControllerPublishesAnInventoryEditToRacksItDoesNotRerender(t *testing.T) {
+	_, mokka, publications := startPublicationAcceptance(t)
+	profile := acceptanceProfile(1)
+	inventory := acceptanceInventory()
+	inventory.Spec.RackGroups = append(inventory.Spec.RackGroups, spareRackGroup(profile.Name))
+	createAcceptanceInventory(t, mokka, inventory, profile)
+	compute := rackrender.RackName(inventory.Name, inventory.UID, "compute", 0)
+	before := waitForPublishedRack(t, mokka, compute, inventory.Generation, "")
+	waitForPublishedRack(t, mokka, rackrender.RackName(inventory.Name, inventory.UID, "spare", 0), inventory.Generation, "")
+	clearSettledActions(t, mokka)
+
+	edited := updateAcceptanceInventory(t, mokka, func(inventory *mokkav1alpha1.SGPUInventory) {
+		inventory.Spec.RackGroups[1].Count = 2
+	})
+
+	after := waitForPublishedRack(t, mokka, compute, edited.Generation, "")
+	require.Equal(t, before.Generation, after.Generation, "only the spare rack group changes")
+	require.Equal(t, before.Status.Published.Generation+1, after.Status.Published.Generation)
+	waitForPublishedRack(t, mokka, rackrender.RackName(inventory.Name, inventory.UID, "spare", 1), edited.Generation, "")
+	requireStatusUpdates(t, mokka, []string{compute})
+	publications.requireNeverReused(t)
+}
+
+// startPublicationAcceptance runs a leading controller against a fake API that
+// behaves like the API server for racks, and logs every published state.
+func startPublicationAcceptance(t *testing.T) (*acceptanceNodeClient, *mokkafake.Clientset, *publicationLog) {
+	t.Helper()
+	nodes := newAcceptanceNodeClient()
+	mokka := mokkafake.NewSimpleClientset()
+	installAcceptanceAPIReactors(t, mokka)
+	publications := watchPublications(t, mokka)
+	runAcceptanceController(t, nodes, mokka)
+
+	return nodes, mokka, publications
+}
+
+// createAcceptanceInventory creates the profiles, then the inventory.
+func createAcceptanceInventory(
+	t *testing.T,
+	client *mokkafake.Clientset,
+	inventory *mokkav1alpha1.SGPUInventory,
+	profiles ...*mokkav1alpha1.SGPURackProfile,
+) {
+	t.Helper()
+	for _, profile := range profiles {
+		_, err := client.MokkaV1alpha1().SGPURackProfiles().Create(t.Context(), profile, metav1.CreateOptions{})
+		require.NoError(t, err)
+	}
+	_, err := client.MokkaV1alpha1().SGPUInventories().Create(t.Context(), inventory, metav1.CreateOptions{})
+	require.NoError(t, err)
+}
+
+// spareRackGroup is a rack group of one rack for Nodes labeled pool=spare.
+func spareRackGroup(profileName string) mokkav1alpha1.RackGroup {
+	return mokkav1alpha1.RackGroup{
+		ID: "spare", Count: 1,
+		ProfileRef: mokkav1alpha1.ProfileReference{Name: profileName},
+		Placement: &mokkav1alpha1.RackPlacement{NodeSelector: &mokkav1alpha1.RackNodeSelector{
+			MatchLabels: map[string]string{"pool": "spare"},
+		}},
+	}
+}
+
+// createAcceptancePolicy creates a runtime policy of the acceptance inventory
+// that sets the GPU temperature. It is created at the given second, and its
+// UID follows its name.
+func createAcceptancePolicy(
+	t *testing.T,
+	client *mokkafake.Clientset,
+	name string,
+	created int64,
+	target mokkav1alpha1.PolicyTargetRef,
+	celsius int32,
+) *mokkav1alpha1.SGPURuntimePolicy {
+	t.Helper()
+	target.Group, target.Kind, target.Name = mokkav1alpha1.GroupName, "SGPUInventory", acceptanceInventory().Name
+	policy, err := client.MokkaV1alpha1().SGPURuntimePolicies().Create(t.Context(), &mokkav1alpha1.SGPURuntimePolicy{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name, UID: types.UID(name + "-uid"), Generation: 1, ResourceVersion: "1",
+			CreationTimestamp: metav1.NewTime(time.Unix(created, 0)),
+		},
+		Spec: mokkav1alpha1.SGPURuntimePolicySpec{TargetRef: target, Runtime: &mokkav1alpha1.RuntimeState{
+			Telemetry: &mokkav1alpha1.RuntimeTelemetry{
+				Temperature: &mokkav1alpha1.TemperatureTelemetry{GPUCelsius: new(celsius)},
+			},
+		}},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	return policy
+}
+
+// updateAcceptanceInventory changes the stored inventory's spec and advances
+// its generation, as the API server does.
+func updateAcceptanceInventory(
+	t *testing.T,
+	client *mokkafake.Clientset,
+	change func(*mokkav1alpha1.SGPUInventory),
+) *mokkav1alpha1.SGPUInventory {
+	t.Helper()
+	inventories := client.MokkaV1alpha1().SGPUInventories()
+	inventory, err := inventories.Get(t.Context(), acceptanceInventory().Name, metav1.GetOptions{})
+	require.NoError(t, err)
+	change(inventory)
+	inventory.Generation++
+	updated, err := inventories.Update(t.Context(), inventory, metav1.UpdateOptions{})
+	require.NoError(t, err)
+
+	return updated
+}
+
+// updateAcceptanceProfile changes the stored profile's spec and advances its
+// generation, as the API server does.
+func updateAcceptanceProfile(
+	t *testing.T,
+	client *mokkafake.Clientset,
+	name string,
+	change func(*mokkav1alpha1.SGPURackProfile),
+) {
+	t.Helper()
+	profiles := client.MokkaV1alpha1().SGPURackProfiles()
+	profile, err := profiles.Get(t.Context(), name, metav1.GetOptions{})
+	require.NoError(t, err)
+	change(profile)
+	profile.Generation++
+	_, err = profiles.Update(t.Context(), profile, metav1.UpdateOptions{})
+	require.NoError(t, err)
+}
+
+// clearSettledActions waits until the controller sends no rack status update
+// for a while and clears the client's actions, so later counts see only what
+// follows.
+func clearSettledActions(t *testing.T, client *mokkafake.Clientset) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		client.ClearActions()
+		time.Sleep(100 * time.Millisecond)
+		return !slices.ContainsFunc(client.Actions(), isRackStatusUpdate)
+	}, 10*time.Second, 20*time.Millisecond, "rack status updates must settle")
+}
+
+// requireStatusUpdates checks that, since the actions were cleared, each
+// affected rack got exactly one status update and each unaffected rack none,
+// also after the controller had time to send more.
+func requireStatusUpdates(t *testing.T, client *mokkafake.Clientset, affected []string, unaffected ...string) {
+	t.Helper()
+	require.Never(t, func() bool {
+		return slices.ContainsFunc(affected, func(name string) bool { return rackStatusUpdates(client, name) > 1 }) ||
+			slices.ContainsFunc(unaffected, func(name string) bool { return rackStatusUpdates(client, name) > 0 })
+	}, 300*time.Millisecond, 10*time.Millisecond, "racks %v must get one status update and racks %v none", affected, unaffected)
+	for _, name := range affected {
+		require.Equal(t, 1, rackStatusUpdates(client, name), "rack %s must get one status update", name)
+	}
+}
+
+// rackStatusUpdates counts the status updates sent for the rack since the
+// client's actions were last cleared.
+func rackStatusUpdates(client *mokkafake.Clientset, name string) int {
+	updates := 0
+	for _, action := range client.Actions() {
+		if isRackStatusUpdate(action) &&
+			action.(k8stesting.UpdateAction).GetObject().(*mokkav1alpha1.SGPURack).Name == name {
+			updates++
+		}
+	}
+
+	return updates
+}
+
+func isRackStatusUpdate(action k8stesting.Action) bool {
+	return action.Matches("update", "sgpuracks") && action.GetSubresource() == "status"
+}
+
 // runAcceptanceController runs a controller until the returned function stops
 // it or the test ends, and waits until it leads.
 func runAcceptanceController(t *testing.T, nodes *acceptanceNodeClient, client *mokkafake.Clientset) func() {
@@ -187,19 +438,47 @@ func waitForPublishedRack(
 	return rack
 }
 
+// waitForPublishedPolicies waits until the rack's published state records its
+// current spec and inputs with exactly the accepted policies. It returns the
+// rack.
+func waitForPublishedPolicies(
+	t *testing.T,
+	client *mokkafake.Clientset,
+	name string,
+	inventoryGeneration int64,
+	policies ...types.UID,
+) *mokkav1alpha1.SGPURack {
+	t.Helper()
+	var rack *mokkav1alpha1.SGPURack
+	require.Eventually(t, func() bool {
+		rack = getAcceptanceRack(t.Context(), t, client, name)
+		return publishesCurrentSpec(rack, inventoryGeneration, policies...)
+	}, 10*time.Second, 20*time.Millisecond, "rack %s must publish accepted policies %v", name, policies)
+
+	return rack
+}
+
 // publishesCurrentSpec reports whether the rack's published state records its
-// current spec, the inventory generation, and the profile it was rendered from.
-func publishesCurrentSpec(rack *mokkav1alpha1.SGPURack, inventoryGeneration int64) bool {
+// current spec, the inventory generation, the profile it was rendered from,
+// and exactly the accepted policies.
+func publishesCurrentSpec(rack *mokkav1alpha1.SGPURack, inventoryGeneration int64, policies ...types.UID) bool {
 	published := rack.Status.Published
+	if published == nil {
+		return false
+	}
 	inventory := mokkav1alpha1.SGPURackDependency{UID: rack.Spec.InventoryRef.UID, Generation: inventoryGeneration}
 	profile := mokkav1alpha1.SGPURackProfileDependency{
 		UID:        rack.Spec.ProfileRef.UID,
 		Generation: rack.Spec.ProfileRef.Generation,
 		Revision:   rack.Spec.ProfileRef.Revision,
 	}
+	accepted := make([]types.UID, 0, len(published.AcceptedPolicies))
+	for _, policy := range published.AcceptedPolicies {
+		accepted = append(accepted, policy.UID)
+	}
 
-	return published != nil && published.RackSpecGeneration == rack.Generation &&
-		published.InventoryRef == inventory && published.ProfileRef == profile && len(published.AcceptedPolicies) == 0
+	return published.RackSpecGeneration == rack.Generation && published.InventoryRef == inventory &&
+		published.ProfileRef == profile && slices.Equal(slices.Sorted(slices.Values(policies)), slices.Sorted(slices.Values(accepted)))
 }
 
 func requireAdvanced(t *testing.T, before, after *mokkav1alpha1.SGPURack, change string) {
