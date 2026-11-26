@@ -45,6 +45,7 @@ func TestConfigFromFlags(t *testing.T) {
 				"--max-in-flight=5",
 			},
 			want: dataplane.Config{
+				Features:        defaults.Features,
 				Shard:           "replica-0",
 				ControlPlaneURL: "http://cp:8080/",
 				Batch:           dataplane.BatchConfig{Size: 4, Window: 3 * time.Second, MaxInFlight: 5},

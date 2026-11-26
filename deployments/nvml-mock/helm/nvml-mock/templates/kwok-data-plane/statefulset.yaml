@@ -11,6 +11,11 @@
 {{- if gt $batchSize $batchLimit }}
 {{- fail (printf "kwok.dataPlane.controlPlane.maxBatchSize (%d) must not exceed controlPlane.rackAPI.maxRacksPerBatch (%d)" $batchSize $batchLimit) }}
 {{- end }}
+
+{{- $mode := $dp.gpuPublishing | default "DevicePlugin" }}
+{{- $driver := $dp.gpuDriver | default "gpu.nvidia.com" }}
+{{- $domains := $dp.computeDomains | default dict }}
+{{- $topology := $dp.nodeResourceTopology | default dict }}
 {{- $name := include "nvml-mock.kwokDataPlaneName" . }}
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 NVIDIA CORPORATION
@@ -69,6 +74,10 @@ spec:
           imagePullPolicy: {{ include "nvml-mock.imagePullPolicy" (dict "image" $image "context" $) }}
           args:
             - data-plane
+            - --gpu-publishing={{ $mode }}
+            - --gpu-driver={{ $driver }}
+            - --compute-domains={{ $domains.enabled | default false }}
+            - --node-resource-topology={{ $topology.enabled | default false }}
             - --shard-name=$(POD_NAME)
             - --control-plane-url={{ include "nvml-mock.kwokControlPlaneURL" . }}
             - --batch-size={{ $batchSize }}
