@@ -228,14 +228,9 @@ A nonempty selector also requires the Node to match its labels. Placement select
 are derived from placement. Such an inventory is rejected without changing its
 last materialized racks or bindings.
 
-For KWOK rack groups, placement selectors also exclude GPU discovery labels,
-including:
-
-- `nvidia.com/gpu.product`
-- `nvidia.com/gpu.count`
-- `nvidia.com/gpu.memory`
-- `nvidia.com/mig.strategy`
-- `feature.node.kubernetes.io/pci-10de.present`
+KWOK rack groups also exclude the data plane's [hardware discovery
+labels](components/mokka-kwok.md#hardware-discovery-labels) from placement
+selectors.
 
 A rack group must select a Node before the data plane can publish GPU labels
 on it. Use a label set when the Node is created, such as `mokka.nvidia.com/pool`,
