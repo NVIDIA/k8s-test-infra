@@ -22,6 +22,7 @@ import (
 	sgpuinventory "github.com/NVIDIA/k8s-test-infra/internal/sgpu/inventory"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/nodecatalog"
 	sgpupolicy "github.com/NVIDIA/k8s-test-infra/internal/sgpu/policy"
+	sgpupublication "github.com/NVIDIA/k8s-test-infra/internal/sgpu/publication"
 	sgpustatus "github.com/NVIDIA/k8s-test-infra/internal/sgpu/status"
 	mokkafake "github.com/NVIDIA/k8s-test-infra/pkg/generated/clientset/versioned/fake"
 	mokkalisters "github.com/NVIDIA/k8s-test-infra/pkg/generated/listers/api/v1alpha1"
@@ -124,6 +125,60 @@ func TestEffectiveRuntimeCompilesEveryGPUOfTheLogicalNode(t *testing.T) {
 func TestEffectiveRuntimeRejectsInputsTheRackWasNotRenderedFrom(t *testing.T) {
 	t.Parallel()
 
+	for _, tt := range staleRuntimeInputs() {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			controller := readyRuntimeController(t, tt.objects...)
+			rack := testRuntimeRack()
+
+			_, err := controller.EffectiveRuntime(AssignmentSnapshot{Rack: rack, Node: &rack.Spec.Nodes[0]})
+
+			require.ErrorIs(t, err, ErrStaleRuntimeInputs)
+		})
+	}
+}
+
+func TestRackManifestListsTheCachedInputsTheRackWasRenderedFrom(t *testing.T) {
+	t.Parallel()
+
+	selecting := testRuntimePolicyWith("gpu-1-failed", "inventory", mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{1}},
+		&mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateFailed})
+	inventory, profile, rack := testInventory(), testRuntimeProfile(), testRuntimeRack()
+	inventory.Generation = 4
+	rack.Generation = 3
+
+	manifest, err := testRuntimePolicyView(t, inventory, profile, selecting).rackManifest(rack)
+	require.NoError(t, err)
+	require.Equal(t, &sgpupublication.Manifest{
+		RackSpecGeneration: 3,
+		InventoryRef:       mokkav1alpha1.SGPURackDependency{UID: inventory.UID, Generation: 4},
+		ProfileRef: mokkav1alpha1.SGPURackProfileDependency{
+			UID: profile.UID, Generation: profile.Generation, Revision: rack.Spec.ProfileRef.Revision,
+		},
+		AcceptedPolicies: []mokkav1alpha1.SGPURackDependency{{UID: selecting.UID, Generation: selecting.Generation}},
+	}, manifest)
+}
+
+func TestRackManifestIsNilWhileInputsAreNotTheRenderedOnes(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range staleRuntimeInputs() {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			manifest, err := testRuntimePolicyView(t, tt.objects...).rackManifest(testRuntimeRack())
+			require.NoError(t, err)
+			require.Nil(t, manifest, "stale inputs keep the rack's published state")
+		})
+	}
+}
+
+// staleRuntimeInputs lists cached inputs that testRuntimeRack was not
+// rendered from.
+func staleRuntimeInputs() []struct {
+	name    string
+	objects []runtime.Object
+} {
 	replacedInventory := testInventory()
 	replacedInventory.UID = "replacement-uid"
 	replacedProfile := testRuntimeProfile()
@@ -132,7 +187,8 @@ func TestEffectiveRuntimeRejectsInputsTheRackWasNotRenderedFrom(t *testing.T) {
 	profileAfterEdit.Generation++
 	repointedInventory := testInventory()
 	repointedInventory.Spec.RackGroups[0].ProfileRef.Name = "other"
-	tests := []struct {
+
+	return []struct {
 		name    string
 		objects []runtime.Object
 	}{
@@ -145,17 +201,6 @@ func TestEffectiveRuntimeRejectsInputsTheRackWasNotRenderedFrom(t *testing.T) {
 			name:    "inventory no longer references the profile",
 			objects: []runtime.Object{repointedInventory, testRuntimeProfile()},
 		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			controller := readyRuntimeController(t, tt.objects...)
-			rack := testRuntimeRack()
-
-			_, err := controller.EffectiveRuntime(AssignmentSnapshot{Rack: rack, Node: &rack.Spec.Nodes[0]})
-
-			require.ErrorIs(t, err, ErrStaleRuntimeInputs)
-		})
 	}
 }
 

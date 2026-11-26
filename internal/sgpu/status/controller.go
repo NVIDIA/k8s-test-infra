@@ -28,6 +28,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/allocate"
 	sgpuinventory "github.com/NVIDIA/k8s-test-infra/internal/sgpu/inventory"
 	sgpuprojection "github.com/NVIDIA/k8s-test-infra/internal/sgpu/projection"
+	sgpupublication "github.com/NVIDIA/k8s-test-infra/internal/sgpu/publication"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/rackrender"
 )
 
@@ -70,6 +71,9 @@ type RackInput struct {
 	Racks      []*mokkav1alpha1.SGPURack
 	Nodes      []*corev1.Node
 	Projection []sgpuprojection.Outcome
+	// Manifest lists the inputs of the rack's runtime state. It is nil while
+	// they are stale, which keeps the published state as it is.
+	Manifest *sgpupublication.Manifest
 }
 
 // InventoryStatusWriter is the narrow live-client surface for inventory status.
@@ -175,6 +179,11 @@ func (r *Reconciler) ReconcileRack(ctx context.Context, input RackInput) (bool, 
 		current := input
 		current.Rack = input.Rack.DeepCopy()
 		current.Rack.Status = latest.Status
+		if latest.Generation != input.Rack.Generation {
+			// The manifest lists a rack spec the API has moved past; the newer
+			// spec's own event publishes its manifest.
+			current.Manifest = nil
+		}
 		desired := ComputeRack(current, now)
 		if equality.Semantic.DeepEqual(latest.Status, desired) {
 			r.clearPendingRackStatus(input.Rack.Name, input.Rack.UID)
@@ -183,6 +192,8 @@ func (r *Reconciler) ReconcileRack(ctx context.Context, input RackInput) (bool, 
 		candidate := latest.DeepCopy()
 		candidate.Status = desired
 		r.rememberPendingRackStatus(input.Rack.Name, input.Rack.UID, desired)
+		// The update carries the resourceVersion of the rack it was computed
+		// from, so a conflict rereads and continues from the stored generation.
 		if _, err := r.racks.UpdateStatus(ctx, candidate, metav1.UpdateOptions{}); apierrors.IsNotFound(err) {
 			r.clearPendingRackStatus(input.Rack.Name, input.Rack.UID)
 			return nil
@@ -190,6 +201,14 @@ func (r *Reconciler) ReconcileRack(ctx context.Context, input RackInput) (bool, 
 			return err
 		}
 		changed = true
+		if record := desired.Published; record != nil &&
+			(latest.Status.Published == nil || latest.Status.Published.Generation != record.Generation) {
+			zap.L().Debug("Published rack state",
+				zap.String("rack", input.Rack.Name),
+				zap.Int64("generation", record.Generation),
+				zap.Int64("rackSpecGeneration", record.RackSpecGeneration),
+			)
+		}
 		// Racks are controller-owned and numerous; their user-facing state
 		// surfaces through inventory conditions, so rack transitions are Debug.
 		for _, transition := range conditionTransitions(latest.Status.Conditions, desired.Conditions) {
@@ -427,9 +446,7 @@ func ComputeRack(input RackInput, now metav1.Time) mokkav1alpha1.SGPURackStatus 
 		return mokkav1alpha1.SGPURackStatus{}
 	}
 	rack := input.Rack
-	// The published record is not computed here, but it is kept: the status
-	// update would otherwise erase it and let the published generation restart.
-	result := mokkav1alpha1.SGPURackStatus{ObservedGeneration: rack.Generation, Published: rack.Status.Published.DeepCopy()}
+	result := mokkav1alpha1.SGPURackStatus{ObservedGeneration: rack.Generation, Published: published(input)}
 	liveNodes := make(map[types.UID]*corev1.Node, len(input.Nodes))
 	for _, node := range input.Nodes {
 		if node != nil && node.UID != "" {
@@ -493,6 +510,17 @@ func ComputeRack(input RackInput, now metav1.Time) mokkav1alpha1.SGPURackStatus 
 		now,
 	)
 	return result
+}
+
+// published returns the rack's published state for the input's manifest. It
+// continues from the rack's own published generation, so a status update
+// never lets the generation restart or repeat.
+func published(input RackInput) *mokkav1alpha1.SGPURackPublication {
+	if input.Manifest == nil {
+		return input.Rack.Status.Published.DeepCopy()
+	}
+
+	return input.Manifest.Next(input.Rack.Status.Published)
 }
 
 //nolint:cyclop // The API's four conditions intentionally summarize independent controller phases.

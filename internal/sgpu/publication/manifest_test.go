@@ -317,6 +317,24 @@ func TestChangedSinceComparesEveryRecordedRevision(t *testing.T) {
 	}
 }
 
+func TestNextPublishesOnlyAChangedManifestUnderTheNextGeneration(t *testing.T) {
+	t.Parallel()
+
+	manifest, err := testWorld().manifest()
+	require.NoError(t, err)
+	changed := manifest
+	changed.RackSpecGeneration++
+
+	require.Equal(t, manifest.Publication(1), manifest.Next(nil), "the first publication is generation 1")
+
+	published := manifest.Publication(4)
+	next := manifest.Next(published)
+	require.Equal(t, published, next, "an unchanged manifest keeps its generation")
+	require.NotSame(t, published, next)
+
+	require.Equal(t, changed.Publication(5), changed.Next(published))
+}
+
 // world holds the cached inputs of one rack's runtime state.
 type world struct {
 	rack      *mokkav1alpha1.SGPURack

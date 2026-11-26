@@ -499,7 +499,7 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 		case statusInventory:
 			return reconcileInventoryStatus(ctx, snapshot, statusReconciler, projection, results, key)
 		case statusRack:
-			return reconcileRackStatus(ctx, snapshot, statusReconciler, projection, key)
+			return reconcileRackStatus(ctx, snapshot, runtimePolicies, statusReconciler, projection, key)
 		case statusRuntimePolicies:
 			return reconcileRuntimePolicyStatus(ctx, runtimePolicies, runtimePolicyStatus, key.name)
 		default:

@@ -1035,13 +1035,17 @@ generation: a reader uses only those policies, so a stale policy-cache entry
 cannot reintroduce a deleted policy. A policy revision becomes effective for a
 rack only when the leader publishes it in this manifest.
 
-The leader updates `status.published` whenever the rack assignment, rendered
-profile/default inputs, or accepted-policy set or content changes. A deletion
-that promotes a same-level challenger or exposes a less-specific value
-therefore advances the generation just like an addition or update. A profile
-or policy change requires one status update per affected rack; it does not
-rewrite assignment annotations or create a Kubernetes object or persisted
-payload per Node.
+The leader updates `status.published` whenever the rack assignment, inventory
+revision, rendered profile/default inputs, or accepted-policy set or content
+changes. A deletion that promotes a same-level challenger or exposes a
+less-specific value therefore advances the generation just like an addition or
+update. Policy conflicts are settled across the inventory, and rack counts and
+profile shapes bound the GPUs a target selects, so an inventory or profile edit
+can change the accepted policies of racks it does not re-render; an inventory
+edit advances every rack of the inventory. An inventory, profile or policy
+change requires one status update per affected rack; it does not rewrite
+assignment annotations or create a Kubernetes object or persisted payload per
+Node.
 
 The leader obtains the current rack and increments its persisted generation in
 a status update guarded by the rack's Kubernetes `resourceVersion`. After a

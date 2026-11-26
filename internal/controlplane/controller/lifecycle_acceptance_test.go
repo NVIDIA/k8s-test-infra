@@ -17,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -906,45 +907,7 @@ func installAcceptanceAPIReactors(t *testing.T, client *mokkafake.Clientset) {
 	t.Helper()
 	var nextRackUID atomic.Int64
 	installAcceptanceRackCreateReactor(t, client, &nextRackUID)
-	client.PrependReactor("update", "sgpuracks", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		if action.GetSubresource() != "" {
-			return false, nil, nil
-		}
-		update := action.(k8stesting.UpdateActionImpl)
-		require.Equal(t, sgpuinventory.RackFieldManager, update.GetUpdateOptions().FieldManager)
-		desired := update.GetObject().(*mokkav1alpha1.SGPURack).DeepCopy()
-		resource := mokkav1alpha1.SchemeGroupVersion.WithResource("sgpuracks")
-		stored, err := client.Tracker().Get(resource, "", desired.Name)
-		if err != nil {
-			return true, nil, err
-		}
-		current := stored.(*mokkav1alpha1.SGPURack)
-		if desired.ResourceVersion != current.ResourceVersion {
-			return true, nil, apierrors.NewConflict(
-				mokkav1alpha1.Resource("sgpuracks"), desired.Name, errors.New("rack resource version changed"),
-			)
-		}
-		desired.Status = current.Status
-		desired.ResourceVersion += "a"
-		setAcceptanceRackManagedFields(desired)
-		err = client.Tracker().Update(resource, desired, "")
-		return true, desired, err
-	})
-	client.PrependReactor("update", "sgpuracks", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		if action.GetSubresource() != "status" {
-			return false, nil, nil
-		}
-		candidate := action.(k8stesting.UpdateAction).GetObject().(*mokkav1alpha1.SGPURack)
-		resource := mokkav1alpha1.SchemeGroupVersion.WithResource("sgpuracks")
-		stored, err := client.Tracker().Get(resource, "", candidate.Name)
-		if err != nil {
-			return true, nil, err
-		}
-		updated := stored.(*mokkav1alpha1.SGPURack).DeepCopy()
-		updated.Status = candidate.Status
-		err = client.Tracker().Update(resource, updated, "")
-		return true, updated, err
-	})
+	installAcceptanceRackUpdateReactors(t, client)
 	client.PrependReactor("update", "sgpuinventories", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		if action.GetSubresource() != "status" {
 			return false, nil, nil
@@ -977,6 +940,60 @@ func installAcceptanceAPIReactors(t *testing.T, client *mokkafake.Clientset) {
 	})
 }
 
+// installAcceptanceRackUpdateReactors makes rack updates behave like the API
+// server's: an update of an older resourceVersion conflicts, and a spec change
+// advances the generation.
+func installAcceptanceRackUpdateReactors(t *testing.T, client *mokkafake.Clientset) {
+	t.Helper()
+	resource := mokkav1alpha1.SchemeGroupVersion.WithResource("sgpuracks")
+	conflict := func(name string) error {
+		return apierrors.NewConflict(mokkav1alpha1.Resource("sgpuracks"), name, errors.New("rack resource version changed"))
+	}
+	client.PrependReactor("update", "sgpuracks", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.GetSubresource() != "" {
+			return false, nil, nil
+		}
+		update := action.(k8stesting.UpdateActionImpl)
+		require.Equal(t, sgpuinventory.RackFieldManager, update.GetUpdateOptions().FieldManager)
+		desired := update.GetObject().(*mokkav1alpha1.SGPURack).DeepCopy()
+		stored, err := client.Tracker().Get(resource, "", desired.Name)
+		if err != nil {
+			return true, nil, err
+		}
+		current := stored.(*mokkav1alpha1.SGPURack)
+		if desired.ResourceVersion != current.ResourceVersion {
+			return true, nil, conflict(desired.Name)
+		}
+		desired.Status = current.Status
+		desired.Generation = current.Generation
+		if !equality.Semantic.DeepEqual(desired.Spec, current.Spec) {
+			desired.Generation++
+		}
+		desired.ResourceVersion += "a"
+		setAcceptanceRackManagedFields(desired)
+		err = client.Tracker().Update(resource, desired, "")
+		return true, desired, err
+	})
+	client.PrependReactor("update", "sgpuracks", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.GetSubresource() != "status" {
+			return false, nil, nil
+		}
+		candidate := action.(k8stesting.UpdateAction).GetObject().(*mokkav1alpha1.SGPURack)
+		stored, err := client.Tracker().Get(resource, "", candidate.Name)
+		if err != nil {
+			return true, nil, err
+		}
+		updated := stored.(*mokkav1alpha1.SGPURack).DeepCopy()
+		if candidate.ResourceVersion != updated.ResourceVersion {
+			return true, nil, conflict(candidate.Name)
+		}
+		updated.Status = candidate.Status
+		updated.ResourceVersion += "a"
+		err = client.Tracker().Update(resource, updated, "")
+		return true, updated, err
+	})
+}
+
 func installAcceptanceRackCreateReactor(
 	t *testing.T,
 	client *mokkafake.Clientset,
@@ -996,6 +1013,7 @@ func installAcceptanceRackCreateReactor(
 			return true, nil, err
 		}
 		desired.UID = types.UID(fmt.Sprintf("uid-%s-%d", desired.Name, nextRackUID.Add(1)))
+		desired.Generation = 1
 		desired.ResourceVersion = "1"
 		setAcceptanceRackManagedFields(desired)
 		err := client.Tracker().Create(resource, desired, "")
@@ -1188,7 +1206,8 @@ func (c *acceptanceNodeClient) List(context.Context, metav1.ListOptions) (*corev
 
 func (c *acceptanceNodeClient) Watch(_ context.Context, options metav1.ListOptions) (watch.Interface, error) {
 	c.mu.Lock()
-	if c.watcher == nil {
+	// A controller that replaces a stopped one watches anew.
+	if c.watcher == nil || c.watcher.IsStopped() {
 		c.watcher = watch.NewRaceFreeFake()
 	}
 	watcher := c.watcher
