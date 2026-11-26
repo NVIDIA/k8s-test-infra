@@ -6,6 +6,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +95,72 @@ func TestInventoryAndProfileEventsReevaluateRuntimePolicies(t *testing.T) {
 
 	router.inventoryDelete(inventory)
 	require.Contains(t, drainQueue(queues.status), policies)
+}
+
+func TestInputEventsQueueTheRacksTheyCanChange(t *testing.T) {
+	t.Parallel()
+
+	inventories := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+	racks := cache.NewIndexer(cache.MetaNamespaceKeyFunc, sgpuinventory.Indexers())
+	queues := newQueues(0)
+	t.Cleanup(queues.shutdown)
+	router := newEventRouter(inventories, racks, nodecatalog.New(), newPlacementRegistry(), queues)
+
+	inventory := testInventory()
+	other := testInventory()
+	other.Name, other.UID = "other", "other-uid"
+	other.Spec.RackGroups[0].ProfileRef.Name = "other-profile"
+	require.NoError(t, inventories.Add(inventory))
+	require.NoError(t, inventories.Add(other))
+	rackOf := func(inventory *mokkav1alpha1.SGPUInventory, name string) statusKey {
+		rack := testRuntimeRack()
+		rack.Name, rack.UID = name, types.UID(name+"-uid")
+		rack.Spec.InventoryRef = mokkav1alpha1.SGPURackInventoryReference{Name: inventory.Name, UID: inventory.UID}
+		require.NoError(t, racks.Add(rack))
+		return statusKey{kind: statusRack, name: rack.Name, uid: rack.UID}
+	}
+	inventoryRacks := []statusKey{rackOf(inventory, "rack-0"), rackOf(inventory, "rack-1")}
+	otherRacks := []statusKey{rackOf(other, "other-rack-0")}
+
+	resized := inventory.DeepCopy()
+	resized.Spec.RackGroups[0].Count++
+	reshaped := testRuntimeProfile()
+	reshaped.Spec.Rack.NodesPerRack = 4
+	otherProfile := testRuntimeProfile()
+	otherProfile.Name, otherProfile.UID = "other-profile", "other-profile-uid"
+	unusedProfile := &mokkav1alpha1.SGPURackProfile{ObjectMeta: metav1.ObjectMeta{Name: "unused"}}
+	policy := testRuntimePolicy("hot", inventory.Name)
+	edited := policy.DeepCopy()
+	edited.Spec.TargetRef.GPUIndexes = []int32{1}
+	reported := policy.DeepCopy()
+	reported.Status.GPUIndexesSummary = "0"
+	retargeted := policy.DeepCopy()
+	retargeted.Spec.TargetRef.Name = other.Name
+
+	events := []struct {
+		name  string
+		event func()
+		racks []statusKey
+	}{
+		{"an inventory is added", func() { router.inventoryAdd(inventory) }, inventoryRacks},
+		{"an inventory edit reaches racks it does not re-render", func() { router.inventoryUpdate(inventory, resized) }, inventoryRacks},
+		{"the racks of a deleted inventory keep their record", func() { router.inventoryDelete(resized) }, nil},
+		{"a profile reaches each rack of the inventories that use it", func() { router.profileUpdate(testRuntimeProfile(), reshaped) }, inventoryRacks},
+		{"a profile of another inventory", func() { router.profileAdd(otherProfile) }, otherRacks},
+		{"a profile no rack group uses", func() { router.profileAdd(unusedProfile) }, nil},
+		{"a profile is deleted", func() { router.profileDelete(reshaped) }, inventoryRacks},
+		{"a policy is added", func() { router.runtimePolicyAdd(policy) }, inventoryRacks},
+		{"a policy's spec changes", func() { router.runtimePolicyUpdate(policy, edited) }, inventoryRacks},
+		{"a policy's status changes no rack's manifest", func() { router.runtimePolicyUpdate(policy, reported) }, nil},
+		{"a policy moves to another inventory", func() { router.runtimePolicyUpdate(policy, retargeted) }, slices.Concat(inventoryRacks, otherRacks)},
+		{"a policy is deleted", func() { router.runtimePolicyDelete(policy) }, inventoryRacks},
+		{"a policy targets an inventory that does not exist", func() { router.runtimePolicyAdd(testRuntimePolicy("lost", "missing")) }, nil},
+	}
+	for _, tt := range events {
+		tt.event()
+		queued := slices.DeleteFunc(drainQueue(queues.status), func(key statusKey) bool { return key.kind != statusRack })
+		require.ElementsMatch(t, tt.racks, queued, tt.name)
+	}
 }
 
 func TestEffectiveRuntimeCompilesEveryGPUOfTheLogicalNode(t *testing.T) {
