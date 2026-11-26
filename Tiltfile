@@ -71,7 +71,7 @@ config.define_bool('slinky', args=False,
 config.define_bool('hami', args=False,
     usage='Also deploy HAMi (scheduler, admission webhook and device plugin) on top of nvml-mock, so pods can share a mock GPU through nvidia.com/gpumem and nvidia.com/gpucores. The manual hami-smoke trigger schedules two pods onto one GPU and asserts each sees only its own memory cap.')
 config.define_bool('kwok', args=False,
-    usage='Deploy Mokka with a virtual KWOK rack on kind.')
+    usage='Deploy Mokka with a virtual KWOK rack on kind. Add --dra for the four-node ComputeDomain scenario.')
 config.define_bool('control-plane', args=False,
     usage='Also deploy the Mokka Control Plane (MEP-0001) alongside nvml-mock. Composes with --multi-gpu-profile (the first profile release owns the single control plane), --compute-domain and --nvmlmock-image.')
 # CI passes the image its build job produced instead of having Tilt rebuild it.
@@ -81,11 +81,11 @@ config.define_string('nvmlmock-image', args=False,
 cfg = config.parse()
 
 if cfg.get('kwok', False):
-    supported = ['kwok', 'nvmlmock-image']
+    supported = ['kwok', 'nvmlmock-image', 'dra']
     unsupported = [key for key in cfg if key not in supported]
     if unsupported:
         fail('Unsupported KWOK options: ' + ', '.join(unsupported))
-    kwok_install(cfg.get('nvmlmock-image', ''))
+    kwok_install(cfg.get('nvmlmock-image', ''), cfg.get('dra', False))
     exit()
 
 nvmlmock_image      = cfg.get('nvmlmock-image', '')
