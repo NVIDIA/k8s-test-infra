@@ -31,13 +31,14 @@ import (
 
 // A queued slot remains identifiable across rack moves and Node replacement.
 type labelTarget struct {
+	name  string
 	rack  state.RackKey
 	index int32
 	uid   types.UID
 }
 
 type nodeResourcePublisher struct {
-	slices   *gpuSlices
+	slices   *nodeSlices
 	dra      bool
 	nodes    coreclient.NodeInterface
 	views    *rackViews
@@ -97,6 +98,13 @@ func (p *nodeResourcePublisher) reconcile(ctx context.Context, target labelTarge
 		p.slices.mu.Lock()
 		defer p.slices.mu.Unlock()
 	}
+	if target.name != "" {
+		resolved, ok := p.views.namedTarget(target.name)
+		if !ok {
+			return nil
+		}
+		target = resolved
+	}
 	obj, exists, err := p.racks.GetStore().GetByKey(target.rack.Name)
 	if err != nil || !exists {
 		return err
@@ -153,8 +161,8 @@ func (p *nodeResourcePublisher) publishBinding(ctx context.Context, target label
 }
 
 func (p *nodeResourcePublisher) publishHardware(ctx context.Context, node *corev1.Node, n nodeState) error {
-	if p.slices != nil {
-		updated, err := p.markSlice(ctx, node, sliceName(node.UID))
+	if p.dra && p.slices != nil {
+		updated, err := p.markSlice(ctx, node, gpuSliceKey, sliceName(node.UID))
 		if err != nil {
 			return err
 		}
@@ -163,17 +171,25 @@ func (p *nodeResourcePublisher) publishHardware(ctx context.Context, node *corev
 	if err := p.publishResources(ctx, node, metadata.DiscoveryLabels(len(n.GPUs), n.rack.Node.GPUs, n.rack.Software)); err != nil {
 		return err
 	}
-	if p.slices != nil {
-		return p.slices.publish(ctx, node, n)
+	return p.publishPools(ctx, node, n)
+}
+
+func (p *nodeResourcePublisher) publishPools(ctx context.Context, node *corev1.Node, n nodeState) error {
+	if p.slices == nil {
+		return nil
+	}
+	if p.dra {
+		if err := p.slices.publish(ctx, node, n); err != nil {
+			return err
+		}
+	}
+	if p.slices.domains != nil {
+		return p.publishDomain(ctx, node, n)
 	}
 	return nil
 }
 
-func matchesBinding(n nodeState, a assignment.Assignment) bool {
-	return a.Assigned && !n.Releasing && a.NodeUID == n.NodeRef.UID &&
-		a.Rack.Name == n.rack.Rack.Name && a.Rack.UID == n.rack.Rack.UID &&
-		a.RackGroup == n.rack.Rack.Identity.RackGroup && a.RackIndex == n.rack.Rack.Identity.RackIndex && a.NodeIndex == n.Index && a.Generation == n.NodeRef.AssignmentGeneration
-}
+func (p *nodeResourcePublisher) enqueueName(name string) { p.queue.Add(labelTarget{name: name}) }
 
 func (p *nodeResourcePublisher) warnDRACapacity(node *corev1.Node) {
 	if q := node.Status.Capacity[gpuResource]; q.Sign() > 0 {
@@ -182,18 +198,15 @@ func (p *nodeResourcePublisher) warnDRACapacity(node *corev1.Node) {
 }
 
 func (p *nodeResourcePublisher) publishResources(ctx context.Context, node *corev1.Node, desired map[string]string) error {
-	if desired == nil && p.slices != nil {
-		if err := p.slices.remove(ctx, node.Name, node.UID); err != nil {
-			return err
-		}
-		var err error
-		node, err = p.markSlice(ctx, node, "")
+	if !p.dra && node.Annotations[gpuSliceKey] != "" {
+		return fmt.Errorf("node %s still has a DRA pool: release its rack slot in DRA mode before enabling device-plugin capacity", node.Name)
+	}
+	if desired == nil {
+		updated, err := p.withdrawPools(ctx, node)
 		if err != nil {
 			return err
 		}
-	}
-	if !p.dra && node.Annotations[gpuSliceKey] != "" {
-		return fmt.Errorf("node %s still has a DRA pool: release its rack slot in DRA mode before enabling device-plugin capacity", node.Name)
+		node = updated
 	}
 	capacity := desired[metadata.GPUCountLabel]
 	if p.dra {
@@ -257,4 +270,10 @@ func (p *nodeResourcePublisher) shouldApply(node *corev1.Node, key, desired stri
 	}
 	p.recorder.Eventf(node, corev1.EventTypeWarning, "DiscoveryLabelConflict", "Keeping existing %s=%q. The rack specifies %q", key, actual, desired)
 	return false
+}
+
+func matchesBinding(n nodeState, a assignment.Assignment) bool {
+	return a.Assigned && !n.Releasing && a.NodeUID == n.NodeRef.UID &&
+		a.Rack.Name == n.rack.Rack.Name && a.Rack.UID == n.rack.Rack.UID &&
+		a.RackGroup == n.rack.Rack.Identity.RackGroup && a.RackIndex == n.rack.Rack.Identity.RackIndex && a.NodeIndex == n.Index && a.Generation == n.NodeRef.AssignmentGeneration
 }

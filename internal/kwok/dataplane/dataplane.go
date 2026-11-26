@@ -24,6 +24,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
 
@@ -79,10 +80,17 @@ func New(cfg Config) (*Replica, error) {
 		return nil, fmt.Errorf("create Kubernetes client: %w", err)
 	}
 
-	return newReplica(mokka, kube, cfg)
+	var domains metadata.Interface
+	if cfg.ComputeDomains {
+		domains, err = metadata.NewForConfig(restConfig)
+		if err != nil {
+			return nil, fmt.Errorf("create ComputeDomain metadata client: %w", err)
+		}
+	}
+	return newReplica(mokka, kube, cfg, domains)
 }
 
-func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config) (*Replica, error) {
+func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config, domainMeta metadata.Interface) (*Replica, error) {
 	racks := mokkainformers.NewFilteredSGPURackInformer(mokka, 0, cache.Indexers{
 		rackUIDIndex: func(obj any) ([]string, error) {
 			rack, err := meta.Accessor(obj)
@@ -109,13 +117,21 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 	nodeResources := newNodeResourcePublisher(kube, racks)
 	nodeResources.dra = c.GPUPublishing == "DRA"
 	var claimWatch *cache.Reflector
-	if nodeResources.dra {
+	if nodeResources.dra || c.ComputeDomains {
 		pods.claims = &shardClaims{pods: pods, client: kube.ResourceV1(), driver: c.GPUDriver, locations: make(map[cache.ObjectName]sets.Set[string])}
 		claims := kube.ResourceV1().ResourceClaims(metav1.NamespaceAll)
 		lw := &cache.ListWatch{ListWithContextFunc: func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) { return claims.List(ctx, o) }, WatchFuncWithContext: claims.Watch}
 		claimWatch = cache.NewReflectorWithOptions(cache.ToListWatcherWithWatchListSemantics(lw, kube), &resourcev1.ResourceClaim{}, pods.claims, cache.ReflectorOptions{Name: "allocated ResourceClaims"})
 
-		nodeResources.slices = &gpuSlices{client: kube.ResourceV1().ResourceSlices(), driver: c.GPUDriver}
+		nodeResources.slices = &nodeSlices{client: kube.ResourceV1().ResourceSlices()}
+		if nodeResources.dra {
+			nodeResources.slices.driver = c.GPUDriver
+		}
+		if c.ComputeDomains {
+			nodeResources.slices.domains = newDomainChannels(domainMeta, pods.claims)
+			nodeResources.slices.domains.retry = func(name string, delay time.Duration) { nodeResources.queue.AddAfter(labelTarget{name: name}, delay) }
+			pods.notifyNode = nodeResources.enqueueName
+		}
 	}
 	views := newRackViews(pods, nodeResources.queue.Add)
 	nodeResources.views = views
@@ -172,8 +188,12 @@ func (r *Replica) Run(ctx context.Context) error {
 	recorder := b.NewRecorder(scheme.Scheme, corev1.EventSource{Component: FieldManager})
 	r.nodeResources.recorder = recorder
 	r.allocator.recorder = recorder
-	if r.nodeResources.slices != nil {
-		group.Go(func() error { return r.nodeResources.watchSlices(ctx, r.kube) })
+	if r.nodeResources.dra {
+		group.Go(func() error { return r.nodeResources.watchSlices(ctx, r.kube, gpuSliceKey) })
+	}
+	if r.features.ComputeDomains {
+		group.Go(func() error { return r.nodeResources.watchSlices(ctx, r.kube, domainSliceKey) })
+		group.Go(func() error { return r.nodeResources.watchDomains(ctx) })
 	}
 	if r.claimWatch != nil {
 		group.Go(func() error {
@@ -221,6 +241,9 @@ func (r *Replica) Readiness() health.Probe {
 	}
 	if !r.claimsSynced() {
 		return health.Unhealthy("waiting for ResourceClaim cache")
+	}
+	if r.features.ComputeDomains && !r.nodeResources.slices.domains.watch.HasSynced() {
+		return health.Unhealthy("waiting for ComputeDomain cache")
 	}
 	return health.OK()
 }
