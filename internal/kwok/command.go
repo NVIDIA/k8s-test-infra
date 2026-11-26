@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/urfave/cli/v3"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/rest"
@@ -40,6 +41,7 @@ func NewCommand() *cli.Command {
 			Flags: []cli.Flag{
 				&cli.StringFlag{Name: "gpu-publishing", Value: defaults.gpuPublishing, Usage: "GPU publishing mode: DevicePlugin or DRA"},
 				&cli.StringFlag{Name: "gpu-driver", Value: defaults.gpuDriver, Usage: "GPU DRA driver and DeviceClass name"},
+				&cli.StringFlag{Name: "driver-namespace", Value: defaults.driverNamespace, Usage: "namespace of NVIDIA ComputeDomain daemon Pods and cliques"},
 				&cli.BoolFlag{Name: "compute-domains", Usage: "enable ComputeDomain API support"},
 				&cli.BoolFlag{Name: "node-resource-topology", Usage: "enable NodeResourceTopology API support"},
 				&cli.StringFlag{Name: "shard-name", Usage: "replica name on assigned racks"},
@@ -63,6 +65,7 @@ func configFrom(cmd *cli.Command) (config, error) {
 	var c config
 	c.gpuPublishing = cmd.String("gpu-publishing")
 	c.gpuDriver = cmd.String("gpu-driver")
+	c.driverNamespace = cmd.String("driver-namespace")
 	c.computeDomains = cmd.Bool("compute-domains")
 	c.nodeResourceTopology = cmd.Bool("node-resource-topology")
 	c.shard = cmd.String("shard-name")
@@ -118,13 +121,18 @@ func runDataPlane(ctx context.Context, c config) error {
 	if err != nil {
 		return err
 	}
-	var domainMeta metadata.Interface
+	var domains *domainChannels
 	if c.computeDomains {
-		domainMeta, err = metadata.NewForConfig(cfg)
+		domainMeta, err := metadata.NewForConfig(cfg)
 		if err != nil {
 			return err
 		}
+		client, err := dynamic.NewForConfig(cfg)
+		if err != nil {
+			return err
+		}
+		domains = newDomainChannels(domainMeta, newDaemonReports(client, kube.CoreV1(), c.driverNamespace))
 	}
-	m := newDataPlane(mokka, kube, c, domainMeta) //nolint:contextcheck // RunWithContext uses the generated context-aware list and watch callbacks.
+	m := newDataPlane(mokka, kube, c, domains) //nolint:contextcheck // RunWithContext uses the generated context-aware list and watch callbacks.
 	return m.run(ctx, c)
 }

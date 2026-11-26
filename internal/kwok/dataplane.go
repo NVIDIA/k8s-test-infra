@@ -22,7 +22,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
-	"k8s.io/client-go/metadata"
+
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
 
@@ -47,7 +47,7 @@ type dataPlane struct {
 	allocator     *rackAllocator
 }
 
-func newDataPlane(mokka mokkaclient.Interface, kube kubernetes.Interface, c config, domainMeta metadata.Interface) dataPlane {
+func newDataPlane(mokka mokkaclient.Interface, kube kubernetes.Interface, c config, domains *domainChannels) dataPlane {
 	racks := mokkainformers.NewFilteredSGPURackInformer(mokka, 0, cache.Indexers{
 		inventory.RackByNodeUIDIndex: inventory.Indexers()[inventory.RackByNodeUIDIndex],
 		rackUIDIndex: func(obj any) ([]string, error) {
@@ -86,8 +86,9 @@ func newDataPlane(mokka mokkaclient.Interface, kube kubernetes.Interface, c conf
 			nodeResources.slices.driver = c.gpuDriver
 		}
 		if c.computeDomains {
-			nodeResources.slices.domains = newDomainChannels(domainMeta, pods.claims)
-			nodeResources.slices.domains.retry = nodeResources.queue.AddAfter
+			nodeResources.slices.domains = domains
+			domains.claims = pods.claims
+			domains.retry = nodeResources.queue.AddAfter
 			pods.notifyNode = nodeResources.queue.Add
 		}
 	}
@@ -135,7 +136,7 @@ func (m dataPlane) run(ctx context.Context, c config) error {
 		if reason := prerequisites.Load().(string); reason != "" {
 			return health.Unhealthy("%s", reason)
 		}
-		if c.computeDomains && !m.nodeResources.slices.domains.watch.HasSynced() {
+		if c.computeDomains && (!m.nodeResources.slices.domains.watch.HasSynced() || !m.nodeResources.slices.domains.reports.watch.HasSynced()) {
 			return health.Unhealthy("waiting for ComputeDomain cache")
 		}
 		if !m.claimsSynced() {
@@ -170,6 +171,7 @@ func (m dataPlane) runWorkers(ctx context.Context, c config, rackEvents cache.Re
 	if c.computeDomains {
 		group.Go(func() error { return m.nodeResources.watchSlices(ctx, m.kube, domainSliceKey) })
 		group.Go(func() error { return m.nodeResources.watchDomains(ctx) })
+		group.Go(func() error { return m.nodeResources.slices.domains.reports.run(ctx, m.nodeResources.queue.Add) })
 	}
 	if m.claimWatch != nil {
 		group.Go(func() error {

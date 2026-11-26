@@ -18,26 +18,31 @@ type config struct {
 	kubeQPS   float64
 	kubeBurst int
 	features
-	shard        string
-	listen       string
-	controlPlane string
-	batch        batchOptions
+	shard           string
+	listen          string
+	controlPlane    string
+	driverNamespace string
+	batch           batchOptions
 }
 
 func defaultConfig() config {
 	return config{
-		features:     features{gpuPublishing: "DevicePlugin", gpuDriver: "gpu.nvidia.com"},
-		listen:       ":8080",
-		controlPlane: "http://nvml-mock-control-plane:8080",
-		batch:        batchOptions{size: 100, window: time.Second, workers: 2},
-		kubeQPS:      50,
-		kubeBurst:    100,
+		features:        features{gpuPublishing: "DevicePlugin", gpuDriver: "gpu.nvidia.com"},
+		driverNamespace: "nvidia",
+		listen:          ":8080",
+		controlPlane:    "http://nvml-mock-control-plane:8080",
+		batch:           batchOptions{size: 100, window: time.Second, workers: 2},
+		kubeQPS:         50,
+		kubeBurst:       100,
 	}
 }
 
 func (c config) validate() error {
 	if len(validation.IsDNS1123Label(c.shard)) != 0 {
 		return errors.New("expected a DNS label for --shard-name")
+	}
+	if c.computeDomains && len(validation.IsDNS1123Label(c.driverNamespace)) != 0 {
+		return errors.New("expected a DNS label for --driver-namespace")
 	}
 	if err := c.features.validate(); err != nil {
 		return err
