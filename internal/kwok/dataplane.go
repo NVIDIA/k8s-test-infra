@@ -16,8 +16,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/scheme"
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/tools/record"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/inventory"
@@ -28,12 +30,14 @@ import (
 const rackUIDIndex = "rackUID"
 
 type dataPlane struct {
+	events        coreclient.EventInterface
 	racks         cache.SharedIndexInformer
 	pods          *shardPods
 	podClient     coreclient.PodInterface
 	podWatch      *cache.Reflector
 	nodeResources *nodeResourcePublisher
 	fetcher       *rackFetcher
+	allocator     *rackAllocator
 }
 
 func newDataPlane(mokka mokkaclient.Interface, kube kubernetes.Interface, c config) dataPlane {
@@ -63,7 +67,24 @@ func newDataPlane(mokka mokkaclient.Interface, kube kubernetes.Interface, c conf
 	nodeResources := newNodeResourcePublisher(kube, racks)
 	views := newRackViews(pods, nodeResources.queue.Add)
 	nodeResources.views = views
-	return dataPlane{fetcher: newRackFetcher(c, views), racks: racks, pods: pods, podClient: client, podWatch: podWatch, nodeResources: nodeResources}
+	allocator := &rackAllocator{
+		records: mokka.MokkaV1alpha1().SGPURackAllocations(),
+		rackAPI: mokka.MokkaV1alpha1().SGPURacks(),
+		pods:    kube.CoreV1(),
+		racks:   racks.GetStore(),
+		nodes:   nodeResources.nodeWatch.GetStore(),
+		views:   views,
+	}
+	return dataPlane{
+		events:        kube.CoreV1().Events(metav1.NamespaceAll),
+		allocator:     allocator,
+		fetcher:       newRackFetcher(c, views),
+		racks:         racks,
+		pods:          pods,
+		podClient:     client,
+		podWatch:      podWatch,
+		nodeResources: nodeResources,
+	}
 }
 
 func (m dataPlane) run(ctx context.Context, c config) error {
@@ -83,6 +104,12 @@ func (m dataPlane) run(ctx context.Context, c config) error {
 		}
 		return health.OK()
 	})
+	b := record.NewBroadcaster(record.WithContext(ctx))
+	defer b.Shutdown()
+	b.StartRecordingToSink(&coreclient.EventSinkImpl{Interface: m.events})
+	recorder := b.NewRecorder(scheme.Scheme, corev1.EventSource{Component: fieldManager})
+	m.nodeResources.recorder = recorder
+	m.allocator.recorder = recorder
 	group.Go(func() error { return m.nodeResources.run(ctx) })
 	group.Go(func() error { return m.fetcher.run(ctx) })
 	group.Go(func() error { m.racks.RunWithContext(ctx); return nil })
@@ -97,12 +124,14 @@ func (m dataPlane) run(ctx context.Context, c config) error {
 	group.Go(func() error {
 		<-ctx.Done()
 		m.pods.backfills.ShutDown()
+		m.pods.allocations.ShutDown()
 		return nil
 	})
 	group.Go(func() error {
-		if cache.WaitForCacheSync(ctx.Done(), m.pods.hasSynced) {
+		if cache.WaitForCacheSync(ctx.Done(), m.pods.hasSynced, m.nodeResources.nodeWatch.HasSynced) {
 			zap.L().Info("Rack and Pod caches synced", zap.String("shard", c.shard), zap.Int("racks", len(m.racks.GetStore().ListKeys())),
 				zap.Int("boundPods", m.pods.podCount()))
+			m.allocator.run(ctx)
 		}
 		return nil
 	})
