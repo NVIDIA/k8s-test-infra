@@ -37,6 +37,10 @@ func NewCommand() *cli.Command {
 			Name:  "data-plane",
 			Usage: "Watch the racks and bound Pods assigned to this replica",
 			Flags: []cli.Flag{
+				&cli.StringFlag{Name: "gpu-publishing", Value: defaults.gpuPublishing, Usage: "GPU publishing mode: DevicePlugin or DRA"},
+				&cli.StringFlag{Name: "gpu-driver", Value: defaults.gpuDriver, Usage: "GPU DRA driver and DeviceClass name"},
+				&cli.BoolFlag{Name: "compute-domains", Usage: "enable ComputeDomain API support"},
+				&cli.BoolFlag{Name: "node-resource-topology", Usage: "enable NodeResourceTopology API support"},
 				&cli.StringFlag{Name: "shard-name", Usage: "replica name on assigned racks"},
 				&cli.StringFlag{Name: "listen-addr", Value: defaults.listen, Usage: "health and readiness listener"},
 				&cli.StringFlag{Name: "control-plane-url", Value: defaults.controlPlane, Usage: "base URL of the Mokka control-plane Service"},
@@ -56,6 +60,10 @@ func NewCommand() *cli.Command {
 
 func configFrom(cmd *cli.Command) (config, error) {
 	var c config
+	c.gpuPublishing = cmd.String("gpu-publishing")
+	c.gpuDriver = cmd.String("gpu-driver")
+	c.computeDomains = cmd.Bool("compute-domains")
+	c.nodeResourceTopology = cmd.Bool("node-resource-topology")
 	c.shard = cmd.String("shard-name")
 	c.listen = cmd.String("listen-addr")
 	c.controlPlane = strings.TrimRight(cmd.String("control-plane-url"), "/")

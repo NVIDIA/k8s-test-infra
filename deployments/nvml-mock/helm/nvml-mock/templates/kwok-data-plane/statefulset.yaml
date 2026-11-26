@@ -5,6 +5,10 @@
 {{- $settings := .Values.kwok.image | default dict }}
 {{- $image := merge (deepCopy $settings) (dict "repository" "ghcr.io/nvidia/mokka-kwok") }}
 {{- $dp := .Values.kwok.dataPlane | default dict }}
+{{- $mode := $dp.gpuPublishing | default "DevicePlugin" }}
+{{- $driver := $dp.gpuDriver | default "gpu.nvidia.com" }}
+{{- $domains := $dp.computeDomains | default dict }}
+{{- $topology := $dp.nodeResourceTopology | default dict }}
 {{- $batch := $dp.batch | default dict }}
 {{- $name := include "nvml-mock.kwokDataPlaneName" . }}
 # SPDX-License-Identifier: Apache-2.0
@@ -64,6 +68,10 @@ spec:
           imagePullPolicy: {{ include "nvml-mock.imagePullPolicy" (dict "image" $image "context" $) }}
           args:
             - data-plane
+            - --gpu-publishing={{ $mode }}
+            - --gpu-driver={{ $driver }}
+            - --compute-domains={{ $domains.enabled | default false }}
+            - --node-resource-topology={{ $topology.enabled | default false }}
             - --shard-name=$(POD_NAME)
             - --control-plane-url={{ $dp.controlPlaneURL | default (printf "http://%s:%v" (include "nvml-mock.controlPlaneName" .) .Values.controlPlane.service.port) }}
             - --batch-size={{ dig "size" 100 $batch }}
