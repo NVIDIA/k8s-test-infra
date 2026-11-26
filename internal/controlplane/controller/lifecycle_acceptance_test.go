@@ -494,11 +494,12 @@ func TestControllerRestoresBindingWhenAllocationChangesDuringCleanup(t *testing.
 		"the restored allocation revision must be visible before cleanup completes")
 	releaseCleanupPatch()
 
-	require.Eventually(t, func() bool {
-		return nodes.patchCalls() >= patchesBeforeMismatch+2 &&
-			nodeIsProjected(nodes.snapshot(node.Name), node.UID)
-	}, 10*time.Second, 20*time.Millisecond,
-		"stale cleanup must be followed by a fresh projection that clears its acknowledgement")
+	// The cleanup decided its write before the restore changed the Node, so the
+	// write's resourceVersion precondition rejects it.
+	require.Never(t, func() bool {
+		return nodes.patchCalls() != patchesBeforeMismatch || !nodeIsProjected(nodes.snapshot(node.Name), node.UID)
+	}, 500*time.Millisecond, 10*time.Millisecond,
+		"a cleanup decided before the restore must not strip the restored binding's projection")
 }
 
 //nolint:cyclop // The barriers place restoration after acknowledgement but before its follow-up reconcile.
@@ -717,8 +718,8 @@ func TestControllerReplacementConvergesWhileRestartQueuesInitialize(t *testing.T
 			types.UID(fmt.Sprintf("old-uid-%06d", index)),
 			int64(index+1),
 		)
-		rack.Spec.Nodes[index].NodeRef = &mokkav1alpha1.SGPUNodeReference{Name: node.Name, UID: node.UID}
-		assignment, encodeErr := sgpuassignment.EncodeAssignment(rack, &rack.Spec.Nodes[index])
+		rack.Spec.Nodes[index].NodeRef = &mokkav1alpha1.SGPUNodeReference{Name: node.Name, UID: node.UID, AssignmentGeneration: 1}
+		assignment, encodeErr := sgpuassignment.EncodeAssignment(rack, &rack.Spec.Nodes[index], 1)
 		require.NoError(t, encodeErr)
 		node.Labels[sgpumetadata.AssignedLabel] = "true"
 		node.Labels[sgpumetadata.CliqueLabel] = rack.Spec.Identity.FabricUUID + ".0"
@@ -822,9 +823,9 @@ func TestRestartCleanupGatesReleasedAndRetiredBindings(t *testing.T) {
 				},
 				Spec: rendered.Spec,
 			}
-			rack.Spec.Nodes[0].NodeRef = &mokkav1alpha1.SGPUNodeReference{Name: oldNode.Name, UID: oldNode.UID}
+			rack.Spec.Nodes[0].NodeRef = &mokkav1alpha1.SGPUNodeReference{Name: oldNode.Name, UID: oldNode.UID, AssignmentGeneration: 1}
 			setAcceptanceRackManagedFields(rack)
-			assignment, err := sgpuassignment.EncodeAssignment(rack, &rack.Spec.Nodes[0])
+			assignment, err := sgpuassignment.EncodeAssignment(rack, &rack.Spec.Nodes[0], 1)
 			require.NoError(t, err)
 			oldNode.Labels[sgpumetadata.AssignedLabel] = "true"
 			oldNode.Labels[sgpumetadata.CliqueLabel] = rack.Spec.Identity.FabricUUID + ".0"
@@ -1152,10 +1153,21 @@ func getAcceptanceRack(ctx context.Context, t *testing.T, client *mokkafake.Clie
 	return rack
 }
 
+// nodeHasProjection reports whether the Node carries assignment metadata other
+// than the tombstone a released Node keeps.
 func nodeHasProjection(node *corev1.Node) bool {
-	return node != nil && (node.Labels[sgpumetadata.AssignedLabel] != "" ||
-		node.Labels[sgpumetadata.CliqueLabel] != "" ||
-		node.Annotations[sgpumetadata.AssignmentAnnotation] != "")
+	if node == nil {
+		return false
+	}
+	if node.Labels[sgpumetadata.AssignedLabel] != "" || node.Labels[sgpumetadata.CliqueLabel] != "" {
+		return true
+	}
+	encoded := node.Annotations[sgpumetadata.AssignmentAnnotation]
+	if encoded == "" {
+		return false
+	}
+	assignment, err := sgpuassignment.DecodeAssignment(encoded)
+	return err != nil || !assignment.Tombstone()
 }
 
 func nodeIsProjected(node *corev1.Node, uid types.UID) bool {
@@ -1164,7 +1176,7 @@ func nodeIsProjected(node *corev1.Node, uid types.UID) bool {
 		return false
 	}
 	assignment, err := sgpuassignment.DecodeAssignment(node.Annotations[sgpumetadata.AssignmentAnnotation])
-	return err == nil && assignment.NodeUID == uid
+	return err == nil && assignment.Assigned && assignment.NodeUID == uid
 }
 
 type acceptanceNodeClient struct {
@@ -1178,7 +1190,18 @@ type acceptanceNodeClient struct {
 	watcher            *watch.RaceFreeFakeWatcher
 	nextRV             int64
 	patches            int
+	gets               int
+	rejectedPatches    int
 	nextPatchBarrier   *acceptancePatchBarrier
+	// patchFault fails each patch it returns an error for before the patch
+	// reaches the stored Node.
+	patchFault func(name string, payload []byte) error
+	// lagging holds the watch events of the controller's patches back from the
+	// Node cache; lagged keeps them in order.
+	lagging bool
+	lagged  []*corev1.Node
+	// assignments holds each assignment annotation value a patch left on a Node.
+	assignments map[string][]string
 }
 
 type acceptancePatchBarrier struct {
@@ -1195,6 +1218,7 @@ func newAcceptanceNodeClient() *acceptanceNodeClient {
 		foreignLabels:      make(map[string]map[string]struct{}),
 		foreignAnnotations: make(map[string]map[string]struct{}),
 		nextRV:             1,
+		assignments:        make(map[string][]string),
 	}
 }
 
@@ -1240,6 +1264,9 @@ func (c *acceptanceNodeClient) Watch(_ context.Context, options metav1.ListOptio
 }
 
 func (c *acceptanceNodeClient) Get(_ context.Context, name string, _ metav1.GetOptions) (*corev1.Node, error) {
+	c.mu.Lock()
+	c.gets++
+	c.mu.Unlock()
 	node := c.snapshot(name)
 	if node == nil {
 		return nil, apierrors.NewNotFound(corev1.Resource("nodes"), name)
@@ -1260,21 +1287,17 @@ func (c *acceptanceNodeClient) Patch(
 	}
 	var payload struct {
 		Metadata struct {
-			UID         types.UID          `json:"uid"`
-			Labels      map[string]*string `json:"labels"`
-			Annotations map[string]*string `json:"annotations"`
+			UID             types.UID          `json:"uid"`
+			ResourceVersion string             `json:"resourceVersion"`
+			Labels          map[string]*string `json:"labels"`
+			Annotations     map[string]*string `json:"annotations"`
 		} `json:"metadata"`
 	}
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
-	barrier := c.nextPatchBarrier
-	c.nextPatchBarrier = nil
-	c.mu.Unlock()
-	if barrier != nil {
-		close(barrier.started)
-		<-barrier.release
+	if err := c.admitPatch(name, data); err != nil {
+		return nil, err
 	}
 	c.mu.Lock()
 	node := c.nodes[name]
@@ -1282,11 +1305,10 @@ func (c *acceptanceNodeClient) Patch(
 		c.mu.Unlock()
 		return nil, apierrors.NewNotFound(corev1.Resource("nodes"), name)
 	}
-	if payload.Metadata.UID != node.UID {
+	if err := patchPreconditions(node, payload.Metadata.UID, payload.Metadata.ResourceVersion); err != nil {
+		c.rejectedPatches++
 		c.mu.Unlock()
-		return nil, apierrors.NewConflict(corev1.Resource("nodes"), name, fmt.Errorf(
-			"Node UID changed from %q to %q", payload.Metadata.UID, node.UID,
-		))
+		return nil, err
 	}
 	updated := node.DeepCopy()
 	updated.Labels, c.ownedLabels[name] = applyStringMap(
@@ -1300,12 +1322,37 @@ func (c *acceptanceNodeClient) Patch(
 	c.patches++
 	updated.ResourceVersion = strconv.FormatInt(c.nextRV, 10)
 	c.nodes[name] = updated
+	if history := c.assignments[name]; len(history) == 0 ||
+		history[len(history)-1] != updated.Annotations[sgpumetadata.AssignmentAnnotation] {
+		c.assignments[name] = append(history, updated.Annotations[sgpumetadata.AssignmentAnnotation])
+	}
 	watcher := c.watcher
+	if c.lagging {
+		c.lagged = append(c.lagged, updated.DeepCopy())
+		watcher = nil
+	}
 	c.mu.Unlock()
 	if watcher != nil {
 		watcher.Modify(updated.DeepCopy())
 	}
 	return updated.DeepCopy(), nil
+}
+
+// patchPreconditions fails an apply the way the API server does: one for
+// another Node UID, or one that names a resourceVersion other than the stored
+// one.
+func patchPreconditions(node *corev1.Node, uid types.UID, resourceVersion string) error {
+	if uid != node.UID {
+		return apierrors.NewConflict(corev1.Resource("nodes"), node.Name, fmt.Errorf(
+			"Node UID changed from %q to %q", uid, node.UID,
+		))
+	}
+	if resourceVersion != "" && resourceVersion != node.ResourceVersion {
+		return apierrors.NewConflict(corev1.Resource("nodes"), node.Name, fmt.Errorf(
+			"Node resourceVersion changed from %q to %q", resourceVersion, node.ResourceVersion,
+		))
+	}
+	return nil
 }
 
 func (c *acceptanceNodeClient) create(node *corev1.Node) {
@@ -1393,12 +1440,82 @@ func (c *acceptanceNodeClient) patchCalls() int {
 	return c.patches
 }
 
+func (c *acceptanceNodeClient) getCalls() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gets
+}
+
+func (c *acceptanceNodeClient) rejectedPatchCalls() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rejectedPatches
+}
+
+// lagPatches holds the watch events of the controller's Node patches back, so
+// the Node cache lags the controller's own writes until the returned function
+// delivers them in order. The test's own Node changes still reach the cache at
+// once, so a test makes none while the events are held.
+func (c *acceptanceNodeClient) lagPatches() func() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lagging = true
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		for _, node := range c.lagged {
+			c.watcher.Modify(node)
+		}
+		c.lagged, c.lagging = nil, false
+	}
+}
+
+// assignmentHistory returns each distinct assignment annotation value the
+// controller's patches left on the Node, in order.
+func (c *acceptanceNodeClient) assignmentHistory(name string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.assignments[name])
+}
+
 func (c *acceptanceNodeClient) blockNextPatch() (<-chan struct{}, func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	barrier := &acceptancePatchBarrier{started: make(chan struct{}), release: make(chan struct{})}
 	c.nextPatchBarrier = barrier
 	return barrier.started, func() { barrier.once.Do(func() { close(barrier.release) }) }
+}
+
+// failPatches fails each patch the fault returns an error for, as the writes of
+// a leader that is stopping fail. A nil fault ends it.
+func (c *acceptanceNodeClient) failPatches(fault func(name string, payload []byte) error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.patchFault = fault
+}
+
+// admitPatch fails the patch when the test's fault does, and otherwise holds
+// it at the barrier a test set for the next patch. A failed patch leaves the
+// barrier for the next one.
+func (c *acceptanceNodeClient) admitPatch(name string, payload []byte) error {
+	c.mu.Lock()
+	fault := c.patchFault
+	c.mu.Unlock()
+	if fault != nil {
+		if err := fault(name, payload); err != nil {
+			return err
+		}
+	}
+
+	c.mu.Lock()
+	barrier := c.nextPatchBarrier
+	c.nextPatchBarrier = nil
+	c.mu.Unlock()
+	if barrier != nil {
+		close(barrier.started)
+		<-barrier.release
+	}
+	return nil
 }
 
 func (c *acceptanceNodeClient) coOwn(name string, labelKeys, annotationKeys []string) {

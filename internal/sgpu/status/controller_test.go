@@ -159,7 +159,7 @@ func TestComputeInventoryCapacityBoundaryAndRejectedOverflow(t *testing.T) {
 	})
 }
 
-func TestComputeInventoryProgrammedWaitsForCurrentProfileAndProjection(t *testing.T) {
+func TestComputeInventoryProgrammedWaitsForRacksOfTheCurrentProfile(t *testing.T) {
 	t.Parallel()
 	input := singleProjectedInventoryInput(t)
 	now := metav1.NewTime(time.Unix(200, 0))
@@ -194,15 +194,8 @@ func TestComputeInventoryProgrammedWaitsForCurrentProfileAndProjection(t *testin
 	require.Equal(t, capacity, got.Capacity)
 	require.Equal(t, int32(1), got.Usage.AllocatedNodes)
 	programmed = condition(got.Conditions, mokkav1alpha1.InventoryConditionProgrammed)
-	require.Equal(t, metav1.ConditionFalse, programmed.Status)
-	require.Equal(t, ReasonProjectionIncomplete, programmed.Reason)
-
-	setStatusProjection(input.Nodes[0], input.Racks[0], &input.Racks[0].Spec.Nodes[0])
-	got = ComputeInventory(input, now)
-	require.Equal(t, capacity, got.Capacity)
-	require.Equal(t, int32(1), got.Usage.AllocatedNodes)
-	programmed = condition(got.Conditions, mokkav1alpha1.InventoryConditionProgrammed)
-	require.Equal(t, metav1.ConditionTrue, programmed.Status)
+	require.Equal(t, metav1.ConditionTrue, programmed.Status,
+		"the assignment annotation does not name the profile, so the re-rendered rack needs no Node write")
 	require.Equal(t, ReasonProgrammed, programmed.Reason)
 }
 
@@ -362,11 +355,20 @@ func TestComputeRackDerivesProjectionFromExactCachedNodeMetadata(t *testing.T) {
 			wantReason: ReasonProjectionIncomplete,
 		},
 		{
-			name: "wrong assignment profile revision",
+			name: "wrong assignment generation",
 			mutate: func(input *RackInput) {
 				assignment := decodeStatusAssignment(input.Nodes[0])
-				assignment.Profile.Revision = "stale-revision"
+				assignment.Generation++
 				input.Nodes[0].Annotations[sgpumetadata.AssignmentAnnotation] = encodeStatusAssignment(assignment)
+			},
+			wantStatus: metav1.ConditionFalse,
+			wantReason: ReasonProjectionIncomplete,
+		},
+		{
+			name: "released assignment",
+			mutate: func(input *RackInput) {
+				input.Nodes[0].Annotations[sgpumetadata.AssignmentAnnotation] =
+					fmt.Sprintf(`{"v":1,"nodeUID":%q,"assignmentGeneration":2,"assigned":false}`, input.Nodes[0].UID)
 			},
 			wantStatus: metav1.ConditionFalse,
 			wantReason: ReasonProjectionIncomplete,
@@ -915,7 +917,7 @@ func setStatusProjection(
 	rack *mokkav1alpha1.SGPURack,
 	slot *mokkav1alpha1.SGPURackNode,
 ) {
-	assignment, err := sgpuassignment.EncodeAssignment(rack, slot)
+	assignment, err := sgpuassignment.EncodeAssignment(rack, slot, 1)
 	if err != nil {
 		panic(err)
 	}
@@ -1028,7 +1030,10 @@ type nodeBinding struct {
 func statusRack(inventory *mokkav1alpha1.SGPUInventory, name string, uid types.UID, group string, index int32, bindings []nodeBinding) *mokkav1alpha1.SGPURack {
 	slots := make([]mokkav1alpha1.SGPURackNode, len(bindings))
 	for i, binding := range bindings {
-		slots[i] = mokkav1alpha1.SGPURackNode{Index: int32(i), NodeRef: &mokkav1alpha1.SGPUNodeReference{Name: binding.name, UID: binding.uid}}
+		slots[i] = mokkav1alpha1.SGPURackNode{
+			Index:   int32(i),
+			NodeRef: &mokkav1alpha1.SGPUNodeReference{Name: binding.name, UID: binding.uid, AssignmentGeneration: 1},
+		}
 	}
 	return &mokkav1alpha1.SGPURack{
 		ObjectMeta: metav1.ObjectMeta{

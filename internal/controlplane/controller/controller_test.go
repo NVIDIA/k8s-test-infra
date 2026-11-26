@@ -1121,7 +1121,9 @@ func TestProcessNextLogsReconciliationFailureToGlobalLogger(t *testing.T) {
 
 func TestProcessNextLogsRoutineCacheRetriesAtDebug(t *testing.T) {
 	// Replacing the process-wide logger precludes parallel execution.
-	for _, routine := range []error{sgpuinventory.ErrRackCacheStale, sgpuinventory.ErrAllocationInputChanged} {
+	for _, routine := range []error{
+		sgpuinventory.ErrRackCacheStale, sgpuinventory.ErrAllocationInputChanged, sgpuprojection.ErrNodeCacheStale,
+	} {
 		core, logs := observer.New(zap.DebugLevel)
 		restore := zap.ReplaceGlobals(zap.New(core))
 		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())
@@ -1710,6 +1712,7 @@ func TestProjectedMetadataEventDoesNotReapplyExactBinding(t *testing.T) {
 	node := testNode()
 	rack := testRack(node)
 	rack.Spec.Identity.FabricUUID = "fabric"
+	rack.Spec.Nodes[0].NodeRef.AssignmentGeneration = 1
 	require.NoError(t, racks.Add(rack))
 	router := newEventRouter(inventories, racks, nodecatalog.New(), registry, queues)
 
@@ -1717,7 +1720,7 @@ func TestProjectedMetadataEventDoesNotReapplyExactBinding(t *testing.T) {
 	projected.ResourceVersion = "2"
 	projected.Labels[sgpumetadata.AssignedLabel] = "true"
 	projected.Labels[sgpumetadata.CliqueLabel] = "fabric.0"
-	assignment, err := sgpuassignment.EncodeAssignment(rack, &rack.Spec.Nodes[0])
+	assignment, err := sgpuassignment.EncodeAssignment(rack, &rack.Spec.Nodes[0], 1)
 	require.NoError(t, err)
 	projected.Annotations = map[string]string{sgpumetadata.AssignmentAnnotation: assignment}
 	setNodeManagedFields(projected, sgpuprojection.FieldManager,
@@ -1748,13 +1751,14 @@ func TestForeignProjectionCoOwnerEventRoutesExactBinding(t *testing.T) {
 	registry.replace(testInventory())
 	node := testNode()
 	rack := testRack(node)
+	rack.Spec.Nodes[0].NodeRef.AssignmentGeneration = 1
 	require.NoError(t, racks.Add(rack))
 	router := newEventRouter(inventories, racks, nodecatalog.New(), registry, queues)
 
 	projected := node.DeepCopy()
 	projected.ResourceVersion = "2"
 	projected.Labels[sgpumetadata.AssignedLabel] = "true"
-	assignment, err := sgpuassignment.EncodeAssignment(rack, &rack.Spec.Nodes[0])
+	assignment, err := sgpuassignment.EncodeAssignment(rack, &rack.Spec.Nodes[0], 1)
 	require.NoError(t, err)
 	projected.Annotations = map[string]string{sgpumetadata.AssignmentAnnotation: assignment}
 	setNodeManagedFields(projected, sgpuprojection.FieldManager,

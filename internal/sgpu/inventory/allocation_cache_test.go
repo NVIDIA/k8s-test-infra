@@ -16,6 +16,7 @@ import (
 
 	mokkav1alpha1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/allocate"
+	sgpuassignment "github.com/NVIDIA/k8s-test-infra/internal/sgpu/assignment"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/nodecatalog"
 )
 
@@ -486,6 +487,11 @@ func (s *mutableAllocationSource) AllocationNodes() ([]allocate.KubernetesNode, 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return append([]allocate.KubernetesNode(nil), s.nodes...), nil
+}
+
+// NodeAssignment models Nodes that record no assignment.
+func (s *mutableAllocationSource) NodeAssignment(string, types.UID) (sgpuassignment.Assignment, bool) {
+	return sgpuassignment.Assignment{}, false
 }
 
 func allocationScaleSource(

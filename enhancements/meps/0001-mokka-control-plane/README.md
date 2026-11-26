@@ -1056,7 +1056,8 @@ may restart its rack generation, because assignment ordering across racks is
 provided by the Node-scoped fence.
 
 Assignment changes use two-phase publication because a rack binding and its
-Node projection cannot be changed in one Kubernetes transaction:
+Node projection cannot be changed in one Kubernetes transaction. A binding is
+published rack first:
 
 1. The leader reads the exact Node UID and its persisted assignment annotation,
    chooses the next assignment generation, and first changes the authoritative
@@ -1064,14 +1065,22 @@ Node projection cannot be changed in one Kubernetes transaction:
    the new one. An assigned `nodeRef` records the chosen assignment generation. The leader
    also advances each affected rack's `status.published` with
    `resourceVersion`-guarded updates until the new binding and its dependency
-   manifest are complete. A release ends this phase with no rack binding.
+   manifest are complete.
 2. Only after the authoritative binding, rack spec, and dependency manifest are
    settled, the leader publishes that completed state by updating the same
    exact Node with a fresh `resourceVersion`. An assignment annotation contains
    the new assignment generation, exact rack UID and coordinates, and the settled rack
-   published generation as its `minRackPublishedGeneration`. A release publishes the new
-   assignment generation as the minimal unassigned tombstone. Assignment labels are added or
-   removed with this projection update.
+   published generation as its `minRackPublishedGeneration`. Assignment labels are
+   added with this projection update.
+
+A release runs in the opposite order, Node first. In one update of the exact
+Node with a fresh `resourceVersion`, the leader removes the assignment labels
+and replaces the annotation with the minimal unassigned tombstone at the next
+assignment generation. Only then does it clear the rack binding and advance the
+rack's `status.published`. Until the binding is cleared, a reader finds neither
+an annotation that matches the binding nor a servable tombstone, so it retries,
+and the slot is never bound again while the released Node still carries its
+labels.
 
 ![Two-phase publication](./img/two-phase-publication.svg)
 

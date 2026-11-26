@@ -57,13 +57,21 @@ type result struct {
 }
 
 type assignment struct {
-	Version   int             `json:"v"`
-	Inventory objectReference `json:"inventory"`
-	Rack      objectReference `json:"rack"`
-	RackGroup string          `json:"rackGroup"`
-	RackIndex int32           `json:"rackIndex"`
-	NodeIndex int32           `json:"nodeIndex"`
-	NodeUID   types.UID       `json:"nodeUID"`
+	Version                    int             `json:"v"`
+	NodeUID                    types.UID       `json:"nodeUID"`
+	Generation                 int64           `json:"assignmentGeneration"`
+	Assigned                   bool            `json:"assigned"`
+	Rack                       objectReference `json:"rack"`
+	RackGroup                  string          `json:"rackGroup"`
+	RackIndex                  int32           `json:"rackIndex"`
+	NodeIndex                  int32           `json:"nodeIndex"`
+	MinRackPublishedGeneration int64           `json:"minRackPublishedGeneration"`
+}
+
+// released reports whether the annotation is the tombstone a released Node
+// keeps to fence its assignment generation.
+func (a assignment) released() bool {
+	return !a.Assigned && a.Rack == objectReference{}
 }
 
 type objectReference struct {
@@ -72,12 +80,13 @@ type objectReference struct {
 }
 
 type binding struct {
-	nodeName  string
-	nodeUID   types.UID
-	rackName  string
-	rackUID   types.UID
-	rackIndex int32
-	nodeIndex int32
+	nodeName             string
+	nodeUID              types.UID
+	rackName             string
+	rackUID              types.UID
+	rackIndex            int32
+	nodeIndex            int32
+	assignmentGeneration int64
 }
 
 func main() {
@@ -222,6 +231,7 @@ func check(o options, inventory *mokkav1alpha1.SGPUInventory, racks *mokkav1alph
 			bindings[slot.NodeRef.UID] = binding{
 				nodeName: slot.NodeRef.Name, nodeUID: slot.NodeRef.UID,
 				rackName: rack.Name, rackUID: rack.UID, rackIndex: index, nodeIndex: slot.Index,
+				assignmentGeneration: slot.NodeRef.AssignmentGeneration,
 			}
 		}
 		if rack.Status.ObservedGeneration != rack.Generation || int(rack.Status.AssignedNodes) != assignedInRack {
@@ -254,27 +264,36 @@ func check(o options, inventory *mokkav1alpha1.SGPUInventory, racks *mokkav1alph
 			addError("Node %q retains released assignment metadata", node.Name)
 			continue
 		}
-		assigned := assignedValue == "true"
-		if encoded == "" || !assigned {
+		var projected assignment
+		if encoded != "" {
+			if err := json.Unmarshal([]byte(encoded), &projected); err != nil {
+				addError("Node %q has invalid assignment JSON: %v", node.Name, err)
+				continue
+			}
+		}
+		if encoded != "" && !hasAssigned && projected.released() {
+			// A released Node keeps a tombstone that fences its assignment generation.
+			if _, bound := bindings[node.UID]; bound || projected.Version != 1 ||
+				projected.NodeUID != node.UID || projected.Generation < 1 {
+				addError("Node %q has an invalid assignment tombstone", node.Name)
+			}
+			continue
+		}
+		if encoded == "" || assignedValue != "true" || !projected.Assigned {
 			addError("Node %q has only part of the assignment projection", node.Name)
 			continue
 		}
 		checked.ProjectedNodes++
-		var projected assignment
-		if err := json.Unmarshal([]byte(encoded), &projected); err != nil {
-			addError("Node %q has invalid assignment JSON: %v", node.Name, err)
-			continue
-		}
 		want, found := bindings[node.UID]
 		if !found || want.nodeName != node.Name {
 			addError("Node %q/%q is projected without an exact rack binding", node.Name, node.UID)
 			continue
 		}
-		if projected.Version != 1 || projected.Inventory.Name != inventory.Name ||
-			projected.Inventory.UID != inventory.UID || projected.Rack.Name != want.rackName ||
+		if projected.Version != 1 || projected.Rack.Name != want.rackName ||
 			projected.Rack.UID != want.rackUID || projected.RackGroup != "compute" ||
 			projected.RackIndex != want.rackIndex || projected.NodeIndex != want.nodeIndex ||
-			projected.NodeUID != node.UID {
+			projected.NodeUID != node.UID || projected.Generation < 1 ||
+			projected.Generation != want.assignmentGeneration || projected.MinRackPublishedGeneration < 1 {
 			addError("Node %q projection does not match its exact rack binding", node.Name)
 		}
 		digestRecords = append(digestRecords, node.Name+"\x00"+string(node.UID)+"\x00"+encoded)
