@@ -45,6 +45,7 @@ func (v nodeVersion) precedes(other nodeVersion) bool {
 
 // nodeState pairs one bound slot with the immutable rack response that supplied it.
 type nodeState struct {
+	domain    string
 	confirmed bool
 	rack      *state.RackState
 	state.Slot
@@ -55,6 +56,7 @@ func rackKey(r *state.RackState) state.RackKey {
 }
 
 type rackViews struct {
+	byName     map[string]types.UID
 	mu         sync.RWMutex
 	owned      map[string]*trackedRack
 	nodes      map[types.UID]nodeState
@@ -68,6 +70,7 @@ type rackViews struct {
 
 func newRackViews(pods *shardPods, notify func(labelTarget)) *rackViews {
 	return &rackViews{
+		byName:     make(map[string]types.UID),
 		owned:      make(map[string]*trackedRack),
 		nodes:      make(map[types.UID]nodeState),
 		floors:     make(map[types.UID]nodeVersion),
@@ -136,7 +139,7 @@ func (v *rackViews) observeBindings(item *trackedRack, slots []api.SGPURackNode)
 func (v *rackViews) retireBinding(item *trackedRack, uid types.UID, retained bool) {
 	if n, ok := v.nodes[uid]; ok && rackKey(n.rack) == item.ref {
 		v.detachNode(n)
-		delete(v.nodes, uid)
+		v.removeNode(uid)
 	}
 	if retained {
 		return
@@ -175,7 +178,7 @@ func (v *rackViews) drop(item *trackedRack) {
 func (v *rackViews) clearNodes(item *trackedRack) {
 	for uid := range item.members {
 		if n, ok := v.nodes[uid]; ok && rackKey(n.rack) == item.ref {
-			delete(v.nodes, uid)
+			v.removeNode(uid)
 		}
 	}
 }
@@ -316,7 +319,8 @@ func (item *trackedRack) acceptsSlot(slot state.Slot) bool {
 
 func discoveryHardwareChanged(previous, current *state.RackState) bool {
 	return previous == nil || !apiequality.Semantic.DeepEqual(previous.Node.GPUs, current.Node.GPUs) ||
-		!apiequality.Semantic.DeepEqual(previous.Software, current.Software)
+		!apiequality.Semantic.DeepEqual(previous.Software, current.Software) ||
+		!apiequality.Semantic.DeepEqual(previous.Node.Topology, current.Node.Topology) || previous.Rack.Identity != current.Rack.Identity
 }
 
 func (v *rackViews) updateDiscoverySlot(next nodeState, hardwareChanged bool) {
@@ -328,6 +332,8 @@ func (v *rackViews) updateDiscoverySlot(next nodeState, hardwareChanged bool) {
 	}
 
 	next.confirmed = old.confirmed && sameSlot
+	next.domain = old.domain
+	v.byName[next.NodeRef.Name] = uid
 	v.nodes[uid] = next
 }
 
@@ -376,7 +382,7 @@ func (v *rackViews) nodeGone(target labelTarget) {
 	v.gone.Insert(target.uid)
 	if n, ok := v.nodes[target.uid]; ok {
 		v.detachNode(n)
-		delete(v.nodes, target.uid)
+		v.removeNode(target.uid)
 	}
 	delete(v.floors, target.uid)
 }
@@ -386,6 +392,25 @@ func (v *rackViews) detachNode(old nodeState) {
 	item := v.owned[old.rack.Rack.Name]
 	delete(item.members, old.NodeRef.UID)
 	v.pods.removeRackNode(item.ref.Name, old.NodeRef.Name)
+}
+
+func (v *rackViews) removeNode(uid types.UID) {
+	name := v.nodes[uid].NodeRef.Name
+	if v.byName[name] == uid {
+		delete(v.byName, name)
+	}
+	delete(v.nodes, uid)
+}
+
+func (v *rackViews) namedTarget(name string) (labelTarget, bool) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	uid := v.byName[name]
+	n, ok := v.nodes[uid]
+	if !ok {
+		return labelTarget{}, false
+	}
+	return labelTarget{rack: rackKey(n.rack), index: n.Index, uid: uid}, true
 }
 
 // Runtime policy changes do not alter DRA device identity or topology.
