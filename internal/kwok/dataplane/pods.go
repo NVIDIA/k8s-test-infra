@@ -10,6 +10,8 @@ import (
 
 	"go.uber.org/zap"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/types"
@@ -22,6 +24,7 @@ import (
 // The API can select all bound Pods, but cannot select a set of node names.
 // Filter at the reflector's store so unrelated Pods never enter the model.
 type shardPods struct {
+	claims      *shardClaims
 	mu          sync.Mutex
 	racks       map[string]sets.Set[string]
 	nodes       map[string]*nodePods
@@ -31,6 +34,7 @@ type shardPods struct {
 }
 
 type nodePods struct {
+	claims map[cache.ObjectName]*resourcev1.ResourceClaim
 	owners sets.Set[string]
 	pods   map[cache.ObjectName]*corev1.Pod
 	// A missing Pod may belong to a concurrent writer. Only a watch
@@ -94,6 +98,9 @@ func (s *shardPods) dropOwner(rack, name string) {
 	node.owners.Delete(rack)
 	s.allocations.Add(rack)
 	if len(node.owners) == 0 {
+		if s.claims != nil {
+			s.claims.dropNode(name, node)
+		}
 		delete(s.nodes, name)
 	}
 }
@@ -144,7 +151,7 @@ func allocationChanged(previous, pod *corev1.Pod, deleted bool) bool {
 		return false
 	}
 	return deleted || previous == nil || previous.UID != pod.UID || previous.Generation != pod.Generation || terminalPod(previous) != terminalPod(pod) ||
-		awaitingAdmission(previous) != awaitingAdmission(pod) || grantChanged(previous, pod)
+		admissionChanged(previous, pod) || grantChanged(previous, pod)
 }
 
 func grantChanged(previous, pod *corev1.Pod) bool {
@@ -156,6 +163,12 @@ func grantChanged(previous, pod *corev1.Pod) bool {
 		}
 	}
 	return false
+}
+
+func admissionChanged(previous, pod *corev1.Pod) bool {
+	return awaitingAdmission(previous) != awaitingAdmission(pod) ||
+		!apiequality.Semantic.DeepEqual(previous.Status.ExtendedResourceClaimStatus, pod.Status.ExtendedResourceClaimStatus) ||
+		!apiequality.Semantic.DeepEqual(previous.Status.ResourceClaimStatuses, pod.Status.ResourceClaimStatuses)
 }
 
 func (s *shardPods) Replace(objects []any, _ string) error {
