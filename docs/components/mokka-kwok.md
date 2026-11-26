@@ -99,9 +99,14 @@ kubectl apply -f deployments/mokka-kwok/stages/pod-admission.yaml
 ```
 
 This replaces the cluster-wide KWOK `pod-ready` stage. Use it on test clusters
-where Mokka manages the KWOK nodes that receive whole-GPU Pods. Pods without
-whole-GPU requests use the upstream ready behavior. A GPU Pod on an unmanaged
-KWOK node waits for an allocation that Mokka cannot supply.
+where Mokka manages the KWOK nodes that receive Pods with whole-GPU requests
+or entries in `spec.resourceClaims`. Both kinds of Pod wait for the allocation
+annotation. On an unmanaged KWOK node, these Pods can remain Pending. Other
+Pods follow the upstream readiness Stages.
+
+In device-plugin mode, a Pod with only a resource claim receives an empty
+allocation annotation (`{}`) and reserves no whole GPU. If a Pod also requests
+whole GPUs, the annotation lists their UUIDs for each requesting container.
 
 After the rack write succeeds, Mokka copies each container’s UUIDs to the Pod:
 
