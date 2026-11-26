@@ -109,10 +109,7 @@ func (a *rackAllocator) withdrawNode(ctx context.Context, ref *api.SGPUNodeRefer
 	nodes := a.core.Nodes()
 	node, err := nodes.Get(ctx, ref.Name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) || (err == nil && node.UID != ref.UID) {
-		if a.slices != nil {
-			return a.slices.remove(ctx, ref.Name, ref.UID)
-		}
-		return nil
+		return a.withdrawAbsentPools(ctx, ref, apierrors.IsNotFound(err))
 	}
 	if err != nil {
 		return err
@@ -127,4 +124,16 @@ func (a *rackAllocator) withdrawNode(ctx context.Context, ref *api.SGPUNodeRefer
 func matchesRelease(node *corev1.Node, ref *api.SGPUNodeReference, revision int64) bool {
 	tombstone, err := assignment.DecodeAssignment(node.Annotations[metadata.AssignmentAnnotation])
 	return err == nil && tombstone.Tombstone() && tombstone.NodeUID == ref.UID && tombstone.Generation == revision && node.Labels[metadata.AssignedLabel] != "true"
+}
+
+func (a *rackAllocator) withdrawAbsentPools(ctx context.Context, ref *api.SGPUNodeReference, missing bool) error {
+	if a.slices == nil {
+		return nil
+	}
+	if missing {
+		if err := a.slices.withdrawReports(ctx, ref.Name); err != nil {
+			return err
+		}
+	}
+	return a.slices.remove(ctx, ref.Name, ref.UID)
 }
