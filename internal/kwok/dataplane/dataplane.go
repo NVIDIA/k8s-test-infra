@@ -7,6 +7,8 @@ package dataplane
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
+	"time"
 
 	"go.uber.org/zap"
 	"golang.org/x/sync/errgroup"
@@ -38,6 +40,9 @@ const rackUIDIndex = "rackUID"
 
 // Replica serves the racks the control plane assigns to one shard.
 type Replica struct {
+	kube          kubernetes.Interface
+	features      Features
+	prerequisites atomic.Value
 	shard         string
 	rackEvents    cache.ResourceEventHandlerRegistration
 	events        coreclient.EventInterface
@@ -99,6 +104,7 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 	pods := newShardPods()
 	podWatch := cache.NewReflectorWithOptions(cache.ToListWatcherWithWatchListSemantics(lw, kube), &corev1.Pod{}, pods, cache.ReflectorOptions{Name: "bound Pods"})
 	nodeResources := newNodeResourcePublisher(kube, racks)
+	nodeResources.dra = c.GPUPublishing == "DRA"
 	views := newRackViews(pods, nodeResources.queue.Add)
 	nodeResources.views = views
 	fetcher, err := newRackFetcher(c, views)
@@ -107,6 +113,7 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 	}
 
 	allocator := &rackAllocator{
+		dra:     nodeResources.dra,
 		records: mokka.MokkaV1alpha1().SGPURackAllocations(),
 		rackAPI: mokka.MokkaV1alpha1().SGPURacks(),
 		core:    kube.CoreV1(),
@@ -122,7 +129,8 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 	if err != nil {
 		return nil, err
 	}
-	return &Replica{
+	replica := &Replica{
+		kube: kube, features: c.Features,
 		shard: c.Shard, rackEvents: rackEvents, fetcher: fetcher,
 		events:        kube.CoreV1().Events(metav1.NamespaceAll),
 		allocator:     allocator,
@@ -131,11 +139,16 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 		podClient:     client,
 		podWatch:      podWatch,
 		nodeResources: nodeResources,
-	}, nil
+	}
+	replica.prerequisites.Store("checking the configured Kubernetes APIs")
+	return replica, nil
 }
 
 // Run watches the shard's racks and bound Pods until ctx ends.
 func (r *Replica) Run(ctx context.Context) error {
+	if !r.features.waitForAPIs(ctx, r.kube, 10*time.Second, func(reason string) { r.prerequisites.Store(reason) }) {
+		return nil
+	}
 	group, ctx := errgroup.WithContext(ctx)
 
 	b := record.NewBroadcaster(record.WithContext(ctx))
@@ -174,6 +187,9 @@ func (r *Replica) Run(ctx context.Context) error {
 
 // Readiness reports whether the replica has synced the required caches.
 func (r *Replica) Readiness() health.Probe {
+	if reason := r.prerequisites.Load().(string); reason != "" {
+		return health.Unhealthy("%s", reason)
+	}
 	if !r.rackEvents.HasSynced() || !r.pods.hasSynced() {
 		return health.Unhealthy("waiting for rack and pod caches")
 	}
