@@ -20,7 +20,9 @@ import (
 
 	mokkav1alpha1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/allocate"
+	sgpuassignment "github.com/NVIDIA/k8s-test-infra/internal/sgpu/assignment"
 	sgpuinventory "github.com/NVIDIA/k8s-test-infra/internal/sgpu/inventory"
+	sgpumetadata "github.com/NVIDIA/k8s-test-infra/internal/sgpu/metadata"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/nodecatalog"
 	sgpuprojection "github.com/NVIDIA/k8s-test-infra/internal/sgpu/projection"
 	sgpustatus "github.com/NVIDIA/k8s-test-infra/internal/sgpu/status"
@@ -243,6 +245,25 @@ func (c *informerCache) Node(ctx context.Context, name string) (*corev1.Node, er
 		return nil, cause
 	}
 	return node, err
+}
+
+// NodeAssignment returns the assignment annotation that the filtered Node
+// cache holds for the exact Node.
+func (c *informerCache) NodeAssignment(name string, uid types.UID) (sgpuassignment.Assignment, bool) {
+	record, exists := c.nodes.GetByName(name)
+	if !exists || record.Node().UID != uid {
+		return sgpuassignment.Assignment{}, false
+	}
+	return nodeAssignment(record.Node())
+}
+
+// nodeAssignment decodes the Node's own assignment annotation.
+func nodeAssignment(node *corev1.Node) (sgpuassignment.Assignment, bool) {
+	assignment, err := sgpuassignment.DecodeAssignment(node.Annotations[sgpumetadata.AssignmentAnnotation])
+	if err != nil || assignment.NodeUID != node.UID {
+		return sgpuassignment.Assignment{}, false
+	}
+	return assignment, true
 }
 
 func castRacks(objects []any) ([]*mokkav1alpha1.SGPURack, error) {
