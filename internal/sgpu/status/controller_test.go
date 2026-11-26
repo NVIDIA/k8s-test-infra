@@ -25,6 +25,7 @@ import (
 	sgpuinventory "github.com/NVIDIA/k8s-test-infra/internal/sgpu/inventory"
 	sgpumetadata "github.com/NVIDIA/k8s-test-infra/internal/sgpu/metadata"
 	sgpuprojection "github.com/NVIDIA/k8s-test-infra/internal/sgpu/projection"
+	sgpupublication "github.com/NVIDIA/k8s-test-infra/internal/sgpu/publication"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/rackrender"
 )
 
@@ -552,6 +553,93 @@ func TestRackStatusUpdateKeepsPublishedRecord(t *testing.T) {
 		"a status update that dropped the record would let the published generation restart")
 }
 
+func TestRackStatusPublishesAChangedManifestUnderTheNextGeneration(t *testing.T) {
+	now := metav1.NewTime(time.Unix(200, 0))
+	input := singleProjectedRackInput(t)
+	input.Rack.Generation = 2
+	manifest := testManifest(input.Rack)
+	beforeBinding := manifest
+	beforeBinding.RackSpecGeneration = 1
+	input.Rack.Status.Published = beforeBinding.Publication(12)
+	input.Manifest = &manifest
+	writer := &fakeRackWriter{object: input.Rack.DeepCopy()}
+
+	changed, err := NewReconciler(nil, writer, func() metav1.Time { return now }).
+		ReconcileRack(t.Context(), input)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, manifest.Publication(13), writer.object.Status.Published)
+}
+
+func TestRackStatusConflictContinuesFromTheStoredPublishedGeneration(t *testing.T) {
+	now := metav1.NewTime(time.Unix(200, 0))
+	input := singleProjectedRackInput(t)
+	input.Rack.Generation = 2
+	manifest := testManifest(input.Rack)
+	beforeBinding := manifest
+	beforeBinding.RackSpecGeneration = 1
+	input.Rack.Status.Published = beforeBinding.Publication(12)
+	input.Manifest = &manifest
+	otherInventory := manifest
+	otherInventory.InventoryRef.Generation++
+
+	tests := []struct {
+		name string
+		// stored is what another leader publishes between this leader's
+		// read and its update.
+		stored  *mokkav1alpha1.SGPURackPublication
+		want    *mokkav1alpha1.SGPURackPublication
+		updates int
+	}{
+		{
+			name:    "the other leader published the same manifest",
+			stored:  manifest.Publication(13),
+			want:    manifest.Publication(13),
+			updates: 1,
+		},
+		{
+			name:    "the other leader published another manifest",
+			stored:  otherInventory.Publication(13),
+			want:    manifest.Publication(14),
+			updates: 2,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stored := ComputeRack(input, now)
+			stored.Published = tt.stored
+			writer := &fakeRackWriter{object: input.Rack.DeepCopy(), conflictOnce: true, conflictStores: &stored}
+
+			_, err := NewReconciler(nil, writer, func() metav1.Time { return now }).
+				ReconcileRack(t.Context(), input)
+			require.NoError(t, err)
+			require.Equal(t, 2, writer.gets, "a conflict rereads the rack")
+			require.Equal(t, tt.updates, writer.updates)
+			require.Equal(t, tt.want, writer.object.Status.Published)
+		})
+	}
+}
+
+func TestRackStatusDoesNotPublishARackSpecTheAPIHasMovedPast(t *testing.T) {
+	now := metav1.NewTime(time.Unix(200, 0))
+	input := singleProjectedRackInput(t)
+	input.Rack.Generation = 2
+	manifest := testManifest(input.Rack)
+	beforeBinding := manifest
+	beforeBinding.RackSpecGeneration = 1
+	input.Rack.Status.Published = beforeBinding.Publication(12)
+	input.Manifest = &manifest
+	live := input.Rack.DeepCopy()
+	live.Generation = 3
+	writer := &fakeRackWriter{object: live}
+
+	_, err := NewReconciler(nil, writer, func() metav1.Time { return now }).
+		ReconcileRack(t.Context(), input)
+	require.NoError(t, err)
+	require.Equal(t, beforeBinding.Publication(12), writer.object.Status.Published,
+		"the manifest of an outdated rack spec must wait for the newer spec's own event")
+}
+
 func TestRackStatusRechecksLiveObjectWhenInformerCacheIsStale(t *testing.T) {
 	now := metav1.NewTime(time.Unix(200, 0))
 	input := singleProjectedRackInput(t)
@@ -1005,8 +1093,10 @@ type fakeRackWriter struct {
 	updateErr         error
 	conflictOnce      bool
 	conflictConverges bool
-	gets              int
-	updates           int
+	// conflictStores is the status another writer stores before the conflict.
+	conflictStores *mokkav1alpha1.SGPURackStatus
+	gets           int
+	updates        int
 }
 
 func (f *fakeRackWriter) Get(context.Context, string, metav1.GetOptions) (*mokkav1alpha1.SGPURack, error) {
@@ -1027,8 +1117,25 @@ func (f *fakeRackWriter) UpdateStatus(_ context.Context, candidate *mokkav1alpha
 		if f.conflictConverges {
 			f.object.Status = candidate.Status
 		}
+		if f.conflictStores != nil {
+			f.object.Status = *f.conflictStores.DeepCopy()
+		}
 		return nil, apierrors.NewConflict(schema.GroupResource{Resource: "sgpuracks"}, candidate.Name, errors.New("test conflict"))
 	}
 	f.object = candidate.DeepCopy()
 	return f.object.DeepCopy(), nil
+}
+
+// testManifest lists the inputs of a rack as if its cached inventory and
+// profile were the ones it was rendered from.
+func testManifest(rack *mokkav1alpha1.SGPURack) sgpupublication.Manifest {
+	return sgpupublication.Manifest{
+		RackSpecGeneration: rack.Generation,
+		InventoryRef:       mokkav1alpha1.SGPURackDependency{UID: rack.Spec.InventoryRef.UID, Generation: 1},
+		ProfileRef: mokkav1alpha1.SGPURackProfileDependency{
+			UID:        rack.Spec.ProfileRef.UID,
+			Generation: rack.Spec.ProfileRef.Generation,
+			Revision:   rack.Spec.ProfileRef.Revision,
+		},
+	}
 }

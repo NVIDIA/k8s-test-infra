@@ -385,6 +385,7 @@ func reconcileInventoryStatus(
 func reconcileRackStatus(
 	ctx context.Context,
 	snapshot *informerCache,
+	runtimePolicies *runtimePolicyView,
 	reconciler *sgpustatus.Reconciler,
 	projection projectionSnapshots,
 	key statusKey,
@@ -397,6 +398,10 @@ func reconcileRackStatus(
 		return err
 	}
 	input, _, err := rackStatusInput(snapshot, projection, rack)
+	if err != nil {
+		return err
+	}
+	input.Manifest, err = runtimePolicies.rackManifest(rack)
 	if err != nil {
 		return err
 	}

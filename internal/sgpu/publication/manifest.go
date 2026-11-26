@@ -137,6 +137,23 @@ func (m Manifest) ChangedSince(published *mokkav1alpha1.SGPURackPublication) boo
 		!slices.Equal(sortedByUID(m.AcceptedPolicies), sortedByUID(published.AcceptedPolicies))
 }
 
+// Next returns the published state that records the manifest: published
+// itself while the manifest has not changed since, and otherwise the manifest
+// under the next published generation, which starts at 1. The caller owns the
+// result.
+func (m Manifest) Next(published *mokkav1alpha1.SGPURackPublication) *mokkav1alpha1.SGPURackPublication {
+	if !m.ChangedSince(published) {
+		return published.DeepCopy()
+	}
+
+	var generation int64
+	if published != nil {
+		generation = published.Generation
+	}
+
+	return m.Publication(generation + 1)
+}
+
 // Publication returns the published state that records the manifest under a
 // published generation.
 func (m Manifest) Publication(generation int64) *mokkav1alpha1.SGPURackPublication {
