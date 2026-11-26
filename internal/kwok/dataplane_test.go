@@ -110,7 +110,7 @@ func TestRackDataPlane(t *testing.T) {
 	allowReply := make(chan struct{})
 	server := rackDataPlaneServer(t, firstRequest, allowReply)
 	c := config{shard: "replica-0", listen: "127.0.0.1:0", controlPlane: server.URL, batch: batchOptions{100, time.Millisecond, 2}}
-	m := newDataPlane(mokka, kube, c)
+	m := newDataPlane(mokka, kube, c, nil)
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- m.run(runCtx, c) }()

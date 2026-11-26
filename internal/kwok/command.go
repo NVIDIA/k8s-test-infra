@@ -15,6 +15,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/rest"
 
 	mokkafeatures "github.com/NVIDIA/k8s-test-infra/internal/features"
@@ -117,6 +118,13 @@ func runDataPlane(ctx context.Context, c config) error {
 	if err != nil {
 		return err
 	}
-	m := newDataPlane(mokka, kube, c) //nolint:contextcheck // RunWithContext uses the generated context-aware list and watch callbacks.
+	var domainMeta metadata.Interface
+	if c.computeDomains {
+		domainMeta, err = metadata.NewForConfig(cfg)
+		if err != nil {
+			return err
+		}
+	}
+	m := newDataPlane(mokka, kube, c, domainMeta) //nolint:contextcheck // RunWithContext uses the generated context-aware list and watch callbacks.
 	return m.run(ctx, c)
 }
