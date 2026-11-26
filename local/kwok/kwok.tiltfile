@@ -34,9 +34,10 @@ def install(nvmlmock_image):
             kubectl + 'apply --server-side -f ' + _RELEASE + '/kwok.yaml',
             kubectl + 'wait --for=condition=Established crd/stages.kwok.x-k8s.io --timeout=90s',
             kubectl + 'apply -f ' + _RELEASE + '/stage-fast.yaml',
+            kubectl + 'apply -f deployments/mokka-kwok/stages/pod-admission.yaml',
             kubectl + 'rollout status -n kube-system deployment/kwok-controller --timeout=3m',
         ]),
-        env=env, labels=['kwok'])
+        deps=['deployments/mokka-kwok/stages/pod-admission.yaml'], env=env, labels=['kwok'])
 
     rack_commands = [
         kubectl + 'apply -f ' + _FIXTURE + '/resources.yaml',
