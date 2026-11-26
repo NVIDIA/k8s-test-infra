@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/urfave/cli/v3"
@@ -38,6 +39,10 @@ func NewCommand() *cli.Command {
 			Flags: []cli.Flag{
 				&cli.StringFlag{Name: "shard-name", Usage: "replica name on assigned racks"},
 				&cli.StringFlag{Name: "listen-addr", Value: defaults.listen, Usage: "health and readiness listener"},
+				&cli.StringFlag{Name: "control-plane-url", Value: defaults.controlPlane, Usage: "base URL of the Mokka control-plane Service"},
+				&cli.IntFlag{Name: "batch-size", Value: defaults.batch.size, Usage: "maximum racks per request (1-100)"},
+				&cli.DurationFlag{Name: "batch-window", Value: defaults.batch.window, Usage: "maximum time to collect a batch"},
+				&cli.IntFlag{Name: "max-in-flight", Value: defaults.batch.workers, Usage: "maximum concurrent rack requests"},
 				&cli.FloatFlag{Name: "kube-api-qps", Value: defaults.kubeQPS, Usage: "sustained requests per second per Kubernetes client"},
 				&cli.IntFlag{Name: "kube-api-burst", Value: defaults.kubeBurst, Usage: "maximum request burst per Kubernetes client"},
 				&cli.StringFlag{Name: "log-level", Value: string(logging.LevelInfo), Sources: cli.EnvVars("MOKKA_LOG_LEVEL"), Usage: "log level: debug, info, warn, or error"},
@@ -53,6 +58,10 @@ func configFrom(cmd *cli.Command) (config, error) {
 	var c config
 	c.shard = cmd.String("shard-name")
 	c.listen = cmd.String("listen-addr")
+	c.controlPlane = strings.TrimRight(cmd.String("control-plane-url"), "/")
+	c.batch.size = cmd.Int("batch-size")
+	c.batch.window = cmd.Duration("batch-window")
+	c.batch.workers = cmd.Int("max-in-flight")
 	c.kubeQPS = cmd.Float("kube-api-qps")
 	c.kubeBurst = cmd.Int("kube-api-burst")
 	if cmd.Args().Len() != 0 {
@@ -100,6 +109,6 @@ func runDataPlane(ctx context.Context, c config) error {
 	if err != nil {
 		return err
 	}
-	m := newDataPlane(mokka, kube, c.shard) //nolint:contextcheck // RunWithContext uses the generated context-aware list and watch callbacks.
+	m := newDataPlane(mokka, kube, c) //nolint:contextcheck // RunWithContext uses the generated context-aware list and watch callbacks.
 	return m.run(ctx, c)
 }
