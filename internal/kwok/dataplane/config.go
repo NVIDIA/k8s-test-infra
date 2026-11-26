@@ -17,6 +17,7 @@ import (
 
 // Config selects the shard a replica serves and how it reaches the API server.
 type Config struct {
+	DriverNamespace string
 	Features
 	// Shard is the replica's name. The control plane writes it to the
 	// mokka.nvidia.com/kwok-shard label of each rack it assigns to the replica.
@@ -44,6 +45,7 @@ type KubernetesConfig struct {
 // DefaultConfig returns the values used when no flag overrides them.
 func DefaultConfig() Config {
 	return Config{
+		DriverNamespace: "nvidia",
 		Features:        Features{GPUPublishing: "DevicePlugin", GPUDriver: "gpu.nvidia.com"},
 		Kubernetes:      KubernetesConfig{QPS: 50, Burst: 100},
 		ControlPlaneURL: "http://nvml-mock-control-plane:8080",
@@ -56,6 +58,9 @@ func (c Config) validate() error {
 		return fmt.Errorf("invalid shard name %q: %s", c.Shard, errs[0])
 	}
 
+	if c.ComputeDomains && len(validation.IsDNS1123Label(c.DriverNamespace)) != 0 {
+		return errors.New("expected a DNS label for --driver-namespace")
+	}
 	if err := c.Features.validate(); err != nil {
 		return err
 	}

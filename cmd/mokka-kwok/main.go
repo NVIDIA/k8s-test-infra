@@ -51,6 +51,7 @@ func dataPlaneCommand() *cli.Command {
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "gpu-publishing", Value: defaults.GPUPublishing, Usage: "GPU publishing mode: DevicePlugin or DRA"},
 			&cli.StringFlag{Name: "gpu-driver", Value: defaults.GPUDriver, Usage: "GPU DRA driver and DeviceClass name"},
+			&cli.StringFlag{Name: "driver-namespace", Value: defaults.DriverNamespace, Usage: "namespace of NVIDIA ComputeDomain daemon Pods and cliques"},
 			&cli.BoolFlag{Name: "compute-domains", Usage: "enable ComputeDomain API support"},
 			&cli.BoolFlag{Name: "node-resource-topology", Usage: "enable NodeResourceTopology API support"},
 			&cli.StringFlag{Name: "shard-name", Usage: "replica name on assigned racks"},
@@ -72,6 +73,7 @@ func dataPlaneCommand() *cli.Command {
 
 func configFrom(cmd *cli.Command) dataplane.Config {
 	return dataplane.Config{
+		DriverNamespace: cmd.String("driver-namespace"),
 		Features:        dataplane.Features{GPUPublishing: cmd.String("gpu-publishing"), GPUDriver: cmd.String("gpu-driver"), ComputeDomains: cmd.Bool("compute-domains"), NodeResourceTopology: cmd.Bool("node-resource-topology")},
 		Shard:           cmd.String("shard-name"),
 		ControlPlaneURL: cmd.String("control-plane-url"),

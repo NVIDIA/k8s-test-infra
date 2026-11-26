@@ -45,6 +45,7 @@ func TestConfigFromFlags(t *testing.T) {
 				"--max-in-flight=5",
 			},
 			want: dataplane.Config{
+				DriverNamespace: defaults.DriverNamespace,
 				Features:        defaults.Features,
 				Shard:           "replica-0",
 				ControlPlaneURL: "http://cp:8080/",
