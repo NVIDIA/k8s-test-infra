@@ -26,7 +26,7 @@ It is to be deprecated once Mokka publishes the IMEX binaries image.
 ## Set gates
 
 Set gates through the chart, which passes the same list to the node agent, the
-NRI plugin and the control plane:
+NRI plugin, the control plane, and the KWOK data plane when enabled:
 
 ```yaml
 featureGates:
@@ -34,7 +34,7 @@ featureGates:
 ```
 
 Each of these services accepts every Mokka gate and ignores the ones it does
-not read, so one list serves all three. Changing the list restarts all of
+not read, so one list serves them all. Changing the list restarts all of
 their pods, including the node agent on every node, even when only one service
 reads the gate that changed.
 
