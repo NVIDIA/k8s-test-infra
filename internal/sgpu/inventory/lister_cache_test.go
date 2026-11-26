@@ -15,6 +15,8 @@ import (
 
 	mokkav1alpha1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/allocate"
+	sgpuassignment "github.com/NVIDIA/k8s-test-infra/internal/sgpu/assignment"
+	sgpumetadata "github.com/NVIDIA/k8s-test-infra/internal/sgpu/metadata"
 	mokkalisters "github.com/NVIDIA/k8s-test-infra/pkg/generated/listers/api/v1alpha1"
 )
 
@@ -26,6 +28,32 @@ type listerCache struct {
 }
 
 func (c *listerCache) AllocationNodeGeneration() uint64 { return 0 }
+
+func (c *listerCache) NodeAssignment(name string, uid types.UID) (sgpuassignment.Assignment, bool) {
+	assignment, exists, err := c.listedAssignment(name, uid)
+	return assignment, err == nil && exists && assignment.NodeUID == uid
+}
+
+func (c *listerCache) listedAssignment(name string, uid types.UID) (sgpuassignment.Assignment, bool, error) {
+	if c.nodes == nil {
+		return sgpuassignment.Assignment{}, false, nil
+	}
+	nodes, err := c.nodes.List(labels.Everything())
+	if err != nil {
+		return sgpuassignment.Assignment{}, false, err
+	}
+	for _, node := range nodes {
+		if node.Name != name || node.UID != uid {
+			continue
+		}
+		assignment, err := sgpuassignment.DecodeAssignment(node.Annotations[sgpumetadata.AssignmentAnnotation])
+		if err != nil || assignment.NodeUID != uid {
+			return sgpuassignment.Assignment{}, true, nil
+		}
+		return assignment, true, nil
+	}
+	return sgpuassignment.Assignment{}, false, nil
+}
 
 type nodeLister interface {
 	List(selector labels.Selector) ([]*corev1.Node, error)

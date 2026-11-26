@@ -436,15 +436,19 @@ func (r *Reconciler) reconcile(ctx context.Context, key string, requestedGroup *
 			partition := allocations.racks[allocationRackKey{group: group.key, rackIndex: rackIndex}]
 			result.Work.BindingsApplied += applyBindings(&targetSpec, partition.retained)
 			result.Work.BindingsApplied += applyBindings(&targetSpec, partition.assigned)
+			var rackUID types.UID
+			var cleanup []sgpurelease.Cleanup
 			if existing != nil {
+				rackUID = existing.UID
 				keepBindingReferences(existing, &targetSpec)
-				cleanup := r.preservePendingReleases(
+				cleanup = r.preservePendingReleases(
 					existing,
 					&targetSpec,
 					allocations.releases,
 				)
 				result.CleanupNeeded = append(result.CleanupNeeded, cleanup...)
 			}
+			r.assignGenerations(rendered.Name, rackUID, &targetSpec, cleanup)
 			if err := rackrender.ValidateRackSpec(targetSpec); err != nil {
 				result.ProfileIssues = append(result.ProfileIssues, ProfileIssue{
 					RackGroup: group.group.ID, ProfileName: group.profile.Name, Reason: err.Error(),
@@ -658,7 +662,10 @@ func (r *Reconciler) preservePendingReleases(
 		if !found {
 			continue
 		}
-		needed := sgpurelease.Cleanup{RackName: existing.Name, RackUID: existing.UID, Binding: release.Binding, Reason: sgpurelease.ReasonFor(release.Reason)}
+		needed := sgpurelease.Cleanup{
+			RackName: existing.Name, RackUID: existing.UID, Binding: release.Binding,
+			AssignmentGeneration: slot.NodeRef.AssignmentGeneration, Reason: sgpurelease.ReasonFor(release.Reason),
+		}
 		if r.cleanup != nil && r.cleanup.Ready(needed) {
 			continue
 		}
@@ -693,7 +700,10 @@ func (r *Reconciler) retireRack(
 			},
 			Node: allocate.NodeReference{Name: slot.NodeRef.Name, UID: slot.NodeRef.UID},
 		}
-		needed := sgpurelease.Cleanup{RackName: rack.Name, RackUID: rack.UID, Binding: binding, Reason: reason}
+		needed := sgpurelease.Cleanup{
+			RackName: rack.Name, RackUID: rack.UID, Binding: binding,
+			AssignmentGeneration: slot.NodeRef.AssignmentGeneration, Reason: reason,
+		}
 		if r.cleanup != nil && r.cleanup.Ready(needed) {
 			clearSlots[slot.Index] = slot.NodeRef.UID
 			continue
@@ -1484,6 +1494,43 @@ func applyBindings(spec *mokkav1alpha1.SGPURackSpec, bindings []allocate.Binding
 		applied++
 	}
 	return applied
+}
+
+// assignGenerations is the first of MEP0001's two publication phases: each
+// binding the rack keeps gets an assignment generation above every state its
+// Node records, before the Node's annotation names it. A binding keeps its
+// generation while the Node records that binding, or an older generation that
+// publishing the binding replaces. A new binding, a binding recorded before
+// assignment generations, and a binding whose Node records a newer state, such
+// as the tombstone of a cleanup the allocation took back, take the generation
+// after the cached one. The cache can lag a tombstone that was just written,
+// so the binding may reuse the tombstone's generation. The projection writes
+// only over the Node's current resourceVersion, so it finds the tombstone
+// before it publishes the binding, and asks for the next generation instead
+// (ReasonAssignmentSuperseded). Releasing bindings keep their generation: the
+// release fences it.
+func (r *Reconciler) assignGenerations(
+	rackName string,
+	rackUID types.UID,
+	spec *mokkav1alpha1.SGPURackSpec,
+	releasing []sgpurelease.Cleanup,
+) {
+	rack := &mokkav1alpha1.SGPURack{ObjectMeta: metav1.ObjectMeta{Name: rackName, UID: rackUID}, Spec: *spec}
+	for i := range spec.Nodes {
+		slot := &spec.Nodes[i]
+		ref := slot.NodeRef
+		if ref == nil || slices.ContainsFunc(releasing, func(needed sgpurelease.Cleanup) bool {
+			return needed.Binding.Coordinate.NodeIndex == slot.Index
+		}) {
+			continue
+		}
+		recorded, cached := r.cache.NodeAssignment(ref.Name, ref.UID)
+		if ref.AssignmentGeneration >= 1 &&
+			(!cached || recorded.Generation < ref.AssignmentGeneration || recorded.Describes(rack, slot)) {
+			continue
+		}
+		ref.AssignmentGeneration = max(ref.AssignmentGeneration, recorded.Generation) + 1
+	}
 }
 
 // keepBindingReferences carries over the existing reference of each binding the

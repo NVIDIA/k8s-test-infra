@@ -33,6 +33,10 @@ func TestCleanupMatchesRackRequiresExactBinding(t *testing.T) {
 			mutate: func(rack *mokkav1alpha1.SGPURack) { rack.Spec.Nodes[0].NodeRef.UID = "replacement-node-uid" },
 		},
 		{name: "logical Node unbound", mutate: func(rack *mokkav1alpha1.SGPURack) { rack.Spec.Nodes[0].NodeRef = nil }},
+		{
+			name:   "binding at another assignment generation",
+			mutate: func(rack *mokkav1alpha1.SGPURack) { rack.Spec.Nodes[0].NodeRef.AssignmentGeneration++ },
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -101,14 +105,15 @@ func boundRack() (Cleanup, *mokkav1alpha1.SGPURack) {
 			Identity:     mokkav1alpha1.SGPURackIdentity{RackGroup: "group", RackIndex: 0},
 			Nodes: []mokkav1alpha1.SGPURackNode{{
 				Index:   0,
-				NodeRef: &mokkav1alpha1.SGPUNodeReference{Name: "node", UID: "node-uid"},
+				NodeRef: &mokkav1alpha1.SGPUNodeReference{Name: "node", UID: "node-uid", AssignmentGeneration: 3},
 			}},
 		},
 	}
 	needed := Cleanup{
-		RackName: "rack",
-		RackUID:  "rack-uid",
-		Reason:   NodeIneligible,
+		RackName:             "rack",
+		RackUID:              "rack-uid",
+		AssignmentGeneration: 3,
+		Reason:               NodeIneligible,
 		Binding: allocate.Binding{
 			Coordinate: allocate.Coordinate{
 				Group:     allocate.RackGroupKey{InventoryName: "inventory", InventoryUID: "inventory-uid", RackGroup: "group"},

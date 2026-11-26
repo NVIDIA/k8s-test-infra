@@ -37,7 +37,59 @@ func TestCheckAcceptsExactProjectionAndRejectsUIDDrift(t *testing.T) {
 	require.Contains(t, got.Errors, `Node "mokka-node-000000" projection does not match its exact rack binding`)
 }
 
+func TestCheckRejectsAProjectionAtAnotherAssignmentGeneration(t *testing.T) {
+	o, inventory, racks, nodes := validFixture(t)
+	racks.Items[0].Spec.Nodes[0].NodeRef.AssignmentGeneration++
+
+	got := check(o, inventory, racks, nodes)
+
+	require.False(t, got.Success)
+	require.Contains(t, got.Errors, `Node "mokka-node-000000" projection does not match its exact rack binding`)
+}
+
+func TestCheckAcceptsTheTombstoneOfAReleasedNode(t *testing.T) {
+	o, inventory, racks, nodes := releasedFixture(t)
+	node := requireNodeByName(t, nodes, "mokka-node-000000")
+	delete(node.Labels, assignedLabel)
+	node.Annotations[assignmentAnnotation] = `{"v":1,"nodeUID":"node-uid","assignmentGeneration":4,"assigned":false}`
+
+	got := check(o, inventory, racks, nodes)
+	require.True(t, got.Success, got.Errors)
+	require.Zero(t, got.ProjectedNodes)
+
+	node.Labels[assignedLabel] = "true"
+	got = check(o, inventory, racks, nodes)
+	require.False(t, got.Success)
+	require.Contains(t, got.Errors, `Node "mokka-node-000000" has only part of the assignment projection`)
+}
+
+func TestCheckRejectsATombstoneOnABoundNode(t *testing.T) {
+	o, inventory, racks, nodes := validFixture(t)
+	node := requireNodeByName(t, nodes, "mokka-node-000000")
+	delete(node.Labels, assignedLabel)
+	node.Annotations[assignmentAnnotation] = `{"v":1,"nodeUID":"node-uid","assignmentGeneration":4,"assigned":false}`
+
+	got := check(o, inventory, racks, nodes)
+
+	require.False(t, got.Success)
+	require.Contains(t, got.Errors, `Node "mokka-node-000000" has an invalid assignment tombstone`)
+}
+
 func TestCheckRejectsReleasedProjectionKeysWithEmptyValues(t *testing.T) {
+	o, inventory, racks, nodes := releasedFixture(t)
+	node := requireNodeByName(t, nodes, "mokka-node-000000")
+	node.Labels[assignedLabel] = ""
+	node.Annotations[assignmentAnnotation] = ""
+
+	got := check(o, inventory, racks, nodes)
+	require.False(t, got.Success)
+	require.Contains(t, got.Errors, `Node "mokka-node-000000" retains released assignment metadata`)
+}
+
+// releasedFixture is validFixture after its only rack is gone: the Node is
+// eligible but no longer bound.
+func releasedFixture(t *testing.T) (options, *mokkav1alpha1.SGPUInventory, *mokkav1alpha1.SGPURackList, *corev1.NodeList) {
+	t.Helper()
 	o, inventory, racks, nodes := validFixture(t)
 	o.expectedRacks = 0
 	o.expectedAllocated = 0
@@ -50,13 +102,7 @@ func TestCheckRejectsReleasedProjectionKeysWithEmptyValues(t *testing.T) {
 		}
 	}
 	racks.Items = nil
-	node := requireNodeByName(t, nodes, "mokka-node-000000")
-	node.Labels[assignedLabel] = ""
-	node.Annotations[assignmentAnnotation] = ""
-
-	got := check(o, inventory, racks, nodes)
-	require.False(t, got.Success)
-	require.Contains(t, got.Errors, `Node "mokka-node-000000" retains released assignment metadata`)
+	return o, inventory, racks, nodes
 }
 
 func requireNodeByName(t *testing.T, nodes *corev1.NodeList, name string) *corev1.Node {
@@ -105,7 +151,8 @@ func validFixture(t *testing.T) (options, *mokkav1alpha1.SGPUInventory, *mokkav1
 			InventoryRef: mokkav1alpha1.SGPURackInventoryReference{Name: inventory.Name, UID: inventoryUID},
 			Identity:     mokkav1alpha1.SGPURackIdentity{RackGroup: "compute", RackIndex: 0},
 			Nodes: []mokkav1alpha1.SGPURackNode{{
-				Index: 0, NodeRef: &mokkav1alpha1.SGPUNodeReference{Name: "mokka-node-000000", UID: nodeUID},
+				Index:   0,
+				NodeRef: &mokkav1alpha1.SGPUNodeReference{Name: "mokka-node-000000", UID: nodeUID, AssignmentGeneration: 3},
 			}},
 		},
 		Status: mokkav1alpha1.SGPURackStatus{
@@ -114,9 +161,9 @@ func validFixture(t *testing.T) (options, *mokkav1alpha1.SGPUInventory, *mokkav1
 		},
 	}
 	encoded, err := json.Marshal(assignment{
-		Version: 1, Inventory: objectReference{Name: inventory.Name, UID: inventoryUID},
+		Version: 1, NodeUID: nodeUID, Generation: 3, Assigned: true,
 		Rack: objectReference{Name: rackName, UID: rackUID}, RackGroup: "compute",
-		RackIndex: 0, NodeIndex: 0, NodeUID: nodeUID,
+		RackIndex: 0, NodeIndex: 0, MinRackPublishedGeneration: 2,
 	})
 	require.NoError(t, err)
 	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{

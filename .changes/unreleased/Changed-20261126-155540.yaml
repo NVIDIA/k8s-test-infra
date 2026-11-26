@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  control-plane: a Node's assignment is published in two steps: its rack binding records the Node's assignment generation first, and the `mokka.nvidia.com/sgpu-assignment` annotation then carries that generation and `minRackPublishedGeneration` instead of the inventory and profile, so profile and runtime policy changes no longer write Nodes. A released Node keeps an unassigned tombstone, which the uninstall guide removes after the control plane is disabled.
+time: 2026-11-26T14:55:40Z
+custom:
+  Issue: "1258"

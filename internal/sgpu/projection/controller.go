@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -33,6 +34,10 @@ const (
 	operationShards = 256
 )
 
+// ErrNodeCacheStale requests a rate-limited retry when the API server rejects
+// a Node write decided from a cached copy older than the stored Node.
+var ErrNodeCacheStale = errors.New("cached Node is older than the stored one")
+
 // State describes the last projection attempt for an exact binding.
 type State string
 
@@ -42,6 +47,7 @@ const (
 	StateProjected State = "Projected"
 	StateCleaned   State = "Cleaned"
 	StateAbsent    State = "Absent"
+	StatePending   State = "Pending"
 	StateConflict  State = "Conflict"
 	StateError     State = "Error"
 )
@@ -56,22 +62,32 @@ const (
 	ReasonDuplicateBinding     = "DuplicateBinding"
 	ReasonBindingNotAllocated  = "BindingNotAllocated"
 	ReasonProjectionError      = "ProjectionError"
+	// ReasonPublicationPending waits until the rack's published state covers
+	// the binding and its assignment generation.
+	ReasonPublicationPending = "PublicationPending"
+	// ReasonAssignmentSuperseded waits for the binding to take an assignment
+	// generation above the one the Node already records.
+	ReasonAssignmentSuperseded = "AssignmentSuperseded"
+	// ReasonNodeCacheStale waits until the cache holds the stored Node, after
+	// the API server rejected a write decided from an older copy.
+	ReasonNodeCacheStale = "NodeCacheStale"
 )
 
 // Outcome is status input tied to a complete rack/logical-Node/Kubernetes-Node identity.
 type Outcome struct {
-	InventoryName string
-	InventoryUID  types.UID
-	RackGroup     string
-	RackName      string
-	RackUID       types.UID
-	RackIndex     int32
-	NodeIndex     int32
-	NodeName      string
-	NodeUID       types.UID
-	State         State
-	Reason        string
-	Message       string
+	InventoryName        string
+	InventoryUID         types.UID
+	RackGroup            string
+	RackName             string
+	RackUID              types.UID
+	RackIndex            int32
+	NodeIndex            int32
+	NodeName             string
+	NodeUID              types.UID
+	AssignmentGeneration int64
+	State                State
+	Reason               string
+	Message              string
 }
 
 // MetadataConflictError reports a value or owner that the controller will not
@@ -119,15 +135,16 @@ type Controller struct {
 var _ sgpurelease.Gate = (*Controller)(nil)
 
 type bindingKey struct {
-	inventoryName string
-	inventoryUID  types.UID
-	rackGroup     string
-	rackName      string
-	rackUID       types.UID
-	rackIndex     int32
-	nodeIndex     int32
-	nodeName      string
-	nodeUID       types.UID
+	inventoryName        string
+	inventoryUID         types.UID
+	rackGroup            string
+	rackName             string
+	rackUID              types.UID
+	rackIndex            int32
+	nodeIndex            int32
+	nodeName             string
+	nodeUID              types.UID
+	assignmentGeneration int64
 }
 
 type coordinateKey struct {
@@ -218,33 +235,53 @@ func (c *Controller) project(ctx context.Context, rackName string, nodeIndex int
 		return outcome, err
 	}
 
-	encodedAssignment, err := sgpuassignment.EncodeAssignment(rack, slot)
-	if err != nil {
-		return c.fail(outcome, err)
+	if slot.NodeRef.AssignmentGeneration < 1 {
+		// The rack reconcile has not chosen the binding's assignment generation.
+		return c.pending(outcome, ReasonPublicationPending), nil
 	}
-	labels, incompatible := projectionLabels(node, rack)
-	if current := node.Annotations[sgpumetadata.AssignmentAnnotation]; current != "" && current != encodedAssignment {
-		decoded, decodeErr := sgpuassignment.DecodeAssignment(current)
-		if decodeErr != nil || !assignmentMatches(decoded, rack, slot) {
-			incompatible = append(incompatible, sgpumetadata.AssignmentAnnotation)
-		}
+
+	current := node.Annotations[sgpumetadata.AssignmentAnnotation]
+	state := classifyAssignment(current, rack, slot)
+	labels, incompatible := projectionLabels(node, rack, state)
+	switch state {
+	case assignmentForeign:
+		incompatible = append(incompatible, sgpumetadata.AssignmentAnnotation)
+	case assignmentSuperseded:
+		return c.pending(outcome, ReasonAssignmentSuperseded), nil
+	case assignmentCurrent, assignmentOlder:
 	}
 	incompatible = append(incompatible, foreignOwnedFields(node, projectionManagedFields(labels))...)
 	if len(incompatible) > 0 {
 		return c.conflict(outcome, node.Name, incompatible)
 	}
-	if projectionIsCurrent(node, labels, encodedAssignment) && projectionFieldsOwned(node, labels) {
+	if state == assignmentCurrent && labelsCurrent(node, labels) && projectionFieldsOwned(node, labels) {
 		outcome.State, outcome.Reason = StateProjected, ReasonProjected
 		c.record(outcome)
 		return outcome, nil
 	}
 
-	payload, err := nodeApplyPayload(node.Name, node.UID, labels, map[string]any{sgpumetadata.AssignmentAnnotation: encodedAssignment})
+	assignment := current
+	if state != assignmentCurrent {
+		// The Node names the binding only once the rack's published state
+		// covers it, so readers never pair the binding with older rack state.
+		minPublished, published := publishedGeneration(rack)
+		if !published {
+			return c.pending(outcome, ReasonPublicationPending), nil
+		}
+		assignment, err = sgpuassignment.EncodeAssignment(rack, slot, minPublished)
+		if err != nil {
+			return c.fail(outcome, err)
+		}
+	}
+	payload, err := nodeApplyPayload(node, labels, map[string]any{sgpumetadata.AssignmentAnnotation: assignment})
 	if err != nil {
 		return c.fail(outcome, err)
 	}
 	response, err := c.patcher.Patch(ctx, node.Name, types.ApplyPatchType, payload, applyOptions())
 	if err != nil {
+		if staleNodeWrite(err) {
+			return c.pending(outcome, ReasonNodeCacheStale), fmt.Errorf("%w: %w", ErrNodeCacheStale, err)
+		}
 		outcome.Message = err.Error()
 		if apierrors.IsConflict(err) {
 			outcome.State, outcome.Reason = StateConflict, ReasonNodeMetadataConflict
@@ -263,7 +300,7 @@ func (c *Controller) project(ctx context.Context, rackName string, nodeIndex int
 			node.Name, response.Name, response.UID, node.Name, node.UID,
 		))
 	}
-	if conflicts := projectionResponseConflicts(response, labels, encodedAssignment); len(conflicts) > 0 {
+	if conflicts := projectionResponseConflicts(response, labels, assignment); len(conflicts) > 0 {
 		return c.conflict(outcome, node.Name, conflicts)
 	}
 	outcome.State, outcome.Reason = StateProjected, ReasonProjected
@@ -307,8 +344,8 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 	}
 
 	encoded := node.Annotations[sgpumetadata.AssignmentAnnotation]
-	assignment, decodeErr := sgpuassignment.DecodeAssignment(encoded)
-	if encoded == "" || decodeErr != nil || !cleanupAssignmentMatches(assignment, needed) {
+	tombstone, release := releaseTombstone(encoded, needed)
+	if !release {
 		return c.completeCleanup(needed, outcome, ReasonCleaned, exactBindingPresent), nil
 	}
 
@@ -325,33 +362,42 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 		}
 	}
 
-	annotations := map[string]any(nil)
-	if len(incompatible) > 0 {
-		annotations = map[string]any{sgpumetadata.AssignmentAnnotation: encoded}
-	}
-	released := []managedMetadataField{
-		{section: "labels", key: sgpumetadata.AssignedLabel},
-		{section: "labels", key: sgpumetadata.CliqueLabel},
-	}
-	if len(annotations) == 0 {
-		released = append(released, managedMetadataField{section: "annotations", key: sgpumetadata.AssignmentAnnotation})
-	}
-	if len(mokkaOwnedFields(node, released)) == 0 {
-		fields := incompatible
-		if len(fields) == 0 {
-			fields = retainedCleanupFields(node, encoded)
+	// The release replaces the assignment with the tombstone that fences its
+	// generation, and drops the labels in the same write. While another manager
+	// holds a label value or the annotation, it drops only the labels Mokka alone
+	// owns and keeps the assignment, so the binding stays identifiable on the
+	// Node until the other manager lets go.
+	annotations := map[string]any{sgpumetadata.AssignmentAnnotation: tombstone}
+	held := slices.Concat(incompatible, foreignOwnedFields(node, []managedMetadataField{
+		{section: "annotations", key: sgpumetadata.AssignmentAnnotation},
+	}))
+	if len(held) > 0 {
+		annotations = nil
+		if encoded != "" {
+			annotations = map[string]any{sgpumetadata.AssignmentAnnotation: encoded}
 		}
-		c.blockCleanup(needed, node, node, encoded)
-		outcome, conflict := conflictOutcome(outcome, node.Name, fields)
-		c.recordCleanupFailure(outcome, exactBindingPresent)
-		return outcome, conflict
+		released := []managedMetadataField{
+			{section: "labels", key: sgpumetadata.AssignedLabel},
+			{section: "labels", key: sgpumetadata.CliqueLabel},
+		}
+		if len(mokkaOwnedFields(node, released)) == 0 {
+			c.blockCleanup(needed, node, node, encoded)
+			outcome, conflict := conflictOutcome(outcome, node.Name, held)
+			c.recordCleanupFailure(outcome, exactBindingPresent)
+			return outcome, conflict
+		}
 	}
-	payload, err := nodeApplyPayload(node.Name, node.UID, nil, annotations)
+	payload, err := nodeApplyPayload(node, nil, annotations)
 	if err != nil {
 		return c.failCleanup(outcome, err, exactBindingPresent)
 	}
 	response, err := c.patcher.Patch(ctx, node.Name, types.ApplyPatchType, payload, applyOptions())
 	if err != nil {
+		if staleNodeWrite(err) {
+			outcome.State, outcome.Reason = StatePending, ReasonNodeCacheStale
+			c.recordCleanupFailure(outcome, exactBindingPresent)
+			return outcome, fmt.Errorf("%w: %w", ErrNodeCacheStale, err)
+		}
 		outcome.Message = err.Error()
 		if apierrors.IsConflict(err) {
 			outcome.State, outcome.Reason = StateConflict, ReasonNodeMetadataConflict
@@ -372,7 +418,11 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 	if response.UID != node.UID {
 		return c.completeCleanup(needed, outcome, ReasonExactNodeAbsent, exactBindingPresent), nil
 	}
-	if retained := retainedCleanupFields(response, encoded); len(retained) > 0 {
+	retained := retainedCleanupFields(response, encoded)
+	if len(held) == 0 && response.Annotations[sgpumetadata.AssignmentAnnotation] != tombstone {
+		retained = sortedUnique(append(retained, sgpumetadata.AssignmentAnnotation))
+	}
+	if len(retained) > 0 {
 		blockedAfter := response
 		if len(incompatible) > 0 && len(retained) == 1 && retained[0] == sgpumetadata.AssignmentAnnotation {
 			blockedAfter = nil
@@ -382,7 +432,7 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 		c.recordCleanupFailure(outcome, exactBindingPresent)
 		return outcome, conflict
 	}
-	zap.L().Info("Removed sGPU assignment projection from Node",
+	zap.L().Info("Released sGPU assignment on Node",
 		append(outcomeFields(outcome), zap.String("reason", string(needed.Reason)))...)
 	return c.completeCleanup(needed, outcome, ReasonCleaned, exactBindingPresent), nil
 }
@@ -442,7 +492,8 @@ func (c *Controller) AcknowledgedCleanup(
 		return sgpurelease.Cleanup{}, false
 	}
 	return sgpurelease.Cleanup{
-		RackName: rackName, RackUID: key.rackUID, Binding: binding, Reason: reason,
+		RackName: rackName, RackUID: key.rackUID, Binding: binding,
+		AssignmentGeneration: key.assignmentGeneration, Reason: reason,
 	}, true
 }
 
@@ -523,8 +574,8 @@ func MatchesBinding(node *corev1.Node, rack *mokkav1alpha1.SGPURack, slot *mokka
 			return false
 		}
 	}
-	assignment, err := sgpuassignment.EncodeAssignment(rack, slot)
-	if err != nil || node.Annotations[sgpumetadata.AssignmentAnnotation] != assignment {
+	assignment, err := sgpuassignment.DecodeAssignment(node.Annotations[sgpumetadata.AssignmentAnnotation])
+	if err != nil || !assignment.Describes(rack, slot) {
 		return false
 	}
 	projectionLabels := map[string]any{sgpumetadata.AssignedLabel: "true"}
@@ -535,7 +586,11 @@ func MatchesBinding(node *corev1.Node, rack *mokkav1alpha1.SGPURack, slot *mokka
 		projectionFieldsOwned(node, projectionLabels)
 }
 
-func projectionLabels(node *corev1.Node, rack *mokkav1alpha1.SGPURack) (map[string]any, []string) {
+func projectionLabels(
+	node *corev1.Node,
+	rack *mokkav1alpha1.SGPURack,
+	state assignmentState,
+) (map[string]any, []string) {
 	labels := map[string]any{sgpumetadata.AssignedLabel: "true"}
 	incompatible := make([]string, 0, 2)
 	if value, exists := node.Labels[sgpumetadata.AssignedLabel]; exists && value != "true" {
@@ -543,13 +598,13 @@ func projectionLabels(node *corev1.Node, rack *mokkav1alpha1.SGPURack) (map[stri
 	}
 	if clique, hasClique := cliqueValue(rack); hasClique {
 		labels[sgpumetadata.CliqueLabel] = clique
-		if value, exists := node.Labels[sgpumetadata.CliqueLabel]; exists && value != clique {
+		if incompatibleClique(node, clique, state) {
 			incompatible = append(incompatible, sgpumetadata.CliqueLabel)
 		}
 	} else if _, exists := node.Labels[sgpumetadata.CliqueLabel]; exists {
 		current, err := sgpuassignment.DecodeAssignment(node.Annotations[sgpumetadata.AssignmentAnnotation])
 		slot := findSlotByUID(rack, node.UID)
-		if err == nil && slot != nil && assignmentMatches(current, rack, slot) {
+		if err == nil && slot != nil && current.Describes(rack, slot) {
 			labels[sgpumetadata.CliqueLabel] = nil
 		} else {
 			incompatible = append(incompatible, sgpumetadata.CliqueLabel)
@@ -558,10 +613,71 @@ func projectionLabels(node *corev1.Node, rack *mokkav1alpha1.SGPURack) (map[stri
 	return labels, incompatible
 }
 
-func projectionIsCurrent(node *corev1.Node, labels map[string]any, assignment string) bool {
-	if node.Annotations[sgpumetadata.AssignmentAnnotation] != assignment {
+// incompatibleClique reports whether the Node's clique label holds a value
+// other than clique that the projection must not replace. Mokka's own value
+// from the older state that publishing the binding replaces is not: a cached
+// copy that lags a release still holds the old rack's value, and the write's
+// resourceVersion precondition rejects a write decided from it. Another owner
+// of the label still conflicts through foreignOwnedFields.
+func incompatibleClique(node *corev1.Node, clique string, state assignmentState) bool {
+	value, exists := node.Labels[sgpumetadata.CliqueLabel]
+	if !exists || value == clique {
 		return false
 	}
+
+	return state != assignmentOlder ||
+		!mokkaOwnsField(node.ManagedFields, managedMetadataField{section: "labels", key: sgpumetadata.CliqueLabel})
+}
+
+// assignmentState is how a Node's assignment annotation relates to a binding.
+type assignmentState int
+
+const (
+	// assignmentCurrent publishes the binding at its assignment generation.
+	assignmentCurrent assignmentState = iota
+	// assignmentOlder is absent, or records an older generation of the same
+	// Node UID, which publishing the binding replaces.
+	assignmentOlder
+	// assignmentSuperseded records the binding's generation or a newer one for
+	// another state, such as a release's tombstone. Publishing the binding
+	// would lower or reuse that generation, so it waits for a newer one.
+	assignmentSuperseded
+	// assignmentForeign is not an assignment annotation of this Node UID.
+	assignmentForeign
+)
+
+func classifyAssignment(
+	encoded string,
+	rack *mokkav1alpha1.SGPURack,
+	slot *mokkav1alpha1.SGPURackNode,
+) assignmentState {
+	if encoded == "" {
+		return assignmentOlder
+	}
+	current, err := sgpuassignment.DecodeAssignment(encoded)
+	switch {
+	case err != nil || current.NodeUID != slot.NodeRef.UID:
+		return assignmentForeign
+	case current.Describes(rack, slot):
+		return assignmentCurrent
+	case current.Generation < slot.NodeRef.AssignmentGeneration:
+		return assignmentOlder
+	default:
+		return assignmentSuperseded
+	}
+}
+
+// publishedGeneration returns the rack's published generation while it covers
+// the rack's current spec, and with it every binding in that spec.
+func publishedGeneration(rack *mokkav1alpha1.SGPURack) (int64, bool) {
+	published := rack.Status.Published
+	if published == nil || published.RackSpecGeneration != rack.Generation {
+		return 0, false
+	}
+	return published.Generation, true
+}
+
+func labelsCurrent(node *corev1.Node, labels map[string]any) bool {
 	for key, desired := range labels {
 		current, exists := node.Labels[key]
 		if desired == nil {
@@ -752,7 +868,7 @@ func fieldsV1Owns(raw []byte, path []string) bool {
 
 func retainedCleanupFields(node *corev1.Node, assignment string) []string {
 	retained := make([]string, 0, 3)
-	if node.Annotations[sgpumetadata.AssignmentAnnotation] == assignment {
+	if assignment != "" && node.Annotations[sgpumetadata.AssignmentAnnotation] == assignment {
 		retained = append(retained, sgpumetadata.AssignmentAnnotation)
 	}
 	if _, exists := node.Labels[sgpumetadata.AssignedLabel]; exists {
@@ -769,8 +885,14 @@ func sortedUnique(fields []string) []string {
 	return slices.Compact(fields)
 }
 
-func nodeApplyPayload(name string, uid types.UID, labels, annotations map[string]any) ([]byte, error) {
-	metadata := map[string]any{"name": name, "uid": uid}
+// nodeApplyPayload applies to the exact Node instance at the resourceVersion
+// its metadata was decided from, so a Node that changed since then is reread
+// rather than overwritten, and no newer assignment generation is lost.
+func nodeApplyPayload(node *corev1.Node, labels, annotations map[string]any) ([]byte, error) {
+	metadata := map[string]any{"name": node.Name, "uid": node.UID}
+	if node.ResourceVersion != "" {
+		metadata["resourceVersion"] = node.ResourceVersion
+	}
 	if len(labels) > 0 {
 		metadata["labels"] = labels
 	}
@@ -792,6 +914,14 @@ func applyOptions() metav1.PatchOptions {
 	return metav1.PatchOptions{FieldManager: FieldManager, Force: ptr.To(false)}
 }
 
+// staleNodeWrite reports whether the API server rejected a Node write only
+// because the Node changed after the cached copy the write was decided from.
+// An apply that would take a field another manager owns is rejected with
+// FieldManagerConflict causes instead.
+func staleNodeWrite(err error) bool {
+	return apierrors.IsConflict(err) && !apierrors.HasStatusCause(err, metav1.CauseTypeFieldManagerConflict)
+}
+
 func cliqueValue(rack *mokkav1alpha1.SGPURack) (string, bool) {
 	if rack == nil {
 		return "", false
@@ -799,24 +929,29 @@ func cliqueValue(rack *mokkav1alpha1.SGPURack) (string, bool) {
 	return fmt.Sprintf("%s.%d", rack.Spec.Identity.FabricUUID, rack.Spec.Identity.CliqueID), true
 }
 
-func assignmentMatches(current sgpuassignment.Assignment, rack *mokkav1alpha1.SGPURack, slot *mokkav1alpha1.SGPURackNode) bool {
-	return current.Version == sgpuassignment.AssignmentVersion && rack != nil && slot != nil && slot.NodeRef != nil &&
-		current.Inventory == (sgpuassignment.ObjectReference{Name: rack.Spec.InventoryRef.Name, UID: rack.Spec.InventoryRef.UID}) &&
-		current.Rack == (sgpuassignment.ObjectReference{Name: rack.Name, UID: rack.UID}) &&
-		current.RackGroup == rack.Spec.Identity.RackGroup && current.RackIndex == rack.Spec.Identity.RackIndex &&
-		current.NodeIndex == slot.Index && current.NodeUID == slot.NodeRef.UID
+// releaseTombstone returns the tombstone that releases the binding needed
+// retires, one assignment generation above it. Generations only grow for a
+// Node UID, so a lower one on the Node is an older state the release replaces.
+// It reports false when the Node already records a newer state, another
+// binding at this generation, or a value that is not this Node's.
+func releaseTombstone(encoded string, needed sgpurelease.Cleanup) (string, bool) {
+	if encoded != "" {
+		current, err := sgpuassignment.DecodeAssignment(encoded)
+		if err != nil || current.NodeUID != needed.Binding.Node.UID ||
+			current.Generation > needed.AssignmentGeneration ||
+			(current.Generation == needed.AssignmentGeneration && !current.Tombstone() && !namesBinding(current, needed)) {
+			return "", false
+		}
+	}
+	tombstone, err := sgpuassignment.EncodeTombstone(needed.Binding.Node.UID, needed.AssignmentGeneration+1)
+	return tombstone, err == nil
 }
 
-func cleanupAssignmentMatches(current sgpuassignment.Assignment, needed sgpurelease.Cleanup) bool {
+func namesBinding(current sgpuassignment.Assignment, needed sgpurelease.Cleanup) bool {
 	binding := needed.Binding
-	if current.Version != sgpuassignment.AssignmentVersion || current.Inventory.Name != binding.Coordinate.Group.InventoryName ||
-		current.Inventory.UID != binding.Coordinate.Group.InventoryUID || current.Rack.Name != needed.RackName ||
-		current.Rack.UID != needed.RackUID ||
-		current.RackGroup != binding.Coordinate.Group.RackGroup || current.RackIndex != binding.Coordinate.RackIndex ||
-		current.NodeIndex != binding.Coordinate.NodeIndex || current.NodeUID != binding.Node.UID {
-		return false
-	}
-	return true
+	return current.Rack == (sgpuassignment.ObjectReference{Name: needed.RackName, UID: needed.RackUID}) &&
+		current.RackGroup == binding.Coordinate.Group.RackGroup && current.RackIndex == binding.Coordinate.RackIndex &&
+		current.NodeIndex == binding.Coordinate.NodeIndex && current.NodeUID == binding.Node.UID
 }
 
 func (c *Controller) duplicateBindings(uid types.UID) (int, error) {
@@ -850,6 +985,7 @@ func outcomeFor(rack *mokkav1alpha1.SGPURack, slot *mokkav1alpha1.SGPURackNode) 
 		RackGroup: rack.Spec.Identity.RackGroup, RackName: rack.Name, RackUID: rack.UID,
 		RackIndex: rack.Spec.Identity.RackIndex, NodeIndex: slot.Index,
 		NodeName: slot.NodeRef.Name, NodeUID: slot.NodeRef.UID,
+		AssignmentGeneration: slot.NodeRef.AssignmentGeneration,
 	}
 }
 
@@ -860,6 +996,7 @@ func cleanupOutcome(needed sgpurelease.Cleanup) Outcome {
 		RackGroup: binding.Coordinate.Group.RackGroup, RackName: needed.RackName, RackUID: needed.RackUID,
 		RackIndex: binding.Coordinate.RackIndex, NodeIndex: binding.Coordinate.NodeIndex,
 		NodeName: needed.Binding.Node.Name, NodeUID: needed.Binding.Node.UID,
+		AssignmentGeneration: needed.AssignmentGeneration,
 	}
 }
 
@@ -874,6 +1011,12 @@ func (c *Controller) record(outcome Outcome) {
 	if outcome.State == StateConflict && outcome.Reason == ReasonNodeMetadataConflict {
 		c.putOutcomeLocked(outcome)
 	}
+}
+
+func (c *Controller) pending(outcome Outcome, reason string) Outcome {
+	outcome.State, outcome.Reason = StatePending, reason
+	c.record(outcome)
+	return outcome
 }
 
 func (c *Controller) fail(outcome Outcome, err error) (Outcome, error) {
@@ -899,6 +1042,7 @@ func outcomeFields(outcome Outcome) []zap.Field {
 		zap.String("rack", outcome.RackName),
 		zap.Int32("nodeIndex", outcome.NodeIndex),
 		zap.String("inventory", outcome.InventoryName),
+		zap.Int64("assignmentGeneration", outcome.AssignmentGeneration),
 	}
 }
 
@@ -1112,6 +1256,7 @@ func bindingKeyForOutcome(outcome Outcome) bindingKey {
 		rackGroup: outcome.RackGroup, rackName: outcome.RackName, rackUID: outcome.RackUID,
 		rackIndex: outcome.RackIndex, nodeIndex: outcome.NodeIndex,
 		nodeName: outcome.NodeName, nodeUID: outcome.NodeUID,
+		assignmentGeneration: outcome.AssignmentGeneration,
 	}
 }
 
@@ -1122,5 +1267,6 @@ func bindingKeyForCleanup(needed sgpurelease.Cleanup) bindingKey {
 		rackGroup: binding.Coordinate.Group.RackGroup, rackName: needed.RackName, rackUID: needed.RackUID,
 		rackIndex: binding.Coordinate.RackIndex, nodeIndex: binding.Coordinate.NodeIndex,
 		nodeName: binding.Node.Name, nodeUID: binding.Node.UID,
+		assignmentGeneration: needed.AssignmentGeneration,
 	}
 }

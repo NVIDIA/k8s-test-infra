@@ -12,6 +12,7 @@ import (
 
 	mokkav1alpha1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/allocate"
+	sgpuassignment "github.com/NVIDIA/k8s-test-infra/internal/sgpu/assignment"
 )
 
 //nolint:revive // These names define one cohesive informer index contract.
@@ -121,4 +122,8 @@ type Cache interface {
 	RacksByInventoryGroup(uid types.UID, group string) ([]*mokkav1alpha1.SGPURack, error)
 	AllocationNodeGeneration() uint64
 	AllocationNodes() ([]allocate.KubernetesNode, error)
+	// NodeAssignment returns the cached assignment annotation of the exact Node
+	// instance. It reports false when that Node is not cached, or its
+	// annotation is absent, unreadable, or another Node's.
+	NodeAssignment(name string, uid types.UID) (sgpuassignment.Assignment, bool)
 }

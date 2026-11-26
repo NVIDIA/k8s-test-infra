@@ -76,17 +76,21 @@ func ReasonFor(reason allocate.ReleaseReason) Reason {
 	return Reason(reason)
 }
 
-// Cleanup is the exact binding whose Node projection must be removed before
+// Cleanup is the exact binding whose Node projection must be released before
 // reconciliation may clear or retire its rack coordinate.
 type Cleanup struct {
 	RackName string
 	RackUID  types.UID
 	Binding  allocate.Binding
-	Reason   Reason
+	// AssignmentGeneration is the binding's generation in its rack, zero for a
+	// binding recorded before assignment generations. The release fences it.
+	AssignmentGeneration int64
+	Reason               Reason
 }
 
 // MatchesRack reports whether rack still holds the exact binding this cleanup
-// retires: the same rack instance and coordinate, bound to the same Node.
+// retires: the same rack instance and coordinate, bound to the same Node at
+// the same assignment generation.
 func (c Cleanup) MatchesRack(rack *mokkav1alpha1.SGPURack) bool {
 	binding := c.Binding
 	if rack == nil || rack.Name != c.RackName || rack.UID != c.RackUID ||
@@ -97,7 +101,8 @@ func (c Cleanup) MatchesRack(rack *mokkav1alpha1.SGPURack) bool {
 		return false
 	}
 	slot := rack.Spec.NodeByIndex(binding.Coordinate.NodeIndex)
-	return slot != nil && slot.BoundTo(binding.Node.Name, binding.Node.UID)
+	return slot != nil && slot.BoundTo(binding.Node.Name, binding.Node.UID) &&
+		slot.NodeRef.AssignmentGeneration == c.AssignmentGeneration
 }
 
 // Gate is the acknowledgement seam implemented by Node projection.
