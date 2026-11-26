@@ -304,8 +304,14 @@ func TestControllerRejectsProjectedLabelPlacementWithoutOscillation(t *testing.T
 	require.NotNil(t, retained.Spec.Nodes[0].NodeRef)
 	require.Equal(t, node.UID, retained.Spec.Nodes[0].NodeRef.UID)
 	require.True(t, nodeIsProjected(nodes.snapshot(node.Name), node.UID))
+	// Readers need every revision in the manifest, so the last-good rack's status
+	// still publishes the inventory's new revision.
+	require.Eventually(t, func() bool {
+		published := getAcceptanceRack(ctx, t, mokka, rackName).Status.Published
+		return published != nil && published.InventoryRef.Generation == invalid.Generation
+	}, 5*time.Second, 20*time.Millisecond)
 	for _, action := range mokka.Actions() {
-		if action.GetResource().Resource == "sgpuracks" {
+		if action.GetResource().Resource == "sgpuracks" && action.GetSubresource() == "" {
 			require.NotContains(t, []string{"patch", "update", "delete"}, action.GetVerb(),
 				"an invalid inventory must not mutate last-good racks")
 		}
