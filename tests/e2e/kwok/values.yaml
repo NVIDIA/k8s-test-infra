@@ -10,5 +10,4 @@ controlPlane:
   image: {repository: mokka-control-plane, tag: e2e, pullPolicy: Never}
 kwok:
   enabled: true
-  dataPlane:
-    image: {repository: mokka-kwok, tag: e2e, pullPolicy: Never}
+  image: {repository: mokka-kwok, tag: e2e, pullPolicy: Never}

@@ -53,7 +53,7 @@ tests:
   - it: can enable KWOK with no saved data-plane image settings
     set:
       kwok.enabled: true
-      kwok.dataPlane: null
+      kwok.image: null
     asserts:
       - equal:
           path: spec.template.spec.containers[0].image
@@ -62,4 +62,15 @@ tests:
       - equal:
           path: spec.template.spec.containers[0].imagePullPolicy
           value: IfNotPresent
+        documentIndex: 4
+
+  - it: uses the shared KWOK image
+    set:
+      kwok.enabled: true
+      kwok.image.repository: registry.example/kwok
+      kwok.image.tag: custom
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: registry.example/kwok:custom
         documentIndex: 4
