@@ -86,13 +86,13 @@ func TestValidatePlacementSelectorRejectsProjectedLabels(t *testing.T) {
 	for _, key := range []string{sgpumetadata.AssignedLabel, sgpumetadata.CliqueLabel} {
 		t.Run(key+"/matchLabels", func(t *testing.T) {
 			err := ValidatePlacementSelector(&metav1.LabelSelector{MatchLabels: map[string]string{key: "value"}}, mokkav1.NodeTypeCPU)
-			require.EqualError(t, err, `selector must not reference controller-owned label "`+key+`"`)
+			require.EqualError(t, err, `rack-group placement selector cannot use reserved label "`+key+`"`)
 		})
 		for _, expression := range expressions {
 			expression.Key = key
 			t.Run(key+"/"+string(expression.Operator), func(t *testing.T) {
 				err := ValidatePlacementSelector(&metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{expression}}, mokkav1.NodeTypeCPU)
-				require.EqualError(t, err, `selector must not reference controller-owned label "`+key+`"`)
+				require.EqualError(t, err, `rack-group placement selector cannot use reserved label "`+key+`"`)
 			})
 		}
 	}

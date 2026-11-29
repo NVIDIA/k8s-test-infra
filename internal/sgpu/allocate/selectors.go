@@ -114,11 +114,11 @@ func compileUserSelector(selector *metav1.LabelSelector, nodeType mokkav1alpha1.
 	}
 	for _, key := range reserved {
 		if _, exists := selector.MatchLabels[key]; exists {
-			return nil, fmt.Errorf("selector must not reference controller-owned label %q", key)
+			return nil, fmt.Errorf("rack-group placement selector cannot use reserved label %q", key)
 		}
 		for _, expression := range selector.MatchExpressions {
 			if expression.Key == key {
-				return nil, fmt.Errorf("selector must not reference controller-owned label %q", key)
+				return nil, fmt.Errorf("rack-group placement selector cannot use reserved label %q", key)
 			}
 		}
 	}

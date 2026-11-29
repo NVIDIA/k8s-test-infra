@@ -283,7 +283,7 @@ func TestControllerRejectsProjectedLabelPlacementWithoutOscillation(t *testing.T
 	require.NoError(t, err)
 	controller.queues.inventories.Add(inventory.Name)
 
-	wantValidationError := `rack group "compute" selector: selector must not reference controller-owned label "` +
+	wantValidationError := `rack group "compute" selector: rack-group placement selector cannot use reserved label "` +
 		sgpumetadata.AssignedLabel + `"`
 	require.Eventually(t, func() bool {
 		current, err := mokka.MokkaV1alpha1().SGPUInventories().Get(ctx, inventory.Name, metav1.GetOptions{})

@@ -199,10 +199,8 @@ create a group with a new ID. The API rejects `mokka.nvidia.com/node-type`
 in placement selectors. The control plane applies the group selector and node type together.
 A node with the `mokka.nvidia.com/node-type=KWOK` label or the
 `kwok.x-k8s.io/node` annotation matches only KWOK groups. CPU groups also
-accept nodes without a type label. KWOK racks carry the
-`mokka.nvidia.com/kwok-shard` label. The control plane sets it to the replica name from
-`--kwok-shard-name`. The chart sets this flag from `controlPlane.kwokShardName`.
-The default is `mokka-kwok-data-plane-0`.
+accept nodes without a type label. The `mokka.nvidia.com/kwok-shard` label on each KWOK rack
+identifies the data-plane replica responsible for it.
 
 Only Nodes with `mokka.nvidia.com/sgpu-node=true` enter the control plane's cache.
 An empty placement selector matches every eligible Node of the group's type.
@@ -210,6 +208,19 @@ A nonempty selector also requires the Node to match its labels. Placement select
 `mokka.nvidia.com/sgpu-assigned` or `nvidia.com/gpu.clique` because those labels
 are derived from placement. Such an inventory is rejected without changing its
 last materialized racks or bindings.
+
+For KWOK rack groups, placement selectors also exclude GPU discovery labels,
+including:
+
+- `nvidia.com/gpu.product`
+- `nvidia.com/gpu.count`
+- `nvidia.com/gpu.memory`
+- `nvidia.com/mig.strategy`
+- `feature.node.kubernetes.io/pci-10de.present`
+
+A rack group must select a Node before the data plane can publish GPU labels
+on it. Use a label set when the Node is created, such as `mokka.nvidia.com/pool`,
+for rack placement. Pods can use GPU discovery labels in their own Node selectors.
 
 The supported topology envelope is 100,000 eligible Nodes, 100,000 generated
 racks, and 64 declared rack groups across all `SGPUInventory` resources. A rack

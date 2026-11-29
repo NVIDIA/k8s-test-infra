@@ -699,7 +699,7 @@ func TestReconcileProjectedLabelSelectorRetainsBindingWithoutWrites(t *testing.T
 	require.NoError(t, err)
 	require.False(t, result.Accepted)
 	require.Equal(t,
-		`rack group "group" selector: selector must not reference controller-owned label "`+sgpumetadata.CliqueLabel+`"`,
+		`rack group "group" selector: rack-group placement selector cannot use reserved label "`+sgpumetadata.CliqueLabel+`"`,
 		result.ValidationError,
 	)
 	require.Empty(t, result.CleanupNeeded)
