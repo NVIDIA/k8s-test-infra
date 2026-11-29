@@ -631,6 +631,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "securityContext": { "type": "object" }
           }
         }
       }

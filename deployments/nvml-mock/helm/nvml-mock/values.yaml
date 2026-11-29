@@ -658,7 +658,9 @@ kwok:
     tag: ""  # Defaults to the chart appVersion.
     digest: ""
     pullPolicy: ""
-  dataPlane: {}
+  dataPlane:
+    # -- Override individual container security settings.
+    securityContext: {}
 
 # Mokka Control Plane (MEP-0001). Defaults to disabled.
 controlPlane:

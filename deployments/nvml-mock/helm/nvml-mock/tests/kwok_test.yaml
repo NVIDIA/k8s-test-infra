@@ -85,3 +85,18 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: kwok.enabled requires controlPlane.enabled=true
+
+  - it: overrides container security settings and retains the other defaults
+    set:
+      kwok.enabled: true
+      controlPlane.enabled: true
+      kwok.dataPlane.securityContext.readOnlyRootFilesystem: false
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: false
+        documentIndex: 4
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.capabilities.drop
+          value: [ALL]
+        documentIndex: 4
