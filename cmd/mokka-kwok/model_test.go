@@ -35,11 +35,24 @@ func parseConfig(t *testing.T, args []string) (config, error) {
 	return c, err
 }
 
+func TestKubeAPILimits(t *testing.T) {
+	t.Parallel()
+	args := []string{"data-plane", "--shard-name=replica-0"}
+	c, err := parseConfig(t, append(args, "--kube-api-qps=12.5", "--kube-api-burst=23"))
+	require.NoError(t, err)
+	require.InDelta(t, 12.5, c.kubeQPS, 0.001)
+	require.Equal(t, 23, c.kubeBurst)
+	for _, flag := range []string{"--kube-api-qps=0", "--kube-api-qps=NaN", "--kube-api-burst=0"} {
+		_, err := parseConfig(t, append(args, flag))
+		require.Error(t, err)
+	}
+}
+
 func TestConfig(t *testing.T) {
 	t.Parallel()
 	c, err := parseConfig(t, []string{"data-plane", "--shard-name", "replica-0"})
 	require.NoError(t, err)
-	require.Equal(t, config{shard: "replica-0", listen: ":8080"}, c)
+	require.Equal(t, config{kubeQPS: 50, kubeBurst: 100, shard: "replica-0", listen: ":8080"}, c)
 	for _, args := range [][]string{nil, {"data-plane"}, {"data-plane", "--shard-name", "bad/name"}, {"data-plane", "--shard-name", "valid", "--listen-addr", "bad"}} {
 		_, err = parseConfig(t, args)
 		require.Error(t, err)
