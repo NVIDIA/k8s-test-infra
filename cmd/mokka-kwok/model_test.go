@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/urfave/cli/v3"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -21,13 +22,26 @@ import (
 	mokkafake "github.com/NVIDIA/k8s-test-infra/pkg/generated/clientset/versioned/fake"
 )
 
+func parseConfig(t *testing.T, args []string) (config, error) {
+	t.Helper()
+	var c config
+	app := newCLI()
+	app.Commands[0].Action = func(_ context.Context, cmd *cli.Command) error {
+		var err error
+		c, err = configFrom(cmd)
+		return err
+	}
+	err := app.Run(t.Context(), append([]string{"mokka-kwok"}, args...))
+	return c, err
+}
+
 func TestConfig(t *testing.T) {
 	t.Parallel()
-	c, err := parseConfig([]string{"data-plane", "--shard-name", "replica-0"})
+	c, err := parseConfig(t, []string{"data-plane", "--shard-name", "replica-0"})
 	require.NoError(t, err)
 	require.Equal(t, config{shard: "replica-0", listen: ":8080"}, c)
 	for _, args := range [][]string{nil, {"data-plane"}, {"data-plane", "--shard-name", "bad/name"}, {"data-plane", "--shard-name", "valid", "--listen-addr", "bad"}} {
-		_, err = parseConfig(args)
+		_, err = parseConfig(t, args)
 		require.Error(t, err)
 	}
 }
