@@ -692,7 +692,7 @@ omit the flag and let every gate keep its default.
 {{- join "," $pairs -}}
 {{- end }}
 
-{{/* A single StatefulSet replica owns KWOK racks for this milestone. */}}
+{{/* TODO(#1331): Use the StatefulSet ordinal to name the sole replica until the chart supports multiple replicas. */}}
 {{- define "nvml-mock.kwokDataPlaneName" -}}mokka-kwok-data-plane{{- end -}}
 
 {{/* Kubernetes ORs required terms. Append the exclusion to each nonempty term.
