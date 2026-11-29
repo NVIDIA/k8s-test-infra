@@ -245,11 +245,15 @@ build-mockfs: ## Build mockfs
 # (tests/e2e/go/framework/config/config.go), so a built image is what `make e2e` expects.
 MOKKA_IMAGE ?= nvml-mock:e2e
 MOKKA_IMAGE_PLATFORM ?=
+ifdef MOKKA_IMAGE_GOAUTH_FILE
+MOKKA_IMAGE_PROXY_ARGS := --build-arg GOPROXY --secret "id=goauth,src=$(MOKKA_IMAGE_GOAUTH_FILE)"
+endif
 
 .PHONY: mokka-image
 mokka-image: ## Build the main Mokka image (node daemon and mock libraries): make mokka-image [MOKKA_IMAGE=repo:tag] [MOKKA_IMAGE_PLATFORM=linux/amd64]
 	docker build $(if $(MOKKA_IMAGE_PLATFORM),--platform "$(MOKKA_IMAGE_PLATFORM)") \
 		--file deployments/nvml-mock/Dockerfile \
+		$(MOKKA_IMAGE_PROXY_ARGS) \
 		--build-arg GOLANG_VERSION=$(shell ./hack/golang-version.sh) \
 		--tag "$(MOKKA_IMAGE)" \
 		.

@@ -12,7 +12,11 @@ h=(helm --kube-context "$context" --namespace mokka)
 
 # Use the same pre-built node-daemon image as the other e2e jobs.
 docker image inspect nvml-mock:e2e >/dev/null
-docker build -f deployments/control-plane/Dockerfile -t mokka-control-plane:e2e .
+build_args=(--build-arg "GOLANG_VERSION=$(./hack/golang-version.sh)")
+if [[ -n ${MOKKA_IMAGE_GOAUTH_FILE:-} ]]; then
+  build_args+=(--build-arg GOPROXY --secret "id=goauth,src=$MOKKA_IMAGE_GOAUTH_FILE")
+fi
+docker build "${build_args[@]}" -f deployments/control-plane/Dockerfile -t mokka-control-plane:e2e .
 make build-mokka-kwok
 docker build -f deployments/mokka-kwok/Dockerfile -t mokka-kwok:e2e dist/kwok
 kind load docker-image --name "$cluster" nvml-mock:e2e mokka-control-plane:e2e mokka-kwok:e2e

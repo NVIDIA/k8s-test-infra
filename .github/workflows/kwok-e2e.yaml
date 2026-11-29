@@ -26,6 +26,7 @@ on:
       - "tests/e2e/go/scenario_kwok_test.go"
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   e2e-kwok:
@@ -43,6 +44,16 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
         with:
           go-version: ${{ steps.toolchain.outputs.version }}
+      - name: Configure the DGXC Go proxy
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/setup-dgxc-goproxy
+        with:
+          mode: routed
+          repo-key: dgxc-go-virtual-curated
+
+      - name: Assert the proxy is actually in front
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        run: ./hack/check-goproxy.sh
       - if: inputs.use_image_artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -53,11 +64,11 @@ jobs:
         run: make image-load TARBALL="${RUNNER_TEMP}/nvml-mock.tar" IMAGE=nvml-mock:e2e
       - name: Build the node-daemon image for the PR
         if: ${{ !inputs.use_image_artifact }}
-        run: make mokka-image
+        run: make mokka-image MOKKA_IMAGE_GOAUTH_FILE="${GOAUTH:-}"
       - name: Create kind cluster
         run: ./hack/e2e-ci-cluster.sh
       - name: Install KWOK and Mokka
-        run: make e2e-kwok-setup
+        run: MOKKA_IMAGE_GOAUTH_FILE="${GOAUTH:-}" make e2e-kwok-setup
       - name: Test rack binding and node-daemon placement
         run: make e2e-kwok
       - name: Show cluster state on failure
@@ -66,3 +77,6 @@ jobs:
           kubectl get nodes,pods -A -o wide
           kubectl get sgpuracks -o yaml
           kubectl get events -A --sort-by=.lastTimestamp | tail -80
+      - name: Remove the proxy credential
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/dgxc-goauth"

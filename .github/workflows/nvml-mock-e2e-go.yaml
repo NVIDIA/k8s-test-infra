@@ -154,6 +154,7 @@ jobs:
     needs: [build-nvmlmock-image]
     permissions:
       contents: read
+      id-token: write
     uses: ./.github/workflows/kwok-e2e.yaml
     with:
       use_image_artifact: true
