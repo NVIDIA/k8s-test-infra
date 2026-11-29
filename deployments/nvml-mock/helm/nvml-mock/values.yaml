@@ -652,12 +652,13 @@ integrations:
 kwok:
   # -- Deploy the single KWOK data-plane replica.
   enabled: false
-  dataPlane:
-    image:
-      repository: ghcr.io/nvidia/mokka-kwok
-      tag: ""  # Defaults to the chart appVersion.
-      digest: ""
-      pullPolicy: ""
+  # -- Image shared by KWOK workloads.
+  image:
+    repository: ghcr.io/nvidia/mokka-kwok
+    tag: ""  # Defaults to the chart appVersion.
+    digest: ""
+    pullPolicy: ""
+  dataPlane: {}
 
 # Mokka Control Plane (MEP-0001). Defaults to disabled.
 controlPlane:

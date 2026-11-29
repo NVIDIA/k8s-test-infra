@@ -626,11 +626,11 @@
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean" },
+        "image": { "$ref": "#/properties/controlPlane/properties/image" },
         "dataPlane": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "image": { "$ref": "#/properties/controlPlane/properties/image" }
           }
         }
       }
