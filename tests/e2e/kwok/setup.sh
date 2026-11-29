@@ -17,8 +17,7 @@ if [[ -n ${MOKKA_IMAGE_GOAUTH_FILE:-} ]]; then
   build_args+=(--build-arg GOPROXY --secret "id=goauth,src=$MOKKA_IMAGE_GOAUTH_FILE")
 fi
 docker build "${build_args[@]}" -f deployments/control-plane/Dockerfile -t mokka-control-plane:e2e .
-make build-mokka-kwok
-docker build -f deployments/mokka-kwok/Dockerfile -t mokka-kwok:e2e dist/kwok
+docker build "${build_args[@]}" -f deployments/mokka-kwok/Dockerfile -t mokka-kwok:e2e .
 kind load docker-image --name "$cluster" nvml-mock:e2e mokka-control-plane:e2e mokka-kwok:e2e
 
 # The pinned upstream deployment enables Stage resources and selects only Nodes
