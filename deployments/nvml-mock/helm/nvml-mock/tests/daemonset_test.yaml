@@ -1466,6 +1466,7 @@ tests:
   - it: keeps all alternative placement terms off labeled KWOK nodes
     set:
       kwok.enabled: true
+      controlPlane.enabled: true
       affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms:
         - matchExpressions: [{key: pool, operator: In, values: [blue]}]
         - matchFields: [{key: metadata.name, operator: In, values: [worker]}]

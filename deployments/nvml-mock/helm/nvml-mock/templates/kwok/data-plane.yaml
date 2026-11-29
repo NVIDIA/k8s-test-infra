@@ -1,4 +1,7 @@
 {{- if (.Values.kwok | default dict).enabled }}
+{{- if not (.Values.controlPlane | default dict).enabled }}
+{{- fail "kwok.enabled requires controlPlane.enabled=true" }}
+{{- end }}
 {{- $settings := .Values.kwok.image | default dict }}
 {{- $image := merge (deepCopy $settings) (dict "repository" "ghcr.io/nvidia/mokka-kwok") }}
 {{- $name := include "nvml-mock.kwokDataPlaneName" . }}
