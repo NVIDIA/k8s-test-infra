@@ -659,6 +659,8 @@ kwok:
     digest: ""
     pullPolicy: ""
   dataPlane:
+    # -- Additional Pod labels. The chart owns the name and instance labels.
+    podLabels: {}
     # -- Placement settings for the data-plane Pod. It must run on a real Node.
     nodeSelector: {}
     affinity: {}
