@@ -69,6 +69,7 @@ spec:
         app.kubernetes.io/instance: {{ .Release.Name }}
     spec:
       serviceAccountName: {{ $name }}
+      automountServiceAccountToken: true
       {{- with include "nvml-mock.imagePullSecrets" . }}
       {{- . | nindent 6 }}
       {{- end }}

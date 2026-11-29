@@ -24,6 +24,10 @@ tests:
           value: 1
         documentIndex: 4
       - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: true
+        documentIndex: 4
+      - equal:
           path: spec.template.spec.serviceAccountName
           value: mokka-kwok-data-plane
         documentIndex: 4
