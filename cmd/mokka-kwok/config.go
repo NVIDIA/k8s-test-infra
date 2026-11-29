@@ -32,7 +32,7 @@ func (c config) validate() error {
 		return errors.New("expected a DNS label for --shard-name")
 	}
 	if !(c.kubeQPS > 0 && c.kubeQPS <= math.MaxFloat32) || float32(c.kubeQPS) == 0 || c.kubeBurst < 1 {
-		return errors.New("Kubernetes API QPS and burst must be positive and representable")
+		return errors.New("invalid Kubernetes API limits: QPS and burst must be positive and representable")
 	}
 	if _, _, err := net.SplitHostPort(c.listen); err != nil {
 		return fmt.Errorf("invalid listen address: %w", err)

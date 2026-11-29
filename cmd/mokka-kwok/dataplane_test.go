@@ -50,10 +50,10 @@ func TestKubeAPILimits(t *testing.T) {
 
 func TestLoggingOptions(t *testing.T) {
 	t.Setenv("MOKKA_LOG_LEVEL", "invalid-level")
-	args := []string{"mokka-kwok", "data-plane", "--shard-name=replica-0"}
-	require.ErrorContains(t, newCLI().Run(t.Context(), args), "unknown log level")
+	args := []string{"mokka-kwok", "data-plane", "--shard-name=replica-0", "--log-level=warn"}
+	require.ErrorContains(t, newCLI().Run(t.Context(), args[:3]), "unknown log level")
 	t.Setenv("MOKKA_LOG_FORMAT", "invalid-format")
-	require.ErrorContains(t, newCLI().Run(t.Context(), append(args, "--log-level=warn")), "unknown log format")
+	require.ErrorContains(t, newCLI().Run(t.Context(), args), "unknown log format")
 }
 
 func TestConfig(t *testing.T) {
