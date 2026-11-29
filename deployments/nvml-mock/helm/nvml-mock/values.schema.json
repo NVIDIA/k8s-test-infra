@@ -621,6 +621,11 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "nodeSelector": { "type": "object", "additionalProperties": { "type": "string" } },
+            "affinity": { "type": "object" },
+            "priorityClassName": { "type": "string" },
+            "topologySpreadConstraints": { "type": "array", "items": { "type": "object" } },
+            "tolerations": { "type": "array", "items": { "type": "object" } },
             "labels": { "type": "object", "additionalProperties": { "type": "string" } },
             "annotations": { "type": "object", "additionalProperties": { "type": "string" } },
             "securityContext": { "type": "object" }

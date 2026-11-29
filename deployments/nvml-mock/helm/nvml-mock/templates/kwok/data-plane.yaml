@@ -81,14 +81,23 @@ spec:
       {{- with include "nvml-mock.imagePullSecrets" . }}
       {{- . | nindent 6 }}
       {{- end }}
+      {{- with $dp.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      {{- with $dp.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $dp.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $dp.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-              - matchExpressions:
-                  - key: mokka.nvidia.com/node-type
-                    operator: NotIn
-                    values: [KWOK]
+        {{- include "nvml-mock.realNodeAffinity" (dict "affinity" $dp.affinity "excludeKWOK" true) | nindent 8 }}
       containers:
         - name: data-plane
           image: {{ include "nvml-mock.image" (dict "image" $image "context" $) | quote }}
