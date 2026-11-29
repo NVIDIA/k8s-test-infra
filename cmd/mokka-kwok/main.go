@@ -16,6 +16,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	mokkafeatures "github.com/NVIDIA/k8s-test-infra/internal/features"
 	"github.com/NVIDIA/k8s-test-infra/internal/logging"
 	mokkaclient "github.com/NVIDIA/k8s-test-infra/pkg/generated/clientset/versioned"
 )
@@ -40,6 +41,7 @@ func newCLI() *cli.Command {
 				&cli.IntFlag{Name: "kube-api-burst", Value: defaults.kubeBurst, Usage: "maximum request burst per Kubernetes client"},
 				&cli.StringFlag{Name: "log-level", Value: string(logging.LevelInfo), Sources: cli.EnvVars("MOKKA_LOG_LEVEL"), Usage: "log level: debug, info, warn, or error"},
 				&cli.StringFlag{Name: "log-format", Value: string(logging.FormatJSON), Sources: cli.EnvVars("MOKKA_LOG_FORMAT"), Usage: "log format: json or plain"},
+				mokkafeatures.CLIFlag(),
 			},
 			Action: run,
 		}},
@@ -73,6 +75,9 @@ func run(ctx context.Context, cmd *cli.Command) error {
 	}
 	logger := logging.NewLogger(logging.Config{Level: level, Format: format})
 	defer func() { _ = logger.Sync() }()
+	if err := mokkafeatures.ConfigureFromCLI(cmd, logger); err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	return runDataPlane(ctx, c)

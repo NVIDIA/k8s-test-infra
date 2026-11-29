@@ -16,7 +16,7 @@ import (
 
 const (
 	// FlagName is the command-line flag of the services that apply gates:
-	// node-agent, nri-plugin and control-plane.
+	// node-agent, nri-plugin, control-plane and mokka-kwok.
 	FlagName = "feature-gates"
 	// EnvName is the environment variable those services read when the flag
 	// is not set.
