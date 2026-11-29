@@ -80,6 +80,8 @@ def install_control_plane_crds():
     helm_resource(
         _CRDS_RESOURCE,
         _CRDS_CHART,
+        # This chart creates only CRDs. There is no Pod for Tilt to wait for.
+        pod_readiness='ignore',
         namespace=_NAMESPACE,
         flags=['--create-namespace'],
         labels=['mokka-core'],
