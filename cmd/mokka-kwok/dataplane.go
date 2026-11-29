@@ -27,14 +27,14 @@ import (
 
 const rackUIDIndex = "rackUID"
 
-type model struct {
+type dataPlane struct {
 	racks     cache.SharedIndexInformer
 	pods      *shardPods
 	podClient coreclient.PodInterface
 	podWatch  *cache.Reflector
 }
 
-func newModel(mokka mokkaclient.Interface, kube kubernetes.Interface, shard string) model {
+func newDataPlane(mokka mokkaclient.Interface, kube kubernetes.Interface, shard string) dataPlane {
 	racks := mokkainformers.NewFilteredSGPURackInformer(mokka, 0, cache.Indexers{
 		rackUIDIndex: func(obj any) ([]string, error) {
 			rack, err := meta.Accessor(obj)
@@ -58,10 +58,10 @@ func newModel(mokka mokkaclient.Interface, kube kubernetes.Interface, shard stri
 	}
 	pods := newShardPods()
 	podWatch := cache.NewReflectorWithOptions(cache.ToListWatcherWithWatchListSemantics(lw, kube), &corev1.Pod{}, pods, cache.ReflectorOptions{Name: "bound Pods"})
-	return model{racks: racks, pods: pods, podClient: client, podWatch: podWatch}
+	return dataPlane{racks: racks, pods: pods, podClient: client, podWatch: podWatch}
 }
 
-func (m model) run(ctx context.Context, c config) error {
+func (m dataPlane) run(ctx context.Context, c config) error {
 	group, ctx := errgroup.WithContext(ctx)
 	rackEvents, err := m.racks.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc:    m.pods.observeRack,

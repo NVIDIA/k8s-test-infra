@@ -99,7 +99,7 @@ func runDataPlane(ctx context.Context, c config) error {
 	if err != nil {
 		return err
 	}
-	m := newModel(mokka, kube, c.shard) //nolint:contextcheck // RunWithContext uses the generated context-aware list and watch callbacks.
+	m := newDataPlane(mokka, kube, c.shard) //nolint:contextcheck // RunWithContext uses the generated context-aware list and watch callbacks.
 	return m.run(ctx, c)
 }
 
