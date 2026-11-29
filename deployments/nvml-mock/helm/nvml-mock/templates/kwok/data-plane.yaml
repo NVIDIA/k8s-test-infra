@@ -56,6 +56,14 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: {{ $name }}
+  {{- with $dp.labels }}
+  labels:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with $dp.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   serviceName: {{ $name }}
   replicas: 1

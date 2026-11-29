@@ -646,6 +646,10 @@ kwok:
     digest: ""
     pullPolicy: ""
   dataPlane:
+    # -- Additional labels on the StatefulSet.
+    labels: {}
+    # -- Additional annotations on the StatefulSet.
+    annotations: {}
     # -- Override individual container security settings.
     securityContext: {}
 

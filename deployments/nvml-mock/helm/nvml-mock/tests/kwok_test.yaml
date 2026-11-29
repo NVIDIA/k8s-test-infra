@@ -104,3 +104,19 @@ tests:
           path: spec.template.spec.containers[0].securityContext.capabilities.drop
           value: [ALL]
         documentIndex: 4
+
+  - it: sets metadata on the StatefulSet
+    set:
+      kwok.enabled: true
+      controlPlane.enabled: true
+      kwok.dataPlane.labels.team: simulation
+      kwok.dataPlane.annotations.owner: operators
+    asserts:
+      - equal:
+          path: metadata.labels.team
+          value: simulation
+        documentIndex: 4
+      - equal:
+          path: metadata.annotations.owner
+          value: operators
+        documentIndex: 4
