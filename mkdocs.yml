@@ -122,6 +122,7 @@ nav:
       - Architecture:
           - Overview: architecture.md
           - Mokka Control Plane: control-plane.md
+          - KWOK Data Plane: components/mokka-kwok.md
           - Node Daemon: components/node-daemon.md
           - Kubelet Helper: components/mokka-kubelet-helper.md
           - Libraries and Shims: components/libraries-and-shims.md
@@ -139,7 +140,6 @@ nav:
           - Command-Line Tools:
               - Overview: tools/README.md
               - control-plane: tools/control-plane.md
-              - mokka-kwok: tools/mokka-kwok.md
               - node-agent: tools/node-agent.md
               - nri-plugin: tools/nri-plugin.md
           - Support Policy: support-policy.md
