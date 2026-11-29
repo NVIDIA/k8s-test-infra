@@ -70,8 +70,6 @@ spec:
             - --leader-election-namespace=$(POD_NAMESPACE)
             {{- if (.Values.kwok | default dict).enabled }}
             - --kwok-shard-name={{ include "nvml-mock.kwokDataPlaneName" . }}-0
-            {{- else if .Values.controlPlane.kwokShardName }}
-            - --kwok-shard-name={{ .Values.controlPlane.kwokShardName }}
             {{- end }}
             - --workers={{ .Values.controlPlane.workers }}
             - --kube-api-qps={{ .Values.controlPlane.kubeAPIQPS }}

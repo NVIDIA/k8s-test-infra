@@ -85,7 +85,7 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].args
           content: --workers=2
-      - contains:
+      - notContains:
           path: spec.template.spec.containers[0].args
           content: --kwok-shard-name=mokka-kwok-data-plane-0
       - contains:
@@ -579,7 +579,6 @@ tests:
   - it: assigns KWOK racks to the installed replica
     set:
       controlPlane.enabled: true
-      controlPlane.kwokShardName: unused-replica
       kwok.enabled: true
     template: templates/controlplane/deployment.yaml
     asserts:
@@ -591,9 +590,8 @@ tests:
     set:
       kwok: null
       controlPlane.enabled: true
-      controlPlane.kwokShardName: null
     template: templates/controlplane/deployment.yaml
     asserts:
       - notContains:
           path: spec.template.spec.containers[0].args
-          content: "--kwok-shard-name="
+          content: --kwok-shard-name=mokka-kwok-data-plane-0
