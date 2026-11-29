@@ -32,7 +32,6 @@ on:
       - "tests/e2e/VERSION-MATRIX.md"
       - "local/dra/dra-driver.values.yaml"
       - "local/dra/dra.tiltfile"
-      - "local/compute-domain/dra-driver.values.yaml"
 permissions:
   contents: read
   id-token: write

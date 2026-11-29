@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 load('ext://helm_resource', 'helm_repo', 'helm_resource')
-load('../dra/dra.tiltfile', dra_install='install')
+load('../dra/dra.tiltfile', 'install_kwok_driver')
 load('../nvml_mock.tiltfile', 'CONTROL_PLANE_IMAGE', 'NVML_MOCK_IMAGE',
      'build_control_plane_image', 'build_nvml_mock_image', 'install_control_plane_crds', 'split_image')
 
@@ -48,7 +48,7 @@ def install(nvmlmock_image, dra):
     rack_deps = ['kwok-controller', 'mokka-crds']
     if dra:
         helm_repo('nvidia', 'https://helm.ngc.nvidia.com/nvidia', labels=['kwok'])
-        dra_install([], extra_values=['local/compute-domain/dra-driver.values.yaml'], wait=True)
+        install_kwok_driver()
         rack_deps.append('nvidia-dra-driver')
         rack_commands = [_FIXTURE + '/dra-rack.sh "$KWOK_CONTEXT"']
         rack_files = [_FIXTURE + '/dra-rack.sh', 'internal/sgpu/rackstate/testdata/gb300-nvl72.yaml']
