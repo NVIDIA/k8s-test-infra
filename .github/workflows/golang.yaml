@@ -80,7 +80,7 @@ jobs:
       run: make lint
 
     - name: Build the KWOK data plane
-      run: go build ./cmd/mokka-kwok
+      run: make build-mokka-kwok
 
     - name: Run unit tests
       run: make test
