@@ -13,7 +13,6 @@ import (
 	"syscall"
 
 	"github.com/urfave/cli/v3"
-	"go.uber.org/zap"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
@@ -62,6 +61,14 @@ func run(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	logger := logging.NewLogger(logging.Config{Level: logging.LevelInfo, Format: logging.FormatJSON})
+	defer func() { _ = logger.Sync() }()
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	return runDataPlane(ctx, c)
+}
+
+func runDataPlane(ctx context.Context, c config) error {
 	cfg, err := rest.InClusterConfig()
 	if err != nil {
 		return fmt.Errorf("load cluster configuration: %w", err)
@@ -82,12 +89,8 @@ func run(ctx context.Context, cmd *cli.Command) error {
 }
 
 func main() {
-	logger := logging.NewLogger(logging.Config{Level: logging.LevelInfo, Format: logging.FormatJSON})
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
-	defer stop()
-	if err := newCLI().Run(ctx, os.Args); err != nil {
-		zap.L().Error("KWOK data plane stopped", zap.Error(err))
-		_ = logger.Sync()
+	if err := newCLI().Run(context.Background(), os.Args); err != nil {
+		fmt.Fprintf(os.Stderr, "mokka-kwok: %v\n", err)
 		os.Exit(1)
 	}
 }
