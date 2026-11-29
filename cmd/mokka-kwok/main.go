@@ -38,6 +38,8 @@ func newCLI() *cli.Command {
 				&cli.StringFlag{Name: "listen-addr", Value: defaults.listen, Usage: "health and readiness listener"},
 				&cli.FloatFlag{Name: "kube-api-qps", Value: defaults.kubeQPS, Usage: "sustained requests per second per Kubernetes client"},
 				&cli.IntFlag{Name: "kube-api-burst", Value: defaults.kubeBurst, Usage: "maximum request burst per Kubernetes client"},
+				&cli.StringFlag{Name: "log-level", Value: string(logging.LevelInfo), Sources: cli.EnvVars("MOKKA_LOG_LEVEL"), Usage: "log level: debug, info, warn, or error"},
+				&cli.StringFlag{Name: "log-format", Value: string(logging.FormatJSON), Sources: cli.EnvVars("MOKKA_LOG_FORMAT"), Usage: "log format: json or plain"},
 			},
 			Action: run,
 		}},
@@ -61,7 +63,15 @@ func run(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	logger := logging.NewLogger(logging.Config{Level: logging.LevelInfo, Format: logging.FormatJSON})
+	level, err := logging.ParseLevel(cmd.String("log-level"))
+	if err != nil {
+		return err
+	}
+	format, err := logging.ParseFormat(cmd.String("log-format"))
+	if err != nil {
+		return err
+	}
+	logger := logging.NewLogger(logging.Config{Level: level, Format: format})
 	defer func() { _ = logger.Sync() }()
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, os.Interrupt)
 	defer stop()
