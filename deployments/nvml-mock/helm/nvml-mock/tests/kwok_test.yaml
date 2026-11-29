@@ -157,3 +157,22 @@ tests:
           path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[1].matchExpressions[1]
           value: {key: mokka.nvidia.com/node-type, operator: NotIn, values: [KWOK]}
         documentIndex: 4
+
+  - it: adds Pod labels and preserves the selector
+    set:
+      kwok.enabled: true
+      controlPlane.enabled: true
+      kwok.dataPlane.podLabels: {team: simulation, app.kubernetes.io/name: ignored}
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels.team
+          value: simulation
+        documentIndex: 4
+      - equal:
+          path: spec.template.metadata.labels["app.kubernetes.io/name"]
+          value: mokka-kwok-data-plane
+        documentIndex: 4
+      - equal:
+          path: spec.selector.matchLabels["app.kubernetes.io/name"]
+          value: mokka-kwok-data-plane
+        documentIndex: 4

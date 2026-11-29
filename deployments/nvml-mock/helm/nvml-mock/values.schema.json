@@ -621,6 +621,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "podLabels": { "type": "object", "additionalProperties": { "type": "string" } },
             "nodeSelector": { "type": "object", "additionalProperties": { "type": "string" } },
             "affinity": { "type": "object" },
             "priorityClassName": { "type": "string" },
