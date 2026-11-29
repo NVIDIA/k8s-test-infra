@@ -120,3 +120,40 @@ tests:
           path: metadata.annotations.owner
           value: operators
         documentIndex: 4
+
+  - it: keeps every allowed placement on real Nodes
+    set:
+      kwok.enabled: true
+      controlPlane.enabled: true
+      kwok.dataPlane.nodeSelector.pool: workers
+      kwok.dataPlane.priorityClassName: high-priority
+      kwok.dataPlane.tolerations: [{key: dedicated, operator: Exists}]
+      kwok.dataPlane.topologySpreadConstraints: [{maxSkew: 1, topologyKey: zone, whenUnsatisfiable: DoNotSchedule}]
+      kwok.dataPlane.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms:
+        - matchExpressions: [{key: pool, operator: In, values: [blue]}]
+        - matchExpressions: [{key: pool, operator: In, values: [green]}]
+    asserts:
+      - equal:
+          path: spec.template.spec.nodeSelector.pool
+          value: workers
+        documentIndex: 4
+      - equal:
+          path: spec.template.spec.priorityClassName
+          value: high-priority
+        documentIndex: 4
+      - equal:
+          path: spec.template.spec.tolerations[0].key
+          value: dedicated
+        documentIndex: 4
+      - equal:
+          path: spec.template.spec.topologySpreadConstraints[0].topologyKey
+          value: zone
+        documentIndex: 4
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[1]
+          value: {key: mokka.nvidia.com/node-type, operator: NotIn, values: [KWOK]}
+        documentIndex: 4
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[1].matchExpressions[1]
+          value: {key: mokka.nvidia.com/node-type, operator: NotIn, values: [KWOK]}
+        documentIndex: 4

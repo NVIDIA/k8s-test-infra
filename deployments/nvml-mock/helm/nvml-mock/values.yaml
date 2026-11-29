@@ -659,6 +659,12 @@ kwok:
     digest: ""
     pullPolicy: ""
   dataPlane:
+    # -- Placement settings for the data-plane Pod. It must run on a real Node.
+    nodeSelector: {}
+    affinity: {}
+    priorityClassName: ""
+    topologySpreadConstraints: []
+    tolerations: []
     # -- Additional labels on the StatefulSet.
     labels: {}
     # -- Additional annotations on the StatefulSet.

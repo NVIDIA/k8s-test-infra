@@ -110,7 +110,7 @@ spec:
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with include "nvml-mock.nodeDaemonAffinity" . }}
+      {{- with include "nvml-mock.realNodeAffinity" (dict "affinity" .Values.affinity "excludeKWOK" (.Values.kwok | default dict).enabled) }}
       affinity:
         {{- . | nindent 8 }}
       {{- end }}
