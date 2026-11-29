@@ -631,6 +631,8 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "labels": { "type": "object", "additionalProperties": { "type": "string" } },
+            "annotations": { "type": "object", "additionalProperties": { "type": "string" } },
             "securityContext": { "type": "object" }
           }
         }
