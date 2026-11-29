@@ -1,0 +1,15 @@
+{{- if (.Values.kwok | default dict).enabled }}
+{{- $name := include "nvml-mock.kwokDataPlaneName" . }}
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 NVIDIA CORPORATION
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: {{ $name }}
+  ports:
+    - {name: health, port: 8080, targetPort: health}
+{{- end }}
