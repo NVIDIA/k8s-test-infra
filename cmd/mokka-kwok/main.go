@@ -8,15 +8,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
-	"net"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"github.com/urfave/cli/v3"
 	"go.uber.org/zap"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
@@ -26,27 +23,8 @@ import (
 
 const fieldManager = "mokka-kwok-data-plane"
 
-type config struct {
-	kubeQPS   float64
-	kubeBurst int
-	shard     string
-	listen    string
-}
-
-func (c config) validate() error {
-	if len(validation.IsDNS1123Label(c.shard)) != 0 {
-		return errors.New("expected a DNS label for --shard-name")
-	}
-	if !(c.kubeQPS > 0 && c.kubeQPS <= math.MaxFloat32) || float32(c.kubeQPS) == 0 || c.kubeBurst < 1 {
-		return errors.New("Kubernetes API QPS and burst must be positive and representable")
-	}
-	if _, _, err := net.SplitHostPort(c.listen); err != nil {
-		return fmt.Errorf("invalid listen address: %w", err)
-	}
-	return nil
-}
-
 func newCLI() *cli.Command {
+	defaults := defaultConfig()
 	return &cli.Command{
 		Name:  "mokka-kwok",
 		Usage: "Manage KWOK Nodes for Mokka",
@@ -58,9 +36,9 @@ func newCLI() *cli.Command {
 			Usage: "Watch the racks and bound Pods assigned to this replica",
 			Flags: []cli.Flag{
 				&cli.StringFlag{Name: "shard-name", Usage: "replica name on assigned racks"},
-				&cli.StringFlag{Name: "listen-addr", Value: ":8080", Usage: "health and readiness listener"},
-				&cli.FloatFlag{Name: "kube-api-qps", Value: 50, Usage: "sustained requests per second per Kubernetes client"},
-				&cli.IntFlag{Name: "kube-api-burst", Value: 100, Usage: "maximum request burst per Kubernetes client"},
+				&cli.StringFlag{Name: "listen-addr", Value: defaults.listen, Usage: "health and readiness listener"},
+				&cli.FloatFlag{Name: "kube-api-qps", Value: defaults.kubeQPS, Usage: "sustained requests per second per Kubernetes client"},
+				&cli.IntFlag{Name: "kube-api-burst", Value: defaults.kubeBurst, Usage: "maximum request burst per Kubernetes client"},
 			},
 			Action: run,
 		}},
