@@ -67,7 +67,7 @@ func TestConfig(t *testing.T) {
 	}
 }
 
-func TestRackModel(t *testing.T) {
+func TestRackDataPlane(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	rack := &mokkav1.SGPURack{ObjectMeta: metav1.ObjectMeta{Name: "owned", UID: "first", Labels: map[string]string{inventory.KWOKShardLabel: "replica-0"}}}
@@ -85,7 +85,7 @@ func TestRackModel(t *testing.T) {
 	initial.Name = "initial"
 	initial.Spec.NodeName = "initial-node"
 	kube := kubefake.NewSimpleClientset(pod, foreign, initial)
-	m := newModel(mokka, kube, "replica-0")
+	m := newDataPlane(mokka, kube, "replica-0")
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- m.run(runCtx, config{shard: "replica-0", listen: "127.0.0.1:0"}) }()
