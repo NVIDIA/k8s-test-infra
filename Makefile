@@ -789,8 +789,9 @@ e2e: ## Run the Ginkgo e2e suite against E2E_CLUSTER_NAME/E2E_KUBE_CONTEXT (defa
 
 .PHONY: e2e-kwok-setup e2e-kwok
 KWOK_E2E_CLUSTER ?= mokka-kwok-e2e
+KWOK_E2E_IMAGE ?=
 e2e-kwok-setup: ## Install KWOK and both Mokka services into the KWOK e2e kind cluster
-	./tests/e2e/kwok/setup.sh "$(KWOK_E2E_CLUSTER)"
+	tilt ci --context "kind-$(KWOK_E2E_CLUSTER)" -- --kwok $(if $(KWOK_E2E_IMAGE),--nvmlmock-image="$(KWOK_E2E_IMAGE)")
 
 e2e-kwok: ## Check KWOK rack binding and node daemon placement
 	E2E_CLUSTER_NAME="$(KWOK_E2E_CLUSTER)" E2E_KUBE_CONTEXT="kind-$(KWOK_E2E_CLUSTER)" $(MAKE) e2e E2E_GINKGO_FLAGS='--label-filter=kwok'
