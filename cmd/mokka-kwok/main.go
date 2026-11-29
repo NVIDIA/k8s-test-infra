@@ -7,13 +7,13 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"net"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"github.com/urfave/cli/v3"
 	"go.uber.org/zap"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
@@ -30,28 +30,47 @@ type config struct {
 	listen string
 }
 
-func parseConfig(args []string) (config, error) {
-	var c config
-	if len(args) == 0 || args[0] != "data-plane" {
-		return c, errors.New("usage: mokka-kwok data-plane --shard-name NAME")
-	}
-	flags := flag.NewFlagSet("data-plane", flag.ContinueOnError)
-	flags.StringVar(&c.shard, "shard-name", "", "replica name on assigned racks")
-	flags.StringVar(&c.listen, "listen-addr", ":8080", "health and readiness listener")
-	if err := flags.Parse(args[1:]); err != nil {
-		return c, err
-	}
-	if flags.NArg() != 0 || len(validation.IsDNS1123Label(c.shard)) != 0 {
-		return c, errors.New("expected a DNS label for --shard-name and no positional arguments")
+func (c config) validate() error {
+	if len(validation.IsDNS1123Label(c.shard)) != 0 {
+		return errors.New("expected a DNS label for --shard-name")
 	}
 	if _, _, err := net.SplitHostPort(c.listen); err != nil {
-		return c, fmt.Errorf("invalid listen address: %w", err)
+		return fmt.Errorf("invalid listen address: %w", err)
 	}
-	return c, nil
+	return nil
 }
 
-func run(ctx context.Context, args []string) error {
-	c, err := parseConfig(args)
+func newCLI() *cli.Command {
+	return &cli.Command{
+		Name:  "mokka-kwok",
+		Usage: "Manage KWOK Nodes for Mokka",
+		Action: func(context.Context, *cli.Command) error {
+			return errors.New("usage: mokka-kwok data-plane --shard-name NAME")
+		},
+		Commands: []*cli.Command{{
+			Name:  "data-plane",
+			Usage: "Watch the racks and bound Pods assigned to this replica",
+			Flags: []cli.Flag{
+				&cli.StringFlag{Name: "shard-name", Usage: "replica name on assigned racks"},
+				&cli.StringFlag{Name: "listen-addr", Value: ":8080", Usage: "health and readiness listener"},
+			},
+			Action: run,
+		}},
+	}
+}
+
+func configFrom(cmd *cli.Command) (config, error) {
+	var c config
+	c.shard = cmd.String("shard-name")
+	c.listen = cmd.String("listen-addr")
+	if cmd.Args().Len() != 0 {
+		return c, errors.New("data-plane takes no positional arguments")
+	}
+	return c, c.validate()
+}
+
+func run(ctx context.Context, cmd *cli.Command) error {
+	c, err := configFrom(cmd)
 	if err != nil {
 		return err
 	}
@@ -76,7 +95,7 @@ func main() {
 	logger := logging.NewLogger(logging.Config{Level: logging.LevelInfo, Format: logging.FormatJSON})
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
-	if err := run(ctx, os.Args[1:]); err != nil {
+	if err := newCLI().Run(ctx, os.Args); err != nil {
 		zap.L().Error("KWOK data plane stopped", zap.Error(err))
 		_ = logger.Sync()
 		os.Exit(1)
