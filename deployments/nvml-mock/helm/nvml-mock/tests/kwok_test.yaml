@@ -12,6 +12,7 @@ tests:
   - it: watches as a single named replica with its own identity
     set:
       kwok.enabled: true
+      controlPlane.enabled: true
     asserts:
       - hasDocuments: {count: 5}
       - equal:
@@ -53,6 +54,7 @@ tests:
   - it: can enable KWOK with no saved data-plane image settings
     set:
       kwok.enabled: true
+      controlPlane.enabled: true
       kwok.image: null
     asserts:
       - equal:
@@ -67,6 +69,7 @@ tests:
   - it: uses the shared KWOK image
     set:
       kwok.enabled: true
+      controlPlane.enabled: true
       kwok.image.repository: registry.example/kwok
       kwok.image.tag: custom
     asserts:
@@ -74,3 +77,11 @@ tests:
           path: spec.template.spec.containers[0].image
           value: registry.example/kwok:custom
         documentIndex: 4
+
+  - it: requires the control plane when KWOK is enabled
+    set:
+      kwok.enabled: true
+      controlPlane.enabled: false
+    asserts:
+      - failedTemplate:
+          errorMessage: kwok.enabled requires controlPlane.enabled=true
