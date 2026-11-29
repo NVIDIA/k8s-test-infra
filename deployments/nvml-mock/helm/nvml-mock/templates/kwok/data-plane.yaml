@@ -4,6 +4,7 @@
 {{- end }}
 {{- $settings := .Values.kwok.image | default dict }}
 {{- $image := merge (deepCopy $settings) (dict "repository" "ghcr.io/nvidia/mokka-kwok") }}
+{{- $dp := .Values.kwok.dataPlane | default dict }}
 {{- $name := include "nvml-mock.kwokDataPlaneName" . }}
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 NVIDIA CORPORATION
@@ -100,9 +101,6 @@ spec:
           livenessProbe:
             httpGet: {path: /healthz, port: health}
           securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            runAsNonRoot: true
-            capabilities:
-              drop: ["ALL"]
+            {{- $defaults := dict "allowPrivilegeEscalation" false "readOnlyRootFilesystem" true "runAsNonRoot" true "capabilities" (dict "drop" (list "ALL")) }}
+            {{- toYaml (mustMergeOverwrite $defaults ($dp.securityContext | default dict)) | nindent 12 }}
 {{- end }}
