@@ -8,22 +8,28 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"net/url"
+	"time"
 
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 type config struct {
-	kubeQPS   float64
-	kubeBurst int
-	shard     string
-	listen    string
+	kubeQPS      float64
+	kubeBurst    int
+	shard        string
+	listen       string
+	controlPlane string
+	batch        batchOptions
 }
 
 func defaultConfig() config {
 	return config{
-		listen:    ":8080",
-		kubeQPS:   50,
-		kubeBurst: 100,
+		listen:       ":8080",
+		controlPlane: "http://nvml-mock-control-plane:8080",
+		batch:        batchOptions{size: 100, window: time.Second, workers: 2},
+		kubeQPS:      50,
+		kubeBurst:    100,
 	}
 }
 
@@ -36,6 +42,23 @@ func (c config) validate() error {
 	}
 	if _, _, err := net.SplitHostPort(c.listen); err != nil {
 		return fmt.Errorf("invalid listen address: %w", err)
+	}
+	return c.validateRackClient()
+}
+
+func (c config) validateRackClient() error {
+	u, err := url.Parse(c.controlPlane)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return errors.New("expected an http(s) --control-plane-url")
+	}
+	if c.batch.size < 1 || c.batch.size > 100 {
+		return fmt.Errorf("--batch-size must be between 1 and 100, got %d", c.batch.size)
+	}
+	if c.batch.window <= 0 {
+		return fmt.Errorf("--batch-window must be greater than zero, got %s", c.batch.window)
+	}
+	if c.batch.workers < 1 {
+		return fmt.Errorf("--max-in-flight must be at least 1, got %d", c.batch.workers)
 	}
 	return nil
 }

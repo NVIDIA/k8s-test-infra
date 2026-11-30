@@ -629,7 +629,17 @@
             "tolerations": { "type": "array", "items": { "type": "object" } },
             "labels": { "type": "object", "additionalProperties": { "type": "string" } },
             "annotations": { "type": "object", "additionalProperties": { "type": "string" } },
-            "securityContext": { "type": "object" }
+            "securityContext": { "type": "object" },
+            "controlPlaneURL": { "type": "string", "pattern": "^(|https?://.+)$" },
+            "batch": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "size": { "type": "integer", "minimum": 1, "maximum": 100 },
+                "window": { "type": "string", "minLength": 1 },
+                "maxInFlight": { "type": "integer", "minimum": 1 }
+              }
+            }
           }
         }
       }
