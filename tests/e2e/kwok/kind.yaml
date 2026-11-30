@@ -6,5 +6,6 @@ nodes:
   - role: control-plane
   - role: worker
     labels:
+      example.com/mokka-host: "true"
       mokka.nvidia.com/sgpu-node: "true"
       mokka.nvidia.com/pool: binding-e2e

@@ -17,6 +17,23 @@ import (
 )
 
 var _ = Describe("KWOK rack binding", Label("kwok"), func() {
+	It("runs the data plane on a real worker with an untainted annotation-only KWOK node present", func(ctx SpecContext) {
+		h := setupCluster(ctx, "kwok")
+
+		var virtual corev1.Node
+		Expect(h.Kube.GetJSON(ctx, &virtual, "node", "kwok-annotation-only")).To(Succeed())
+		Expect(virtual.Annotations).To(HaveKey("kwok.x-k8s.io/node"))
+		Expect(virtual.Labels).NotTo(HaveKey("mokka.nvidia.com/node-type"))
+		Expect(virtual.Spec.Taints).To(BeEmpty())
+
+		var pod corev1.Pod
+		Expect(h.Kube.GetJSON(ctx, &pod, "pod", "mokka-kwok-data-plane-0", "-n", nvmlMockNamespace)).To(Succeed())
+		Expect(pod.Spec.NodeSelector).To(HaveKeyWithValue("example.com/mokka-host", "true"))
+		Expect(pod.Spec.NodeName).To(Equal(config.ClusterName() + "-worker"))
+		Expect(pod.Status.Conditions).To(ContainElement(And(
+			HaveField("Type", corev1.PodReady), HaveField("Status", corev1.ConditionTrue))))
+	})
+
 	It("binds each node to its own rack type", func(ctx SpecContext) {
 		h := setupCluster(ctx, "kwok")
 		realName := config.ClusterName() + "-worker"

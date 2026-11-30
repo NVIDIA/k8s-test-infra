@@ -40,7 +40,7 @@ def install(nvmlmock_image):
 
     rack_commands = [
         kubectl + 'apply -f ' + _FIXTURE + '/resources.yaml',
-        kubectl + 'wait --for=condition=Ready node/kwok-worker --timeout=3m',
+        kubectl + 'wait --for=condition=Ready node/kwok-worker node/kwok-annotation-only --timeout=3m',
     ]
     rack_files = [_FIXTURE + '/resources.yaml']
     local_resource('kwok-rack',

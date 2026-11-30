@@ -196,6 +196,37 @@ excludes nodes labeled `mokka.nvidia.com/node-type=KWOK` from its placement.
 The data plane watches rack assignments and bound Pods. GPU capacity
 publication and per-Pod GPU allocation are future work.
 
+### Placement with annotation-only KWOK nodes
+
+Mokka recognizes the `kwok.x-k8s.io/node` annotation when it binds racks.
+Kubernetes node affinity reads labels. If a virtual node has only this
+annotation and no scheduling taint, the scheduler can place the data-plane
+Pod on it. Its containers cannot start there.
+
+Before you install the chart, label the real workers that can host Mokka.
+For example, replace `REAL_WORKER` with a real node name and run:
+
+```bash
+kubectl label node REAL_WORKER example.com/mokka-host=true
+```
+
+Apply these Helm values to select those workers for the data plane, control
+plane, and node daemon. Set the label only on real workers.
+
+```yaml
+nodeSelector:
+  example.com/mokka-host: "true"
+controlPlane:
+  enabled: true
+  nodeSelector:
+    example.com/mokka-host: "true"
+kwok:
+  enabled: true
+  dataPlane:
+    nodeSelector:
+      example.com/mokka-host: "true"
+```
+
 ## Declare capacity
 
 Apply the [example profile](https://github.com/NVIDIA/k8s-test-infra/blob/main/examples/controlplane-crds/sgpu-rack-profile.yaml)

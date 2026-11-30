@@ -18,6 +18,16 @@ status:
   capacity: {cpu: "8", memory: 32Gi, pods: "32"}
   allocatable: {cpu: "8", memory: 32Gi, pods: "32"}
 ---
+apiVersion: v1
+kind: Node
+metadata:
+  name: kwok-annotation-only
+  annotations:
+    kwok.x-k8s.io/node: fake
+status:
+  capacity: {cpu: "8", memory: 32Gi, pods: "32"}
+  allocatable: {cpu: "8", memory: 32Gi, pods: "32"}
+---
 apiVersion: mokka.nvidia.com/v1alpha1
 kind: SGPURackProfile
 metadata:
