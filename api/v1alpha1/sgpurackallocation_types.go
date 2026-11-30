@@ -20,7 +20,7 @@ type SGPURackAllocation struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	// Nodes lists the rack's nodes with recorded allocations.
+	// Nodes omits nodes with no recorded assignments.
 	// +optional
 	// +listType=map
 	// +listMapKey=name
@@ -67,7 +67,7 @@ type NodeAllocation struct {
 
 // PodAllocation uses the Pod UID to distinguish replacements with the same name.
 type PodAllocation struct {
-	// Pod identifies the Pod as namespace/name.
+	// Pod gives operators a namespace/name for lookup. UID identifies the instance.
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
 	Pod string `json:"pod"`
 
@@ -96,7 +96,7 @@ type ContainerAllocation struct {
 	NUMAZone *int32 `json:"numaZone,omitempty"`
 }
 
-// SGPURackAllocationList contains rack allocation records.
+// SGPURackAllocationList provides the resource version clients need to start a watch after listing allocations.
 // +kubebuilder:object:root=true
 type SGPURackAllocationList struct {
 	metav1.TypeMeta `json:",inline"`

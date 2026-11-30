@@ -42,7 +42,7 @@ spec:
           metadata:
             type: object
           nodes:
-            description: Nodes lists the rack's nodes with recorded allocations.
+            description: Nodes omits nodes with no recorded assignments.
             items:
               description: NodeAllocation groups Pod assignments so the allocator
                 can find GPUs in use on this node.
@@ -83,7 +83,8 @@ spec:
                         - name
                         x-kubernetes-list-type: map
                       pod:
-                        description: Pod identifies the Pod as namespace/name.
+                        description: Pod gives operators a namespace/name for lookup.
+                          UID identifies the instance.
                         pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
                         type: string
                       uid:
