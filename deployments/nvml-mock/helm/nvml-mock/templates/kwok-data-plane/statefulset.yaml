@@ -70,6 +70,9 @@ spec:
             - data-plane
             - --gpu-publishing={{ $mode }}
             - --gpu-driver={{ $driver }}
+            {{- if $domains.enabled }}
+            - --driver-namespace={{ $domains.driverNamespace | default "nvidia" }}
+            {{- end }}
             - --compute-domains={{ $domains.enabled | default false }}
             - --node-resource-topology={{ $topology.enabled | default false }}
             - --shard-name=$(POD_NAME)

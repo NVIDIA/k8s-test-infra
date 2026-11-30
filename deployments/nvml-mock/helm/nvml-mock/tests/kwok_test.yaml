@@ -126,38 +126,47 @@ tests:
       controlPlane.enabled: true
       kwok.dataPlane.computeDomains.enabled: true
       kwok.dataPlane.computeDomains.driverNamespace: nvidia-drivers
-    template: templates/kwok-data-plane/rbac.yaml
     asserts:
       - hasDocuments: {count: 4}
+        template: templates/kwok-data-plane/rbac.yaml
       - lengthEqual: {path: rules, count: 10}
+        template: templates/kwok-data-plane/rbac.yaml
         documentSelector:
           path: kind
           value: ClusterRole
       - contains:
           path: rules
           content: {apiGroups: [resource.k8s.io], resources: [resourceslices], verbs: [get, list, watch, create, patch, update, delete]}
+        template: templates/kwok-data-plane/rbac.yaml
         documentSelector:
           path: kind
           value: ClusterRole
       - contains:
           path: rules
           content: {apiGroups: [resource.nvidia.com], resources: [computedomains], verbs: [list, watch]}
+        template: templates/kwok-data-plane/rbac.yaml
         documentSelector:
           path: kind
           value: ClusterRole
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--driver-namespace=nvidia-drivers"}
+        template: templates/kwok-data-plane/statefulset.yaml
       - equal: {path: metadata.namespace, value: nvidia-drivers}
+        template: templates/kwok-data-plane/rbac.yaml
         documentSelector:
           path: kind
           value: Role
       - equal: {path: "rules[0].resources", value: [computedomaincliques]}
+        template: templates/kwok-data-plane/rbac.yaml
         documentSelector:
           path: kind
           value: Role
       - equal: {path: metadata.namespace, value: nvidia-drivers}
+        template: templates/kwok-data-plane/rbac.yaml
         documentSelector:
           path: kind
           value: RoleBinding
       - equal: {path: "subjects[0].namespace", value: NAMESPACE}
+        template: templates/kwok-data-plane/rbac.yaml
         documentSelector:
           path: kind
           value: RoleBinding
