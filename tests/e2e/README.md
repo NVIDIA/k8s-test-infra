@@ -109,6 +109,23 @@ For interactive use, run `tilt up --context kind-mokka-kwok-e2e -- --kwok`.
 Repeat `make e2e-kwok` to check the running cluster. Remove the test cluster
 with `make cluster-delete KIND_CLUSTER_NAME=mokka-kwok-e2e`.
 
+## KWOK DRA and ComputeDomain
+
+The setup target selects `--kwok --dra` in Tilt. For interactive use, run
+`tilt up --context kind-mokka-kwok-dra -- --kwok --dra` after cluster creation.
+
+Use a separate kind cluster for the DRA scenarios. Setup installs the NVIDIA
+driver version pinned in the version matrix and creates one NVLink rack with
+four virtual Nodes. The GPU test compares each Pod's recorded GPU UUID with
+its scheduler allocation. The ComputeDomain test waits for NVIDIA's controller
+to report four ready Nodes and then removes one workload to check release.
+
+```bash
+make cluster-create KIND_CLUSTER_NAME=mokka-kwok-dra KIND_CLUSTER_CONFIG=tests/e2e/kind-dra-config.yaml
+make e2e-kwok-setup KWOK_E2E_CLUSTER=mokka-kwok-dra KWOK_E2E_MODE=dra
+make e2e-kwok-dra KWOK_E2E_CLUSTER=mokka-kwok-dra
+```
+
 ## Getting started
 
 ### Prerequisites
