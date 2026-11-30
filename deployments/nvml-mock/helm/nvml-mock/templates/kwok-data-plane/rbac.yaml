@@ -1,4 +1,9 @@
 {{- if (.Values.kwok | default dict).enabled }}
+{{- $dp := .Values.kwok.dataPlane | default dict }}
+{{- $mode := $dp.gpuPublishing | default "DevicePlugin" }}
+{{- $driver := $dp.gpuDriver | default "gpu.nvidia.com" }}
+{{- $domains := $dp.computeDomains | default dict }}
+{{- $topology := $dp.nodeResourceTopology | default dict }}
 {{- $name := include "nvml-mock.kwokDataPlaneName" . }}
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 NVIDIA CORPORATION
@@ -28,6 +33,25 @@ rules:
   - apiGroups: ["", "events.k8s.io"]
     resources: ["events"]
     verbs: ["create", "patch", "update"]
+{{- if or (eq $mode "DRA") $domains.enabled }}
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceslices"]
+    verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceclaims"]
+    verbs: ["get", "list", "watch"]
+{{- end }}
+{{- if eq $mode "DRA" }}
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["deviceclasses"]
+    resourceNames: [{{ $driver | quote }}]
+    verbs: ["get"]
+{{- end }}
+{{- if $topology.enabled }}
+  - apiGroups: ["topology.node.k8s.io"]
+    resources: ["noderesourcetopologies"]
+    verbs: ["get", "create", "patch", "delete"]
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -41,4 +65,30 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: {{ $name }}
+{{- if $domains.enabled }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $domains.driverNamespace | default "nvidia" }}
+rules:
+  - apiGroups: ["resource.nvidia.com"]
+    resources: ["computedomaincliques"]
+    verbs: ["get", "create", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $domains.driverNamespace | default "nvidia" }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+{{- end }}
 {{- end }}
