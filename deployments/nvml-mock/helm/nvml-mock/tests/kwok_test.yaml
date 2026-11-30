@@ -1,0 +1,182 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 NVIDIA CORPORATION
+suite: KWOK data plane
+chart:
+  appVersion: 1.2.3
+templates:
+  - templates/kwok-data-plane/statefulset.yaml
+  - templates/kwok-data-plane/service.yaml
+  - templates/kwok-data-plane/serviceaccount.yaml
+  - templates/kwok-data-plane/rbac.yaml
+tests:
+  - it: is off by default
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: watches as a single named replica with its own identity
+    set:
+      kwok.enabled: true
+      controlPlane.enabled: true
+    asserts:
+      - hasDocuments: {count: 1}
+        template: templates/kwok-data-plane/statefulset.yaml
+      - hasDocuments: {count: 1}
+        template: templates/kwok-data-plane/service.yaml
+      - hasDocuments: {count: 1}
+        template: templates/kwok-data-plane/serviceaccount.yaml
+      - hasDocuments: {count: 2}
+        template: templates/kwok-data-plane/rbac.yaml
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/nvidia/mokka-kwok:1.2.3
+        template: templates/kwok-data-plane/statefulset.yaml
+      - equal:
+          path: spec.replicas
+          value: 1
+        template: templates/kwok-data-plane/statefulset.yaml
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: true
+        template: templates/kwok-data-plane/statefulset.yaml
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: mokka-kwok-data-plane
+        template: templates/kwok-data-plane/statefulset.yaml
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: [data-plane, "--shard-name=$(POD_NAME)"]
+        template: templates/kwok-data-plane/statefulset.yaml
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["mokka.nvidia.com"]
+              resources: ["sgpuracks"]
+              verbs: ["list", "watch"]
+            - apiGroups: [""]
+              resources: ["pods"]
+              verbs: ["list", "watch"]
+            - apiGroups: ["", "events.k8s.io"]
+              resources: ["events"]
+              verbs: ["create", "patch", "update"]
+        template: templates/kwok-data-plane/rbac.yaml
+        documentSelector:
+          path: kind
+          value: ClusterRole
+
+  - it: renders no KWOK resources when an older release has no KWOK settings
+    set:
+      kwok: null
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: can enable KWOK with no saved data-plane image settings
+    set:
+      kwok.enabled: true
+      controlPlane.enabled: true
+      kwok.image: null
+    template: templates/kwok-data-plane/statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/nvidia/mokka-kwok:1.2.3
+      - equal:
+          path: spec.template.spec.containers[0].imagePullPolicy
+          value: IfNotPresent
+
+  - it: uses the shared KWOK image
+    set:
+      kwok.enabled: true
+      controlPlane.enabled: true
+      kwok.image.repository: registry.example/kwok
+      kwok.image.tag: custom
+    template: templates/kwok-data-plane/statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: registry.example/kwok:custom
+
+  - it: requires the control plane when KWOK is enabled
+    set:
+      kwok.enabled: true
+      controlPlane.enabled: false
+    template: templates/kwok-data-plane/statefulset.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: kwok.enabled requires controlPlane.enabled=true
+
+  - it: overrides container security settings and retains the other defaults
+    set:
+      kwok.enabled: true
+      controlPlane.enabled: true
+      kwok.dataPlane.securityContext.readOnlyRootFilesystem: false
+    template: templates/kwok-data-plane/statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: false
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.capabilities.drop
+          value: [ALL]
+
+  - it: sets metadata on the StatefulSet
+    set:
+      kwok.enabled: true
+      controlPlane.enabled: true
+      kwok.dataPlane.labels.team: simulation
+      kwok.dataPlane.annotations.owner: operators
+    template: templates/kwok-data-plane/statefulset.yaml
+    asserts:
+      - equal:
+          path: metadata.labels.team
+          value: simulation
+      - equal:
+          path: metadata.annotations.owner
+          value: operators
+
+  - it: keeps every allowed placement on real Nodes
+    set:
+      kwok.enabled: true
+      controlPlane.enabled: true
+      kwok.dataPlane.nodeSelector.pool: workers
+      kwok.dataPlane.priorityClassName: high-priority
+      kwok.dataPlane.tolerations: [{key: dedicated, operator: Exists}]
+      kwok.dataPlane.topologySpreadConstraints: [{maxSkew: 1, topologyKey: zone, whenUnsatisfiable: DoNotSchedule}]
+      kwok.dataPlane.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms:
+        - matchExpressions: [{key: pool, operator: In, values: [blue]}]
+        - matchExpressions: [{key: pool, operator: In, values: [green]}]
+    template: templates/kwok-data-plane/statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.nodeSelector.pool
+          value: workers
+      - equal:
+          path: spec.template.spec.priorityClassName
+          value: high-priority
+      - equal:
+          path: spec.template.spec.tolerations[0].key
+          value: dedicated
+      - equal:
+          path: spec.template.spec.topologySpreadConstraints[0].topologyKey
+          value: zone
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[1]
+          value: {key: mokka.nvidia.com/node-type, operator: NotIn, values: [KWOK]}
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[1].matchExpressions[1]
+          value: {key: mokka.nvidia.com/node-type, operator: NotIn, values: [KWOK]}
+
+  - it: adds Pod labels and preserves the selector
+    set:
+      kwok.enabled: true
+      controlPlane.enabled: true
+      kwok.dataPlane.podLabels: {team: simulation, app.kubernetes.io/name: ignored}
+    template: templates/kwok-data-plane/statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels.team
+          value: simulation
+      - equal:
+          path: spec.template.metadata.labels["app.kubernetes.io/name"]
+          value: mokka-kwok-data-plane
+      - equal:
+          path: spec.selector.matchLabels["app.kubernetes.io/name"]
+          value: mokka-kwok-data-plane

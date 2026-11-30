@@ -611,6 +611,29 @@
         }
       }
     },
+    "kwok": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "image": { "$ref": "#/properties/controlPlane/properties/image" },
+        "dataPlane": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "podLabels": { "type": "object", "additionalProperties": { "type": "string" } },
+            "nodeSelector": { "type": "object", "additionalProperties": { "type": "string" } },
+            "affinity": { "type": "object" },
+            "priorityClassName": { "type": "string" },
+            "topologySpreadConstraints": { "type": "array", "items": { "type": "object" } },
+            "tolerations": { "type": "array", "items": { "type": "object" } },
+            "labels": { "type": "object", "additionalProperties": { "type": "string" } },
+            "annotations": { "type": "object", "additionalProperties": { "type": "string" } },
+            "securityContext": { "type": "object" }
+          }
+        }
+      }
+    },
     "controlPlane": {
       "type": "object",
       "additionalProperties": true,
@@ -649,12 +672,6 @@
               "enum": ["json", "plain"]
             }
           }
-        },
-        "kwokShardName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 63,
-          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
         },
         "workers": {
           "type": "integer",
