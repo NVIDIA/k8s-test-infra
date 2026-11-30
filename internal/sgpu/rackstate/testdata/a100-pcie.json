@@ -1,0 +1,126 @@
+{
+  "rack": {
+    "name": "golden-compute-0-c6f7596e6670",
+    "uid": "golden-rack-uid",
+    "publishedGeneration": 9,
+    "nodesPerRack": 2,
+    "identity": {
+      "rackGroup": "compute",
+      "rackIndex": 0,
+      "fabricUUID": "970b0239-ddad-57fa-a079-a33bc39e4078",
+      "cliqueID": 0
+    }
+  },
+  "node": {
+    "gpus": {
+      "count": 2,
+      "model": {
+        "vendor": "nvidia.com",
+        "product": "A100",
+        "productName": "NVIDIA A100 80GB PCIe",
+        "architecture": "ampere",
+        "computeCapability": {
+          "major": 8,
+          "minor": 0
+        }
+      },
+      "memory": {
+        "capacity": "80Gi"
+      },
+      "pci": {
+        "vendorID": "10de",
+        "deviceID": "20b5",
+        "subsystemVendorID": "10de",
+        "subsystemDeviceID": "1533",
+        "maxLink": {
+          "generation": 4,
+          "width": 16
+        }
+      },
+      "power": {
+        "managementSupported": true,
+        "limitsMilliWatts": {
+          "minimum": 150000,
+          "default": 300000,
+          "maximum": 300000
+        }
+      }
+    },
+    "topology": {
+      "gpuSlots": [
+        {
+          "index": 0,
+          "pciAddress": "0000:17:00.0",
+          "rootComplex": "pci0000:00"
+        },
+        {
+          "index": 1,
+          "pciAddress": "0000:65:00.0",
+          "rootComplex": "pci0000:00"
+        }
+      ]
+    }
+  },
+  "software": {
+    "driverVersion": "580.65.06",
+    "nvmlVersion": "13.580.65.06",
+    "cudaVersion": "13.0"
+  },
+  "nodes": [
+    {
+      "index": 0,
+      "nodeRef": {
+        "name": "node-0",
+        "uid": "node-0-uid",
+        "assignmentGeneration": 3
+      },
+      "gpus": [
+        {
+          "index": 0,
+          "uuid": "GPU-ccc29a09-e7e5-591e-9725-36ad1b182dc0",
+          "serial": "04758622758562322014",
+          "minorNumber": 0,
+          "pciAddress": "0000:17:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 1,
+          "uuid": "GPU-dd895c23-1e44-5cac-84be-eb80d301ca77",
+          "serial": "14798450018994510103",
+          "minorNumber": 1,
+          "pciAddress": "0000:65:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        }
+      ]
+    },
+    {
+      "index": 1,
+      "gpus": [
+        {
+          "index": 0,
+          "uuid": "GPU-f801b734-ebd4-51a5-8ee6-fa3a787172d8",
+          "serial": "17847098458428757701",
+          "minorNumber": 0,
+          "pciAddress": "0000:17:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 1,
+          "uuid": "GPU-28181d97-e7a8-599e-b12f-bc1eea792b4f",
+          "serial": "11348731223308129389",
+          "minorNumber": 1,
+          "pciAddress": "0000:65:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        }
+      ]
+    }
+  ]
+}
