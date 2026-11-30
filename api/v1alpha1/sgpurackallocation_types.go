@@ -55,7 +55,7 @@ func (a *SGPURackAllocation) OwnedByRack(rack *SGPURack) bool {
 		owner.Name == rack.Name && owner.UID == rack.UID
 }
 
-// NodeAllocation groups the Pods allocated resources on one node.
+// NodeAllocation groups Pod assignments so the allocator can find GPUs in use on this node.
 type NodeAllocation struct {
 	// +kubebuilder:validation:MinLength=1
 	Name string `json:"name"`
@@ -80,7 +80,7 @@ type PodAllocation struct {
 	Containers []ContainerAllocation `json:"containers"`
 }
 
-// ContainerAllocation records the GPU identities and optional NUMA placement.
+// ContainerAllocation keeps GPU assignments separate for containers in the same Pod.
 type ContainerAllocation struct {
 	// +kubebuilder:validation:MinLength=1
 	Name string `json:"name"`

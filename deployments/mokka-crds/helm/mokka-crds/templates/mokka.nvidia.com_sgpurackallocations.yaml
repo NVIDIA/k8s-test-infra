@@ -44,8 +44,8 @@ spec:
           nodes:
             description: Nodes lists the rack's nodes with recorded allocations.
             items:
-              description: NodeAllocation groups the Pods allocated resources on one
-                node.
+              description: NodeAllocation groups Pod assignments so the allocator
+                can find GPUs in use on this node.
               properties:
                 name:
                   minLength: 1
@@ -57,8 +57,8 @@ spec:
                     properties:
                       containers:
                         items:
-                          description: ContainerAllocation records the GPU identities
-                            and optional NUMA placement.
+                          description: ContainerAllocation keeps GPU assignments separate
+                            for containers in the same Pod.
                           properties:
                             gpus:
                               items:
