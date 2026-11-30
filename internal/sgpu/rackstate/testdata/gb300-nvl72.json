@@ -197,7 +197,22 @@
           "pciAddress": "0000:0a:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy",
+            "telemetry": {
+              "utilization": {
+                "mode": "Pattern",
+                "pattern": {
+                  "type": "Bursty",
+                  "gpuPercent": {
+                    "minimum": 20,
+                    "maximum": 90
+                  }
+                }
+              }
+            }
+          }
         },
         {
           "index": 1,
@@ -207,7 +222,22 @@
           "pciAddress": "0000:0b:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy",
+            "telemetry": {
+              "utilization": {
+                "mode": "Pattern",
+                "pattern": {
+                  "type": "Bursty",
+                  "gpuPercent": {
+                    "minimum": 20,
+                    "maximum": 90
+                  }
+                }
+              }
+            }
+          }
         },
         {
           "index": 2,
@@ -217,7 +247,22 @@
           "pciAddress": "0000:4a:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Failed",
+            "telemetry": {
+              "utilization": {
+                "mode": "Pattern",
+                "pattern": {
+                  "type": "Bursty",
+                  "gpuPercent": {
+                    "minimum": 20,
+                    "maximum": 90
+                  }
+                }
+              }
+            }
+          }
         },
         {
           "index": 3,
@@ -227,7 +272,22 @@
           "pciAddress": "0000:4b:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy",
+            "telemetry": {
+              "utilization": {
+                "mode": "Pattern",
+                "pattern": {
+                  "type": "Bursty",
+                  "gpuPercent": {
+                    "minimum": 20,
+                    "maximum": 90
+                  }
+                }
+              }
+            }
+          }
         }
       ]
     },
@@ -236,50 +296,9 @@
       "nodeRef": {
         "name": "node-1",
         "uid": "node-1-uid",
-        "assignmentGeneration": 2
+        "assignmentGeneration": 3
       },
-      "gpus": [
-        {
-          "index": 0,
-          "uuid": "GPU-a86edfb7-08fa-5491-8285-70e76420f198",
-          "serial": "09519633026324651597",
-          "minorNumber": 0,
-          "pciAddress": "0000:0a:00.0",
-          "rootComplex": "pci0000:00",
-          "numaNode": 0,
-          "hostProcessorIndex": 0
-        },
-        {
-          "index": 1,
-          "uuid": "GPU-37f9f1cf-1afc-59fb-9f6e-657ee7e7ba62",
-          "serial": "15534384936263373481",
-          "minorNumber": 1,
-          "pciAddress": "0000:0b:00.0",
-          "rootComplex": "pci0000:00",
-          "numaNode": 0,
-          "hostProcessorIndex": 0
-        },
-        {
-          "index": 2,
-          "uuid": "GPU-96e6eb8c-322b-5db9-98d1-ee7753be4977",
-          "serial": "02771185532303004842",
-          "minorNumber": 2,
-          "pciAddress": "0000:4a:00.0",
-          "rootComplex": "pci0000:40",
-          "numaNode": 1,
-          "hostProcessorIndex": 1
-        },
-        {
-          "index": 3,
-          "uuid": "GPU-adf9c59e-e3c5-561d-9bcd-e514eb97c4ad",
-          "serial": "12740992977820734602",
-          "minorNumber": 3,
-          "pciAddress": "0000:4b:00.0",
-          "rootComplex": "pci0000:40",
-          "numaNode": 1,
-          "hostProcessorIndex": 1
-        }
-      ]
+      "releasing": true
     },
     {
       "index": 2,
@@ -292,7 +311,10 @@
           "pciAddress": "0000:0a:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 1,
@@ -302,7 +324,10 @@
           "pciAddress": "0000:0b:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 2,
@@ -312,7 +337,10 @@
           "pciAddress": "0000:4a:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 3,
@@ -322,7 +350,10 @@
           "pciAddress": "0000:4b:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         }
       ]
     },
@@ -337,7 +368,10 @@
           "pciAddress": "0000:0a:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 1,
@@ -347,7 +381,10 @@
           "pciAddress": "0000:0b:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 2,
@@ -357,7 +394,10 @@
           "pciAddress": "0000:4a:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 3,
@@ -367,7 +407,10 @@
           "pciAddress": "0000:4b:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         }
       ]
     },
@@ -382,7 +425,10 @@
           "pciAddress": "0000:0a:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 1,
@@ -392,7 +438,10 @@
           "pciAddress": "0000:0b:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 2,
@@ -402,7 +451,10 @@
           "pciAddress": "0000:4a:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 3,
@@ -412,7 +464,10 @@
           "pciAddress": "0000:4b:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         }
       ]
     },
@@ -427,7 +482,10 @@
           "pciAddress": "0000:0a:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 1,
@@ -437,7 +495,10 @@
           "pciAddress": "0000:0b:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 2,
@@ -447,7 +508,10 @@
           "pciAddress": "0000:4a:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 3,
@@ -457,7 +521,10 @@
           "pciAddress": "0000:4b:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         }
       ]
     },
@@ -472,7 +539,10 @@
           "pciAddress": "0000:0a:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 1,
@@ -482,7 +552,10 @@
           "pciAddress": "0000:0b:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 2,
@@ -492,7 +565,10 @@
           "pciAddress": "0000:4a:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 3,
@@ -502,7 +578,10 @@
           "pciAddress": "0000:4b:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         }
       ]
     },
@@ -517,7 +596,10 @@
           "pciAddress": "0000:0a:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 1,
@@ -527,7 +609,10 @@
           "pciAddress": "0000:0b:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 2,
@@ -537,7 +622,10 @@
           "pciAddress": "0000:4a:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 3,
@@ -547,7 +635,10 @@
           "pciAddress": "0000:4b:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         }
       ]
     },
@@ -562,7 +653,10 @@
           "pciAddress": "0000:0a:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 1,
@@ -572,7 +666,10 @@
           "pciAddress": "0000:0b:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 2,
@@ -582,7 +679,10 @@
           "pciAddress": "0000:4a:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 3,
@@ -592,7 +692,10 @@
           "pciAddress": "0000:4b:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         }
       ]
     },
@@ -607,7 +710,10 @@
           "pciAddress": "0000:0a:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 1,
@@ -617,7 +723,10 @@
           "pciAddress": "0000:0b:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 2,
@@ -627,7 +736,10 @@
           "pciAddress": "0000:4a:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 3,
@@ -637,7 +749,10 @@
           "pciAddress": "0000:4b:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         }
       ]
     },
@@ -652,7 +767,10 @@
           "pciAddress": "0000:0a:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 1,
@@ -662,7 +780,10 @@
           "pciAddress": "0000:0b:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 2,
@@ -672,7 +793,10 @@
           "pciAddress": "0000:4a:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 3,
@@ -682,7 +806,10 @@
           "pciAddress": "0000:4b:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         }
       ]
     },
@@ -697,7 +824,10 @@
           "pciAddress": "0000:0a:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 1,
@@ -707,7 +837,10 @@
           "pciAddress": "0000:0b:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 2,
@@ -717,7 +850,10 @@
           "pciAddress": "0000:4a:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 3,
@@ -727,7 +863,10 @@
           "pciAddress": "0000:4b:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         }
       ]
     },
@@ -742,7 +881,10 @@
           "pciAddress": "0000:0a:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 1,
@@ -752,7 +894,10 @@
           "pciAddress": "0000:0b:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 2,
@@ -762,7 +907,10 @@
           "pciAddress": "0000:4a:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 3,
@@ -772,7 +920,10 @@
           "pciAddress": "0000:4b:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         }
       ]
     },
@@ -787,7 +938,10 @@
           "pciAddress": "0000:0a:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 1,
@@ -797,7 +951,10 @@
           "pciAddress": "0000:0b:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 2,
@@ -807,7 +964,10 @@
           "pciAddress": "0000:4a:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 3,
@@ -817,7 +977,10 @@
           "pciAddress": "0000:4b:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         }
       ]
     },
@@ -832,7 +995,10 @@
           "pciAddress": "0000:0a:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 1,
@@ -842,7 +1008,10 @@
           "pciAddress": "0000:0b:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 2,
@@ -852,7 +1021,10 @@
           "pciAddress": "0000:4a:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 3,
@@ -862,7 +1034,10 @@
           "pciAddress": "0000:4b:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         }
       ]
     },
@@ -877,7 +1052,10 @@
           "pciAddress": "0000:0a:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 1,
@@ -887,7 +1065,10 @@
           "pciAddress": "0000:0b:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 2,
@@ -897,7 +1078,10 @@
           "pciAddress": "0000:4a:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 3,
@@ -907,7 +1091,10 @@
           "pciAddress": "0000:4b:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         }
       ]
     },
@@ -922,7 +1109,10 @@
           "pciAddress": "0000:0a:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 1,
@@ -932,7 +1122,10 @@
           "pciAddress": "0000:0b:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 2,
@@ -942,7 +1135,10 @@
           "pciAddress": "0000:4a:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 3,
@@ -952,7 +1148,10 @@
           "pciAddress": "0000:4b:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         }
       ]
     },
@@ -967,7 +1166,10 @@
           "pciAddress": "0000:0a:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 1,
@@ -977,7 +1179,10 @@
           "pciAddress": "0000:0b:00.0",
           "rootComplex": "pci0000:00",
           "numaNode": 0,
-          "hostProcessorIndex": 0
+          "hostProcessorIndex": 0,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 2,
@@ -987,7 +1192,10 @@
           "pciAddress": "0000:4a:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         },
         {
           "index": 3,
@@ -997,7 +1205,10 @@
           "pciAddress": "0000:4b:00.0",
           "rootComplex": "pci0000:40",
           "numaNode": 1,
-          "hostProcessorIndex": 1
+          "hostProcessorIndex": 1,
+          "runtime": {
+            "deviceState": "Healthy"
+          }
         }
       ]
     }

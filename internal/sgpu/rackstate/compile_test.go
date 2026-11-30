@@ -4,61 +4,44 @@
 package rackstate_test
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 
 	mokkav1alpha1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
+	sgpuassignment "github.com/NVIDIA/k8s-test-infra/internal/sgpu/assignment"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/rackstate"
 )
 
 func TestCompileRefusesInputsThePublishedStateDoesNotName(t *testing.T) {
 	t.Parallel()
 
+	hot := runtimePolicy("hot", 1, mokkav1alpha1.PolicyTargetRef{}, celsius(80))
 	tests := []struct {
 		name   string
-		mutate func(*mokkav1alpha1.SGPURack, *mokkav1alpha1.SGPURackProfile) *mokkav1alpha1.SGPURackProfile
+		mutate func(*rackstate.Input)
 	}{
+		{name: "an unpublished rack", mutate: func(in *rackstate.Input) { in.Rack.Status.Published = nil }},
+		{name: "a spec the published state does not cover", mutate: func(in *rackstate.Input) { in.Rack.Generation++ }},
+		{name: "no profile", mutate: func(in *rackstate.Input) { in.Profile = nil }},
+		{name: "another profile name", mutate: func(in *rackstate.Input) { in.Profile.Name = "other" }},
+		{name: "a profile recreated under another UID", mutate: func(in *rackstate.Input) { in.Profile.UID = "other-uid" }},
+		{name: "a profile edited after the publication", mutate: func(in *rackstate.Input) { in.Profile.Generation++ }},
 		{
-			name: "an unpublished rack",
-			mutate: func(rack *mokkav1alpha1.SGPURack, profile *mokkav1alpha1.SGPURackProfile) *mokkav1alpha1.SGPURackProfile {
-				rack.Status.Published = nil
-				return profile
-			},
+			name:   "a published policy the cache doesn't hold",
+			mutate: func(in *rackstate.Input) { publish(in.Rack, hot) },
 		},
 		{
-			name: "a spec the published state does not cover",
-			mutate: func(rack *mokkav1alpha1.SGPURack, profile *mokkav1alpha1.SGPURackProfile) *mokkav1alpha1.SGPURackProfile {
-				rack.Generation++
-				return profile
-			},
-		},
-		{
-			name: "no profile",
-			mutate: func(*mokkav1alpha1.SGPURack, *mokkav1alpha1.SGPURackProfile) *mokkav1alpha1.SGPURackProfile {
-				return nil
-			},
-		},
-		{
-			name: "another profile name",
-			mutate: func(_ *mokkav1alpha1.SGPURack, profile *mokkav1alpha1.SGPURackProfile) *mokkav1alpha1.SGPURackProfile {
-				profile.Name = "other"
-				return profile
-			},
-		},
-		{
-			name: "a profile recreated under another UID",
-			mutate: func(_ *mokkav1alpha1.SGPURack, profile *mokkav1alpha1.SGPURackProfile) *mokkav1alpha1.SGPURackProfile {
-				profile.UID = "other-uid"
-				return profile
-			},
-		},
-		{
-			name: "a profile edited after the publication",
-			mutate: func(_ *mokkav1alpha1.SGPURack, profile *mokkav1alpha1.SGPURackProfile) *mokkav1alpha1.SGPURackProfile {
-				profile.Generation++
-				return profile
+			name: "a published policy edited after the publication",
+			mutate: func(in *rackstate.Input) {
+				publish(in.Rack, hot)
+				edited := hot.DeepCopy()
+				edited.Generation++
+				in.Policies = []*mokkav1alpha1.SGPURuntimePolicy{edited}
 			},
 		},
 	}
@@ -66,8 +49,9 @@ func TestCompileRefusesInputsThePublishedStateDoesNotName(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			rack, profile := publishedRack(t, "a100-pcie", 1)
-			_, err := rackstate.Compile(rack, tt.mutate(rack, profile))
+			in := published(t, "a100-pcie", 1)
+			tt.mutate(&in)
+			_, err := rackstate.Compile(in)
 
 			require.ErrorIs(t, err, rackstate.ErrNotPublished)
 		})
@@ -77,10 +61,11 @@ func TestCompileRefusesInputsThePublishedStateDoesNotName(t *testing.T) {
 func TestCompileDescribesTheRackInTheProfilesTerms(t *testing.T) {
 	t.Parallel()
 
-	rack, profile := publishedRack(t, "gb300-nvl72", 2)
-	state, err := rackstate.Compile(rack, profile)
+	in := published(t, "gb300-nvl72", 2)
+	state, err := rackstate.Compile(in)
 	require.NoError(t, err)
 
+	rack, profile := in.Rack, in.Profile
 	require.Equal(t, rackstate.Rack{
 		Name:                rack.Name,
 		UID:                 rack.UID,
@@ -90,19 +75,193 @@ func TestCompileDescribesTheRackInTheProfilesTerms(t *testing.T) {
 	}, state.Rack)
 	require.Equal(t, profile.Spec.Node, state.Node, "the node is the profile's")
 	require.Equal(t, profile.Spec.Software, state.Software, "the software is the profile's")
-	require.Equal(t, rack.Spec.Nodes, state.Nodes, "every slot is the rack's, bound or free")
+	require.Len(t, state.Nodes, len(rack.Spec.Nodes), "every slot, bound or free")
+	for i, slot := range state.Nodes {
+		stored := rack.Spec.Nodes[i]
+		require.Equal(t, stored.Index, slot.Index)
+		require.Equal(t, stored.NodeRef, slot.NodeRef)
+		require.False(t, slot.Releasing)
+		require.Len(t, slot.GPUs, len(stored.GPUs))
+		for j, gpu := range slot.GPUs {
+			require.Equal(t, stored.GPUs[j], gpu.SGPURackGPU, "the GPU is the rack's")
+			require.Equal(t, *profile.Spec.Defaults.Runtime, gpu.Runtime, "no policy applies: the profile's defaults")
+		}
+	}
+}
+
+func TestCompileAppliesThePublishedPoliciesFromTheInventoryDownToTheGPU(t *testing.T) {
+	t.Parallel()
+
+	in := published(t, "gb300-nvl72", 2)
+	inventory := runtimePolicy("inventory-warm", 1, mokkav1alpha1.PolicyTargetRef{}, &mokkav1alpha1.RuntimeState{
+		Telemetry: &mokkav1alpha1.RuntimeTelemetry{
+			Temperature: &mokkav1alpha1.TemperatureTelemetry{GPUCelsius: ptr.To[int32](50)},
+			Power:       &mokkav1alpha1.PowerTelemetry{DrawMilliWatts: ptr.To[int64](300000)},
+		},
+	})
+	rackGroup := runtimePolicy("compute-bursty", 2, mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"compute"}}, bursty())
+	rack := runtimePolicy("rack-0-ecc-off", 3, mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"compute"}, RackIndexes: []int32{0}},
+		&mokkav1alpha1.RuntimeState{
+			Modes:     &mokkav1alpha1.RuntimeModes{ECC: "Disabled"},
+			Telemetry: &mokkav1alpha1.RuntimeTelemetry{Temperature: &mokkav1alpha1.TemperatureTelemetry{GPUCelsius: ptr.To[int32](60)}},
+		})
+	node := runtimePolicy("node-1-hot", 4, mokkav1alpha1.PolicyTargetRef{NodeIndexes: []int32{1}}, celsius(80))
+	gpu := runtimePolicy("gpu-2-failed", 5, mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{2}},
+		&mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateFailed})
+	gpuUnpowered := runtimePolicy("gpu-2-unpowered", 6, mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{2}},
+		&mokkav1alpha1.RuntimeState{Telemetry: &mokkav1alpha1.RuntimeTelemetry{
+			Power: &mokkav1alpha1.PowerTelemetry{DrawMilliWatts: ptr.To[int64](0)},
+		}})
+	given := []*mokkav1alpha1.SGPURuntimePolicy{gpuUnpowered, gpu, node, rack, rackGroup, inventory}
+	publish(in.Rack, given...)
+	in.Policies = given
+
+	state, err := rackstate.Compile(in)
+	require.NoError(t, err)
+
+	want := func(device mokkav1alpha1.DeviceState, celsius int32, milliwatts int64) mokkav1alpha1.RuntimeState {
+		return mokkav1alpha1.RuntimeState{
+			DeviceState: device,
+			Modes:       &mokkav1alpha1.RuntimeModes{ECC: "Disabled"},
+			Telemetry: &mokkav1alpha1.RuntimeTelemetry{
+				Utilization: bursty().Telemetry.Utilization,
+				Power:       &mokkav1alpha1.PowerTelemetry{DrawMilliWatts: ptr.To(milliwatts)},
+				Temperature: &mokkav1alpha1.TemperatureTelemetry{GPUCelsius: ptr.To(celsius)},
+			},
+		}
+	}
+	healthy, failed := mokkav1alpha1.DeviceStateHealthy, mokkav1alpha1.DeviceStateFailed
+	tests := []struct {
+		name      string
+		node, gpu int
+		want      mokkav1alpha1.RuntimeState
+	}{
+		{name: "the rack policy overrides the inventory's temperature", node: 0, gpu: 0, want: want(healthy, 60, 300000)},
+		{name: "the Node policy overrides the rack's temperature", node: 1, gpu: 0, want: want(healthy, 80, 300000)},
+		{name: "GPU policies of one scope set different fields, both apply", node: 0, gpu: 2, want: want(failed, 60, 0)},
+		{name: "every scope at once", node: 1, gpu: 2, want: want(failed, 80, 0)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			require.Equal(t, tt.want, state.Nodes[tt.node].GPUs[tt.gpu].Runtime)
+		})
+	}
+}
+
+func TestCompileAppliesOnlyThePoliciesThePublishedStateLists(t *testing.T) {
+	t.Parallel()
+
+	in := published(t, "a100-pcie", 1)
+	listed := runtimePolicy("listed-hot", 1, mokkav1alpha1.PolicyTargetRef{}, celsius(80))
+	deleted := runtimePolicy("deleted-failed", 2, mokkav1alpha1.PolicyTargetRef{},
+		&mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateFailed})
+	unpublished := runtimePolicy("new-ecc-off", 3, mokkav1alpha1.PolicyTargetRef{},
+		&mokkav1alpha1.RuntimeState{Modes: &mokkav1alpha1.RuntimeModes{ECC: "Disabled"}})
+	publish(in.Rack, listed)
+	in.Policies = []*mokkav1alpha1.SGPURuntimePolicy{deleted, listed, unpublished}
+
+	state, err := rackstate.Compile(in)
+	require.NoError(t, err)
+
+	for _, slot := range state.Nodes {
+		for _, gpu := range slot.GPUs {
+			require.Equal(t, *celsius(80), gpu.Runtime,
+				"a deleted policy still in the cache and a policy not published yet don't apply")
+		}
+	}
+}
+
+func TestCompileListsAReleasingSlotWithOnlyItsNode(t *testing.T) {
+	t.Parallel()
+
+	in := published(t, "gb300-nvl72", 1)
+	binding := in.Rack.Spec.Nodes[0].NodeRef // node-0-uid at assignment generation 3
+	tests := []struct {
+		name      string
+		recorded  map[types.UID]sgpuassignment.Assignment
+		releasing bool
+	}{
+		{name: "the release's tombstone above the binding", recorded: tombstone(t, binding.UID, 4), releasing: true},
+		{name: "a tombstone at the binding's generation is a pending rebind", recorded: tombstone(t, binding.UID, 3)},
+		{name: "the assignment the binding published", recorded: assigned(binding.UID, 3)},
+		{name: "a newer assignment, not a tombstone", recorded: assigned(binding.UID, 5)},
+		{name: "another Node's tombstone", recorded: map[types.UID]sgpuassignment.Assignment{binding.UID: tombstoneOf(t, "other-uid", 4)}},
+		{name: "no annotation on the Node"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			in := published(t, "gb300-nvl72", 1)
+			in.Assignments = tt.recorded
+			state, err := rackstate.Compile(in)
+			require.NoError(t, err)
+
+			slot := state.Nodes[0]
+			require.Equal(t, tt.releasing, slot.Releasing)
+			require.Equal(t, int64(3), in.Rack.Spec.Nodes[0].NodeRef.AssignmentGeneration,
+				"the rack keeps the binding's generation")
+			if !tt.releasing {
+				require.Equal(t, in.Rack.Spec.Nodes[0].NodeRef, slot.NodeRef, "the slot names its Node at the binding's generation")
+				require.Len(t, slot.GPUs, 4)
+				return
+			}
+			require.Empty(t, slot.GPUs, "a releasing slot lists only its Node")
+			encoded, err := json.Marshal(slot)
+			require.NoError(t, err)
+			require.JSONEq(t,
+				`{"index":0,"nodeRef":{"name":"node-0","uid":"node-0-uid","assignmentGeneration":4},"releasing":true}`,
+				string(encoded), "a releasing slot names its Node at the tombstone's generation")
+		})
+	}
+
+	t.Run("a binding recorded before assignment generations", func(t *testing.T) {
+		t.Parallel()
+
+		in := published(t, "gb300-nvl72", 1)
+		in.Rack.Spec.Nodes[0].NodeRef.AssignmentGeneration = 0
+		in.Assignments = tombstone(t, binding.UID, 1)
+		state, err := rackstate.Compile(in)
+		require.NoError(t, err)
+		require.False(t, state.Nodes[0].Releasing)
+	})
+}
+
+func TestCompileOrdersAReleasingSlotAfterTheBoundStateItEnds(t *testing.T) {
+	t.Parallel()
+
+	// Two replicas compile the rack while node-1's release is in flight. Both
+	// hold the rack at one published generation, because the release's first
+	// write changes only the Node: one replica already caches its tombstone,
+	// the other still caches the assignment that the binding published.
+	withTombstone := published(t, "gb300-nvl72", 2)
+	withTombstone.Assignments = tombstone(t, "node-1-uid", 3)
+	lagging := published(t, "gb300-nvl72", 2)
+	lagging.Assignments = assigned("node-1-uid", 2)
+
+	releasing, err := rackstate.Compile(withTombstone)
+	require.NoError(t, err)
+	bound, err := rackstate.Compile(lagging)
+	require.NoError(t, err)
+
+	require.True(t, releasing.Nodes[1].Releasing)
+	require.False(t, bound.Nodes[1].Releasing)
+	require.Greater(t, releasing.Nodes[1].NodeRef.AssignmentGeneration, bound.Nodes[1].NodeRef.AssignmentGeneration,
+		"a reader that applied the release refuses the bound state it ends")
 }
 
 func TestCompileCarriesTheGPUFabricOnlyWhenTheProfileDeclaresOne(t *testing.T) {
 	t.Parallel()
 
-	rack, profile := publishedRack(t, "gb300-nvl72", 1)
-	state, err := rackstate.Compile(rack, profile)
+	in := published(t, "gb300-nvl72", 1)
+	state, err := rackstate.Compile(in)
 	require.NoError(t, err)
 	require.NotNil(t, state.Node.Topology.GPUFabric)
 
-	profile.Spec.Node.Topology.GPUFabric = nil
-	state, err = rackstate.Compile(rack, profile)
+	in.Profile.Spec.Node.Topology.GPUFabric = nil
+	state, err = rackstate.Compile(in)
 	require.NoError(t, err)
 	require.Nil(t, state.Node.Topology.GPUFabric, "a profile without gpuFabric gives the rack no GPU fabric")
 }
@@ -110,9 +269,12 @@ func TestCompileCarriesTheGPUFabricOnlyWhenTheProfileDeclaresOne(t *testing.T) {
 func TestCompileSharesNoMemoryWithItsInputs(t *testing.T) {
 	t.Parallel()
 
-	rack, profile := publishedRack(t, "gb300-nvl72", 2)
-	rackBefore, profileBefore := rack.DeepCopy(), profile.DeepCopy()
-	state, err := rackstate.Compile(rack, profile)
+	in := published(t, "gb300-nvl72", 2)
+	hot := runtimePolicy("hot", 1, mokkav1alpha1.PolicyTargetRef{}, celsius(80))
+	publish(in.Rack, hot)
+	in.Policies = []*mokkav1alpha1.SGPURuntimePolicy{hot}
+	rackBefore, profileBefore, policyBefore := in.Rack.DeepCopy(), in.Profile.DeepCopy(), hot.DeepCopy()
+	state, err := rackstate.Compile(in)
 	require.NoError(t, err)
 
 	state.Rack.Identity.FabricUUID = "changed"
@@ -125,23 +287,31 @@ func TestCompileSharesNoMemoryWithItsInputs(t *testing.T) {
 	state.Node.Topology.GPUFabric.Domain.GPUCount = 1
 	state.Nodes[0].NodeRef.Name = "changed"
 	state.Nodes[0].GPUs[0].UUID = "changed"
+	*state.Nodes[0].GPUs[0].Runtime.Telemetry.Temperature.GPUCelsius = 1
 
-	require.Equal(t, rackBefore, rack)
-	require.Equal(t, profileBefore, profile)
+	require.Equal(t, rackBefore, in.Rack)
+	require.Equal(t, profileBefore, in.Profile)
+	require.Equal(t, policyBefore, hot)
 }
 
 func TestCompileDoesNotDependOnTheStoredOrder(t *testing.T) {
 	t.Parallel()
 
-	rack, profile := publishedRack(t, "l40s", 1)
-	want, err := rackstate.Compile(rack, profile)
+	in := published(t, "l40s", 1)
+	cool := runtimePolicy("cool", 1, mokkav1alpha1.PolicyTargetRef{}, celsius(40))
+	hot := runtimePolicy("gpu-3-hot", 2, mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{3}}, celsius(80))
+	publish(in.Rack, cool, hot)
+	in.Policies = []*mokkav1alpha1.SGPURuntimePolicy{cool, hot}
+	want, err := rackstate.Compile(in)
 	require.NoError(t, err)
 
-	slices.Reverse(rack.Spec.Nodes)
-	for i := range rack.Spec.Nodes {
-		slices.Reverse(rack.Spec.Nodes[i].GPUs)
+	slices.Reverse(in.Rack.Spec.Nodes)
+	for i := range in.Rack.Spec.Nodes {
+		slices.Reverse(in.Rack.Spec.Nodes[i].GPUs)
 	}
-	got, err := rackstate.Compile(rack, profile)
+	slices.Reverse(in.Rack.Status.Published.AcceptedPolicies)
+	slices.Reverse(in.Policies)
+	got, err := rackstate.Compile(in)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
 }

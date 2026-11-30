@@ -21,14 +21,34 @@ const APIVersion = "v1alpha1"
 
 // RackState is the compiled state of a rack in the profile's terms: the rack,
 // the node and software its profile declares, and the rack's slots as
-// SGPURack stores them. A Node's state is the same document with only its
-// slot in Nodes. Readers order states by the rack's published generation and
-// each slot's assignment generation.
+// SGPURack stores them, each GPU with its effective runtime. A Node's state is
+// the same document with only its slot in Nodes. Readers order states by the
+// rack's published generation and each slot's assignment generation.
 type RackState struct {
-	Rack     Rack                         `json:"rack"`
-	Node     mokkav1alpha1.SGPUNode       `json:"node"`
-	Software *mokkav1alpha1.SGPUSoftware  `json:"software,omitzero"`
-	Nodes    []mokkav1alpha1.SGPURackNode `json:"nodes"`
+	Rack     Rack                        `json:"rack"`
+	Node     mokkav1alpha1.SGPUNode      `json:"node"`
+	Software *mokkav1alpha1.SGPUSoftware `json:"software,omitzero"`
+	Nodes    []Slot                      `json:"nodes"`
+}
+
+// Slot is one logical Node slot as SGPURack stores it. A slot whose binding is
+// being released lists only its Node, marked releasing, so a reader removes
+// what it published for the Node before the control plane frees the slot. Its
+// NodeRef then carries the generation of the release's tombstone, above the
+// binding's, so readers order it after the bound state it ends.
+type Slot struct {
+	Index     int32                            `json:"index"`
+	NodeRef   *mokkav1alpha1.SGPUNodeReference `json:"nodeRef,omitempty"`
+	Releasing bool                             `json:"releasing,omitzero"`
+	GPUs      []GPU                            `json:"gpus,omitzero"`
+}
+
+// GPU is one GPU as SGPURack stores it, with its effective runtime: the
+// profile's default runtime with the published runtime policies applied. The
+// DeepCopy it gets from SGPURackGPU copies only the rack's part.
+type GPU struct {
+	mokkav1alpha1.SGPURackGPU
+	Runtime mokkav1alpha1.RuntimeState `json:"runtime,omitzero"`
 }
 
 // Rack is the rack a state describes: the profile's rack block, and the rack's
