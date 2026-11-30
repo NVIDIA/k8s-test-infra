@@ -334,8 +334,10 @@ command that wrote it failed.
 
 !!! note
     The mock engine and the node agent do not read the `imex` block yet. The
-    node agent still stages the IMEX surface only on `nvlink.multi_node`
-    profiles, with the majors from the chart's `imex.deviceNumbers`.
+    node agent stages the `/proc/devices` entries and the `fabric-imex-mgmt`
+    capability on every profile, with the majors from the chart's
+    `imex.deviceNumbers`, and stages `channel0` only on `nvlink.multi_node`
+    profiles.
 
 ### Output
 
