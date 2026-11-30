@@ -11,11 +11,13 @@ import (
 	"go.uber.org/zap"
 	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -32,6 +34,7 @@ import (
 const rackUIDIndex = "rackUID"
 
 type dataPlane struct {
+	claimWatch    *cache.Reflector
 	kube          kubernetes.Interface
 	events        coreclient.EventInterface
 	racks         cache.SharedIndexInformer
@@ -70,12 +73,19 @@ func newDataPlane(mokka mokkaclient.Interface, kube kubernetes.Interface, c conf
 	podWatch := cache.NewReflectorWithOptions(cache.ToListWatcherWithWatchListSemantics(lw, kube), &corev1.Pod{}, pods, cache.ReflectorOptions{Name: "bound Pods"})
 	nodeResources := newNodeResourcePublisher(kube, racks)
 	nodeResources.dra = c.gpuPublishing == "DRA"
+	var claimWatch *cache.Reflector
 	if nodeResources.dra {
+		pods.claims = &shardClaims{pods: pods, client: kube.ResourceV1(), driver: c.gpuDriver, locations: make(map[cache.ObjectName]sets.Set[string])}
+		claims := kube.ResourceV1().ResourceClaims(metav1.NamespaceAll)
+		lw := &cache.ListWatch{ListWithContextFunc: func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) { return claims.List(ctx, o) }, WatchFuncWithContext: claims.Watch}
+		claimWatch = cache.NewReflectorWithOptions(cache.ToListWatcherWithWatchListSemantics(lw, kube), &resourcev1.ResourceClaim{}, pods.claims, cache.ReflectorOptions{Name: "allocated ResourceClaims"})
+
 		nodeResources.slices = &gpuSlices{client: kube.ResourceV1().ResourceSlices(), driver: c.gpuDriver}
 	}
 	views := newRackViews(pods, nodeResources.queue.Add)
 	nodeResources.views = views
 	allocator := &rackAllocator{
+		claims:  pods.claims,
 		dra:     nodeResources.dra,
 		slices:  nodeResources.slices,
 		records: mokka.MokkaV1alpha1().SGPURackAllocations(),
@@ -86,6 +96,7 @@ func newDataPlane(mokka mokkaclient.Interface, kube kubernetes.Interface, c conf
 		views:   views,
 	}
 	return dataPlane{
+		claimWatch:    claimWatch,
 		kube:          kube,
 		events:        kube.CoreV1().Events(metav1.NamespaceAll),
 		allocator:     allocator,
@@ -115,6 +126,9 @@ func (m dataPlane) run(ctx context.Context, c config) error {
 		if reason := prerequisites.Load().(string); reason != "" {
 			return health.Unhealthy("%s", reason)
 		}
+		if !m.claimsSynced() {
+			return health.Unhealthy("waiting for ResourceClaim cache")
+		}
 		if !rackEvents.HasSynced() || !m.pods.hasSynced() || !m.nodeResources.nodeWatch.HasSynced() {
 			return health.Unhealthy("waiting for rack, pod and node caches")
 		}
@@ -141,6 +155,14 @@ func (m dataPlane) runWorkers(ctx context.Context, c config, rackEvents cache.Re
 	if m.nodeResources.slices != nil {
 		group.Go(func() error { return m.nodeResources.watchSlices(ctx, m.kube) })
 	}
+	if m.claimWatch != nil {
+		group.Go(func() error {
+			if cache.WaitForCacheSync(ctx.Done(), rackEvents.HasSynced) && m.fetcher.waitInitialReads(ctx) {
+				m.claimWatch.RunWithContext(ctx)
+			}
+			return nil
+		})
+	}
 	group.Go(func() error { return m.nodeResources.run(ctx) })
 	group.Go(func() error { return m.fetcher.run(ctx) })
 	group.Go(func() error { m.racks.RunWithContext(ctx); return nil })
@@ -159,7 +181,7 @@ func (m dataPlane) runWorkers(ctx context.Context, c config, rackEvents cache.Re
 		return nil
 	})
 	group.Go(func() error {
-		if cache.WaitForCacheSync(ctx.Done(), m.pods.hasSynced, m.nodeResources.nodeWatch.HasSynced) {
+		if cache.WaitForCacheSync(ctx.Done(), m.pods.hasSynced, m.nodeResources.nodeWatch.HasSynced, m.claimsSynced) {
 			zap.L().Info("Rack and Pod caches synced", zap.String("shard", c.shard), zap.Int("racks", len(m.racks.GetStore().ListKeys())),
 				zap.Int("boundPods", m.pods.podCount()))
 			m.allocator.run(ctx)
@@ -168,3 +190,5 @@ func (m dataPlane) runWorkers(ctx context.Context, c config, rackEvents cache.Re
 	})
 	return group.Wait()
 }
+
+func (m dataPlane) claimsSynced() bool { return m.pods.claims == nil || m.pods.claims.hasSynced() }
