@@ -14,7 +14,7 @@ because several of its steps fail on files you did not edit:
 
 | Step | Fails when |
 |---|---|
-| `gen-check` | Generated code is stale — run `make gen` |
+| `gen-check` | Generated code or the [Control Plane API reference](../crd-reference.md) is stale — run `make gen` |
 | `go mod tidy` diff | `go.mod` or `go.sum` is out of sync |
 | Vendor check | A `vendor/` directory reappeared; dependencies resolve through the Go proxy |
 | Go proxy digest | The vendored `setup-dgxc-goproxy` action was edited in place |
