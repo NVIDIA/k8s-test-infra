@@ -658,7 +658,7 @@ func TestProjectionErrorsRemainRetryableStatusInputs(t *testing.T) {
 func TestInvalidInventoryStatusSurfacesStableValidationError(t *testing.T) {
 	input := aggregateInput(t)
 	input.RackResult.Accepted = false
-	input.RackResult.ValidationError = `rack group "a" selector: selector must not reference controller-owned label "mokka.nvidia.com/sgpu-assigned"`
+	input.RackResult.ValidationError = `rack group "a" selector: rack-group placement selector cannot use reserved label "mokka.nvidia.com/sgpu-assigned"`
 
 	got := ComputeInventory(input, metav1.Now())
 	accepted := condition(got.Conditions, mokkav1alpha1.InventoryConditionAccepted)
@@ -868,7 +868,7 @@ func encodeStatusAssignment(assignment sgpuassignment.Assignment) string {
 }
 
 func placement(values ...string) *mokkav1alpha1.RackPlacement {
-	return &mokkav1alpha1.RackPlacement{NodeSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
+	return &mokkav1alpha1.RackPlacement{NodeSelector: &mokkav1alpha1.RackNodeSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
 		Key: "pool", Operator: metav1.LabelSelectorOpIn, Values: values,
 	}}}}
 }
