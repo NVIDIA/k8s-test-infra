@@ -1,0 +1,50 @@
+# A PCIe-only profile: two A100 PCIe GPUs per Node under one root complex,
+# with no GPU fabric.
+apiVersion: mokka.nvidia.com/v1alpha1
+kind: SGPURackProfile
+metadata:
+  name: a100-pcie
+spec:
+  rack:
+    nodesPerRack: 2
+  node:
+    gpus:
+      count: 2
+      model:
+        vendor: nvidia.com
+        product: A100
+        productName: NVIDIA A100 80GB PCIe
+        architecture: ampere
+        computeCapability:
+          major: 8
+          minor: 0
+      memory:
+        capacity: 80Gi
+      pci:
+        vendorID: "10de"
+        deviceID: "20b5"
+        subsystemVendorID: "10de"
+        subsystemDeviceID: "1533"
+        maxLink:
+          generation: 4
+          width: 16
+      power:
+        managementSupported: true
+        limitsMilliWatts:
+          minimum: 150000
+          default: 300000
+          maximum: 300000
+    topology:
+      gpuSlots:
+        - index: 0
+          pciAddress: "0000:17:00.0"
+          rootComplex: pci0000:00
+          numaNode: 0
+        - index: 1
+          pciAddress: "0000:65:00.0"
+          rootComplex: pci0000:00
+          numaNode: 0
+  software:
+    driverVersion: 580.65.06
+    nvmlVersion: 13.580.65.06
+    cudaVersion: "13.0"
