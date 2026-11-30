@@ -70,10 +70,14 @@ func newDataPlane(mokka mokkaclient.Interface, kube kubernetes.Interface, c conf
 	podWatch := cache.NewReflectorWithOptions(cache.ToListWatcherWithWatchListSemantics(lw, kube), &corev1.Pod{}, pods, cache.ReflectorOptions{Name: "bound Pods"})
 	nodeResources := newNodeResourcePublisher(kube, racks)
 	nodeResources.dra = c.gpuPublishing == "DRA"
+	if nodeResources.dra {
+		nodeResources.slices = &gpuSlices{client: kube.ResourceV1().ResourceSlices(), driver: c.gpuDriver}
+	}
 	views := newRackViews(pods, nodeResources.queue.Add)
 	nodeResources.views = views
 	allocator := &rackAllocator{
 		dra:     nodeResources.dra,
+		slices:  nodeResources.slices,
 		records: mokka.MokkaV1alpha1().SGPURackAllocations(),
 		rackAPI: mokka.MokkaV1alpha1().SGPURacks(),
 		core:    kube.CoreV1(),
@@ -134,6 +138,9 @@ func (m dataPlane) runWorkers(ctx context.Context, c config, rackEvents cache.Re
 	recorder := b.NewRecorder(scheme.Scheme, corev1.EventSource{Component: fieldManager})
 	m.nodeResources.recorder = recorder
 	m.allocator.recorder = recorder
+	if m.nodeResources.slices != nil {
+		group.Go(func() error { return m.nodeResources.watchSlices(ctx, m.kube) })
+	}
 	group.Go(func() error { return m.nodeResources.run(ctx) })
 	group.Go(func() error { return m.fetcher.run(ctx) })
 	group.Go(func() error { m.racks.RunWithContext(ctx); return nil })
