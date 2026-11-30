@@ -1,0 +1,1005 @@
+{
+  "rack": {
+    "name": "golden-compute-0-ec4f4ec1bc36",
+    "uid": "golden-rack-uid",
+    "publishedGeneration": 9,
+    "nodesPerRack": 18,
+    "identity": {
+      "rackGroup": "compute",
+      "rackIndex": 0,
+      "fabricUUID": "913014f0-0e80-5029-a423-33af0acd8fca",
+      "cliqueID": 0
+    }
+  },
+  "node": {
+    "gpus": {
+      "count": 4,
+      "model": {
+        "vendor": "nvidia.com",
+        "product": "GB300",
+        "productName": "NVIDIA GB300 NVL",
+        "architecture": "blackwell",
+        "computeCapability": {
+          "major": 10,
+          "minor": 0
+        },
+        "cores": {
+          "cuda": 21632
+        },
+        "board": {
+          "partNumber": "699-2G530-0300-000"
+        },
+        "firmware": {
+          "vbiosVersion": "97.00.41.00.01",
+          "gspVersion": "570.124.06",
+          "infoROM": {
+            "imageVersion": "G530.0300.00.01",
+            "oemObjectVersion": "2.1",
+            "eccObjectVersion": "7.20",
+            "powerObjectVersion": "1.0"
+          }
+        }
+      },
+      "memory": {
+        "capacity": "288Gi",
+        "reserved": "1536Mi",
+        "bar1Capacity": "768Gi",
+        "busWidthBits": 8192
+      },
+      "pci": {
+        "vendorID": "10de",
+        "deviceID": "2941",
+        "subsystemVendorID": "10de",
+        "subsystemDeviceID": "1830",
+        "maxLink": {
+          "generation": 6,
+          "width": 16
+        }
+      },
+      "power": {
+        "managementSupported": true,
+        "limitsMilliWatts": {
+          "minimum": 500000,
+          "default": 1400000,
+          "maximum": 1600000
+        }
+      },
+      "thermal": {
+        "targetCelsius": 85,
+        "maxOperatingCelsius": 85,
+        "slowdownThresholdCelsius": 90,
+        "shutdownThresholdCelsius": 95
+      },
+      "clocks": {
+        "maximumMHz": {
+          "graphics": 2200,
+          "sm": 2200,
+          "memory": 2625,
+          "video": 2200
+        },
+        "supported": [
+          {
+            "memoryMHz": 2625,
+            "graphicsMHz": [
+              345,
+              690,
+              1035,
+              1380,
+              1725,
+              1980,
+              2200
+            ]
+          }
+        ]
+      },
+      "capabilities": {
+        "mig": {
+          "supported": true,
+          "maxGPUInstances": 7
+        },
+        "attributes": {
+          "nvidia.com/confidential-compute": {
+            "bool": true
+          },
+          "nvidia.com/decompression-engine": {
+            "bool": true
+          },
+          "nvidia.com/nvlink-c2c": {
+            "bool": true
+          },
+          "nvidia.com/tensor-precisions": {
+            "strings": [
+              "fp4",
+              "fp6",
+              "fp8"
+            ]
+          },
+          "nvidia.com/transformer-engine": {
+            "bool": true
+          }
+        }
+      }
+    },
+    "host": {
+      "cpu": {
+        "vendor": "nvidia.com",
+        "product": "Grace",
+        "architecture": "arm64",
+        "cores": 72
+      },
+      "memory": {
+        "capacity": "480Gi",
+        "coherentWithGPU": true
+      }
+    },
+    "topology": {
+      "gpuSlots": [
+        {
+          "index": 0,
+          "pciAddress": "0000:0a:00.0",
+          "rootComplex": "pci0000:00"
+        },
+        {
+          "index": 1,
+          "pciAddress": "0000:0b:00.0",
+          "rootComplex": "pci0000:00"
+        },
+        {
+          "index": 2,
+          "pciAddress": "0000:4a:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        },
+        {
+          "index": 3,
+          "pciAddress": "0000:4b:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        }
+      ],
+      "gpuFabric": {
+        "type": "NVLink",
+        "generation": 5,
+        "linksPerGPU": 18,
+        "bandwidthPerLinkMBps": 53125,
+        "c2cSupported": true,
+        "domain": {
+          "scope": "Rack",
+          "gpuCount": 72
+        },
+        "switches": {
+          "visiblePerNode": 4
+        }
+      }
+    }
+  },
+  "software": {
+    "driverVersion": "570.124.06",
+    "nvmlVersion": "12.570.124.06",
+    "cudaVersion": "12.8"
+  },
+  "nodes": [
+    {
+      "index": 0,
+      "nodeRef": {
+        "name": "node-0",
+        "uid": "node-0-uid",
+        "assignmentGeneration": 3
+      },
+      "gpus": [
+        {
+          "index": 0,
+          "uuid": "GPU-f1ec3361-88a6-51b7-b46c-c62218b15396",
+          "serial": "09470850508717381270",
+          "minorNumber": 0,
+          "pciAddress": "0000:0a:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 1,
+          "uuid": "GPU-2881e39e-66cb-5b5e-8db2-a3ba3141f88f",
+          "serial": "11633360114834626162",
+          "minorNumber": 1,
+          "pciAddress": "0000:0b:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 2,
+          "uuid": "GPU-7be23da1-df09-50fe-bcf3-d1c84dd48349",
+          "serial": "15362545927967888165",
+          "minorNumber": 2,
+          "pciAddress": "0000:4a:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        },
+        {
+          "index": 3,
+          "uuid": "GPU-46ab08f0-e124-52b5-af26-bbcfe60f5579",
+          "serial": "12732282620294943338",
+          "minorNumber": 3,
+          "pciAddress": "0000:4b:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        }
+      ]
+    },
+    {
+      "index": 1,
+      "nodeRef": {
+        "name": "node-1",
+        "uid": "node-1-uid",
+        "assignmentGeneration": 2
+      },
+      "gpus": [
+        {
+          "index": 0,
+          "uuid": "GPU-a86edfb7-08fa-5491-8285-70e76420f198",
+          "serial": "09519633026324651597",
+          "minorNumber": 0,
+          "pciAddress": "0000:0a:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 1,
+          "uuid": "GPU-37f9f1cf-1afc-59fb-9f6e-657ee7e7ba62",
+          "serial": "15534384936263373481",
+          "minorNumber": 1,
+          "pciAddress": "0000:0b:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 2,
+          "uuid": "GPU-96e6eb8c-322b-5db9-98d1-ee7753be4977",
+          "serial": "02771185532303004842",
+          "minorNumber": 2,
+          "pciAddress": "0000:4a:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        },
+        {
+          "index": 3,
+          "uuid": "GPU-adf9c59e-e3c5-561d-9bcd-e514eb97c4ad",
+          "serial": "12740992977820734602",
+          "minorNumber": 3,
+          "pciAddress": "0000:4b:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "gpus": [
+        {
+          "index": 0,
+          "uuid": "GPU-a30a6577-b0e8-5adc-9c23-1c9dc951d62b",
+          "serial": "10726814632892784208",
+          "minorNumber": 0,
+          "pciAddress": "0000:0a:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 1,
+          "uuid": "GPU-94bcdc3d-5c4e-5661-b323-1251a5938f48",
+          "serial": "05196406564586413774",
+          "minorNumber": 1,
+          "pciAddress": "0000:0b:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 2,
+          "uuid": "GPU-d13fb8d4-a8f9-5973-9db4-bc807d962adb",
+          "serial": "03091081786169382434",
+          "minorNumber": 2,
+          "pciAddress": "0000:4a:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        },
+        {
+          "index": 3,
+          "uuid": "GPU-6159fbb2-7057-55cb-a2f0-7c9d64679759",
+          "serial": "14271067946638530160",
+          "minorNumber": 3,
+          "pciAddress": "0000:4b:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        }
+      ]
+    },
+    {
+      "index": 3,
+      "gpus": [
+        {
+          "index": 0,
+          "uuid": "GPU-53226559-d824-5f56-92c6-05263bd6863f",
+          "serial": "05101666456461333617",
+          "minorNumber": 0,
+          "pciAddress": "0000:0a:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 1,
+          "uuid": "GPU-0033f25d-e1c1-5c5f-aa23-b925c002ba75",
+          "serial": "15366575676579798809",
+          "minorNumber": 1,
+          "pciAddress": "0000:0b:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 2,
+          "uuid": "GPU-5fbcf9b1-e4ae-52b4-a8c9-31fad57eed50",
+          "serial": "03171225027761757746",
+          "minorNumber": 2,
+          "pciAddress": "0000:4a:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        },
+        {
+          "index": 3,
+          "uuid": "GPU-9019e277-2fc5-586e-80ac-ebeafaaa9ab6",
+          "serial": "04632705012038458780",
+          "minorNumber": 3,
+          "pciAddress": "0000:4b:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        }
+      ]
+    },
+    {
+      "index": 4,
+      "gpus": [
+        {
+          "index": 0,
+          "uuid": "GPU-572cd8fe-6644-5508-b686-ae5decf85edc",
+          "serial": "05380382106339988825",
+          "minorNumber": 0,
+          "pciAddress": "0000:0a:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 1,
+          "uuid": "GPU-ec59d2c5-a47e-55cd-95cf-9b93e2223521",
+          "serial": "12280378542593102495",
+          "minorNumber": 1,
+          "pciAddress": "0000:0b:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 2,
+          "uuid": "GPU-0332b9a3-857a-533f-ba15-0fe55b96fca7",
+          "serial": "15187270983542265421",
+          "minorNumber": 2,
+          "pciAddress": "0000:4a:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        },
+        {
+          "index": 3,
+          "uuid": "GPU-39a3c0b1-e984-5a76-91a3-ed7bd8afb85b",
+          "serial": "14711444071624758480",
+          "minorNumber": 3,
+          "pciAddress": "0000:4b:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        }
+      ]
+    },
+    {
+      "index": 5,
+      "gpus": [
+        {
+          "index": 0,
+          "uuid": "GPU-ef4a5539-f946-5cfc-a6fd-ca6217f3ce3d",
+          "serial": "14615960019122610080",
+          "minorNumber": 0,
+          "pciAddress": "0000:0a:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 1,
+          "uuid": "GPU-1577ac7a-e5c9-5725-9f22-68b6c78b627d",
+          "serial": "07003268720428208718",
+          "minorNumber": 1,
+          "pciAddress": "0000:0b:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 2,
+          "uuid": "GPU-f34793a4-862f-5926-b655-190162b5afeb",
+          "serial": "12024121721147380226",
+          "minorNumber": 2,
+          "pciAddress": "0000:4a:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        },
+        {
+          "index": 3,
+          "uuid": "GPU-7111d49c-6124-5db4-b9d8-c18ffcdd78a0",
+          "serial": "09663588424875528305",
+          "minorNumber": 3,
+          "pciAddress": "0000:4b:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        }
+      ]
+    },
+    {
+      "index": 6,
+      "gpus": [
+        {
+          "index": 0,
+          "uuid": "GPU-05563ada-3be5-5006-acdd-85d9d3887b38",
+          "serial": "17682621587698047026",
+          "minorNumber": 0,
+          "pciAddress": "0000:0a:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 1,
+          "uuid": "GPU-778ca6cc-0662-5152-a009-232e2ef036b3",
+          "serial": "10573412866283493896",
+          "minorNumber": 1,
+          "pciAddress": "0000:0b:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 2,
+          "uuid": "GPU-aadb3b9b-9fdf-52a4-95e8-548b585b79c5",
+          "serial": "09579847657431849284",
+          "minorNumber": 2,
+          "pciAddress": "0000:4a:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        },
+        {
+          "index": 3,
+          "uuid": "GPU-93408c49-348f-595a-a8e3-44ff81316709",
+          "serial": "01376145593533158760",
+          "minorNumber": 3,
+          "pciAddress": "0000:4b:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        }
+      ]
+    },
+    {
+      "index": 7,
+      "gpus": [
+        {
+          "index": 0,
+          "uuid": "GPU-86ac3199-062a-5b05-b637-624fc188bbda",
+          "serial": "15559800498549904049",
+          "minorNumber": 0,
+          "pciAddress": "0000:0a:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 1,
+          "uuid": "GPU-2861532f-d9f6-579c-883d-96d268b8b974",
+          "serial": "09550604961849759462",
+          "minorNumber": 1,
+          "pciAddress": "0000:0b:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 2,
+          "uuid": "GPU-acb05c5c-5142-5309-86b6-d98a5f7e10f9",
+          "serial": "12846947674810439894",
+          "minorNumber": 2,
+          "pciAddress": "0000:4a:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        },
+        {
+          "index": 3,
+          "uuid": "GPU-2fcc45e4-1d8d-5e9f-bb78-9a5e5f0b79d9",
+          "serial": "17590356672442816628",
+          "minorNumber": 3,
+          "pciAddress": "0000:4b:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        }
+      ]
+    },
+    {
+      "index": 8,
+      "gpus": [
+        {
+          "index": 0,
+          "uuid": "GPU-408ef5eb-e2fa-587a-b6fb-642fbc459282",
+          "serial": "12911418804881873993",
+          "minorNumber": 0,
+          "pciAddress": "0000:0a:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 1,
+          "uuid": "GPU-81999259-f8af-566e-bb22-93ea201e827d",
+          "serial": "05348626346042416602",
+          "minorNumber": 1,
+          "pciAddress": "0000:0b:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 2,
+          "uuid": "GPU-b1e04d96-d74a-54e2-a8ec-a8ff3223a97d",
+          "serial": "11605135763450910686",
+          "minorNumber": 2,
+          "pciAddress": "0000:4a:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        },
+        {
+          "index": 3,
+          "uuid": "GPU-a70b0b72-05d0-58ed-b660-9a029b8b89e3",
+          "serial": "15192245742306089623",
+          "minorNumber": 3,
+          "pciAddress": "0000:4b:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        }
+      ]
+    },
+    {
+      "index": 9,
+      "gpus": [
+        {
+          "index": 0,
+          "uuid": "GPU-eab3adc8-f9f9-59ac-a52b-e710f848a96c",
+          "serial": "04959703516144423407",
+          "minorNumber": 0,
+          "pciAddress": "0000:0a:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 1,
+          "uuid": "GPU-9241adca-3c5f-569b-9348-e2267f946a9f",
+          "serial": "15762930424055354114",
+          "minorNumber": 1,
+          "pciAddress": "0000:0b:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 2,
+          "uuid": "GPU-6f24ba97-7aad-58ee-88c5-78a10a841d88",
+          "serial": "00817014527573578076",
+          "minorNumber": 2,
+          "pciAddress": "0000:4a:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        },
+        {
+          "index": 3,
+          "uuid": "GPU-a5c19f49-8a37-57de-aff6-363a6c1ba8ff",
+          "serial": "03869820031188553783",
+          "minorNumber": 3,
+          "pciAddress": "0000:4b:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        }
+      ]
+    },
+    {
+      "index": 10,
+      "gpus": [
+        {
+          "index": 0,
+          "uuid": "GPU-7a738245-2e33-50b0-ad87-2c4a20fe44d7",
+          "serial": "01438726867096326236",
+          "minorNumber": 0,
+          "pciAddress": "0000:0a:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 1,
+          "uuid": "GPU-71a9dd44-5e10-5d9d-9ad0-7c4791c47193",
+          "serial": "12368545111056670190",
+          "minorNumber": 1,
+          "pciAddress": "0000:0b:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 2,
+          "uuid": "GPU-dfc246f2-552d-5041-acca-6834f23c233f",
+          "serial": "07494296426143897388",
+          "minorNumber": 2,
+          "pciAddress": "0000:4a:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        },
+        {
+          "index": 3,
+          "uuid": "GPU-c10ddb32-b4c4-53d1-a23e-a8cab0d90f07",
+          "serial": "17806745921741936385",
+          "minorNumber": 3,
+          "pciAddress": "0000:4b:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        }
+      ]
+    },
+    {
+      "index": 11,
+      "gpus": [
+        {
+          "index": 0,
+          "uuid": "GPU-52b81ccb-1d99-5f78-bbb0-f53f85b0abae",
+          "serial": "08300449551317160745",
+          "minorNumber": 0,
+          "pciAddress": "0000:0a:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 1,
+          "uuid": "GPU-ebec6df7-47fc-5bd7-817e-c61c6005c07b",
+          "serial": "16471613173109708147",
+          "minorNumber": 1,
+          "pciAddress": "0000:0b:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 2,
+          "uuid": "GPU-7b5bc4f5-d60d-59f0-865b-a4113e1e0d30",
+          "serial": "04762366204377321524",
+          "minorNumber": 2,
+          "pciAddress": "0000:4a:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        },
+        {
+          "index": 3,
+          "uuid": "GPU-2352de9b-1e70-5ea0-8b98-64a0eee2a388",
+          "serial": "09849580666085596603",
+          "minorNumber": 3,
+          "pciAddress": "0000:4b:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        }
+      ]
+    },
+    {
+      "index": 12,
+      "gpus": [
+        {
+          "index": 0,
+          "uuid": "GPU-2bf641e1-486e-58a5-9d84-3eb4324a4c1c",
+          "serial": "13335680046846729220",
+          "minorNumber": 0,
+          "pciAddress": "0000:0a:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 1,
+          "uuid": "GPU-64165436-bd40-5d94-a02f-fdfe4828665d",
+          "serial": "11801871461994354332",
+          "minorNumber": 1,
+          "pciAddress": "0000:0b:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 2,
+          "uuid": "GPU-78620291-8f07-510b-a92a-9a93a5aa6bc9",
+          "serial": "03692756765074740943",
+          "minorNumber": 2,
+          "pciAddress": "0000:4a:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        },
+        {
+          "index": 3,
+          "uuid": "GPU-02b630ca-2954-58fe-8672-7b311ed1b024",
+          "serial": "02303179839952344987",
+          "minorNumber": 3,
+          "pciAddress": "0000:4b:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        }
+      ]
+    },
+    {
+      "index": 13,
+      "gpus": [
+        {
+          "index": 0,
+          "uuid": "GPU-ea754896-9853-5bc2-99ce-284f59c2438d",
+          "serial": "01826690042210375783",
+          "minorNumber": 0,
+          "pciAddress": "0000:0a:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 1,
+          "uuid": "GPU-b8772db5-76c2-5288-a43b-db345421cacf",
+          "serial": "11427288679128324580",
+          "minorNumber": 1,
+          "pciAddress": "0000:0b:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 2,
+          "uuid": "GPU-e8c85f2a-766c-5376-85b1-837cc0ae6b39",
+          "serial": "07229445660960773192",
+          "minorNumber": 2,
+          "pciAddress": "0000:4a:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        },
+        {
+          "index": 3,
+          "uuid": "GPU-a1444157-09c6-5d51-be53-9374fd9bfe69",
+          "serial": "11225853484553690789",
+          "minorNumber": 3,
+          "pciAddress": "0000:4b:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        }
+      ]
+    },
+    {
+      "index": 14,
+      "gpus": [
+        {
+          "index": 0,
+          "uuid": "GPU-55e6069d-20b9-5036-9a51-95bbfba401bc",
+          "serial": "17590029767351164786",
+          "minorNumber": 0,
+          "pciAddress": "0000:0a:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 1,
+          "uuid": "GPU-01006806-0f6a-569f-be7a-aab811671825",
+          "serial": "11141399996469567356",
+          "minorNumber": 1,
+          "pciAddress": "0000:0b:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 2,
+          "uuid": "GPU-f95f8b23-566b-59ba-b8d1-4bb3022e3148",
+          "serial": "03062363524441791861",
+          "minorNumber": 2,
+          "pciAddress": "0000:4a:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        },
+        {
+          "index": 3,
+          "uuid": "GPU-d6a726f6-2129-5c23-b835-017136109ccb",
+          "serial": "13195490340707917499",
+          "minorNumber": 3,
+          "pciAddress": "0000:4b:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        }
+      ]
+    },
+    {
+      "index": 15,
+      "gpus": [
+        {
+          "index": 0,
+          "uuid": "GPU-f94f7b45-19e2-572b-b875-f4df125f75d0",
+          "serial": "07961388450592546768",
+          "minorNumber": 0,
+          "pciAddress": "0000:0a:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 1,
+          "uuid": "GPU-5c1d43e3-36b8-58cf-9e9b-7c3838014976",
+          "serial": "13263973002637236640",
+          "minorNumber": 1,
+          "pciAddress": "0000:0b:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 2,
+          "uuid": "GPU-ec644c2e-5872-5af7-9780-ef3561a2d63c",
+          "serial": "16369016311101153183",
+          "minorNumber": 2,
+          "pciAddress": "0000:4a:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        },
+        {
+          "index": 3,
+          "uuid": "GPU-cc23f823-8e62-535a-9ab5-5303303b5db6",
+          "serial": "07755217360233913625",
+          "minorNumber": 3,
+          "pciAddress": "0000:4b:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        }
+      ]
+    },
+    {
+      "index": 16,
+      "gpus": [
+        {
+          "index": 0,
+          "uuid": "GPU-e52b3822-36be-55d0-9c25-69ec86bbaa20",
+          "serial": "06175235835280250160",
+          "minorNumber": 0,
+          "pciAddress": "0000:0a:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 1,
+          "uuid": "GPU-5dfb6722-e0a7-5097-b268-c044cdce51b5",
+          "serial": "03396234404253683901",
+          "minorNumber": 1,
+          "pciAddress": "0000:0b:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 2,
+          "uuid": "GPU-1183fff0-8733-59ad-a0a0-b2bf0d366a0e",
+          "serial": "04649359680380623602",
+          "minorNumber": 2,
+          "pciAddress": "0000:4a:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        },
+        {
+          "index": 3,
+          "uuid": "GPU-9e271e4e-ecba-56a7-be0e-0749984adc56",
+          "serial": "14235964303854885396",
+          "minorNumber": 3,
+          "pciAddress": "0000:4b:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        }
+      ]
+    },
+    {
+      "index": 17,
+      "gpus": [
+        {
+          "index": 0,
+          "uuid": "GPU-8878c7b5-b4c5-5916-9800-d68b94377a3c",
+          "serial": "02173450544601321559",
+          "minorNumber": 0,
+          "pciAddress": "0000:0a:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 1,
+          "uuid": "GPU-35835e8f-44e9-5564-b35e-faea93630e30",
+          "serial": "11672815840186425079",
+          "minorNumber": 1,
+          "pciAddress": "0000:0b:00.0",
+          "rootComplex": "pci0000:00",
+          "numaNode": 0,
+          "hostProcessorIndex": 0
+        },
+        {
+          "index": 2,
+          "uuid": "GPU-01ac8680-5955-5007-88c0-c5dad0717e78",
+          "serial": "09841361286445159960",
+          "minorNumber": 2,
+          "pciAddress": "0000:4a:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        },
+        {
+          "index": 3,
+          "uuid": "GPU-2fb0067e-2bef-5d8a-bd25-afe0a16bbdce",
+          "serial": "12254892855322893193",
+          "minorNumber": 3,
+          "pciAddress": "0000:4b:00.0",
+          "rootComplex": "pci0000:40",
+          "numaNode": 1,
+          "hostProcessorIndex": 1
+        }
+      ]
+    }
+  ]
+}
