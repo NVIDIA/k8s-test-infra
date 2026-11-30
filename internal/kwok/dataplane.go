@@ -22,6 +22,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
 
@@ -46,7 +47,7 @@ type dataPlane struct {
 	allocator     *rackAllocator
 }
 
-func newDataPlane(mokka mokkaclient.Interface, kube kubernetes.Interface, c config) dataPlane {
+func newDataPlane(mokka mokkaclient.Interface, kube kubernetes.Interface, c config, domainMeta metadata.Interface) dataPlane {
 	racks := mokkainformers.NewFilteredSGPURackInformer(mokka, 0, cache.Indexers{
 		inventory.RackByNodeUIDIndex: inventory.Indexers()[inventory.RackByNodeUIDIndex],
 		rackUIDIndex: func(obj any) ([]string, error) {
@@ -74,13 +75,21 @@ func newDataPlane(mokka mokkaclient.Interface, kube kubernetes.Interface, c conf
 	nodeResources := newNodeResourcePublisher(kube, racks)
 	nodeResources.dra = c.gpuPublishing == "DRA"
 	var claimWatch *cache.Reflector
-	if nodeResources.dra {
+	if nodeResources.dra || c.computeDomains {
 		pods.claims = &shardClaims{pods: pods, client: kube.ResourceV1(), driver: c.gpuDriver, locations: make(map[cache.ObjectName]sets.Set[string])}
 		claims := kube.ResourceV1().ResourceClaims(metav1.NamespaceAll)
 		lw := &cache.ListWatch{ListWithContextFunc: func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) { return claims.List(ctx, o) }, WatchFuncWithContext: claims.Watch}
 		claimWatch = cache.NewReflectorWithOptions(cache.ToListWatcherWithWatchListSemantics(lw, kube), &resourcev1.ResourceClaim{}, pods.claims, cache.ReflectorOptions{Name: "allocated ResourceClaims"})
 
-		nodeResources.slices = &gpuSlices{client: kube.ResourceV1().ResourceSlices(), driver: c.gpuDriver}
+		nodeResources.slices = &nodeSlices{client: kube.ResourceV1().ResourceSlices()}
+		if nodeResources.dra {
+			nodeResources.slices.driver = c.gpuDriver
+		}
+		if c.computeDomains {
+			nodeResources.slices.domains = newDomainChannels(domainMeta, pods.claims)
+			nodeResources.slices.domains.retry = nodeResources.queue.AddAfter
+			pods.notifyNode = nodeResources.queue.Add
+		}
 	}
 	views := newRackViews(pods, nodeResources.queue.Add)
 	nodeResources.views = views
@@ -126,6 +135,9 @@ func (m dataPlane) run(ctx context.Context, c config) error {
 		if reason := prerequisites.Load().(string); reason != "" {
 			return health.Unhealthy("%s", reason)
 		}
+		if c.computeDomains && !m.nodeResources.slices.domains.watch.HasSynced() {
+			return health.Unhealthy("waiting for ComputeDomain cache")
+		}
 		if !m.claimsSynced() {
 			return health.Unhealthy("waiting for ResourceClaim cache")
 		}
@@ -152,8 +164,12 @@ func (m dataPlane) runWorkers(ctx context.Context, c config, rackEvents cache.Re
 	recorder := b.NewRecorder(scheme.Scheme, corev1.EventSource{Component: fieldManager})
 	m.nodeResources.recorder = recorder
 	m.allocator.recorder = recorder
-	if m.nodeResources.slices != nil {
-		group.Go(func() error { return m.nodeResources.watchSlices(ctx, m.kube) })
+	if m.nodeResources.dra {
+		group.Go(func() error { return m.nodeResources.watchSlices(ctx, m.kube, gpuSliceKey) })
+	}
+	if c.computeDomains {
+		group.Go(func() error { return m.nodeResources.watchSlices(ctx, m.kube, domainSliceKey) })
+		group.Go(func() error { return m.nodeResources.watchDomains(ctx) })
 	}
 	if m.claimWatch != nil {
 		group.Go(func() error {

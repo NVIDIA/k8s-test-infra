@@ -129,13 +129,19 @@ tests:
     template: templates/kwok-data-plane/rbac.yaml
     asserts:
       - hasDocuments: {count: 4}
-      - lengthEqual: {path: rules, count: 9}
+      - lengthEqual: {path: rules, count: 10}
         documentSelector:
           path: kind
           value: ClusterRole
       - contains:
           path: rules
           content: {apiGroups: [resource.k8s.io], resources: [resourceslices], verbs: [get, list, watch, create, patch, update, delete]}
+        documentSelector:
+          path: kind
+          value: ClusterRole
+      - contains:
+          path: rules
+          content: {apiGroups: [resource.nvidia.com], resources: [computedomains], verbs: [list, watch]}
         documentSelector:
           path: kind
           value: ClusterRole
