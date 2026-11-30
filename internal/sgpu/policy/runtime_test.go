@@ -4,6 +4,7 @@
 package policy
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -120,4 +121,91 @@ func TestEvaluationRuntimeIsOwnedByTheCaller(t *testing.T) {
 
 	require.Equal(t, hotGPU(), policy.Spec.Runtime)
 	require.Equal(t, testDefaults(), defaults)
+}
+
+func TestRuntimeOfThePublishedPoliciesMatchesTheEvaluationForEveryGPU(t *testing.T) {
+	t.Parallel()
+
+	training := []string{"training"}
+	policies := []*mokkav1alpha1.SGPURuntimePolicy{
+		testPolicy("inventory-warm", 1, mokkav1alpha1.PolicyTargetRef{}, gpuCelsius(50)),
+		testPolicy("training-unpowered", 2, mokkav1alpha1.PolicyTargetRef{RackGroups: training},
+			&mokkav1alpha1.RuntimeState{Telemetry: &mokkav1alpha1.RuntimeTelemetry{
+				Power: &mokkav1alpha1.PowerTelemetry{DrawMilliWatts: ptr.To[int64](0)},
+			}}),
+		testPolicy("rack-3-hot", 3, mokkav1alpha1.PolicyTargetRef{RackIndexes: []int32{3}}, gpuCelsius(70)),
+		testPolicy("gpu-2-failed", 4, mokkav1alpha1.PolicyTargetRef{RackGroups: training, GPUIndexes: []int32{2}}, failedGPU()),
+		testPolicy("node-5-ecc-off", 5, mokkav1alpha1.PolicyTargetRef{NodeIndexes: []int32{5}},
+			&mokkav1alpha1.RuntimeState{Modes: &mokkav1alpha1.RuntimeModes{ECC: "Disabled"}}),
+		testPolicy("gpu-7-hot", 6, mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{7}}, hotGPU()),
+		testPolicy("inventory-conflicted", 7, mokkav1alpha1.PolicyTargetRef{}, gpuCelsius(99)),
+		testPolicy("gpu-2-conflicted", 8, mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{2}},
+			&mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateDegraded}),
+	}
+	evaluation := mustEvaluate(t, "dev", testInventory(), testProfiles(), policies)
+	require.Equal(t, Conflicted, outcomes(evaluation)["inventory-conflicted"])
+	require.Equal(t, Conflicted, outcomes(evaluation)["gpu-2-conflicted"])
+
+	var accepted []*mokkav1alpha1.SGPURuntimePolicy
+	for _, decision := range evaluation.Decisions {
+		if decision.Outcome.Accepted() {
+			accepted = append(accepted, decision.Policy)
+		}
+	}
+	slices.Reverse(accepted)
+
+	shapes := map[string]shape{"training": {racks: 4, nodes: 8, gpus: 4}, "inference": {racks: 2, nodes: 2, gpus: 8}}
+	for group, size := range shapes {
+		for rack := range size.racks {
+			for node := range size.nodes {
+				for gpu := range size.gpus {
+					at := Coordinate{RackGroup: group, RackIndex: rack, NodeIndex: node, GPUIndex: gpu}
+					want := mustRuntime(t, evaluation, testDefaults(), at)
+					got, err := Runtime(testDefaults(), accepted, at)
+					require.NoError(t, err)
+					require.Equal(t, want, got, "GPU %+v", at)
+				}
+			}
+		}
+	}
+}
+
+func TestRuntimeAppliesTheGivenPoliciesThatSelectTheGPUFromTheBroadestScope(t *testing.T) {
+	t.Parallel()
+
+	gpu := testPolicy("gpu-0-hot", 1, mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"training"}, GPUIndexes: []int32{0}}, hotGPU())
+	rack := testPolicy("rack-1-cool", 2, mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"training"}, RackIndexes: []int32{1}}, coolGPU())
+	inventory := testPolicy("inventory-failed", 3, mokkav1alpha1.PolicyTargetRef{}, failedGPU())
+	given := []*mokkav1alpha1.SGPURuntimePolicy{gpu, rack, inventory}
+
+	tests := []struct {
+		name string
+		at   Coordinate
+		want mokkav1alpha1.RuntimeState
+	}{
+		{
+			name: "every scope selects the GPU: the narrowest sets the temperature",
+			at:   Coordinate{RackGroup: "training", RackIndex: 1, GPUIndex: 0},
+			want: mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateFailed, Telemetry: hotGPU().Telemetry},
+		},
+		{
+			name: "a GPU index the GPU policy doesn't list",
+			at:   Coordinate{RackGroup: "training", RackIndex: 1, GPUIndex: 1},
+			want: mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateFailed, Telemetry: coolGPU().Telemetry},
+		},
+		{
+			name: "a rack group neither narrower policy lists",
+			at:   Coordinate{RackGroup: "inference", RackIndex: 1, GPUIndex: 0},
+			want: mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateFailed},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := Runtime(nil, given, tt.at)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
 }
