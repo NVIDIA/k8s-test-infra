@@ -17,6 +17,7 @@ Package v1alpha1 contains API types for the mokka.nvidia.com group.
 ### Resource Types
 - [SGPUInventory](#sgpuinventory)
 - [SGPURack](#sgpurack)
+- [SGPURackAllocation](#sgpurackallocation)
 - [SGPURackProfile](#sgpurackprofile)
 - [SGPURuntimePolicy](#sgpuruntimepolicy)
 - [SNICProfile](#snicprofile)
@@ -95,6 +96,24 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `major` _integer_ | Major is the major CUDA compute capability version. |  |  |
 | `minor` _integer_ | Minor is the minor CUDA compute capability version. |  |  |
+
+
+#### ContainerAllocation
+
+
+
+ContainerAllocation keeps GPU assignments separate for containers in the same Pod.
+
+
+
+_Appears in:_
+- [PodAllocation](#podallocation)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | Name identifies the container within its Pod. |  | MinLength: 1 <br /> |
+| `gpus` _string array_ | GPUs assigned to this container are listed by their simulated device UUIDs. |  | items:Pattern: `^GPU-[0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}$` <br />Optional: \{\} <br /> |
+| `numaZone` _integer_ | NUMAZone is absent when no zone was assigned. Zero is a valid zone. |  | Minimum: 0 <br />Optional: \{\} <br /> |
 
 
 #### DeviceState
@@ -756,6 +775,42 @@ _Appears in:_
 | `identities` _object (keys:string, values:[VPDScope](#vpdscope))_ | Identities are the keywords whose value is a generated identifier,<br />mapped to the scope that shares one value. |  | Optional: \{\} <br /> |
 
 
+#### NodeAllocation
+
+
+
+NodeAllocation groups Pod assignments so the allocator can find GPUs in use on this node.
+
+
+
+_Appears in:_
+- [SGPURackAllocation](#sgpurackallocation)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | Name identifies the Kubernetes Node that hosts these Pods. |  | MinLength: 1 <br /> |
+| `pods` _[PodAllocation](#podallocation) array_ | Pods with allocations on this Node are keyed by Pod UID. |  |  |
+
+
+#### NodeType
+
+_Underlying type:_ _string_
+
+NodeType identifies the kind of Node simulated by a rack.
+
+_Validation:_
+- Enum: [CPU KWOK]
+
+_Appears in:_
+- [RackGroupNode](#rackgroupnode)
+- [SGPURackSpec](#sgpurackspec)
+
+| Field | Description |
+| --- | --- |
+| `CPU` |  |
+| `KWOK` |  |
+
+
 #### PCIBridge
 
 
@@ -824,6 +879,24 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `minimum` _integer_ | Minimum is the lower utilization percentage bound. |  | Maximum: 100 <br />Minimum: 0 <br /> |
 | `maximum` _integer_ | Maximum is the upper utilization percentage bound. |  | Maximum: 100 <br />Minimum: 0 <br /> |
+
+
+#### PodAllocation
+
+
+
+PodAllocation uses the Pod UID to distinguish replacements with the same name.
+
+
+
+_Appears in:_
+- [NodeAllocation](#nodeallocation)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `pod` _string_ | Pod gives operators a namespace/name for lookup. UID identifies the instance. |  | Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-a-z0-9.]*[a-z0-9])?$` <br /> |
+| `uid` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#uid-types-pkg)_ | UID identifies the exact Pod instance, even if another Pod reuses its name. |  | MinLength: 1 <br />Type: string <br /> |
+| `containers` _[ContainerAllocation](#containerallocation) array_ | Containers with allocations are keyed by their name in the Pod spec. |  |  |
 
 
 #### PolicyTargetRef
@@ -955,8 +1028,25 @@ _Appears in:_
 | `id` _string_ | ID uniquely identifies this group within its inventory. |  | MaxLength: 63 <br />MinLength: 1 <br /> |
 | `count` _integer_ | Count is the number of racks to materialize from this group. |  | Maximum: 100000 <br />Minimum: 1 <br /> |
 | `profileRef` _[ProfileReference](#profilereference)_ | ProfileRef names the rack profile used to materialize each rack. |  |  |
+| `node` _[RackGroupNode](#rackgroupnode)_ | Node identifies the kind of Nodes in this group. | \{  \} | Optional: \{\} <br /> |
 | `placement` _[RackPlacement](#rackplacement)_ | Placement optionally restricts the Nodes eligible for this rack group. |  | Optional: \{\} <br /> |
 | `nicConfigurations` _[NICConfigurationChoice](#nicconfigurationchoice) array_ | NICConfigurations select the configuration NIC slots of this group's<br />racks run, so groups sharing a rack profile can run their NICs in other<br />modes. A slot no entry names runs its profile's default configuration. |  | Optional: \{\} <br /> |
+
+
+#### RackGroupNode
+
+
+
+RackGroupNode describes the Nodes that a rack group uses.
+
+
+
+_Appears in:_
+- [RackGroup](#rackgroup)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `type` _[NodeType](#nodetype)_ | Type is fixed for the lifetime of the rack group. | CPU | Enum: [CPU KWOK] <br />Optional: \{\} <br /> |
 
 
 #### RackGroupStatus
@@ -978,6 +1068,23 @@ _Appears in:_
 | `usage` _[InventoryUsage](#inventoryusage)_ | Usage summarizes Node allocation for this group. |  |  |
 
 
+#### RackNodeSelector
+
+
+
+RackNodeSelector is a Kubernetes label selector for rack group placement.
+
+
+
+_Appears in:_
+- [RackPlacement](#rackplacement)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `matchLabels` _object (keys:string, values:string)_ | MatchLabels requires each listed label to match. |  | Optional: \{\} <br /> |
+| `matchExpressions` _[LabelSelectorRequirement](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#labelselectorrequirement-v1-meta) array_ | MatchExpressions requires each listed selector requirement to match. |  | items:XValidation: \{self.key != 'mokka.nvidia.com/node-type' use node.type instead of selecting mokka.nvidia.com/node-type    <nil>\} <br />Optional: \{\} <br /> |
+
+
 #### RackPlacement
 
 
@@ -991,7 +1098,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `nodeSelector` _[LabelSelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#labelselector-v1-meta)_ | NodeSelector restricts placement to Nodes matching these labels. |  | Optional: \{\} <br /> |
+| `nodeSelector` _[RackNodeSelector](#racknodeselector)_ | NodeSelector restricts placement to Nodes matching these labels. |  | Optional: \{\} <br /> |
 
 
 #### RootPort
@@ -1116,7 +1223,7 @@ _Appears in:_
 
 
 
-SGPUInventory is a set of simulated GPU racks to distribute across CPU nodes.
+SGPUInventory is a set of simulated GPU racks to distribute across nodes.
 
 
 
@@ -1222,6 +1329,25 @@ spec.inventoryRef.
 | `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
 | `spec` _[SGPURackSpec](#sgpurackspec)_ | Spec is the rendered rack definition and its logical Node bindings. |  |  |
 | `status` _[SGPURackStatus](#sgpurackstatus)_ | Status summarizes the rack's durable Node assignments. |  | Optional: \{\} <br /> |
+
+
+#### SGPURackAllocation
+
+
+
+SGPURackAllocation records container allocations for one rack. The KWOK data
+plane names the record after its owning rack and updates it with resourceVersion.
+
+
+
+
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `mokka.nvidia.com/v1alpha1` | | |
+| `kind` _string_ | `SGPURackAllocation` | | |
+| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
+| `nodes` _[NodeAllocation](#nodeallocation) array_ | Nodes with no recorded assignments are omitted. |  | Optional: \{\} <br /> |
 
 
 #### SGPURackDependency
@@ -1462,6 +1588,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `nodeType` _[NodeType](#nodetype)_ | NodeType is inherited from the inventory rack group. | CPU | Enum: [CPU KWOK] <br />Optional: \{\} <br /> |
 | `inventoryRef` _[SGPURackInventoryReference](#sgpurackinventoryreference)_ | InventoryRef pins ownership to an exact inventory instance so a<br />same-name replacement cannot inherit this rack. |  |  |
 | `profileRef` _[SGPURackProfileReference](#sgpurackprofilereference)_ | ProfileRef records the exact profile revision used to render the rack. |  |  |
 | `identity` _[SGPURackIdentity](#sgpurackidentity)_ | Identity is the stable coordinate used by agents and topology consumers. |  |  |

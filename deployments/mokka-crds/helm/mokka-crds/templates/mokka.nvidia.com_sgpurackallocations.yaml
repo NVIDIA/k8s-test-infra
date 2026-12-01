@@ -44,31 +44,41 @@ spec:
           metadata:
             type: object
           nodes:
-            description: Nodes omits nodes with no recorded assignments.
+            description: Nodes with no recorded assignments are omitted.
             items:
               description: NodeAllocation groups Pod assignments so the allocator
                 can find GPUs in use on this node.
               properties:
                 name:
+                  description: Name identifies the Kubernetes Node that hosts these
+                    Pods.
                   minLength: 1
                   type: string
                 pods:
+                  description: Pods with allocations on this Node are keyed by Pod
+                    UID.
                   items:
                     description: PodAllocation uses the Pod UID to distinguish replacements
                       with the same name.
                     properties:
                       containers:
+                        description: Containers with allocations are keyed by their
+                          name in the Pod spec.
                         items:
                           description: ContainerAllocation keeps GPU assignments separate
                             for containers in the same Pod.
                           properties:
                             gpus:
+                              description: GPUs assigned to this container are listed
+                                by their simulated device UUIDs.
                               items:
                                 pattern: ^GPU-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
                                 type: string
                               type: array
                               x-kubernetes-list-type: set
                             name:
+                              description: Name identifies the container within its
+                                Pod.
                               minLength: 1
                               type: string
                             numaZone:
@@ -90,10 +100,8 @@ spec:
                         pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
                         type: string
                       uid:
-                        description: |-
-                          UID is a type that holds unique ID values, including UUIDs.  Because we
-                          don't ONLY use UUIDs, this is an alias to string.  Being a type captures
-                          intent and helps make sure that UIDs and names do not get conflated.
+                        description: UID identifies the exact Pod instance, even if
+                          another Pod reuses its name.
                         minLength: 1
                         type: string
                     required:
