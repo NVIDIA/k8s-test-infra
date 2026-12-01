@@ -101,3 +101,26 @@ func readListingFile(path string) (*Node, error) {
 	}
 	return n, nil
 }
+
+// The relations nic-surfaces records inside identifier values, for a listing
+// built from elsewhere to derive the same way.
+
+// GIDCarriesGUID reports whether a GID's interface ID, its last 64 bits, is
+// guid, as an InfiniBand port's GID 0 carries the port GUID.
+func GIDCarriesGUID(gid, guid string) bool { return interfaceID(gid) == guid }
+
+// LinkLocalGIDFromMAC reports whether gid is the link-local GID built from
+// mac's EUI-64, as a RoCE port's is.
+func LinkLocalGIDFromMAC(gid, mac string) bool {
+	return strings.HasPrefix(gid, "fe80:") && interfaceID(gid) == eui64(mac)
+}
+
+// IPoIBAddressHasGUID reports whether a 20-byte IPoIB hardware address ends
+// in guid, as the port's GID does.
+func IPoIBAddressHasGUID(addr, guid string) bool {
+	b := strings.Split(addr, ":")
+	if len(b) != 20 {
+		return false
+	}
+	return strings.Join([]string{b[12] + b[13], b[14] + b[15], b[16] + b[17], b[18] + b[19]}, ":") == guid
+}

@@ -135,7 +135,7 @@ func (n *Node) readPort(o, nodeGUID string, lines []string) {
 func (n *Node) relateGIDs(o, nodeGUID, linkLayer string, gids []gid, ndevs int) {
 	for _, g := range gids {
 		if g.index == "0" && linkLayer == "InfiniBand" {
-			n.set(rdmaSysfs, o, "gid0_is_node_guid", yesNo(interfaceID(g.value) == nodeGUID))
+			n.set(rdmaSysfs, o, "gid0_is_node_guid", yesNo(GIDCarriesGUID(g.value, nodeGUID)))
 		}
 	}
 	if ndevs == 0 {
@@ -144,7 +144,7 @@ func (n *Node) relateGIDs(o, nodeGUID, linkLayer string, gids []gid, ndevs int) 
 	related := false
 	for _, g := range gids {
 		mac, ok := n.macs[g.ndev]
-		if ok && strings.HasPrefix(g.value, "fe80:") && interfaceID(g.value) == eui64(mac) {
+		if ok && LinkLocalGIDFromMAC(g.value, mac) {
 			related = true
 		}
 	}
@@ -182,15 +182,13 @@ func (n *Node) relateIPoIB() {
 			continue
 		}
 		addr, _ := n.get(o, "address")
-		b := strings.Split(addr, ":")
-		if len(b) != 20 {
+		if strings.Count(addr, ":") != 19 {
 			continue
 		}
-		tail := strings.Join([]string{b[12] + b[13], b[14] + b[15], b[16] + b[17], b[18] + b[19]}, ":")
 		related := false
 		for _, k := range n.rdmaKeys {
 			guid, _ := n.get("rdma/"+k, "node_guid")
-			if strings.HasPrefix(k, n.netFunction[name]+"/") && guid == tail {
+			if strings.HasPrefix(k, n.netFunction[name]+"/") && IPoIBAddressHasGUID(addr, guid) {
 				related = true
 			}
 		}
