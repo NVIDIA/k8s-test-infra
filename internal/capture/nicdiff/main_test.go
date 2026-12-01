@@ -220,7 +220,10 @@ func TestADeviceWithoutAPCIFunctionIsComparedWithTheRealDeviceOfItsName(t *testi
 	require.Equal(t, fail, checks["rdma.pci_function rdma/0000:03:00.0/dev"].Status)
 	require.Equal(t, "MT4129", checks["rdma.hca_type rdma/0000:03:00.0/dev"].Sim)
 	require.Equal(t, "400 Gb/sec (4X NDR)", checks["port.rate port/0000:03:00.0/dev/1"].Sim)
-	require.NotContains(t, checks, "rdma rdma/unbound/mlx5_0/dev")
+	// The device's records moved to its PCI key; none is left under unbound/.
+	for key, c := range checks {
+		require.NotContains(t, c.Object, "unbound/", key)
+	}
 }
 
 func TestTopoRecordsFollowTheDeviceAndNeedNvidiaSmiOnBothSides(t *testing.T) {

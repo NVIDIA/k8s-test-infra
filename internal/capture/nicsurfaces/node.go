@@ -181,6 +181,12 @@ func failedFiles(dir string) (map[string]string, error) {
 			stderr = nil
 			continue
 		}
+		// A later run that captured the file clears its earlier failure.
+		if f, ok := strings.CutPrefix(strings.TrimSpace(l), "CAPTURED: "); ok {
+			delete(out, strings.Fields(f + " ")[0])
+			stderr = nil
+			continue
+		}
 		f, ok := strings.CutPrefix(strings.TrimSpace(l), "FAILED: ")
 		if !ok {
 			stderr = append(stderr, l)

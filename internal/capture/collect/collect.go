@@ -71,6 +71,9 @@ type collector struct {
 	suffix string
 
 	dir string // the node or cluster directory being written
+	// failedBefore are the files in dir that errors.log lists as failed from
+	// an earlier run.
+	failedBefore map[string]bool
 	// driverPod, driverNS and driverCtr name the container the driver commands
 	// run in: the GPU Operator's driver container, or with -mock the stand-in.
 	driverPod, driverNS, driverCtr string
@@ -98,6 +101,11 @@ func newCommand(kubectl string) *cli.Command {
 		// pods it started are deleted.
 		if cfg.mock && cfg.hostDriver {
 			return cmdline.Usage(cmd, "error: -mock and -host-driver exclude each other")
+		}
+		// -host-driver runs the driver commands in a stand-in pod the run
+		// creates, and -exec-in creates nothing on the node.
+		if cfg.execIn != "" && cfg.hostDriver {
+			return cmdline.Usage(cmd, "error: -exec-in and -host-driver exclude each other")
 		}
 		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -319,10 +327,16 @@ func (c *collector) capture(file string, stdin io.Reader, argv ...string) {
 			_, _ = errs.Write(stderr.Bytes())
 		}
 		if err == nil {
+			// A file an earlier run failed to capture gets a line saying this
+			// run did, so its earlier failure no longer counts.
+			if c.failedBefore[file] {
+				_, _ = fmt.Fprintf(errs, "%s%s\n", capturedMark, file)
+				delete(c.failedBefore, file)
+			}
 			return
 		}
 		if !c.retry(file, attempt, stderr.Bytes()) {
-			_, _ = fmt.Fprintf(errs, "FAILED: %s\n", file)
+			_, _ = fmt.Fprintf(errs, "%s%s\n", failedMark, file)
 			c.logf("FAILED: %s", file)
 			return
 		}
@@ -344,7 +358,8 @@ func (c *collector) retry(file string, attempt int, stderr []byte) bool {
 	}
 }
 
-// captureOnce runs argv once, replacing file with its standard output.
+// captureOnce creates file afresh for every try, so a try that dropped its
+// connection halfway leaves no partial output for the next one to append to.
 func (c *collector) captureOnce(file string, input []byte, hasInput bool, stderr io.Writer, argv []string) error {
 	out, err := os.Create(filepath.Join(c.dir, file))
 	if err != nil {
@@ -363,6 +378,10 @@ const (
 	retryDelay      = 2 * time.Second
 	// tryHeading starts the errors.log heading of one try of a command.
 	tryHeading = "--- "
+	// failedMark and capturedMark start the lines errors.log ends a file's
+	// tries with: it wasn't captured, or a later run captured it.
+	failedMark   = "FAILED: "
+	capturedMark = "CAPTURED: "
 )
 
 // connectionDropped matches what kubectl prints when it loses the cluster, as
@@ -414,7 +433,8 @@ func (c *collector) host(argv ...string) []string {
 	return append(c.hostExecArgs(), argv...)
 }
 
-// hostStdin is host with standard input attached.
+// hostStdin passes -i to kubectl exec: without it kubectl forwards no local
+// standard input, and a script piped to the host's shell would read nothing.
 func (c *collector) hostStdin(argv ...string) []string {
 	return append(c.hostExecArgs("-i"), argv...)
 }
@@ -444,6 +464,26 @@ func (c *collector) enter(dir string) {
 	if err := os.MkdirAll(c.dir, 0o755); err != nil {
 		c.logf("error: %v", err)
 	}
+	c.failedBefore = failedBefore(c.dir)
+}
+
+// failedBefore lists the files an earlier run into dir noted as failed in
+// errors.log and didn't capture since, so this run can note which of them it
+// captures.
+func failedBefore(dir string) map[string]bool {
+	out := map[string]bool{}
+	raw, err := os.ReadFile(filepath.Join(dir, "errors.log"))
+	if err != nil {
+		return out
+	}
+	for _, l := range strings.Split(string(raw), "\n") {
+		if f, ok := strings.CutPrefix(l, failedMark); ok {
+			out[f] = true
+		} else if f, ok := strings.CutPrefix(l, capturedMark); ok {
+			delete(out, f)
+		}
+	}
+	return out
 }
 
 // podOn returns the first pod in the operator namespace on node whose name
@@ -452,7 +492,8 @@ func (c *collector) podOn(node, part string) string {
 	return c.podIn(c.cfg.operatorNS, node, part)
 }
 
-// podIn is podOn in namespace ns.
+// podIn searches any namespace, since -exec-in names a pod outside the GPU
+// Operator's.
 func (c *collector) podIn(ns, node, part string) string {
 	out, err := c.kubectlOut("-n", ns, "get", "pods", "-o", "name", "--field-selector", "spec.nodeName="+node)
 	if err != nil {

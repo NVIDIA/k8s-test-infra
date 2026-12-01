@@ -45,7 +45,9 @@ Every command runs in the cluster and every output is written on your machine,
 one file per command under `-out`/`<node>/` or `-out`/`cluster/`. A command that
 fails does not stop the run: its error goes to `errors.log` beside the output,
 under a `--- <file>, try <n>` heading for each try that failed or printed an
-error, and a failure ends with `FAILED: <file>`.
+error, and a failure ends with `FAILED: <file>`. A later run into the same
+directory that captures a file marked `FAILED` adds `CAPTURED: <file>`, so the
+failure no longer counts.
 The cluster connection is checked before each node, since a dropped connection
 leaves empty files that look like answers, and a command whose connection drops
 is run again, up to three times in all; the run ends by listing any empty
@@ -119,7 +121,7 @@ it; it runs against the node's own C library. The stand-in installs nothing and
 is deleted like the host pod. A tool the node lacks, such as `nm`, leaves its
 file empty and its error in `errors.log`.
 
-`-host-driver` and `-mock` exclude each other.
+`-host-driver` excludes `-mock`, and `-exec-in`, which creates nothing on the node.
 
 ### A Mokka node
 
@@ -438,7 +440,10 @@ inside a value are added as records, because a scrub keeps them:
 `link_local_gid_from_mac` (a RoCE link-local GID carries its interface's MAC)
 and `address_has_node_guid` (an IPoIB address ends in the port GUID). A first
 comment line names the files the capture lacks, absent or marked `FAILED` in
-`errors.log`.
+`errors.log` without a later `CAPTURED`. An `ibv_devinfo -v` field inside a
+section, such as `tso_caps`, is named after it (`tso_caps.supported_qp`), since
+different sections' fields share names. A line of its own, such as
+`tag matching not supported`, is a record with the value `yes`.
 
 ## diff smi
 

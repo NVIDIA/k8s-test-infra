@@ -354,34 +354,109 @@ func (n *Node) readRDMATool(system, link string) {
 
 // readIBVDevinfo reads ibv_devinfo -v: one record per field, per device and
 // port, leaving out the identifiers and GIDs. A field such as rc_odp_caps or
-// device_cap_flags lists its flags on the lines that follow it; they join its
-// value, comma-separated, so a different capability shows as a difference.
+// device_cap_flags lists its flags on the lines that follow it, indented
+// deeper; they join its value, comma-separated, so a different capability
+// shows as a difference. A line without a colon that is no deeper than the
+// field before it, such as "tag matching not supported", is a record of its
+// own, with the value yes.
 func (n *Node) readIBVDevinfo(text string) {
-	dev, port, last := "", "", ""
+	var r ibvReader
 	for _, l := range strings.Split(text, "\n") {
-		k, v, ok := colonValue(l)
-		switch {
-		case !ok:
-			if flag := strings.TrimSpace(l); flag != "" && last != "" {
-				n.set(ibvDevinfo, "ibv/"+dev, last, joinFlag(n.Records["ibv/"+dev][last], flag))
-			}
-			continue
-		case k == "hca_id":
-			dev, port, last = v, "", ""
-			continue
-		case k == "port" && dev != "":
-			port, last = v, ""
-			continue
-		case dev == "", strings.HasPrefix(k, "GID["), k == "node_guid", k == "sys_image_guid", k == "port_lid", k == "sm_lid":
-			last = ""
-			continue
+		depth := len(l) - len(strings.TrimLeft(l, "\t"))
+		if k, v, ok := colonValue(l); ok {
+			r.field(n, k, v, depth)
+		} else {
+			r.bare(n, strings.TrimSpace(l), depth)
 		}
-		last = k
-		if port != "" {
-			last = "port." + port + "." + k
-		}
-		n.set(ibvDevinfo, "ibv/"+dev, last, v)
 	}
+}
+
+// ibvReader is where readIBVDevinfo is in ibv_devinfo -v: the device and
+// port, the sections a line is in, and the field before it with its depth.
+type ibvReader struct {
+	dev, port, last string
+	lastDepth       int
+	sections        ibvSections
+}
+
+// field reads a line with a colon: a device, a port or a field.
+func (r *ibvReader) field(n *Node, k, v string, depth int) {
+	r.lastDepth = depth
+	r.sections.endAt(depth)
+	switch {
+	case k == "hca_id":
+		r.dev, r.port, r.last, r.sections = v, "", "", nil
+		return
+	case k == "port" && r.dev != "":
+		r.port, r.last, r.sections = v, "", nil
+		return
+	case r.dev == "" || ibvLeftOut(k):
+		r.last = ""
+		return
+	}
+	r.last = r.sections.field(r.port, k)
+	r.sections.open(k, v, depth)
+	n.set(ibvDevinfo, "ibv/"+r.dev, r.last, v)
+}
+
+// bare reads a line without a colon: a flag of the field before it when
+// indented deeper, else a record of its own.
+func (r *ibvReader) bare(n *Node, line string, depth int) {
+	switch {
+	case line == "" || r.dev == "":
+	case depth > r.lastDepth:
+		if r.last != "" {
+			n.set(ibvDevinfo, "ibv/"+r.dev, r.last, joinFlag(n.Records["ibv/"+r.dev][r.last], line))
+		}
+	default:
+		r.sections.endAt(depth)
+		r.last, r.lastDepth = "", depth
+		n.set(ibvDevinfo, "ibv/"+r.dev, r.sections.field(r.port, line), "yes")
+	}
+}
+
+// ibvLeftOut reports whether an ibv_devinfo -v field is an identifier or a
+// GID, which the listing leaves out.
+func ibvLeftOut(k string) bool {
+	return strings.HasPrefix(k, "GID[") || k == "node_guid" || k == "sys_image_guid" || k == "port_lid" || k == "sm_lid"
+}
+
+// ibvSection is a field of ibv_devinfo -v whose own fields follow it, and
+// how many tabs it is indented by.
+type ibvSection struct {
+	name  string
+	depth int
+}
+
+// ibvSections are the sections a line is in, outermost first. Different
+// sections' fields share names (supported_qp under tso_caps, rss_caps and
+// packet_pacing_caps), so a field is named after the sections it is in.
+type ibvSections []ibvSection
+
+// endAt closes the sections a field at depth is no longer inside.
+func (s *ibvSections) endAt(depth int) {
+	for len(*s) > 0 && (*s)[len(*s)-1].depth >= depth {
+		*s = (*s)[:len(*s)-1]
+	}
+}
+
+// open starts a section at field k when it has no value of its own: its
+// fields follow it, indented deeper.
+func (s *ibvSections) open(k, v string, depth int) {
+	if v == "" {
+		*s = append(*s, ibvSection{name: k, depth: depth})
+	}
+}
+
+// field is the record attribute of field k: its port and sections, then k.
+func (s ibvSections) field(port, k string) string {
+	for i := len(s) - 1; i >= 0; i-- {
+		k = s[i].name + "." + k
+	}
+	if port != "" {
+		k = "port." + port + "." + k
+	}
+	return k
 }
 
 func joinFlag(value, flag string) string {

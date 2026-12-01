@@ -121,6 +121,21 @@ func TestFailedCommandIsRecordedInErrorsLog(t *testing.T) {
 	require.FileExists(t, filepath.Join(out, "node-a", "smi-L.txt"))
 }
 
+// A file an earlier run into the same directory failed to capture gets a
+// CAPTURED line when a later run captures it, so its failure no longer counts.
+func TestALaterRunNotesWhatItCaptured(t *testing.T) {
+	dir, _, kubectl := setup(t, "-q")
+	out := filepath.Join(dir, "capture")
+	require.Equal(t, 0, runCLI(kubectl, "-out", out, "driver", "node-a"))
+	t.Setenv("FAIL", "")
+	require.Equal(t, 0, runCLI(kubectl, "-out", out, "driver", "node-a"))
+	errs, err := os.ReadFile(filepath.Join(out, "node-a", "errors.log"))
+	require.NoError(t, err)
+	require.Contains(t, string(errs), "FAILED: smi-q.xml\n")
+	require.Contains(t, string(errs), "CAPTURED: smi-q.xml\n")
+	require.NotContains(t, string(errs), "CAPTURED: smi-L.txt", "a file that never failed needs no line")
+}
+
 // collect's flags apply to its commands wherever they are written.
 func TestFlagsMayFollowTheCommand(t *testing.T) {
 	dir, _, kubectl := setup(t, "")
@@ -226,6 +241,14 @@ func TestDumpBinaryIsRemovedAfterAnInterrupt(t *testing.T) {
 func TestHostDriverAndMockExcludeEachOther(t *testing.T) {
 	dir, log, kubectl := setup(t, "")
 	require.Equal(t, 2, runCLI(kubectl, "-out", filepath.Join(dir, "c"), "-mock", "-host-driver", "driver", "node-a"))
+	require.NoFileExists(t, log)
+}
+
+// -host-driver creates a stand-in pod for the driver commands, and -exec-in
+// creates nothing on the node, so they can't run together.
+func TestHostDriverAndExecInExcludeEachOther(t *testing.T) {
+	dir, log, kubectl := setup(t, "")
+	require.Equal(t, 2, runCLI(kubectl, "-out", filepath.Join(dir, "c"), "-exec-in", "ns/agent", "-host-driver", "driver", "node-a"))
 	require.NoFileExists(t, log)
 }
 

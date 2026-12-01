@@ -359,6 +359,53 @@ func TestMissingSourcesAreBlindSpots(t *testing.T) {
 	require.ErrorContains(t, err, "no NIC surface files")
 }
 
+// TestALaterCaptureClearsAnEarlierFailure checks that a file a later run into
+// the same directory captured counts as captured, though errors.log still
+// holds the earlier run's failure.
+func TestALaterCaptureClearsAnEarlierFailure(t *testing.T) {
+	t.Parallel()
+	dir := writeNode(t, map[string]string{
+		rdmaSysfs:   ibRDMASysfs,
+		devlinkPort: "",
+		ibstat:      "",
+		"errors.log": "Unable to connect to the server: net/http: TLS handshake timeout\nFAILED: devlink-port.txt\n" +
+			"exec failed: unable to start container process: exec: \"ibstat\": executable file not found in $PATH\nFAILED: host-ibstat.txt\n" +
+			"CAPTURED: devlink-port.txt\n",
+	})
+	n, err := Read(dir)
+	require.NoError(t, err)
+	require.NotContains(t, n.Missing, devlinkPort)
+	require.Equal(t, "the capturing pod lacks the tool", n.Missing[ibstat], "a file no later run captured stays failed")
+}
+
+// TestIBVDevinfoSectionsKeepTheirFields checks that fields of different
+// ibv_devinfo -v sections with the same name stay apart, nested ones too.
+func TestIBVDevinfoSectionsKeepTheirFields(t *testing.T) {
+	t.Parallel()
+	n := read(t, map[string]string{
+		pciNICSysfs: ibPCISysfs,
+		rdmaSysfs:   ibRDMASysfs,
+		ibvDevinfo: "hca_id:\tmlx5_7\n" +
+			"\ttso_caps:\n\t\tmax_tso:\t\t\t0\n\t\tsupported_qp:\n\t\t\t\t\tSUPPORT_RAW_PACKET\n\t\tmax_tso_payload:\t1\n" +
+			"\trss_caps:\n\t\tsupported_qp:\n\t\t\t\t\tSUPPORT_UD\n" +
+			"\tpacket_pacing_caps:\n\t\tqp_rate_limit_min:\t0kbps\n\t\tsupported_qp:\n\t\t\t\t\tSUPPORT_RAW_PACKET\n" +
+			"\ttag matching not supported\n" +
+			"\tcq moderation caps:\n\t\tmax_cq_count:\t65535\n" +
+			"\tmax_wq_type_rq:\t\t\t0\n",
+	})
+	ibv := n.Records["ibv/0000:03:00.0/dev"]
+	require.Equal(t, "0", ibv["tso_caps.max_tso"])
+	require.Equal(t, "SUPPORT_RAW_PACKET", ibv["tso_caps.supported_qp"])
+	require.Equal(t, "1", ibv["tso_caps.max_tso_payload"], "a field after a nested section is still in its own")
+	require.Equal(t, "SUPPORT_UD", ibv["rss_caps.supported_qp"])
+	require.Equal(t, "SUPPORT_RAW_PACKET", ibv["packet_pacing_caps.supported_qp"])
+	require.Equal(t, "0kbps", ibv["packet_pacing_caps.qp_rate_limit_min"])
+	require.Equal(t, "yes", ibv["tag matching not supported"], "a line no deeper than the field before it is not one of its flags")
+	require.Equal(t, "65535", ibv["cq moderation caps.max_cq_count"])
+	require.Equal(t, "0", ibv["max_wq_type_rq"], "a field no deeper than a section ends it")
+	require.NotContains(t, ibv, "supported_qp")
+}
+
 func TestCommandPrintsRecordsWithTheirSource(t *testing.T) {
 	t.Parallel()
 	dir := writeNode(t, map[string]string{rdmaSysfs: "== mlx5_0\nnode_guid=0000:0000:0000:0002\ndevpath=/sys/devices/virtual/infiniband/mlx5_0\n"})
