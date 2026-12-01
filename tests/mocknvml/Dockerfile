@@ -116,6 +116,13 @@ RUN cat /tmp/h100.yaml /tmp/cc-tail.yaml > /app/cc-test-config.yaml \
     && cat /tmp/h100.yaml /tmp/ppcie-tail.yaml > /app/ppcie-test-config.yaml \
     && rm /tmp/h100.yaml /tmp/cc-tail.yaml /tmp/ppcie-tail.yaml
 
+# The Rubin-only NVLink calls need a Rubin board on a 615 driver with a fabric,
+# which is the shipped VR NVL72 profile as it stands; run as
+# `mocknvml-test nvlink_rubin`. Its MIG table is the sibling the engine
+# resolves from the config path.
+COPY pkg/gpu/mocknvml/configs/mock-nvml-config-vrnvl72.yaml /app/vrnvl72-test-config.yaml
+COPY pkg/gpu/mocknvml/configs/mock-nvml-config-vrnvl72.mig.yaml /app/vrnvl72-test-config.mig.yaml
+
 # The real file only: a wildcard also drags in the cgo header (ldconfig rejects
 # it) and flattens the sonames into three 12 MiB copies.
 ARG LIB_VERSION

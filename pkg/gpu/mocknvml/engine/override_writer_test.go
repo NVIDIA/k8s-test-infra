@@ -119,6 +119,7 @@ func (w *fileOverrideWriter) SetNvlinkBwMode(index int, mode uint8, allDevices b
 		return w.write(func(doc *ConfigOverrideDoc) (map[string]any, error) {
 			for _, bucket := range doc.Devices {
 				delete(bucket, "nvlink_bw_mode")
+				delete(bucket, "nvlink_bw_mode_settle_at_ms")
 			}
 			if doc.All == nil {
 				doc.All = map[string]any{}
@@ -126,7 +127,25 @@ func (w *fileOverrideWriter) SetNvlinkBwMode(index int, mode uint8, allDevices b
 			return doc.All, nil
 		}, patch)
 	}
-	return w.mutate(index, patch)
+	return w.mutate(index, func(bucket map[string]any) error {
+		// Mirrors mockctl.SetNvlinkBwMode: a synchronous set ends any async
+		// transition still settling.
+		delete(bucket, "nvlink_bw_mode_settle_at_ms")
+		return patch(bucket)
+	})
+}
+
+func (w *fileOverrideWriter) SetNvlinkBwModeAsync(index int, mode uint8, settleAt func() time.Time) (time.Time, error) {
+	var at time.Time
+	err := w.mutate(index, func(bucket map[string]any) error {
+		at = settleAt()
+		deepMergeMaps(bucket, map[string]any{
+			"nvlink_bw_mode":              mode,
+			"nvlink_bw_mode_settle_at_ms": at.UnixMilli(),
+		})
+		return nil
+	})
+	return at, err
 }
 
 func (w *fileOverrideWriter) SetNvlinkLowPowerThreshold(index int, threshold *uint32) error {
