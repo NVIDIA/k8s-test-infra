@@ -15,7 +15,7 @@ import (
 // +genclient:nonNamespaced
 // +kubebuilder:metadata:annotations=helm.sh/resource-policy=keep
 // +kubebuilder:object:root=true
-// +kubebuilder:resource:scope=Cluster,categories=mokka
+// +kubebuilder:resource:scope=Cluster,categories=mokka,shortName=sgpura
 type SGPURackAllocation struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
