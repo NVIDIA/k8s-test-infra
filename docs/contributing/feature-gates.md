@@ -51,7 +51,7 @@ In the same pull request:
 
 ## Check a gate
 
-Only `node-agent`, `nri-plugin` and `control-plane` apply gates.
+`node-agent`, `nri-plugin`, `control-plane`, and `mokka-kwok data-plane` apply gates.
 `nvml-mock-ctl`, which also runs as the chart's `allocation-watcher` sidecar,
 and the mock NVML and CUDA libraries loaded into workloads never do:
 `features.Enabled` there always returns the gate's default, without an error.

@@ -1,6 +1,7 @@
 kind: Added
 body: |-
   control-plane: Rack groups now support `node.type`. It defaults to `CPU`. Set it to `KWOK` to bind existing virtual Nodes. The type is immutable. To change it, create a rack group with a new ID.
+  mokka-kwok: Added a data-plane service that watches its assigned racks and tracks Pods bound to their Nodes.
 time: 2026-11-22T10:12:26Z
 custom:
   Issue: "1249"
