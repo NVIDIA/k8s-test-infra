@@ -12,12 +12,18 @@ const (
 	AssignedLabel        = "mokka.nvidia.com/sgpu-assigned"
 	CliqueLabel          = "nvidia.com/gpu.clique"
 	AssignmentAnnotation = "mokka.nvidia.com/sgpu-assignment"
+	// AssignmentRecordedLabel marks a Kubernetes Node that carries
+	// AssignmentAnnotation: an assignment, or the tombstone a release leaves.
+	// A watch can't select by annotation, so every control plane replica
+	// watches this label to keep a bound Node that loses
+	// mokka.nvidia.com/sgpu-node=true until its release ends.
+	AssignmentRecordedLabel = "mokka.nvidia.com/sgpu-assignment-recorded"
 )
 
-// ProjectionLabelKeys returns the labels whose values are derived from a rack
-// binding and therefore cannot safely drive placement.
+// ProjectionLabelKeys returns the labels Mokka writes for rack bindings, which
+// therefore cannot safely drive placement.
 func ProjectionLabelKeys() []string {
-	return []string{AssignedLabel, CliqueLabel}
+	return []string{AssignedLabel, CliqueLabel, AssignmentRecordedLabel}
 }
 
 // LabelsEqualIgnoringProjection reports whether two Node label sets match

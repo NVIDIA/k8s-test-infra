@@ -43,7 +43,7 @@ func TestCompiledRackStatesMatchTheGoldens(t *testing.T) {
 			}
 			publish(in.Rack, policies...)
 			in.Policies = policies
-			in.Assignments = tombstone(t, "node-1-uid", 3)
+			in.Assignments["node-1-uid"] = tombstoneOf(t, "node-1-uid", 3)
 		}},
 		{profile: "a100-pcie", bound: 1},
 		{profile: "l40s", bound: 1},
@@ -74,8 +74,9 @@ func TestCompiledRackStatesMatchTheGoldens(t *testing.T) {
 }
 
 // published renders the only rack of an inventory from the profile in
-// testdata, binds its first slots and publishes its spec, with no runtime
-// policy and no Node annotation.
+// testdata, binds its first slots, publishes its spec at generation 9, and
+// publishes each binding on its Node with that minimum, with no runtime
+// policy.
 func published(t *testing.T, name string, bound int) rackstate.Input {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "profiles", name+".yaml"))
@@ -115,8 +116,15 @@ func published(t *testing.T, name string, bound int) rackstate.Input {
 			UID: profile.UID, Generation: profile.Generation, Revision: rack.Spec.ProfileRef.Revision,
 		},
 	}
+	assignments := make(map[types.UID]sgpuassignment.Assignment, bound)
+	for i := range bound {
+		assignments[rack.Spec.Nodes[i].NodeRef.UID] = publication(t, rack, i, rack.Status.Published.Generation)
+	}
+	inventory := &mokkav1alpha1.SGPUInventory{
+		ObjectMeta: metav1.ObjectMeta{Name: "golden", UID: inventoryUID, Generation: 1},
+	}
 
-	return rackstate.Input{Rack: rack, Profile: profile}
+	return rackstate.Input{Rack: rack, Inventory: inventory, Profile: profile, Assignments: assignments}
 }
 
 // runtimePolicy targets inventory golden at generation 1, created at the given
@@ -165,13 +173,8 @@ func bursty() *mokkav1alpha1.RuntimeState {
 	}}
 }
 
-// tombstone returns the Node's decoded annotation after a release wrote its
+// tombstoneOf returns the Node's decoded annotation after a release wrote its
 // tombstone at the given generation.
-func tombstone(t *testing.T, node types.UID, generation int64) map[types.UID]sgpuassignment.Assignment {
-	t.Helper()
-	return map[types.UID]sgpuassignment.Assignment{node: tombstoneOf(t, node, generation)}
-}
-
 func tombstoneOf(t *testing.T, node types.UID, generation int64) sgpuassignment.Assignment {
 	t.Helper()
 	encoded, err := sgpuassignment.EncodeTombstone(node, generation)
@@ -181,14 +184,13 @@ func tombstoneOf(t *testing.T, node types.UID, generation int64) sgpuassignment.
 	return decoded
 }
 
-// assigned returns a Node's decoded annotation that records an assignment at
-// the given generation.
-func assigned(node types.UID, generation int64) map[types.UID]sgpuassignment.Assignment {
-	return map[types.UID]sgpuassignment.Assignment{node: {
-		Version:    sgpuassignment.AssignmentVersion,
-		NodeUID:    node,
-		Generation: generation,
-		Assigned:   true,
-		Rack:       sgpuassignment.ObjectReference{Name: "golden-rack", UID: "golden-rack-uid"},
-	}}
+// publication returns the decoded annotation that publishes the binding in
+// the rack's slot at the given index on its Node.
+func publication(t *testing.T, rack *mokkav1alpha1.SGPURack, index int, minimum int64) sgpuassignment.Assignment {
+	t.Helper()
+	encoded, err := sgpuassignment.EncodeAssignment(rack, &rack.Spec.Nodes[index], minimum)
+	require.NoError(t, err)
+	decoded, err := sgpuassignment.DecodeAssignment(encoded)
+	require.NoError(t, err)
+	return decoded
 }

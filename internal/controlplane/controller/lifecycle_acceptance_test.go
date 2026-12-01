@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
@@ -1187,21 +1188,35 @@ type acceptanceNodeClient struct {
 	ownedAnnotations   map[string]map[string]struct{}
 	foreignLabels      map[string]map[string]struct{}
 	foreignAnnotations map[string]map[string]struct{}
-	watchers           []*watch.RaceFreeFakeWatcher
-	nextRV             int64
-	patches            int
-	gets               int
-	rejectedPatches    int
-	nextPatchBarrier   *acceptancePatchBarrier
+	// watches are the Node watches the controllers opened.
+	watches          []*acceptanceNodeWatch
+	nextRV           int64
+	patches          int
+	gets             int
+	rejectedPatches  int
+	nextPatchBarrier *acceptancePatchBarrier
 	// patchFault fails each patch it returns an error for before the patch
 	// reaches the stored Node.
 	patchFault func(name string, payload []byte) error
 	// lagging holds the watch events of the controller's patches back from the
 	// Node cache; lagged keeps them in order.
 	lagging bool
-	lagged  []*corev1.Node
+	lagged  []acceptanceNodeChange
 	// assignments holds each assignment annotation value a patch left on a Node.
 	assignments map[string][]string
+}
+
+// acceptanceNodeWatch is a Node watch that sees only the Nodes its label
+// selector matches.
+type acceptanceNodeWatch struct {
+	selector labels.Selector
+	events   *watch.RaceFreeFakeWatcher
+}
+
+// acceptanceNodeChange is one stored Node change: old is nil for a created
+// Node, and updated is nil for a deleted one.
+type acceptanceNodeChange struct {
+	old, updated *corev1.Node
 }
 
 type acceptancePatchBarrier struct {
@@ -1222,12 +1237,16 @@ func newAcceptanceNodeClient() *acceptanceNodeClient {
 	}
 }
 
-func (c *acceptanceNodeClient) List(context.Context, metav1.ListOptions) (*corev1.NodeList, error) {
+func (c *acceptanceNodeClient) List(_ context.Context, options metav1.ListOptions) (*corev1.NodeList, error) {
+	selector, err := labels.Parse(options.LabelSelector)
+	if err != nil {
+		return nil, err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	list := &corev1.NodeList{}
 	for _, node := range c.nodes {
-		if node.Labels[allocate.EligibleNodeLabel] == "true" {
+		if selector.Matches(labels.Set(node.Labels)) {
 			list.Items = append(list.Items, *node.DeepCopy())
 		}
 	}
@@ -1239,29 +1258,53 @@ func (c *acceptanceNodeClient) List(context.Context, metav1.ListOptions) (*corev
 // are sent while the client is locked, so each stream receives the writes in
 // the order they happened. The initial events are sent before Watch returns,
 // into a fake watcher that holds 100 events and panics when one does not fit,
-// so a stream starts with at most 99 eligible Nodes and the bookmark.
+// so a stream starts with at most 99 matching Nodes and the bookmark.
 func (c *acceptanceNodeClient) Watch(_ context.Context, options metav1.ListOptions) (watch.Interface, error) {
+	selector, err := labels.Parse(options.LabelSelector)
+	if err != nil {
+		return nil, err
+	}
+	opened := &acceptanceNodeWatch{selector: selector, events: watch.NewRaceFreeFake()}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	watcher := watch.NewRaceFreeFake()
-	c.watchers = append(slices.DeleteFunc(c.watchers, (*watch.RaceFreeFakeWatcher).IsStopped), watcher)
+	// An informer that stops, such as one of a controller a new one replaces,
+	// stops its watch.
+	c.watches = slices.DeleteFunc(c.watches, func(open *acceptanceNodeWatch) bool { return open.events.IsStopped() })
+	c.watches = append(c.watches, opened)
 	if options.SendInitialEvents != nil && *options.SendInitialEvents {
 		for _, node := range c.nodes {
-			if node.Labels[allocate.EligibleNodeLabel] == "true" {
-				watcher.Add(node.DeepCopy())
+			if selector.Matches(labels.Set(node.Labels)) {
+				opened.events.Add(node.DeepCopy())
 			}
 		}
-		watcher.Action(watch.Bookmark, &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+		opened.events.Action(watch.Bookmark, &corev1.Node{ObjectMeta: metav1.ObjectMeta{
 			ResourceVersion: "1", Annotations: map[string]string{metav1.InitialEventsAnnotationKey: "true"},
 		}})
 	}
-	return watcher, nil
+	return opened.events, nil
 }
 
-// notify sends an event to every open watch. The caller holds c.mu.
-func (c *acceptanceNodeClient) notify(event watch.EventType, node *corev1.Node) {
-	for _, watcher := range c.watchers {
-		watcher.Action(event, node.DeepCopy())
+// notify sends each open watch the event a Node change makes under its
+// selector, as the API server does: a Node that starts to match is added, and
+// one that stops matching is deleted with its last matching state. The caller
+// holds c.mu, so every watch sees the changes in the order they were stored.
+func (c *acceptanceNodeClient) notify(change acceptanceNodeChange) {
+	for _, open := range c.watches {
+		before := change.old != nil && open.selector.Matches(labels.Set(change.old.Labels))
+		after := change.updated != nil && open.selector.Matches(labels.Set(change.updated.Labels))
+		switch {
+		case before && after:
+			open.events.Modify(change.updated.DeepCopy())
+		case after:
+			open.events.Add(change.updated.DeepCopy())
+		case before:
+			gone := change.old.DeepCopy()
+			if change.updated != nil {
+				gone.ResourceVersion = change.updated.ResourceVersion
+			}
+			open.events.Delete(gone)
+		}
 	}
 }
 
@@ -1328,10 +1371,11 @@ func (c *acceptanceNodeClient) Patch(
 		history[len(history)-1] != updated.Annotations[sgpumetadata.AssignmentAnnotation] {
 		c.assignments[name] = append(history, updated.Annotations[sgpumetadata.AssignmentAnnotation])
 	}
+	change := acceptanceNodeChange{old: node, updated: updated.DeepCopy()}
 	if c.lagging {
-		c.lagged = append(c.lagged, updated.DeepCopy())
+		c.lagged = append(c.lagged, change)
 	} else {
-		c.notify(watch.Modified, updated)
+		c.notify(change)
 	}
 	c.mu.Unlock()
 	return updated.DeepCopy(), nil
@@ -1371,9 +1415,7 @@ func (c *acceptanceNodeClient) create(node *corev1.Node) {
 		c.ownedAnnotations[node.Name] = map[string]struct{}{sgpumetadata.AssignmentAnnotation: {}}
 	}
 	setAcceptanceManagedFields(c.nodes[node.Name], c.ownedLabels[node.Name], c.ownedAnnotations[node.Name])
-	if node.Labels[allocate.EligibleNodeLabel] == "true" {
-		c.notify(watch.Added, node)
-	}
+	c.notify(acceptanceNodeChange{updated: c.nodes[node.Name]})
 	c.mu.Unlock()
 }
 
@@ -1381,8 +1423,8 @@ func (c *acceptanceNodeClient) replace(name string, replacement *corev1.Node) {
 	c.mu.Lock()
 	old := c.nodes[name]
 	delete(c.nodes, name)
-	if old != nil && old.Labels[allocate.EligibleNodeLabel] == "true" {
-		c.notify(watch.Deleted, old)
+	if old != nil {
+		c.notify(acceptanceNodeChange{old: old})
 	}
 	c.mu.Unlock()
 	c.create(replacement)
@@ -1400,7 +1442,7 @@ func (c *acceptanceNodeClient) update(name string, mutate func(*corev1.Node)) {
 	c.nextRV++
 	updated.ResourceVersion = strconv.FormatInt(c.nextRV, 10)
 	c.nodes[name] = updated
-	c.notify(watch.Modified, updated)
+	c.notify(acceptanceNodeChange{old: node, updated: updated})
 	c.mu.Unlock()
 }
 
@@ -1412,8 +1454,8 @@ func (c *acceptanceNodeClient) delete(name string) {
 	delete(c.ownedAnnotations, name)
 	delete(c.foreignLabels, name)
 	delete(c.foreignAnnotations, name)
-	if old != nil && old.Labels[allocate.EligibleNodeLabel] == "true" {
-		c.notify(watch.Deleted, old)
+	if old != nil {
+		c.notify(acceptanceNodeChange{old: old})
 	}
 	c.mu.Unlock()
 }
@@ -1456,8 +1498,8 @@ func (c *acceptanceNodeClient) lagPatches() func() {
 	return func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		for _, node := range c.lagged {
-			c.notify(watch.Modified, node)
+		for _, change := range c.lagged {
+			c.notify(change)
 		}
 		c.lagged, c.lagging = nil, false
 	}
@@ -1525,7 +1567,7 @@ func (c *acceptanceNodeClient) coOwn(name string, labelKeys, annotationKeys []st
 	c.nextRV++
 	updated.ResourceVersion = strconv.FormatInt(c.nextRV, 10)
 	c.nodes[name] = updated
-	c.notify(watch.Modified, updated)
+	c.notify(acceptanceNodeChange{old: node, updated: updated})
 	c.mu.Unlock()
 }
 

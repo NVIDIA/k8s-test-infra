@@ -156,6 +156,9 @@ deterministically. It projects successful assignments onto the bound Node
 without forcing field ownership:
 
 - `mokka.nvidia.com/sgpu-assigned: "true"`
+- `mokka.nvidia.com/sgpu-assignment-recorded: "true"`: marks a Node that
+  carries the assignment annotation, an assignment or a tombstone, because a
+  watch can select Nodes by label but not by annotation
 - `nvidia.com/gpu.clique: <fabric UUID>.<clique ID>`
 - `mokka.nvidia.com/sgpu-assignment`: a versioned compact annotation containing
   the Node UID, assignment generation, exact rack UID and logical coordinates,
@@ -167,9 +170,9 @@ serve; it is not a second assignment authority. Its rack generation is the
 minimum generation settled before that assignment was published, not a
 permanently exact generation. The leader increments the persisted assignment generation with
 a Kubernetes `resourceVersion`-guarded Node update for every assignment
-transition. On release it removes the assignment labels and binding details but
-retains a minimal unassigned annotation containing the exact Node UID and
-advanced assignment generation. Thus a move, release, or later rebind cannot reuse an earlier
+transition. On release it removes `sgpu-assigned`, the clique label and the
+binding details, but retains the recorded label and a minimal unassigned
+annotation containing the exact Node UID and advanced assignment generation. Thus a move, release, or later rebind cannot reuse an earlier
 fence.
 
 The controller does not overwrite incompatible values or fields owned by
@@ -1133,6 +1136,14 @@ all of the following:
   `rackSpecGeneration`; and
 - every inventory, profile, and accepted-policy identity and revision in that
   current published generation's complete dependency manifest.
+
+Every replica therefore watches the Nodes labeled
+`mokka.nvidia.com/sgpu-node: "true"` and, separately, the Nodes without that
+label that carry `mokka.nvidia.com/sgpu-assignment-recorded: "true"`. A bound
+Node that loses the eligibility label stays bound until its release ends, and
+its tombstone must still reach every replica. The first watch can't deliver it:
+when a Node stops matching a watch's selector, the API server sends that watch
+a deletion that carries the Node as it was before the change.
 
 The replica computes the payload from exactly that current manifest and offers
 `(assignmentGeneration, currentRackPublishedGeneration)`. Mutable profile and

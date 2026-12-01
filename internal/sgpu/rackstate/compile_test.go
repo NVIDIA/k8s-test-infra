@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 
 	mokkav1alpha1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
@@ -27,6 +26,10 @@ func TestCompileRefusesInputsThePublishedStateDoesNotName(t *testing.T) {
 	}{
 		{name: "an unpublished rack", mutate: func(in *rackstate.Input) { in.Rack.Status.Published = nil }},
 		{name: "a spec the published state does not cover", mutate: func(in *rackstate.Input) { in.Rack.Generation++ }},
+		{name: "no inventory", mutate: func(in *rackstate.Input) { in.Inventory = nil }},
+		{name: "another inventory name", mutate: func(in *rackstate.Input) { in.Inventory.Name = "other" }},
+		{name: "an inventory recreated under another UID", mutate: func(in *rackstate.Input) { in.Inventory.UID = "other-uid" }},
+		{name: "an inventory edited after the publication", mutate: func(in *rackstate.Input) { in.Inventory.Generation++ }},
 		{name: "no profile", mutate: func(in *rackstate.Input) { in.Profile = nil }},
 		{name: "another profile name", mutate: func(in *rackstate.Input) { in.Profile.Name = "other" }},
 		{name: "a profile recreated under another UID", mutate: func(in *rackstate.Input) { in.Profile.UID = "other-uid" }},
@@ -176,26 +179,33 @@ func TestCompileAppliesOnlyThePoliciesThePublishedStateLists(t *testing.T) {
 func TestCompileListsAReleasingSlotWithOnlyItsNode(t *testing.T) {
 	t.Parallel()
 
-	in := published(t, "gb300-nvl72", 1)
-	binding := in.Rack.Spec.Nodes[0].NodeRef // node-0-uid at assignment generation 3
 	tests := []struct {
 		name      string
-		recorded  map[types.UID]sgpuassignment.Assignment
+		recorded  func(*testing.T, *mokkav1alpha1.SGPURack) sgpuassignment.Assignment
 		releasing bool
 	}{
-		{name: "the release's tombstone above the binding", recorded: tombstone(t, binding.UID, 4), releasing: true},
-		{name: "a tombstone at the binding's generation is a pending rebind", recorded: tombstone(t, binding.UID, 3)},
-		{name: "the assignment the binding published", recorded: assigned(binding.UID, 3)},
-		{name: "a newer assignment, not a tombstone", recorded: assigned(binding.UID, 5)},
-		{name: "another Node's tombstone", recorded: map[types.UID]sgpuassignment.Assignment{binding.UID: tombstoneOf(t, "other-uid", 4)}},
-		{name: "no annotation on the Node"},
+		{
+			name: "the release's tombstone above the binding",
+			recorded: func(t *testing.T, _ *mokkav1alpha1.SGPURack) sgpuassignment.Assignment {
+				t.Helper()
+				return tombstoneOf(t, "node-0-uid", 4)
+			},
+			releasing: true,
+		},
+		{
+			name: "the assignment the binding published",
+			recorded: func(t *testing.T, rack *mokkav1alpha1.SGPURack) sgpuassignment.Assignment {
+				t.Helper()
+				return publication(t, rack, 0, 9)
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			in := published(t, "gb300-nvl72", 1)
-			in.Assignments = tt.recorded
+			in := published(t, "gb300-nvl72", 1) // node-0-uid at assignment generation 3
+			in.Assignments["node-0-uid"] = tt.recorded(t, in.Rack)
 			state, err := rackstate.Compile(in)
 			require.NoError(t, err)
 
@@ -216,17 +226,111 @@ func TestCompileListsAReleasingSlotWithOnlyItsNode(t *testing.T) {
 				string(encoded), "a releasing slot names its Node at the tombstone's generation")
 		})
 	}
+}
 
-	t.Run("a binding recorded before assignment generations", func(t *testing.T) {
-		t.Parallel()
+func TestCompileListsABoundNodeWhateverItsAnnotationRecords(t *testing.T) {
+	t.Parallel()
 
-		in := published(t, "gb300-nvl72", 1)
-		in.Rack.Spec.Nodes[0].NodeRef.AssignmentGeneration = 0
-		in.Assignments = tombstone(t, binding.UID, 1)
-		state, err := rackstate.Compile(in)
-		require.NoError(t, err)
-		require.False(t, state.Nodes[0].Releasing)
-	})
+	// node-1 is bound in slot 1 at assignment generation 2, and the rack's
+	// published generation is 9. Only a release's tombstone changes the slot.
+	tests := []struct {
+		name   string
+		mutate func(*testing.T, *rackstate.Input)
+	}{
+		{
+			name:   "the Node publishes the binding with the rack's published generation as its minimum",
+			mutate: func(*testing.T, *rackstate.Input) {},
+		},
+		{
+			name: "the Node publishes the binding with an older minimum",
+			mutate: func(t *testing.T, in *rackstate.Input) {
+				t.Helper()
+				in.Assignments["node-1-uid"] = publication(t, in.Rack, 1, 4)
+			},
+		},
+		{
+			name:   "the cache holds no annotation for the Node",
+			mutate: func(_ *testing.T, in *rackstate.Input) { delete(in.Assignments, "node-1-uid") },
+		},
+		{
+			name: "the Node still records its previous assignment",
+			mutate: func(_ *testing.T, in *rackstate.Input) {
+				previous := in.Assignments["node-1-uid"]
+				previous.Generation = 1
+				in.Assignments["node-1-uid"] = previous
+			},
+		},
+		{
+			name: "the Node still records the tombstone of its previous release",
+			mutate: func(t *testing.T, in *rackstate.Input) {
+				t.Helper()
+				in.Assignments["node-1-uid"] = tombstoneOf(t, "node-1-uid", 1)
+			},
+		},
+		{
+			name: "a tombstone at the binding's generation: a rebind the Node does not publish yet",
+			mutate: func(t *testing.T, in *rackstate.Input) {
+				t.Helper()
+				in.Assignments["node-1-uid"] = tombstoneOf(t, "node-1-uid", 2)
+			},
+		},
+		{
+			name: "the Node moved to another rack at a newer generation",
+			mutate: func(_ *testing.T, in *rackstate.Input) {
+				moved := in.Assignments["node-1-uid"]
+				moved.Generation = 3
+				moved.Rack = sgpuassignment.ObjectReference{Name: "other-rack", UID: "other-rack-uid"}
+				in.Assignments["node-1-uid"] = moved
+			},
+		},
+		{
+			name: "the annotation is another Node's",
+			mutate: func(_ *testing.T, in *rackstate.Input) {
+				other := in.Assignments["node-1-uid"]
+				other.NodeUID = "other-uid"
+				in.Assignments["node-1-uid"] = other
+			},
+		},
+		{
+			name: "the minimum is above the rack's published generation: the cached rack lags the Node",
+			mutate: func(_ *testing.T, in *rackstate.Input) {
+				ahead := in.Assignments["node-1-uid"]
+				ahead.MinRackPublishedGeneration = 10
+				in.Assignments["node-1-uid"] = ahead
+			},
+		},
+		{
+			name: "the annotation names no minimum",
+			mutate: func(_ *testing.T, in *rackstate.Input) {
+				unfenced := in.Assignments["node-1-uid"]
+				unfenced.MinRackPublishedGeneration = 0
+				in.Assignments["node-1-uid"] = unfenced
+			},
+		},
+		{
+			name: "a binding without an assignment generation",
+			mutate: func(t *testing.T, in *rackstate.Input) {
+				t.Helper()
+				in.Rack.Spec.Nodes[1].NodeRef.AssignmentGeneration = 0
+				in.Assignments["node-1-uid"] = tombstoneOf(t, "node-1-uid", 1)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			in := published(t, "gb300-nvl72", 2)
+			tt.mutate(t, &in)
+			state, err := rackstate.Compile(in)
+
+			require.NoError(t, err, "the rack holds the binding, so the Node's annotation can't refuse the rack")
+			slot := state.Nodes[1]
+			require.False(t, slot.Releasing)
+			require.Equal(t, in.Rack.Spec.Nodes[1].NodeRef, slot.NodeRef)
+			require.Len(t, slot.GPUs, 4)
+		})
+	}
 }
 
 func TestCompileOrdersAReleasingSlotAfterTheBoundStateItEnds(t *testing.T) {
@@ -237,9 +341,8 @@ func TestCompileOrdersAReleasingSlotAfterTheBoundStateItEnds(t *testing.T) {
 	// write changes only the Node: one replica already caches its tombstone,
 	// the other still caches the assignment that the binding published.
 	withTombstone := published(t, "gb300-nvl72", 2)
-	withTombstone.Assignments = tombstone(t, "node-1-uid", 3)
+	withTombstone.Assignments["node-1-uid"] = tombstoneOf(t, "node-1-uid", 3)
 	lagging := published(t, "gb300-nvl72", 2)
-	lagging.Assignments = assigned("node-1-uid", 2)
 
 	releasing, err := rackstate.Compile(withTombstone)
 	require.NoError(t, err)
