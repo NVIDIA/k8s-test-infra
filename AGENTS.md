@@ -66,11 +66,25 @@ body: |-
     <alternatives considered>. <what the tests cover>.
 ```
 
-## Agent skill
+## Agent skills
+
+### Mokka usage skill
 
 `skills/mokka/SKILL.md` covers how to use Mokka: installing it, running consumers on it, injecting failures and troubleshooting. Read it directly when a task involves running Mokka on a cluster. It is plain Markdown and needs no particular tool. Claude Code loads it through the `.claude/skills/mokka` link. The skill is written for users and installs published artifacts; when changing Mokka itself, use the Tilt environment in `docs/contributing/local-development.md` instead.
 
 When a change alters a fact the skill states directly, update the skill in the same PR. `skills/mokka/README.md` lists those facts.
+
+### Issue tracker
+
+GitHub issues on NVIDIA/k8s-test-infra (always pass `--repo`, since a clone's remote may be a fork). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default roles, with `ready-for-human` mapped to the existing `help wanted`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: root `CONTEXT.md` for the glossary. Decisions are recorded as MEPs in `enhancements/meps/`, which take the place of `docs/adr/`. See `docs/agents/domain.md`.
 
 ## CI/CD
 
