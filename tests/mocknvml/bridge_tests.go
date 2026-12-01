@@ -1501,9 +1501,10 @@ func runBridgeTests(deviceCount int) int {
 // suites are the tests that can run alone, by the name given on the command
 // line.
 var suites = map[string]func(deviceCount int) []testResult{
-	"fabric_v4": testFabricCliques,
-	"coco":      cocoOnTests,
-	"ppcie":     protectedPCIeTests,
+	"fabric_v4":    testFabricCliques,
+	"coco":         cocoOnTests,
+	"ppcie":        protectedPCIeTests,
+	"nvlink_rubin": nvlinkRubinTests,
 }
 
 // report logs each result and returns how many failed.

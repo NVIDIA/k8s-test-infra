@@ -94,7 +94,9 @@ func (d *ConfigurableDevice) GetMockNvLinkTelemetrySamples(reqs []NvLinkTelemetr
 
 func (d *ConfigurableDevice) validNvLinkTelemetryRequest(r NvLinkTelemetryRequest) bool {
 	switch {
-	case r.SampleType >= nvml.NVLINK_TELEMETRY_SAMPLE_TYPE_COUNT:
+	// go-nvml declares the sample type int32, so a C caller's out-of-range
+	// unsigned value can arrive negative.
+	case r.SampleType < 0 || r.SampleType >= nvml.NVLINK_TELEMETRY_SAMPLE_TYPE_COUNT:
 		return false
 	case !d.nvlinkLinkInRange(int(r.Link)):
 		return false

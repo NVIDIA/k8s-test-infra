@@ -812,3 +812,28 @@ func TestSetMockNvlinkBwModeAsync_SharesValidation(t *testing.T) {
 	_, ret = dev.SetMockNvlinkBwModeAsync(256, true)
 	require.Equal(t, nvml.SUCCESS, ret, "setBest ignores mode")
 }
+
+// TestSetMockNvlinkBwMode_EndsAsyncTransition pins that a synchronous set
+// supersedes an async one still settling. The synchronous call returns only
+// once the mode has changed, so leaving the fabric IN_PROGRESS afterwards
+// would announce a transition that is no longer happening.
+func TestSetMockNvlinkBwMode_EndsAsyncTransition(t *testing.T) {
+	persistSetterWrites(t)
+	dev := rubinSwitchFabricDevice(t, "rubin")
+	clock := time.Unix(1_800_000_000, 0)
+	dev.fabric.now = func() time.Time { return clock }
+
+	_, ret := dev.SetMockNvlinkBwModeAsync(3, false)
+	require.Equal(t, nvml.SUCCESS, ret, "async set HALF")
+	info, ret := dev.GetMockFabricInfoV()
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, FabricStateInProgress, info.State, "settling after the async set")
+
+	require.Equal(t, nvml.SUCCESS, dev.SetMockNvlinkBwMode(0, false), "sync set FULL")
+	info, ret = dev.GetMockFabricInfoV()
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, FabricStateCompleted, info.State, "the sync set ends the transition")
+	mode, _, ret := dev.GetMockNvlinkBwMode()
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, uint8(0), mode, "the sync set's mode wins")
+}

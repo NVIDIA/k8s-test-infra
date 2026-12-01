@@ -1154,9 +1154,12 @@ either with [`nvml-mock-ctl status`](nvml-mock-ctl.md#status--inspect-active-ove
 On `architecture: rubin`, a `scope: device` profile that also sets `fabric`
 answers `nvmlDeviceSetNvlinkBwModeAsync_v1` as well. It accepts the same modes
 as `nvmlDeviceSetNvlinkBwMode` and records the new mode at once. For the next
-two seconds, `nvmlDeviceGetGpuFabricInfo` and `nvmlDeviceGetGpuFabricInfoV`
-report `NVML_GPU_FABRIC_STATE_IN_PROGRESS` instead of `COMPLETED`, so a caller
-that polls for completion sees the transition. The call reports an
+two seconds, `nvmlDeviceGetGpuFabricInfo`, `nvmlDeviceGetGpuFabricInfoV` and
+`nvmlDeviceGetGpuFabricInfo_v4` report `NVML_GPU_FABRIC_STATE_IN_PROGRESS`
+instead of `COMPLETED`, so a caller that polls for completion sees the
+transition. A synchronous `nvmlDeviceSetNvlinkBwMode` in that window ends the
+transition at once, since that call returns only after the mode has changed.
+The call reports an
 `asyncPollTimeoutMs` of 5000. Earlier architectures answer
 `NVML_ERROR_NOT_SUPPORTED`.
 

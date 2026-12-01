@@ -116,6 +116,38 @@ func TestSetNvlinkBwModeAsync_RecordsModeAndSettleTime(t *testing.T) {
 	require.EqualValues(t, settleAt.UnixMilli(), doc.Devices["1"]["nvlink_bw_mode_settle_at_ms"])
 }
 
+// TestSetNvlinkBwMode_EndsAsyncTransition pins that a synchronous per-device
+// set drops the settle time an async set left, since the synchronous call
+// returns only once the mode has changed.
+func TestSetNvlinkBwMode_EndsAsyncTransition(t *testing.T) {
+	t.Parallel()
+	path := overridePath(t)
+
+	_, err := SetNvlinkBwModeAsync(path, 1, 3, func() time.Time { return time.UnixMilli(1_800_000_002_000) })
+	require.NoError(t, err)
+	require.NoError(t, SetNvlinkBwMode(path, 1, 0, false))
+
+	doc, err := Load(path)
+	require.NoError(t, err)
+	require.EqualValues(t, 0, doc.Devices["1"]["nvlink_bw_mode"])
+	require.NotContains(t, doc.Devices["1"], "nvlink_bw_mode_settle_at_ms")
+}
+
+// TestSetNvlinkBwMode_NodeWideEndsAsyncTransition is the node-wide form: the
+// write moves every GPU, so it ends every device's transition.
+func TestSetNvlinkBwMode_NodeWideEndsAsyncTransition(t *testing.T) {
+	t.Parallel()
+	path := overridePath(t)
+
+	_, err := SetNvlinkBwModeAsync(path, 1, 3, func() time.Time { return time.UnixMilli(1_800_000_002_000) })
+	require.NoError(t, err)
+	require.NoError(t, SetNvlinkBwMode(path, 0, 0, true))
+
+	doc, err := Load(path)
+	require.NoError(t, err)
+	require.NotContains(t, doc.Devices["1"], "nvlink_bw_mode_settle_at_ms")
+}
+
 // TestSetNvlinkBwModeAsync_DeadlineTakenUnderLock pins that the settle time is
 // computed only once the lock is held. Taken before a long wait on the lock,
 // it could already have passed when written, and no reader would ever see

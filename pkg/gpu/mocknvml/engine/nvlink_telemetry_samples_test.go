@@ -122,8 +122,11 @@ func TestGetMockNvLinkTelemetrySamples_InvalidSlot(t *testing.T) {
 	good := telemetryReq(0, nvml.NVLINK_TELEMETRY_SAMPLE_TYPE_THROUGHPUT_RAW_TX, 1)
 
 	for name, bad := range map[string]NvLinkTelemetryRequest{
-		"bad sample type":  telemetryReq(0, nvml.NVLINK_TELEMETRY_SAMPLE_TYPE_COUNT, 1),
-		"link out of range": telemetryReq(uint32(dev.fabric.LinkBound()), nvml.NVLINK_TELEMETRY_SAMPLE_TYPE_THROUGHPUT_RAW_TX, 1),
+		"bad sample type": telemetryReq(0, nvml.NVLINK_TELEMETRY_SAMPLE_TYPE_COUNT, 1),
+		// go-nvml's sample type is int32, so a C caller's 0xFFFFFFFF arrives
+		// negative and must not pass as a valid type.
+		"negative sample type": telemetryReq(0, -1, 1),
+		"link out of range":    telemetryReq(uint32(dev.fabric.LinkBound()), nvml.NVLINK_TELEMETRY_SAMPLE_TYPE_THROUGHPUT_RAW_TX, 1),
 		"count without buffer": {
 			Link: 0, SampleType: nvml.NVLINK_TELEMETRY_SAMPLE_TYPE_THROUGHPUT_RAW_TX, Count: 1,
 		},

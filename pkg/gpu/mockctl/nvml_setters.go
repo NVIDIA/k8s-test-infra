@@ -282,8 +282,14 @@ func UpdateWorkloadProfiles(
 // state has nothing to do with this API.
 func SetNvlinkBwMode(path string, index int, mode uint8, allDevices bool) error {
 	return mutateDevice(path, func(d *Doc) error {
+		// A synchronous set returns once the mode has changed, so it
+		// supersedes an async set still settling rather than leaving the
+		// fabric announcing that set's transition.
 		if allDevices {
 			d.ClearDeviceField(nvlinkBwModeKey)
+			d.ClearDeviceField(nvlinkBwModeSettleAtKey)
+		} else {
+			d.ClearField(Target{Index: index}, nvlinkBwModeSettleAtKey)
 		}
 		d.SetFields(nvlinkTarget(index, allDevices), NvlinkBwModePatch(mode))
 		return nil
