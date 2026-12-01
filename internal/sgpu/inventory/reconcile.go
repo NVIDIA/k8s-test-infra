@@ -437,6 +437,7 @@ func (r *Reconciler) reconcile(ctx context.Context, key string, requestedGroup *
 			result.Work.BindingsApplied += applyBindings(&targetSpec, partition.retained)
 			result.Work.BindingsApplied += applyBindings(&targetSpec, partition.assigned)
 			if existing != nil {
+				keepBindingReferences(existing, &targetSpec)
 				cleanup := r.preservePendingReleases(
 					existing,
 					&targetSpec,
@@ -1483,6 +1484,20 @@ func applyBindings(spec *mokkav1alpha1.SGPURackSpec, bindings []allocate.Binding
 		applied++
 	}
 	return applied
+}
+
+// keepBindingReferences carries over the existing reference of each binding the
+// target keeps. applyBindings rebuilds references from the Node alone, so the
+// rack update would otherwise strip the binding's assignment generation.
+func keepBindingReferences(existing *mokkav1alpha1.SGPURack, target *mokkav1alpha1.SGPURackSpec) {
+	for _, slot := range existing.Spec.Nodes {
+		if slot.NodeRef == nil || slot.Index < 0 || int(slot.Index) >= len(target.Nodes) {
+			continue
+		}
+		if targetSlot := &target.Nodes[slot.Index]; targetSlot.BoundTo(slot.NodeRef.Name, slot.NodeRef.UID) {
+			targetSlot.NodeRef = slot.NodeRef.DeepCopy()
+		}
+	}
 }
 
 func ownershipConflict(rack *mokkav1alpha1.SGPURack, rackGroup string) OwnershipConflict {

@@ -797,6 +797,45 @@ func TestReconcileRendersRecreatedProfileWithoutMovingBindings(t *testing.T) {
 	require.Equal(t, node.UID, got.Spec.Nodes[0].NodeRef.UID)
 }
 
+func TestReconcileKeepsAssignmentGenerationOfRetainedBinding(t *testing.T) {
+	ctx := t.Context()
+	profile := testProfile("p", "old-profile-uid", 1, 2, 1)
+	inventory := testInventory("inventory", "inventory-uid", "p", 1)
+	node := testNode("node", "node-uid", 1, map[string]string{"pool": "gpu"})
+	h := newHarness(t, []runtime.Object{profile, inventory}, []*corev1.Node{node})
+	_, err := h.reconcile(ctx, inventory.Name)
+	require.NoError(t, err)
+
+	name := rackrender.RackName(inventory.Name, inventory.UID, "group", 0)
+	rack, err := h.mokka.MokkaV1alpha1().SGPURacks().Get(ctx, name, metav1.GetOptions{})
+	require.NoError(t, err)
+	rack.Spec.Nodes[0].NodeRef.AssignmentGeneration = 7
+	_, err = h.mokka.MokkaV1alpha1().SGPURacks().Update(ctx, rack, metav1.UpdateOptions{FieldManager: RackFieldManager})
+	require.NoError(t, err)
+	h.sync(t)
+	h.mokka.Fake.ClearActions()
+
+	_, err = h.reconcile(ctx, inventory.Name)
+	require.NoError(t, err)
+	for _, action := range h.mokka.Actions() {
+		require.False(t, action.Matches("update", "sgpuracks"), "an unchanged binding must not rewrite its rack")
+	}
+
+	recreated := testProfile("p", "new-profile-uid", 1, 2, 2)
+	recreated.Spec.Node.Topology.GPUSlots[1].PCIAddress = "0000:03:00.0"
+	require.NoError(t, h.mokka.Tracker().Delete(mokkav1alpha1.SchemeGroupVersion.WithResource("sgpurackprofiles"), "", profile.Name))
+	require.NoError(t, h.mokka.Tracker().Add(recreated))
+	h.sync(t)
+	_, err = h.reconcile(ctx, inventory.Name)
+	require.NoError(t, err)
+
+	got, err := h.mokka.MokkaV1alpha1().SGPURacks().Get(ctx, name, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, "0000:03:00.0", got.Spec.Nodes[0].GPUs[1].PCIAddress, "the rack is re-rendered")
+	require.Equal(t, node.UID, got.Spec.Nodes[0].NodeRef.UID)
+	require.Equal(t, int64(7), got.Spec.Nodes[0].NodeRef.AssignmentGeneration)
+}
+
 func TestReconcileShrinkWaitsForCleanupThenRetires(t *testing.T) {
 	ctx := t.Context()
 	profile := testProfile("p", "profile-uid", 1, 2, 1)

@@ -216,6 +216,15 @@ spec:
                         NodeRef is absent while the logical Node is unbound. Its UID distinguishes
                         a replacement Kubernetes Node that reuses the same name.
                       properties:
+                        assignmentGeneration:
+                          description: |-
+                            AssignmentGeneration is this binding's generation in the Node's
+                            assignment annotation. It grows each time this Node UID is bound, moved,
+                            or released, so readers can tell a newer assignment from an older one.
+                            Bindings recorded before assignment generations have none.
+                          format: int64
+                          minimum: 1
+                          type: integer
                         name:
                           description: Name is the Kubernetes Node name.
                           minLength: 1
@@ -355,6 +364,106 @@ spec:
                 format: int64
                 minimum: 0
                 type: integer
+              published:
+                description: |-
+                  Published identifies the rack state that control-plane replicas may
+                  serve: its generation and the exact inputs it was computed from. It does
+                  not record which node daemons applied that state. It is absent until the
+                  control plane first publishes the rack's state.
+                properties:
+                  acceptedPolicies:
+                    description: |-
+                      AcceptedPolicies are the accepted runtime policies that apply to the
+                      rack, at the revisions the state was computed from. Readers apply these
+                      policies and no others.
+                    items:
+                      description: |-
+                        SGPURackDependency pins an input of a rack's published state to an exact
+                        object revision.
+                      properties:
+                        generation:
+                          description: Generation is the object's metadata.generation.
+                          format: int64
+                          minimum: 1
+                          type: integer
+                        uid:
+                          description: UID identifies the exact object instance.
+                          type: string
+                      required:
+                      - generation
+                      - uid
+                      type: object
+                      x-kubernetes-validations:
+                      - message: uid must not be empty
+                        rule: size(self.uid) > 0
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - uid
+                    x-kubernetes-list-type: map
+                  generation:
+                    description: |-
+                      Generation grows whenever a binding in the rack or an input in its
+                      manifest changes, and is never reused for this rack UID. Readers order
+                      rack state by it.
+                    format: int64
+                    minimum: 1
+                    type: integer
+                  inventoryRef:
+                    description: InventoryRef is the inventory revision the state
+                      was computed from.
+                    properties:
+                      generation:
+                        description: Generation is the object's metadata.generation.
+                        format: int64
+                        minimum: 1
+                        type: integer
+                      uid:
+                        description: UID identifies the exact object instance.
+                        type: string
+                    required:
+                    - generation
+                    - uid
+                    type: object
+                    x-kubernetes-validations:
+                    - message: uid must not be empty
+                      rule: size(self.uid) > 0
+                  profileRef:
+                    description: ProfileRef is the profile revision the state was
+                      computed from.
+                    properties:
+                      generation:
+                        description: Generation is the profile's metadata.generation.
+                        format: int64
+                        minimum: 1
+                        type: integer
+                      revision:
+                        description: Revision identifies the rendered profile content.
+                        pattern: ^[0-9a-f]{64}$
+                        type: string
+                      uid:
+                        description: UID identifies the exact profile instance.
+                        type: string
+                    required:
+                    - generation
+                    - revision
+                    - uid
+                    type: object
+                    x-kubernetes-validations:
+                    - message: uid must not be empty
+                      rule: size(self.uid) > 0
+                  rackSpecGeneration:
+                    description: |-
+                      RackSpecGeneration is the rack metadata.generation the state was
+                      computed from.
+                    format: int64
+                    minimum: 1
+                    type: integer
+                required:
+                - generation
+                - inventoryRef
+                - profileRef
+                - rackSpecGeneration
+                type: object
             type: object
         required:
         - spec

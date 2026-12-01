@@ -211,6 +211,14 @@ type SGPUNodeReference struct {
 
 	// UID distinguishes this Node instance from a replacement with the same name.
 	UID types.UID `json:"uid"`
+
+	// AssignmentGeneration is this binding's generation in the Node's
+	// assignment annotation. It grows each time this Node UID is bound, moved,
+	// or released, so readers can tell a newer assignment from an older one.
+	// Bindings recorded before assignment generations have none.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	AssignmentGeneration int64 `json:"assignmentGeneration,omitempty"`
 }
 
 // SGPURackGPU contains deterministic identity and structural placement.
@@ -262,6 +270,13 @@ type SGPURackStatus struct {
 	// +kubebuilder:validation:Minimum=0
 	AssignedNodes int32 `json:"assignedNodes,omitempty"`
 
+	// Published identifies the rack state that control-plane replicas may
+	// serve: its generation and the exact inputs it was computed from. It does
+	// not record which node daemons applied that state. It is absent until the
+	// control plane first publishes the rack's state.
+	// +optional
+	Published *SGPURackPublication `json:"published,omitempty"`
+
 	// Conditions report whether the rendered assignment is ready for agents.
 	// +optional
 	// +listType=map
@@ -273,3 +288,61 @@ type SGPURackStatus struct {
 
 // RackConditionReady reports whether the rack assignment is ready for use.
 const RackConditionReady = "Ready"
+
+// SGPURackPublication is a rack's published generation and its dependency
+// manifest: the exact rack, inventory, profile, and accepted-policy revisions
+// the published state was computed from. It holds no runtime state itself.
+type SGPURackPublication struct {
+	// Generation grows whenever a binding in the rack or an input in its
+	// manifest changes, and is never reused for this rack UID. Readers order
+	// rack state by it.
+	// +kubebuilder:validation:Minimum=1
+	Generation int64 `json:"generation"`
+
+	// RackSpecGeneration is the rack metadata.generation the state was
+	// computed from.
+	// +kubebuilder:validation:Minimum=1
+	RackSpecGeneration int64 `json:"rackSpecGeneration"`
+
+	// InventoryRef is the inventory revision the state was computed from.
+	InventoryRef SGPURackDependency `json:"inventoryRef"`
+
+	// ProfileRef is the profile revision the state was computed from.
+	ProfileRef SGPURackProfileDependency `json:"profileRef"`
+
+	// AcceptedPolicies are the accepted runtime policies that apply to the
+	// rack, at the revisions the state was computed from. Readers apply these
+	// policies and no others.
+	// +optional
+	// +listType=map
+	// +listMapKey=uid
+	AcceptedPolicies []SGPURackDependency `json:"acceptedPolicies,omitempty"`
+}
+
+// SGPURackDependency pins an input of a rack's published state to an exact
+// object revision.
+// +kubebuilder:validation:XValidation:rule="size(self.uid) > 0",message="uid must not be empty"
+type SGPURackDependency struct {
+	// UID identifies the exact object instance.
+	UID types.UID `json:"uid"`
+
+	// Generation is the object's metadata.generation.
+	// +kubebuilder:validation:Minimum=1
+	Generation int64 `json:"generation"`
+}
+
+// SGPURackProfileDependency pins a rack's published state to an exact profile
+// revision.
+// +kubebuilder:validation:XValidation:rule="size(self.uid) > 0",message="uid must not be empty"
+type SGPURackProfileDependency struct {
+	// UID identifies the exact profile instance.
+	UID types.UID `json:"uid"`
+
+	// Generation is the profile's metadata.generation.
+	// +kubebuilder:validation:Minimum=1
+	Generation int64 `json:"generation"`
+
+	// Revision identifies the rendered profile content.
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{64}$`
+	Revision string `json:"revision"`
+}

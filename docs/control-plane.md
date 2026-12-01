@@ -346,4 +346,6 @@ to preserve serving overlap while leader election maintains single-writer mutati
 
 Stage 1 has no agent or driver, workload GPU injection, REST API, Redis,
 heartbeat-based reclamation, Node lease, or cross-rack switch graph. The only
-Lease is Kubernetes leader election.
+Lease is Kubernetes leader election. It leaves the
+[published rack state](crd-reference.md#sgpurackpublication) in `SGPURack.status.published`
+and the assignment generation in `spec.nodes[].nodeRef.assignmentGeneration` unset.

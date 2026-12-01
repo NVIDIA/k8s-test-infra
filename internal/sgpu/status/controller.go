@@ -427,7 +427,9 @@ func ComputeRack(input RackInput, now metav1.Time) mokkav1alpha1.SGPURackStatus 
 		return mokkav1alpha1.SGPURackStatus{}
 	}
 	rack := input.Rack
-	result := mokkav1alpha1.SGPURackStatus{ObservedGeneration: rack.Generation}
+	// The published record is not computed here, but it is kept: the status
+	// update would otherwise erase it and let the published generation restart.
+	result := mokkav1alpha1.SGPURackStatus{ObservedGeneration: rack.Generation, Published: rack.Status.Published.DeepCopy()}
 	liveNodes := make(map[types.UID]*corev1.Node, len(input.Nodes))
 	for _, node := range input.Nodes {
 		if node != nil && node.UID != "" {
