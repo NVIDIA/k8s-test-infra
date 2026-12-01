@@ -12,6 +12,8 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    env:
+      IMAGE: ghcr.io/nvidia/mokka-kwok
     permissions:
       contents: read
       packages: write
@@ -48,7 +50,7 @@ jobs:
       - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         id: meta
         with:
-          images: ghcr.io/nvidia/mokka-kwok
+          images: ${{ env.IMAGE }}
           flavor: latest=false
           tags: |
             type=raw,value=${{ steps.version.outputs.tag }}
@@ -73,7 +75,24 @@ jobs:
       - name: Sign the published image
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-        run: cosign sign --yes "ghcr.io/nvidia/mokka-kwok@${DIGEST}"
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+      - name: Generate SBOM
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          format: spdx-json
+          output-file: sbom.spdx.json
+          upload-artifact: false
+          dependency-snapshot: false
+
+      - name: Attach SBOM to image
+        run: |
+          cosign attest --yes --predicate sbom.spdx.json \
+            --type spdxjson \
+            "${IMAGE}@${DIGEST}"
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+
       - name: Remove the proxy credential
         if: always()
         run: rm -f "${RUNNER_TEMP}/dgxc-goauth"
