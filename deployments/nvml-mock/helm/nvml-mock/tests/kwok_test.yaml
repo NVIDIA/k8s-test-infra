@@ -42,6 +42,11 @@ tests:
           value: mokka-kwok-data-plane
         template: templates/kwok-data-plane/statefulset.yaml
       - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests: {cpu: 50m, memory: 64Mi}
+        template: templates/kwok-data-plane/statefulset.yaml
+      - equal:
           path: spec.template.spec.containers[0].args
           value: [data-plane, "--shard-name=$(POD_NAME)"]
         template: templates/kwok-data-plane/statefulset.yaml
@@ -102,6 +107,21 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: kwok.enabled requires controlPlane.enabled=true
+
+  - it: applies custom resource requests and limits to the data-plane container
+    set:
+      kwok.enabled: true
+      controlPlane.enabled: true
+      kwok.dataPlane.resources:
+        requests: {cpu: 100m, memory: 128Mi}
+        limits: {cpu: 500m, memory: 256Mi}
+    template: templates/kwok-data-plane/statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
 
   - it: overrides container security settings and retains the other defaults
     set:

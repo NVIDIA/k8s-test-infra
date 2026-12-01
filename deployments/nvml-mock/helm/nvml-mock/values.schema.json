@@ -639,7 +639,8 @@
             "tolerations": { "type": "array", "items": { "type": "object" } },
             "labels": { "type": "object", "additionalProperties": { "type": "string" } },
             "annotations": { "type": "object", "additionalProperties": { "type": "string" } },
-            "securityContext": { "type": "object" }
+            "securityContext": { "type": "object" },
+            "resources": { "type": "object" }
           }
         }
       }

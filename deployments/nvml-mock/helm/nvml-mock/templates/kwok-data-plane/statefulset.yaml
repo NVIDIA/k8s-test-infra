@@ -77,6 +77,10 @@ spec:
             httpGet: {path: /readyz, port: health}
           livenessProbe:
             httpGet: {path: /healthz, port: health}
+          {{- with $dp.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           securityContext:
             {{- $defaults := dict "allowPrivilegeEscalation" false "readOnlyRootFilesystem" true "runAsNonRoot" true "capabilities" (dict "drop" (list "ALL")) }}
             {{- toYaml (mustMergeOverwrite $defaults ($dp.securityContext | default dict)) | nindent 12 }}

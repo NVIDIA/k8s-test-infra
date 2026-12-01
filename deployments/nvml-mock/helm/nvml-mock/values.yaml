@@ -659,6 +659,11 @@ kwok:
     digest: ""
     pullPolicy: ""
   dataPlane:
+    # -- Resource requests and limits for the KWOK data-plane container.
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
     # -- Additional Pod labels. The chart owns the name and instance labels.
     podLabels: {}
     # -- Placement settings for the data-plane Pod. It must run on a real Node.
