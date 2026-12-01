@@ -248,27 +248,11 @@ func viewPort(r records, n *state.NICs, d *state.RDMADevice, p *state.Port, file
 	r.Set(po, "lid_mask_count", strconv.Itoa(int(p.LMC)))
 	r.Set(po, "cap_mask", p.CapMask)
 	r.Set(po, "pkeys", "0xffff")
-	// The GID records as nic-surfaces derives them from the GID table: the
-	// distinct addresses and types, and how many entries have a netdev.
-	addrs, types := make([]string, 0, len(p.GIDs)), make([]string, 0, len(p.GIDs))
-	ndevs := 0
-	for _, g := range p.GIDs {
-		addrs, types = append(addrs, g.Address), append(types, g.Type)
-		if g.Netdev != "" {
-			ndevs++
-		}
-	}
-	slices.Sort(addrs)
-	slices.Sort(types)
-	r.Set(po, "gids", strings.Join(slices.Compact(addrs), ","))
-	r.Set(po, "gid_types", strings.Join(slices.Compact(types), ","))
-	r.Set(po, "gid_ndevs", strconv.Itoa(ndevs))
+	viewGIDs(r, n, d, p, po)
 	switch p.Technology {
 	case v1alpha1.NICTechnologyRoCE:
-		r.Set(po, "link_local_gid_from_mac", "yes")
 		r.Set(vo, pv+"active_mtu", roceActiveMTU(1500))
 	case v1alpha1.NICTechnologyIB:
-		r.Set(po, "gid0_is_node_guid", "yes")
 		if p.Netdev != "" {
 			viewIPoIB(r, n, d, p)
 		}
@@ -291,11 +275,42 @@ func viewPort(r records, n *state.NICs, d *state.RDMADevice, p *state.Port, file
 	}
 }
 
+// viewGIDs writes the GID records as nic-surfaces derives them from the GID
+// table: the distinct addresses and types, how many entries have a netdev,
+// and the relations inside the addresses, from the resolved identifiers.
+func viewGIDs(r records, n *state.NICs, d *state.RDMADevice, p *state.Port, po string) {
+	addrs, types := make([]string, 0, len(p.GIDs)), make([]string, 0, len(p.GIDs))
+	ndevs := 0
+	for _, g := range p.GIDs {
+		addrs, types = append(addrs, g.Address), append(types, g.Type)
+		if g.Netdev != "" {
+			ndevs++
+		}
+	}
+	slices.Sort(addrs)
+	slices.Sort(types)
+	r.Set(po, "gids", strings.Join(slices.Compact(addrs), ","))
+	r.Set(po, "gid_types", strings.Join(slices.Compact(types), ","))
+	r.Set(po, "gid_ndevs", strconv.Itoa(ndevs))
+	switch p.Technology {
+	case v1alpha1.NICTechnologyRoCE:
+		if ndevs > 0 {
+			r.Set(po, "link_local_gid_from_mac", yesNo(linkLocalFromMAC(n, p)))
+		}
+	case v1alpha1.NICTechnologyIB:
+		for _, g := range p.GIDs {
+			if g.Index == 0 {
+				r.Set(po, "gid0_is_node_guid", yesNo(nicsurfaces.GIDCarriesGUID(g.Address, d.NodeGUID)))
+			}
+		}
+	case v1alpha1.NICTechnologyEFA:
+	}
+}
+
 // viewIPoIB shows the IPoIB netdev the resolver gave an InfiniBand port, on
 // the default partition, since a Mokka node has no subnet manager to set one.
 func viewIPoIB(r records, n *state.NICs, d *state.RDMADevice, p *state.Port) {
-	i := slices.IndexFunc(n.Netdevs, func(nd state.Netdev) bool { return nd.Name == p.Netdev })
-	nd := n.Netdevs[i]
+	nd := netdev(n, p.Netdev)
 	no := fmt.Sprintf("net/%s/port%d/pkey0xffff", d.Function, p.Number-1)
 	r.Set(no, "name", nd.Name)
 	r.Set(no, "type", "32")
@@ -309,7 +324,31 @@ func viewIPoIB(r records, n *state.NICs, d *state.RDMADevice, p *state.Port) {
 	r.Set(no, "dev_id", "0x0")
 	r.Set(no, "mode", "datagram")
 	r.Set(no, "pkey", "0xffff")
-	r.Set(no, "address_has_node_guid", "yes")
+	related := false
+	for _, dev := range n.Devices {
+		if dev.Function == d.Function && nicsurfaces.IPoIBAddressHasGUID(nd.Address, dev.NodeGUID) {
+			related = true
+		}
+	}
+	r.Set(no, "address_has_node_guid", yesNo(related))
+}
+
+// linkLocalFromMAC reports whether one of the port's GIDs tied to a netdev is
+// the link-local GID of that netdev's MAC.
+func linkLocalFromMAC(n *state.NICs, p *state.Port) bool {
+	for _, g := range p.GIDs {
+		if nd := netdev(n, g.Netdev); nd != nil && nicsurfaces.LinkLocalGIDFromMAC(g.Address, nd.Address) {
+			return true
+		}
+	}
+	return false
+}
+
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
 }
 
 func viewNode(r records, n *state.NICs, files deviceFiles) {
@@ -390,4 +429,13 @@ func roceActiveMTU(netdevMTU int) string {
 		}
 	}
 	return "invalid"
+}
+
+// netdev returns the netdev named name, or nil when there is none.
+func netdev(n *state.NICs, name string) *state.Netdev {
+	i := slices.IndexFunc(n.Netdevs, func(nd state.Netdev) bool { return name != "" && nd.Name == name })
+	if i < 0 {
+		return nil
+	}
+	return &n.Netdevs[i]
 }

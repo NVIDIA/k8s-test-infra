@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -200,6 +201,16 @@ func inventoryChoices(t *testing.T, rack string) []v1alpha1.NICConfigurationChoi
 // temporary file, as nic-surfaces lists a captured node.
 func surfacesOf(t *testing.T, d declared) string {
 	t.Helper()
+	var listing bytes.Buffer
+	require.NoError(t, view(resolve(t, d), d.rack.Spec.Node.GPUs).Write(&listing))
+	path := filepath.Join(t.TempDir(), "nic-surfaces.tsv")
+	require.NoError(t, os.WriteFile(path, listing.Bytes(), 0o600))
+	return path
+}
+
+// resolve resolves a declared rack's file-mode Node into its NIC state.
+func resolve(t *testing.T, d declared) *state.NICs {
+	t.Helper()
 	spec := &d.rack.Spec
 	var rdma *v1alpha1.RDMASoftware
 	if spec.Software != nil {
@@ -210,11 +221,7 @@ func surfacesOf(t *testing.T, d declared) string {
 		Profiles: d.profiles,
 	})
 	require.NoError(t, err)
-	var listing bytes.Buffer
-	require.NoError(t, view(nics, spec.Node.GPUs).Write(&listing))
-	path := filepath.Join(t.TempDir(), "nic-surfaces.tsv")
-	require.NoError(t, os.WriteFile(path, listing.Bytes(), 0o600))
-	return path
+	return nics
 }
 
 // TestConformance compares each fixture's declared Node with its real capture.
@@ -469,4 +476,83 @@ func TestMutationsAreCaught(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRelationsFollowTheIdentifiers checks that the view derives the
+// relations inside identifier values from the resolved identifiers, so a
+// wrong GID, MAC or IPoIB address breaks its relation instead of passing.
+func TestRelationsFollowTheIdentifiers(t *testing.T) {
+	t.Parallel()
+	ib := load(t, gb300IB)
+	roce := load(t, gb300RoCE)
+	cases := []struct {
+		name    string
+		d       declared
+		tech    v1alpha1.NICTechnology
+		object  func(d *state.RDMADevice, p *state.Port) string
+		attr    string
+		corrupt func(n *state.NICs, p *state.Port)
+	}{
+		{
+			name: "InfiniBand GID 0 without the GUID", d: ib, tech: v1alpha1.NICTechnologyIB,
+			object: portObject, attr: "gid0_is_node_guid",
+			corrupt: func(_ *state.NICs, p *state.Port) { p.GIDs[0].Address = otherInterfaceID(p.GIDs[0].Address) },
+		},
+		{
+			name: "IPoIB address without the GUID", d: ib, tech: v1alpha1.NICTechnologyIB,
+			object: func(d *state.RDMADevice, p *state.Port) string {
+				return fmt.Sprintf("net/%s/port%d/pkey0xffff", d.Function, p.Number-1)
+			},
+			attr: "address_has_node_guid",
+			corrupt: func(n *state.NICs, p *state.Port) {
+				nd := netdev(n, p.Netdev)
+				nd.Address = nd.Address[:len(nd.Address)-2] + flipHex(nd.Address[len(nd.Address)-2:])
+			},
+		},
+		{
+			name: "RoCE link-local GID not from the MAC", d: roce, tech: v1alpha1.NICTechnologyRoCE,
+			object: portObject, attr: "link_local_gid_from_mac",
+			corrupt: func(n *state.NICs, p *state.Port) {
+				nd := netdev(n, p.Netdev)
+				nd.Address = nd.Address[:len(nd.Address)-2] + flipHex(nd.Address[len(nd.Address)-2:])
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			n := resolve(t, tc.d)
+			d, p := portWith(n, tc.tech)
+			require.NotNil(t, p, "no %s port with a netdev", tc.tech)
+			o := tc.object(d, p)
+			require.Equal(t, "yes", view(n, tc.d.rack.Spec.Node.GPUs).Records[o][tc.attr], "%s before the change", o)
+			tc.corrupt(n, p)
+			require.Equal(t, "no", view(n, tc.d.rack.Spec.Node.GPUs).Records[o][tc.attr], "%s after the change", o)
+		})
+	}
+}
+
+func portObject(d *state.RDMADevice, p *state.Port) string {
+	return fmt.Sprintf("port/%s/dev/%d", d.Function, p.Number)
+}
+
+// portWith returns the first port of technology tech that has a netdev.
+func portWith(n *state.NICs, tech v1alpha1.NICTechnology) (*state.RDMADevice, *state.Port) {
+	for i := range n.Devices {
+		d := &n.Devices[i]
+		for j := range d.Ports {
+			if p := &d.Ports[j]; p.Technology == tech && p.Netdev != "" {
+				return d, p
+			}
+		}
+	}
+	return nil, nil
+}
+
+func otherInterfaceID(gid string) string { return gid[:len(gid)-2] + flipHex(gid[len(gid)-2:]) }
+
+// flipHex changes a two-digit hex byte into a different one.
+func flipHex(b string) string {
+	v, _ := strconv.ParseUint(b, 16, 8)
+	return fmt.Sprintf("%02x", v^0xff)
 }
