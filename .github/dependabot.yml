@@ -56,6 +56,12 @@ updates:
     directories:
     # Golang version
     - "/deployments/devel"
+    # Base images pinned by digest. FROM lines built from a build argument
+    # (golang:${GOLANG_VERSION}) are skipped by Dependabot.
+    - "/deployments/control-plane"
+    - "/deployments/imex-binaries"
+    - "/deployments/nvml-mock"
+    - "/tests/mocknvml"
     schedule:
       interval: "weekly"
     cooldown:
