@@ -6,7 +6,6 @@ load('../nvml_mock.tiltfile', 'CONTROL_PLANE_IMAGE', 'NVML_MOCK_IMAGE',
      'build_control_plane_image', 'build_nvml_mock_image', 'install_control_plane_crds', 'split_image')
 
 _IMAGE = 'ghcr.io/nvidia/mokka-kwok'
-_RELEASE = 'https://github.com/kubernetes-sigs/kwok/releases/download/v0.8.0'
 _FIXTURE = 'tests/e2e/kwok'
 
 def install(nvmlmock_image):
@@ -26,17 +25,14 @@ def install(nvmlmock_image):
                  build_args=build_args, secret=secrets)
     install_control_plane_crds()
 
-    # The upstream Stage CRD is too large for the client-side apply annotation.
     kubectl = 'kubectl --context "$KWOK_CONTEXT" '
     env = {'KWOK_CONTEXT': context}
     local_resource('kwok-controller',
         cmd=' && '.join([
-            kubectl + 'apply --server-side -f ' + _RELEASE + '/kwok.yaml',
-            kubectl + 'wait --for=condition=Established crd/stages.kwok.x-k8s.io --timeout=90s',
-            kubectl + 'apply -f ' + _RELEASE + '/stage-fast.yaml',
+            _FIXTURE + '/install-manifests.sh',
             kubectl + 'rollout status -n kube-system deployment/kwok-controller --timeout=3m',
         ]),
-        env=env, labels=['kwok'])
+        deps=[_FIXTURE + '/install-manifests.sh'], env=env, labels=['kwok'])
 
     rack_commands = [
         kubectl + 'apply -f ' + _FIXTURE + '/resources.yaml',

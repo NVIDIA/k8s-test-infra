@@ -80,7 +80,9 @@ jobs:
         if: failure()
         run: |
           kubectl get nodes,pods -A -o wide
-          kubectl get sgpuracks -o yaml
+          if kubectl get crd sgpuracks.mokka.nvidia.com >/dev/null; then
+            kubectl get sgpuracks.mokka.nvidia.com -o yaml
+          fi
           kubectl get events -A --sort-by=.lastTimestamp | tail -80
       - name: Remove the proxy credential
         if: always()
