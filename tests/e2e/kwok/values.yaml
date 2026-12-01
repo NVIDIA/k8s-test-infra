@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 NVIDIA CORPORATION
+image: {repository: nvml-mock, tag: e2e, pullPolicy: Never}
+gpu: {profile: a100}
+featureGates: {IMEXDownload: false}
+# The real worker and kwok-worker share this pool. The daemon tolerates the
+# KWOK taint, so its affinity must exclude the labeled virtual worker.
+nodeSelector: {mokka.nvidia.com/pool: binding-e2e}
+controlPlane:
+  enabled: true
+  nodeSelector: {example.com/mokka-host: "true"}
+  image: {repository: mokka-control-plane, tag: e2e, pullPolicy: Never}
+kwok:
+  enabled: true
+  dataPlane:
+    nodeSelector: {example.com/mokka-host: "true"}
+  image: {repository: mokka-kwok, tag: e2e, pullPolicy: Never}
