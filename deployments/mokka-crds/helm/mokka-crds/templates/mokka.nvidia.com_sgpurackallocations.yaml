@@ -14,6 +14,8 @@ spec:
     kind: SGPURackAllocation
     listKind: SGPURackAllocationList
     plural: sgpurackallocations
+    shortNames:
+    - sgpura
     singular: sgpurackallocation
   scope: Cluster
   versions:
