@@ -1,7 +1,7 @@
 # gb300-ib
 
 One compute tray of a GB300 NVL72 system on an InfiniBand fabric, captured on
-24 November 2026. It holds the NIC surfaces only.
+1 December 2026. It holds the NIC surfaces only.
 
 | | |
 | --- | --- |

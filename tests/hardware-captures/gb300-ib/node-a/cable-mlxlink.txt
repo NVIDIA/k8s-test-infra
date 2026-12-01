@@ -29,8 +29,8 @@ MFT Version                        : mft 4.33.0-169
 
 Module Info
 -----------
-Temperature [C]                    : 38 [-10..75]
-Voltage [mV]                       : 3341 [3100..3500]
+Temperature [C]                    : 37 [-10..75]
+Voltage [mV]                       : 3329.9 [3100..3500]
 Bias Current [mA]                  : 126.340,107.372,102.868,109.640 [50..149.8]
 Rx Power Current [dBm]             : 4,4,4,4 [-2..6]
 Tx Power Current [dBm]             : 4,4,4,4 [0..6]
@@ -114,8 +114,8 @@ MFT Version                        : mft 4.33.0-169
 
 Module Info
 -----------
-Temperature [C]                    : 36 [-10..75]
-Voltage [mV]                       : 3314.5 [3100..3500]
+Temperature [C]                    : 35 [-10..75]
+Voltage [mV]                       : 3313.5 [3100..3500]
 Bias Current [mA]                  : 115.428,95.324,103.124,115.208 [50..149.8]
 Rx Power Current [dBm]             : 4,4,4,4 [-2..6]
 Tx Power Current [dBm]             : 4,4,4,4 [0..6]
@@ -200,7 +200,7 @@ MFT Version                        : mft 4.33.0-169
 Module Info
 -----------
 Temperature [C]                    : 34 [-10..75]
-Voltage [mV]                       : 3367.8 [3100..3500]
+Voltage [mV]                       : 3368.9 [3100..3500]
 Bias Current [mA]                  : 124.656,127.404,95.764,104.956 [50..149.8]
 Rx Power Current [dBm]             : 4,4,4,4 [-2..6]
 Tx Power Current [dBm]             : 4,4,4,4 [0..6]
@@ -284,8 +284,8 @@ MFT Version                        : mft 4.33.0-169
 
 Module Info
 -----------
-Temperature [C]                    : 35 [-10..75]
-Voltage [mV]                       : 3331.3 [3100..3500]
+Temperature [C]                    : 34 [-10..75]
+Voltage [mV]                       : 3320.4 [3100..3500]
 Bias Current [mA]                  : 92.468,120.592,121.836,126.780 [50..149.8]
 Rx Power Current [dBm]             : 4,2,4,4 [-2..6]
 Tx Power Current [dBm]             : 4,4,4,2 [0..6]
@@ -371,7 +371,7 @@ Module Info
 -----------
 Temperature [C]                    : 50 [-10..80]
 Voltage [mV]                       : 3244.9 [3100..3500]
-Bias Current [mA]                  : 9.438,9.106,9.316,9.106 [7..11]
+Bias Current [mA]                  : 9.420,9.106,9.316,9.088 [7..11]
 Rx Power Current [dBm]             : 2,2,2,2 [-6..4]
 Tx Power Current [dBm]             : 2,2,2,2 [-4..4]
 Identifier                         : QSFP_CMIS
@@ -393,8 +393,8 @@ MAX Power                          : 8.5 W max
 CDR RX                             : ON,ON,ON,ON
 CDR TX                             : ON,ON,ON,ON
 LOS Alarm                          : N/A
-SNR Media Lanes [dB]               : 22.47,22.62,22.62,23.12
-SNR Host Lanes [dB]                : 25.62,25.50,25.37,25.87
+SNR Media Lanes [dB]               : 22.62,22.47,22.47,23.30
+SNR Host Lanes [dB]                : 25.50,25.50,25.62,25.62
 IB Cable Width                     : 1x,2x,4x
 Memory Map Revision                : 64
 Linear Direct Drive                : 0
@@ -454,9 +454,9 @@ MFT Version                        : mft 4.33.0-169
 
 Module Info
 -----------
-Temperature [C]                    : 50 [-10..80]
-Voltage [mV]                       : 3234.6 [3100..3500]
-Bias Current [mA]                  : 9.350,9.158,9.280,9.246 [7..11]
+Temperature [C]                    : 49 [-10..80]
+Voltage [mV]                       : 3236.8 [3100..3500]
+Bias Current [mA]                  : 9.334,9.158,9.280,9.264 [7..11]
 Rx Power Current [dBm]             : 2,2,2,2 [-6..4]
 Tx Power Current [dBm]             : 2,2,2,0 [-4..4]
 Identifier                         : QSFP_CMIS
@@ -478,8 +478,8 @@ MAX Power                          : 8.5 W max
 CDR RX                             : ON,ON,ON,ON
 CDR TX                             : ON,ON,ON,ON
 LOS Alarm                          : N/A
-SNR Media Lanes [dB]               : 22.47,22.62,22.62,23.12
-SNR Host Lanes [dB]                : 25.75,25.37,25.50,25.87
+SNR Media Lanes [dB]               : 22.62,22.62,22.47,23.30
+SNR Host Lanes [dB]                : 25.62,25.50,25.37,25.75
 IB Cable Width                     : 1x,2x,4x
 Memory Map Revision                : 64
 Linear Direct Drive                : 0

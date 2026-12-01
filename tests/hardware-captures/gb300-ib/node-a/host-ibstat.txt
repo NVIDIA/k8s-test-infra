@@ -81,14 +81,14 @@ CA 'mlx5_4'
 		LMC: 0
 		SM lid: 0
 		Capability mask: 0x00010000
-		Port GUID: 0x0000000000000008
+		Port GUID: 0x000000fffe000005
 		Link layer: Ethernet
 CA 'mlx5_5'
 	CA type: MT41692
 	Number of ports: 1
 	Firmware version: 32.47.3576
 	Hardware version: 1
-	Node GUID: 0x0000000000000009
+	Node GUID: 0x0000000000000008
 	System image GUID: 0x0000000000000007
 	Port 1:
 		State: Active
@@ -98,7 +98,7 @@ CA 'mlx5_5'
 		LMC: 0
 		SM lid: 0
 		Capability mask: 0x00010000
-		Port GUID: 0x000000000000000a
+		Port GUID: 0x000000fffe000006
 		Link layer: Ethernet
 CA 'smi0'
 	CA type: MT4131

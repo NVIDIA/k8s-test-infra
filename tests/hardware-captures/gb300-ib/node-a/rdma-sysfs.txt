@@ -190,12 +190,12 @@ pkeys=0xffff
 counters=VL15_dropped,excessive_buffer_overrun_errors,link_downed,link_error_recovery,local_link_integrity_errors,multicast_rcv_packets,multicast_xmit_packets,port_rcv_constraint_errors,port_rcv_data,port_rcv_errors,port_rcv_packets,port_rcv_remote_physical_errors,port_rcv_switch_relay_errors,port_xmit_constraint_errors,port_xmit_data,port_xmit_discards,port_xmit_packets,port_xmit_wait,symbol_error,unicast_rcv_packets,unicast_xmit_packets
 hw_counters=duplicate_request,implied_nak_seq_err,lifespan,local_ack_timeout_err,np_cnp_sent,np_ecn_marked_roce_packets,out_of_buffer,out_of_sequence,packet_seq_err,req_cqe_error,req_cqe_flush_error,req_remote_access_errors,req_remote_invalid_request,req_rnr_retries_exceeded,req_transport_retries_exceeded,resp_cqe_error,resp_cqe_flush_error,resp_local_length_error,resp_remote_access_errors,rnr_nak_retry_err,roce_adp_retrans,roce_adp_retrans_to,roce_slow_restart,roce_slow_restart_cnps,roce_slow_restart_trans,rp_cnp_handled,rp_cnp_ignored,rx_atomic_requests,rx_dct_connect,rx_icrc_encapsulated,rx_read_requests,rx_write_requests
 files=cap_mask,cm_rx_duplicates,cm_rx_msgs,cm_tx_msgs,cm_tx_retries,counters,gid_attrs,gids,has_smi,hw_counters,lid,lid_mask_count,link_layer,phys_state,pkeys,rate,sm_lid,sm_sl,state
-gid[0]=fe80:0000:0000:0000:0000:0000:0000:0008 type=IB/RoCE v1 ndev=enP22s22f0np0
-gid[1]=fe80:0000:0000:0000:0000:0000:0000:0008 type=RoCE v2 ndev=enP22s22f0np0
+gid[0]=fe80:0000:0000:0000:0000:00ff:fe00:0005 type=IB/RoCE v1 ndev=enP22s22f0np0
+gid[1]=fe80:0000:0000:0000:0000:00ff:fe00:0005 type=RoCE v2 ndev=enP22s22f0np0
 gid[2]=2001:0db8:0000:0000:0000:0000:0000:0001 type=IB/RoCE v1 ndev=enP22s22f0np0
 gid[3]=2001:0db8:0000:0000:0000:0000:0000:0001 type=RoCE v2 ndev=enP22s22f0np0
 == mlx5_5
-node_guid=0000:0000:0000:0009
+node_guid=0000:0000:0000:0008
 node_desc=node-a mlx5_5
 node_type=1: CA
 sys_image_guid=0000:0000:0000:0007
@@ -226,8 +226,8 @@ pkeys=0xffff
 counters=VL15_dropped,excessive_buffer_overrun_errors,link_downed,link_error_recovery,local_link_integrity_errors,multicast_rcv_packets,multicast_xmit_packets,port_rcv_constraint_errors,port_rcv_data,port_rcv_errors,port_rcv_packets,port_rcv_remote_physical_errors,port_rcv_switch_relay_errors,port_xmit_constraint_errors,port_xmit_data,port_xmit_discards,port_xmit_packets,port_xmit_wait,symbol_error,unicast_rcv_packets,unicast_xmit_packets
 hw_counters=duplicate_request,implied_nak_seq_err,lifespan,local_ack_timeout_err,np_cnp_sent,np_ecn_marked_roce_packets,out_of_buffer,out_of_sequence,packet_seq_err,req_cqe_error,req_cqe_flush_error,req_remote_access_errors,req_remote_invalid_request,req_rnr_retries_exceeded,req_transport_retries_exceeded,resp_cqe_error,resp_cqe_flush_error,resp_local_length_error,resp_remote_access_errors,rnr_nak_retry_err,roce_adp_retrans,roce_adp_retrans_to,roce_slow_restart,roce_slow_restart_cnps,roce_slow_restart_trans,rp_cnp_handled,rp_cnp_ignored,rx_atomic_requests,rx_dct_connect,rx_icrc_encapsulated,rx_read_requests,rx_write_requests
 files=cap_mask,cm_rx_duplicates,cm_rx_msgs,cm_tx_msgs,cm_tx_retries,counters,gid_attrs,gids,has_smi,hw_counters,lid,lid_mask_count,link_layer,phys_state,pkeys,rate,sm_lid,sm_sl,state
-gid[0]=fe80:0000:0000:0000:0000:0000:0000:000a type=IB/RoCE v1 ndev=enP22s22f1np1
-gid[1]=fe80:0000:0000:0000:0000:0000:0000:000a type=RoCE v2 ndev=enP22s22f1np1
+gid[0]=fe80:0000:0000:0000:0000:00ff:fe00:0006 type=IB/RoCE v1 ndev=enP22s22f1np1
+gid[1]=fe80:0000:0000:0000:0000:00ff:fe00:0006 type=RoCE v2 ndev=enP22s22f1np1
 gid[2]=2001:0db8:0000:0000:0000:0000:0000:0002 type=IB/RoCE v1 ndev=enP22s22f1np1
 gid[3]=2001:0db8:0000:0000:0000:0000:0000:0002 type=RoCE v2 ndev=enP22s22f1np1
 == smi0

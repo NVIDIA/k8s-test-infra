@@ -1,5 +1,5 @@
 == cilium_host
-address=02:00:00:00:00:06
+address=02:00:00:00:00:07
 operstate=up
 carrier=1
 speed=10000
@@ -12,7 +12,7 @@ addr_len=6
 device=/sys/devices/virtual/net/cilium_host/device
 files=addr_assign_type,addr_len,address,broadcast,carrier,carrier_changes,carrier_down_count,carrier_up_count,dev_id,dev_port,dormant,duplex,flags,gro_flush_timeout,ifalias,ifindex,iflink,link_mode,mtu,name_assign_type,napi_defer_hard_irqs,netdev_group,operstate,power,proto_down,queues,speed,statistics,subsystem,testing,threaded,tx_queue_len,type,uevent
 == cilium_net
-address=02:00:00:00:00:07
+address=02:00:00:00:00:08
 operstate=up
 carrier=1
 speed=10000
@@ -25,7 +25,7 @@ addr_len=6
 device=/sys/devices/virtual/net/cilium_net/device
 files=addr_assign_type,addr_len,address,broadcast,carrier,carrier_changes,carrier_down_count,carrier_up_count,dev_id,dev_port,dormant,duplex,flags,gro_flush_timeout,ifalias,ifindex,iflink,link_mode,mtu,name_assign_type,napi_defer_hard_irqs,netdev_group,operstate,power,proto_down,queues,speed,statistics,subsystem,testing,threaded,tx_queue_len,type,uevent
 == cilium_vxlan
-address=02:00:00:00:00:08
+address=02:00:00:00:00:09
 operstate=unknown
 carrier=1
 speed=-1
@@ -53,7 +53,7 @@ phys_switch_id=0000000000000000000000000000000a
 device=/sys/devices/pci0016:00/0016:00:00.0/0016:01:00.0
 files=addr_assign_type,addr_len,address,broadcast,carrier,carrier_changes,carrier_down_count,carrier_up_count,compat,debug,dev_id,dev_port,device,dormant,duplex,ecn,flags,gro_flush_timeout,hp_oob_cnt,hp_oob_cnt_mode,hp_pp_burst_size,ifalias,ifindex,iflink,link_mode,mtu,name_assign_type,napi_defer_hard_irqs,netdev_group,num_prio_hp,operstate,phy_stats,phys_port_name,phys_switch_id,power,proto_down,qos,queues,settings,speed,statistics,subsystem,testing,threaded,tx_queue_len,type,uevent
 == enP22s22f1np1
-address=02:00:00:00:00:09
+address=02:00:00:00:00:06
 operstate=up
 carrier=1
 speed=400000
@@ -309,19 +309,6 @@ dev_port=0
 addr_len=6
 device=/sys/devices/virtual/net/lxc828ac04ba03e/device
 files=addr_assign_type,addr_len,address,broadcast,carrier,carrier_changes,carrier_down_count,carrier_up_count,dev_id,dev_port,dormant,duplex,flags,gro_flush_timeout,ifalias,ifindex,iflink,link_mode,mtu,name_assign_type,napi_defer_hard_irqs,netdev_group,operstate,power,proto_down,queues,speed,statistics,subsystem,testing,threaded,tx_queue_len,type,uevent
-== lxc8b258adab6b8
-address=00:00:00:00:00:00
-operstate=up
-carrier=1
-speed=cat: /sys/class/net/lxc8b258adab6b8/speed: Invalid argument
-duplex=cat: /sys/class/net/lxc8b258adab6b8/duplex: Invalid argument
-mtu=1500
-type=1
-dev_id=0x0
-dev_port=0
-addr_len=6
-device=/sys/devices/virtual/net/lxc8b258adab6b8/device
-files=addr_assign_type,addr_len,address,broadcast,carrier,carrier_changes,carrier_down_count,carrier_up_count,dev_id,dev_port,dormant,duplex,flags,gro_flush_timeout,ifalias,ifindex,iflink,link_mode,mtu,name_assign_type,napi_defer_hard_irqs,netdev_group,operstate,power,proto_down,queues,speed,statistics,subsystem,testing,threaded,tx_queue_len,type,uevent
 == lxc9978a14157fb
 address=00:00:00:00:00:00
 operstate=up
@@ -451,6 +438,19 @@ dev_id=0x0
 dev_port=0
 addr_len=6
 device=/sys/devices/virtual/net/lxccc220c8559c9/device
+files=addr_assign_type,addr_len,address,broadcast,carrier,carrier_changes,carrier_down_count,carrier_up_count,dev_id,dev_port,dormant,duplex,flags,gro_flush_timeout,ifalias,ifindex,iflink,link_mode,mtu,name_assign_type,napi_defer_hard_irqs,netdev_group,operstate,power,proto_down,queues,speed,statistics,subsystem,testing,threaded,tx_queue_len,type,uevent
+== lxce0d5fed5c458
+address=00:00:00:00:00:00
+operstate=up
+carrier=1
+speed=cat: /sys/class/net/lxce0d5fed5c458/speed: Invalid argument
+duplex=cat: /sys/class/net/lxce0d5fed5c458/duplex: Invalid argument
+mtu=1500
+type=1
+dev_id=0x0
+dev_port=0
+addr_len=6
+device=/sys/devices/virtual/net/lxce0d5fed5c458/device
 files=addr_assign_type,addr_len,address,broadcast,carrier,carrier_changes,carrier_down_count,carrier_up_count,dev_id,dev_port,dormant,duplex,flags,gro_flush_timeout,ifalias,ifindex,iflink,link_mode,mtu,name_assign_type,napi_defer_hard_irqs,netdev_group,operstate,power,proto_down,queues,speed,statistics,subsystem,testing,threaded,tx_queue_len,type,uevent
 == lxcf8ccc066e3d3
 address=00:00:00:00:00:00

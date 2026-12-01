@@ -75,9 +75,9 @@ hca_id:	mlx5_0
 					SUPPORT_SRQ
 	completion timestamp_mask:			0x7fffffffffffffff
 	hca_core_clock:			1000000kHZ
-	device_cap_flags_ex:		0x000000000000000b
+	device_cap_flags_ex:		0x2000001021361C36
 					PCI_WRITE_END_PADDING
-					Unknown flags: 0x000000000000000c
+					Unknown flags: 0x2000000000000000
 	tso_caps:
 		max_tso:			0
 	rss_caps:
@@ -199,9 +199,9 @@ hca_id:	mlx5_1
 					SUPPORT_SRQ
 	completion timestamp_mask:			0x7fffffffffffffff
 	hca_core_clock:			1000000kHZ
-	device_cap_flags_ex:		0x000000000000000b
+	device_cap_flags_ex:		0x2000001021361C36
 					PCI_WRITE_END_PADDING
-					Unknown flags: 0x000000000000000c
+					Unknown flags: 0x2000000000000000
 	tso_caps:
 		max_tso:			0
 	rss_caps:
@@ -323,9 +323,9 @@ hca_id:	mlx5_2
 					SUPPORT_SRQ
 	completion timestamp_mask:			0x7fffffffffffffff
 	hca_core_clock:			1000000kHZ
-	device_cap_flags_ex:		0x000000000000000b
+	device_cap_flags_ex:		0x2000001021361C36
 					PCI_WRITE_END_PADDING
-					Unknown flags: 0x000000000000000c
+					Unknown flags: 0x2000000000000000
 	tso_caps:
 		max_tso:			0
 	rss_caps:
@@ -447,9 +447,9 @@ hca_id:	mlx5_3
 					SUPPORT_SRQ
 	completion timestamp_mask:			0x7fffffffffffffff
 	hca_core_clock:			1000000kHZ
-	device_cap_flags_ex:		0x000000000000000b
+	device_cap_flags_ex:		0x2000001021361C36
 					PCI_WRITE_END_PADDING
-					Unknown flags: 0x000000000000000c
+					Unknown flags: 0x2000000000000000
 	tso_caps:
 		max_tso:			0
 	rss_caps:
@@ -576,10 +576,10 @@ hca_id:	mlx5_4
 					Scatter FCS offload
 					IP csum offload
 					Delay drop
-	device_cap_flags_ex:		0x000000000000000d
+	device_cap_flags_ex:		0x3000005425321C36
 					RAW_SCATTER_FCS
 					PCI_WRITE_END_PADDING
-					Unknown flags: 0x000000000000000e
+					Unknown flags: 0x3000004000000000
 	tso_caps:
 		max_tso:			262144
 		supported_qp:
@@ -628,15 +628,15 @@ hca_id:	mlx5_4
 			active_width:		4X (2)
 			active_speed:		100.0 Gbps (128)
 			phys_state:		LINK_UP (5)
-			GID[  0]:		fe80:0000:0000:0000:0000:0000:0000:0008, RoCE v1
-			GID[  1]:		fe80:0000:0000:0000:0000:0000:0000:0008, RoCE v2
+			GID[  0]:		fe80:0000:0000:0000:0000:00ff:fe00:0005, RoCE v1
+			GID[  1]:		fe80:0000:0000:0000:0000:00ff:fe00:0005, RoCE v2
 			GID[  2]:		2001:0db8:0000:0000:0000:0000:0000:0001, RoCE v1
 			GID[  3]:		2001:0db8:0000:0000:0000:0000:0000:0001, RoCE v2
 
 hca_id:	mlx5_5
 	transport:			InfiniBand (0)
 	fw_ver:				32.47.3576
-	node_guid:			0000:0000:0000:0009
+	node_guid:			0000:0000:0000:0008
 	sys_image_guid:			0000:0000:0000:0007
 	vendor_id:			0x02c9
 	vendor_part_id:			41692
@@ -715,10 +715,10 @@ hca_id:	mlx5_5
 					Scatter FCS offload
 					IP csum offload
 					Delay drop
-	device_cap_flags_ex:		0x000000000000000d
+	device_cap_flags_ex:		0x3000005425321C36
 					RAW_SCATTER_FCS
 					PCI_WRITE_END_PADDING
-					Unknown flags: 0x000000000000000e
+					Unknown flags: 0x3000004000000000
 	tso_caps:
 		max_tso:			262144
 		supported_qp:
@@ -767,8 +767,8 @@ hca_id:	mlx5_5
 			active_width:		4X (2)
 			active_speed:		100.0 Gbps (128)
 			phys_state:		LINK_UP (5)
-			GID[  0]:		fe80:0000:0000:0000:0000:0000:0000:000a, RoCE v1
-			GID[  1]:		fe80:0000:0000:0000:0000:0000:0000:000a, RoCE v2
+			GID[  0]:		fe80:0000:0000:0000:0000:00ff:fe00:0006, RoCE v1
+			GID[  1]:		fe80:0000:0000:0000:0000:00ff:fe00:0006, RoCE v2
 			GID[  2]:		2001:0db8:0000:0000:0000:0000:0000:0002, RoCE v1
 			GID[  3]:		2001:0db8:0000:0000:0000:0000:0000:0002, RoCE v2
 
@@ -849,9 +849,9 @@ hca_id:	smi0
 					SUPPORT_SRQ
 	completion timestamp_mask:			0x7fffffffffffffff
 	hca_core_clock:			1000000kHZ
-	device_cap_flags_ex:		0x000000000000000b
+	device_cap_flags_ex:		0x2000001021361C36
 					PCI_WRITE_END_PADDING
-					Unknown flags: 0x000000000000000c
+					Unknown flags: 0x2000000000000000
 	tso_caps:
 		max_tso:			0
 	rss_caps:
@@ -973,9 +973,9 @@ hca_id:	smi1
 					SUPPORT_SRQ
 	completion timestamp_mask:			0x7fffffffffffffff
 	hca_core_clock:			1000000kHZ
-	device_cap_flags_ex:		0x000000000000000b
+	device_cap_flags_ex:		0x2000001021361C36
 					PCI_WRITE_END_PADDING
-					Unknown flags: 0x000000000000000c
+					Unknown flags: 0x2000000000000000
 	tso_caps:
 		max_tso:			0
 	rss_caps:
@@ -1097,9 +1097,9 @@ hca_id:	smi2
 					SUPPORT_SRQ
 	completion timestamp_mask:			0x7fffffffffffffff
 	hca_core_clock:			1000000kHZ
-	device_cap_flags_ex:		0x000000000000000b
+	device_cap_flags_ex:		0x2000001021361C36
 					PCI_WRITE_END_PADDING
-					Unknown flags: 0x000000000000000c
+					Unknown flags: 0x2000000000000000
 	tso_caps:
 		max_tso:			0
 	rss_caps:
@@ -1221,9 +1221,9 @@ hca_id:	smi3
 					SUPPORT_SRQ
 	completion timestamp_mask:			0x7fffffffffffffff
 	hca_core_clock:			1000000kHZ
-	device_cap_flags_ex:		0x000000000000000b
+	device_cap_flags_ex:		0x2000001021361C36
 					PCI_WRITE_END_PADDING
-					Unknown flags: 0x000000000000000c
+					Unknown flags: 0x2000000000000000
 	tso_caps:
 		max_tso:			0
 	rss_caps:
