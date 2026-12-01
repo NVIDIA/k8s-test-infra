@@ -56,9 +56,10 @@ func TestProjectAppliesOnlyOwnedMetadataWithExactAssignment(t *testing.T) {
 	require.Equal(t, string(node.UID), metadata["uid"], "apply must not cross a same-name Node replacement")
 	require.Equal(t, node.ResourceVersion, metadata["resourceVersion"], "apply must not overwrite a Node it has not seen")
 	require.Equal(t, map[string]any{
-		sgpumetadata.AssignedLabel: "true",
-		sgpumetadata.CliqueLabel:   rack.Spec.Identity.FabricUUID + ".0",
-	}, metadata["labels"])
+		sgpumetadata.AssignedLabel:           "true",
+		sgpumetadata.CliqueLabel:             rack.Spec.Identity.FabricUUID + ".0",
+		sgpumetadata.AssignmentRecordedLabel: "true",
+	}, metadata["labels"], "the recorded label lets replicas find the Node by label after it loses mokka.nvidia.com/sgpu-node")
 	require.Equal(t, map[string]any{
 		sgpumetadata.AssignmentAnnotation: `{"v":1,"nodeUID":"node-uid","assignmentGeneration":4,"assigned":true,"rack":{"name":"rack","uid":"rack-uid"},"rackGroup":"group","rackIndex":0,"nodeIndex":0,"minRackPublishedGeneration":9}`,
 	}, metadata["annotations"], "the annotation publishes the binding's generation and the published generation that covers it")
@@ -93,11 +94,33 @@ func TestProjectRejectsDisallowedReplacementAndClearsPriorConflict(t *testing.T)
 	require.Empty(t, controller.Outcomes(), "a terminal disallowed result clears the prior conflict at the coordinate")
 }
 
+func TestProjectAddsTheRecordedLabelToAProjectionWithoutIt(t *testing.T) {
+	rack := testRack()
+	node := testNode("node", "node-uid")
+	setExactProjection(t, node, rack)
+	delete(node.Labels, sgpumetadata.AssignmentRecordedLabel)
+	setManagedFields(node, FieldManager, []string{sgpumetadata.AssignedLabel, sgpumetadata.CliqueLabel},
+		[]string{sgpumetadata.AssignmentAnnotation})
+	require.False(t, MatchesBinding(node, rack, &rack.Spec.Nodes[0]),
+		"without the recorded label, no replica keeps the Node once it loses mokka.nvidia.com/sgpu-node")
+	cache := &fakeCache{nodes: map[string]*corev1.Node{node.Name: node}, racks: map[string]*mokkav1alpha1.SGPURack{rack.Name: rack}}
+	patcher := &recordingPatcher{node: node}
+
+	outcome, err := NewController(cache, patcher).Project(t.Context(), rack.Name, 0)
+
+	require.NoError(t, err)
+	require.Equal(t, StateProjected, outcome.State)
+	require.Len(t, patcher.calls, 1)
+	projected := applyNodePayload(node, node.Name, patcher.calls[0].data)
+	require.Equal(t, node.Annotations, projected.Annotations, "the assignment stays as published")
+	require.True(t, MatchesBinding(projected, rack, &rack.Spec.Nodes[0]))
+}
+
 func TestProjectSkipsApplyForExactOwnedProjection(t *testing.T) {
 	rack := testRack()
 	node := testNode("node", "node-uid")
 	setExactProjection(t, node, rack)
-	setManagedFields(node, FieldManager, []string{sgpumetadata.AssignedLabel, sgpumetadata.CliqueLabel}, []string{sgpumetadata.AssignmentAnnotation})
+	setManagedFields(node, FieldManager, projectedLabelKeys(), []string{sgpumetadata.AssignmentAnnotation})
 	cache := &fakeCache{nodes: map[string]*corev1.Node{node.Name: node}, racks: map[string]*mokkav1alpha1.SGPURack{rack.Name: rack}}
 	patcher := &recordingPatcher{node: node}
 	controller := NewController(cache, patcher)
@@ -211,7 +234,7 @@ func TestProjectRejectsForeignCoOwnerInApplyResponse(t *testing.T) {
 	node := testNode("node", "node-uid")
 	response := node.DeepCopy()
 	setExactProjection(t, response, rack)
-	setManagedFields(response, FieldManager, []string{sgpumetadata.AssignedLabel, sgpumetadata.CliqueLabel}, []string{sgpumetadata.AssignmentAnnotation})
+	setManagedFields(response, FieldManager, projectedLabelKeys(), []string{sgpumetadata.AssignmentAnnotation})
 	setManagedFields(response, "racing-controller", []string{sgpumetadata.AssignedLabel}, nil)
 	cache := &fakeCache{
 		nodes: map[string]*corev1.Node{node.Name: node},
@@ -280,7 +303,7 @@ func TestProjectRetainsPartialAndConflictingMetadataBehavior(t *testing.T) {
 			rack := testRack()
 			node := testNode("node", "node-uid")
 			setExactProjection(t, node, rack)
-			setManagedFields(node, FieldManager, []string{sgpumetadata.AssignedLabel, sgpumetadata.CliqueLabel}, []string{sgpumetadata.AssignmentAnnotation})
+			setManagedFields(node, FieldManager, projectedLabelKeys(), []string{sgpumetadata.AssignmentAnnotation})
 			test.mutate(node)
 			cache := &fakeCache{nodes: map[string]*corev1.Node{node.Name: node}, racks: map[string]*mokkav1alpha1.SGPURack{rack.Name: rack}}
 			patcher := &recordingPatcher{node: node}
@@ -439,8 +462,10 @@ func TestCleanupRequiresExactAnnotationAndSupportsPartialProgress(t *testing.T) 
 	assignment, err := sgpuassignment.EncodeAssignment(rack, &rack.Spec.Nodes[0], rack.Status.Published.Generation)
 	require.NoError(t, err)
 	node.Annotations = map[string]string{sgpumetadata.AssignmentAnnotation: assignment}
-	node.Labels = map[string]string{sgpumetadata.AssignedLabel: "true", sgpumetadata.CliqueLabel: "foreign-clique"}
-	setManagedFields(node, FieldManager, []string{sgpumetadata.AssignedLabel, sgpumetadata.CliqueLabel}, []string{sgpumetadata.AssignmentAnnotation})
+	node.Labels = map[string]string{
+		sgpumetadata.AssignedLabel: "true", sgpumetadata.CliqueLabel: "foreign-clique", sgpumetadata.AssignmentRecordedLabel: "true",
+	}
+	setManagedFields(node, FieldManager, projectedLabelKeys(), []string{sgpumetadata.AssignmentAnnotation})
 	cache := &fakeCache{nodes: map[string]*corev1.Node{node.Name: node}, racks: map[string]*mokkav1alpha1.SGPURack{rack.Name: rack}}
 	patcher := &recordingPatcher{node: node}
 	controller := NewController(cache, patcher)
@@ -454,7 +479,8 @@ func TestCleanupRequiresExactAnnotationAndSupportsPartialProgress(t *testing.T) 
 	var partial map[string]any
 	require.NoError(t, json.Unmarshal(patcher.calls[0].data, &partial))
 	metadata := partial["metadata"].(map[string]any)
-	require.NotContains(t, metadata, "labels", "SSA deletes fields previously owned by the manager when they are omitted")
+	require.Equal(t, map[string]any{sgpumetadata.AssignmentRecordedLabel: "true"}, metadata["labels"],
+		"SSA deletes the labels the manager owned and omits; the recorded label stays with the annotation")
 	require.Equal(t, map[string]any{sgpumetadata.AssignmentAnnotation: assignment}, metadata["annotations"], "the binding identity remains until cleanup can finish")
 
 	partialResponse := applyNodePayload(node, node.Name, patcher.calls[0].data)
@@ -469,7 +495,8 @@ func TestCleanupRequiresExactAnnotationAndSupportsPartialProgress(t *testing.T) 
 	var complete map[string]any
 	require.NoError(t, json.Unmarshal(patcher.calls[0].data, &complete))
 	metadata = complete["metadata"].(map[string]any)
-	require.NotContains(t, metadata, "labels")
+	require.Equal(t, map[string]any{sgpumetadata.AssignmentRecordedLabel: "true"}, metadata["labels"],
+		"the recorded label stays with the tombstone")
 	require.Equal(t, map[string]any{
 		sgpumetadata.AssignmentAnnotation: `{"v":1,"nodeUID":"node-uid","assignmentGeneration":5,"assigned":false}`,
 	}, metadata["annotations"], "the release leaves a tombstone one generation above the binding")
@@ -479,7 +506,7 @@ func TestCleanupRetryClearsMetadataConflictOnGenericError(t *testing.T) {
 	rack := testRack()
 	node := testNode("node", "node-uid")
 	setExactProjection(t, node, rack)
-	setManagedFields(node, FieldManager, []string{sgpumetadata.AssignedLabel, sgpumetadata.CliqueLabel}, []string{sgpumetadata.AssignmentAnnotation})
+	setManagedFields(node, FieldManager, projectedLabelKeys(), []string{sgpumetadata.AssignmentAnnotation})
 	cache := &fakeCache{
 		nodes: map[string]*corev1.Node{node.Name: node},
 		racks: map[string]*mokkav1alpha1.SGPURack{rack.Name: rack},
@@ -538,7 +565,7 @@ func TestCleanupRejectsResponseThatRetainsProjectionFields(t *testing.T) {
 			rack := testRack()
 			node := testNode("node", "node-uid")
 			setExactProjection(t, node, rack)
-			setManagedFields(node, FieldManager, []string{sgpumetadata.AssignedLabel, sgpumetadata.CliqueLabel}, []string{sgpumetadata.AssignmentAnnotation})
+			setManagedFields(node, FieldManager, projectedLabelKeys(), []string{sgpumetadata.AssignmentAnnotation})
 			response := testNode(node.Name, node.UID)
 			for _, key := range test.retainedLabels {
 				if response.Labels == nil {
@@ -603,7 +630,7 @@ func TestCleanupAcknowledgesSoleOwnerOnlyAfterCleanResponse(t *testing.T) {
 	rack := testRack()
 	node := testNode("node", "node-uid")
 	setExactProjection(t, node, rack)
-	setManagedFields(node, FieldManager, []string{sgpumetadata.AssignedLabel, sgpumetadata.CliqueLabel}, []string{sgpumetadata.AssignmentAnnotation})
+	setManagedFields(node, FieldManager, projectedLabelKeys(), []string{sgpumetadata.AssignmentAnnotation})
 	response := testNode(node.Name, node.UID)
 	response.Annotations = map[string]string{
 		sgpumetadata.AssignmentAnnotation: `{"v":1,"nodeUID":"node-uid","assignmentGeneration":5,"assigned":false}`,
@@ -657,7 +684,7 @@ func TestStaleProjectionApplyDoesNotRecreateMetadataAfterCleanup(t *testing.T) {
 	require.NoError(t, err)
 	node.Labels = map[string]string{sgpumetadata.AssignedLabel: "true", sgpumetadata.CliqueLabel: rack.Spec.Identity.FabricUUID + ".0"}
 	node.Annotations = map[string]string{sgpumetadata.AssignmentAnnotation: assignment}
-	setManagedFields(node, FieldManager, []string{sgpumetadata.AssignedLabel, sgpumetadata.CliqueLabel}, []string{sgpumetadata.AssignmentAnnotation})
+	setManagedFields(node, FieldManager, projectedLabelKeys(), []string{sgpumetadata.AssignmentAnnotation})
 	cache := &fakeCache{
 		nodes: map[string]*corev1.Node{node.Name: node},
 		racks: map[string]*mokkav1alpha1.SGPURack{rack.Name: rack},
@@ -682,7 +709,7 @@ func TestReturningEligibleNodeFreshProjectionSupersedesCleanupAcknowledgement(t 
 	node := testNode("node", "node-uid")
 	setExactProjection(t, node, rack)
 	node.Labels[allocate.EligibleNodeLabel] = "true"
-	setManagedFields(node, FieldManager, []string{sgpumetadata.AssignedLabel, sgpumetadata.CliqueLabel}, []string{sgpumetadata.AssignmentAnnotation})
+	setManagedFields(node, FieldManager, projectedLabelKeys(), []string{sgpumetadata.AssignmentAnnotation})
 	ineligible := node.DeepCopy()
 	delete(ineligible.Labels, allocate.EligibleNodeLabel)
 	cache := &fakeCache{
@@ -766,7 +793,7 @@ func TestProjectLeavesAPublishedAssignmentAsLaterRackStateIsPublished(t *testing
 	rack := testRack()
 	node := testNode("node", "node-uid")
 	setExactProjection(t, node, rack)
-	setManagedFields(node, FieldManager, []string{sgpumetadata.AssignedLabel, sgpumetadata.CliqueLabel}, []string{sgpumetadata.AssignmentAnnotation})
+	setManagedFields(node, FieldManager, projectedLabelKeys(), []string{sgpumetadata.AssignmentAnnotation})
 	cache := &fakeCache{nodes: map[string]*corev1.Node{node.Name: node}, racks: map[string]*mokkav1alpha1.SGPURack{rack.Name: rack}}
 	patcher := &recordingPatcher{node: node}
 	controller := NewController(cache, patcher)
@@ -942,7 +969,7 @@ func TestCleanupReleasesWithATombstoneAboveTheBinding(t *testing.T) {
 			default:
 				node.Annotations = map[string]string{sgpumetadata.AssignmentAnnotation: tt.annotation}
 			}
-			setManagedFields(node, FieldManager, []string{sgpumetadata.AssignedLabel, sgpumetadata.CliqueLabel}, []string{sgpumetadata.AssignmentAnnotation})
+			setManagedFields(node, FieldManager, projectedLabelKeys(), []string{sgpumetadata.AssignmentAnnotation})
 			cache := &fakeCache{nodes: map[string]*corev1.Node{node.Name: node}, racks: map[string]*mokkav1alpha1.SGPURack{rack.Name: rack}}
 			patcher := &recordingPatcher{node: node}
 			controller := NewController(cache, patcher)
@@ -962,6 +989,8 @@ func TestCleanupReleasesWithATombstoneAboveTheBinding(t *testing.T) {
 			require.JSONEq(t, tombstone, released.Annotations[sgpumetadata.AssignmentAnnotation])
 			require.NotContains(t, released.Labels, sgpumetadata.AssignedLabel, "the release drops the labels in the same write")
 			require.NotContains(t, released.Labels, sgpumetadata.CliqueLabel)
+			require.Equal(t, "true", released.Labels[sgpumetadata.AssignmentRecordedLabel],
+				"the Node keeps the recorded label with its tombstone, so replicas find it without mokka.nvidia.com/sgpu-node")
 		})
 	}
 }
@@ -1284,7 +1313,7 @@ func applyNodePayload(current *corev1.Node, name string, data []byte) *corev1.No
 	updated.Name = name
 	updated.UID = payload.Metadata.UID
 	updated.Labels = applyProjectionMap(updated.Labels, payload.Metadata.Labels,
-		[]string{sgpumetadata.AssignedLabel, sgpumetadata.CliqueLabel}, managedFieldKeys(updated, FieldManager, "labels"))
+		projectedLabelKeys(), managedFieldKeys(updated, FieldManager, "labels"))
 	updated.Annotations = applyProjectionMap(updated.Annotations, payload.Metadata.Annotations,
 		[]string{sgpumetadata.AssignmentAnnotation}, managedFieldKeys(updated, FieldManager, "annotations"))
 	foreign := make([]metav1.ManagedFieldsEntry, 0, len(updated.ManagedFields))
@@ -1382,11 +1411,17 @@ func setExactProjection(t *testing.T, node *corev1.Node, rack *mokkav1alpha1.SGP
 	t.Helper()
 	assignment, err := sgpuassignment.EncodeAssignment(rack, &rack.Spec.Nodes[0], rack.Status.Published.Generation)
 	require.NoError(t, err)
-	node.Labels = map[string]string{sgpumetadata.AssignedLabel: "true"}
+	node.Labels = map[string]string{sgpumetadata.AssignedLabel: "true", sgpumetadata.AssignmentRecordedLabel: "true"}
 	if clique, ok := cliqueValue(rack); ok {
 		node.Labels[sgpumetadata.CliqueLabel] = clique
 	}
 	node.Annotations = map[string]string{sgpumetadata.AssignmentAnnotation: assignment}
+}
+
+// projectedLabelKeys are the labels a projection writes for a rack with a
+// clique.
+func projectedLabelKeys() []string {
+	return []string{sgpumetadata.AssignedLabel, sgpumetadata.CliqueLabel, sgpumetadata.AssignmentRecordedLabel}
 }
 
 func setManagedFields(node *corev1.Node, manager string, labels, annotations []string) {
