@@ -648,6 +648,37 @@ integrations:
       # -- Additional label applied to generated fake-gpu-operator profiles.
       run.ai/gpu-profile: "true"
 
+# Run the rack-scoped watcher on a real node in a cluster with KWOK installed.
+kwok:
+  # -- Deploy the single KWOK data-plane replica.
+  enabled: false
+  # -- Image shared by KWOK workloads.
+  image:
+    repository: ghcr.io/nvidia/mokka-kwok
+    tag: ""  # Defaults to the chart appVersion.
+    digest: ""
+    pullPolicy: ""
+  dataPlane:
+    # -- Resource requests and limits for the KWOK data-plane container.
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+    # -- Additional Pod labels. The chart owns the name and instance labels.
+    podLabels: {}
+    # -- Placement settings for the data-plane Pod. It must run on a real Node.
+    nodeSelector: {}
+    affinity: {}
+    priorityClassName: ""
+    topologySpreadConstraints: []
+    tolerations: []
+    # -- Additional labels on the StatefulSet.
+    labels: {}
+    # -- Additional annotations on the StatefulSet.
+    annotations: {}
+    # -- Override individual container security settings.
+    securityContext: {}
+
 # Mokka Control Plane (MEP-0001). Defaults to disabled.
 controlPlane:
   # -- Enable the Mokka control-plane service.
@@ -675,8 +706,6 @@ controlPlane:
   shutdownTimeout: 5s
   # -- Number of control-plane worker goroutines.
   workers: 2
-  # Name of the single data-plane replica assigned to KWOK racks.
-  kwokShardName: mokka-kwok-data-plane-0
   # Client-side Kubernetes API throttling. Raise these together with workers
   # when faster initial convergence is worth the additional control-plane load.
   # -- Kubernetes API request rate for the control plane.
