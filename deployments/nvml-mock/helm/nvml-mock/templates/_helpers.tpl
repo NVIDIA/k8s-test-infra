@@ -595,7 +595,7 @@ an SNICProfile object couldn't in control-plane mode.
 {{- define "nvml-mock.nicProfiles" -}}
 {{- $nics := .Values.nics | default dict -}}
 {{- $profiles := dict -}}
-{{- range $path, $_ := .Files.Glob "nics/*.yaml" -}}
+{{- range $path, $_ := .Files.Glob "profiles/nics/*.yaml" -}}
 {{- $p := $.Files.Get $path | fromYaml -}}
 {{- $_ := set $profiles $p.metadata.name $p -}}
 {{- end -}}

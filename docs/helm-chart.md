@@ -247,7 +247,7 @@ reports it, but doesn't render it yet: until the `ib` simulator renders that
 state ([#1355](https://github.com/NVIDIA/k8s-test-infra/issues/1355)), the
 `infiniband:` block still decides what a node shows, and changing the NIC
 declaration changes nothing a workload sees. Each NIC model is an
-`SNICProfile` in the chart's `nics/` directory: its PCI identity, firmware, and every firmware configuration it can
+`SNICProfile` in the chart's `profiles/nics/` directory: its PCI identity, firmware, and every firmware configuration it can
 run, each declared as the ports, PCI functions and RDMA devices it produces.
 The GPU profile's `nics.slots` places NIC instances on the node, each naming a
 profile and placing its PCI devices. A slot runs its profile's default

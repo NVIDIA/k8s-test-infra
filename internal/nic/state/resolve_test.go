@@ -25,7 +25,10 @@ import (
 )
 
 const (
-	chartNICs    = "../../../deployments/nvml-mock/helm/nvml-mock/nics"
+	chartNICs = "../../../deployments/nvml-mock/helm/nvml-mock/profiles/nics"
+	// testNICs holds NIC profiles the chart doesn't ship, which test
+	// fixtures use: the AWS ones.
+	testNICs     = "../testdata/nicprofiles"
 	rackFixtures = "../testdata/rackprofiles"
 	// inventoryFixtures holds, for a rack fixture that runs other than its
 	// profiles' defaults, the inventory that selects its configurations.
@@ -34,8 +37,12 @@ const (
 
 func loadProfiles(t *testing.T) declaration.Profiles {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(chartNICs, "*.yaml"))
-	require.NoError(t, err)
+	var paths []string
+	for _, dir := range []string{chartNICs, testNICs} {
+		found, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
+		require.NoError(t, err)
+		paths = append(paths, found...)
+	}
 	out := declaration.Profiles{}
 	for _, path := range paths {
 		data, err := os.ReadFile(path)

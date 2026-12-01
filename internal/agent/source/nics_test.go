@@ -49,7 +49,7 @@ func assembledDocument(t *testing.T, profile, configurations string) []byte {
 	b.Write(data)
 	fmt.Fprintf(&b, "\nnic_configurations: %s\nnic_profiles:\n", configurations)
 	for _, name := range slices.Compact(names) {
-		p, err := os.ReadFile(filepath.Join(chartDir, "nics", name+".yaml"))
+		p, err := os.ReadFile(filepath.Join(chartDir, "profiles", "nics", name+".yaml"))
 		require.NoError(t, err)
 		j, err := yaml.YAMLToJSON(p)
 		require.NoError(t, err)
@@ -85,7 +85,7 @@ func resolvedFixture(t *testing.T, rack, name string, configurations string) *ni
 	require.NoError(t, err)
 	r, err := declaration.DecodeRackProfile(data)
 	require.NoError(t, err)
-	paths, err := filepath.Glob(filepath.Join(chartDir, "nics", "*.yaml"))
+	paths, err := filepath.Glob(filepath.Join(chartDir, "profiles", "nics", "*.yaml"))
 	require.NoError(t, err)
 	profiles := declaration.Profiles{}
 	for _, path := range paths {
@@ -384,7 +384,7 @@ func TestShippedSlotsNameShippedProfiles(t *testing.T) {
 		doc, err := declaration.DecodeDocument(data)
 		require.NoError(t, err, path)
 		for _, s := range doc.Slots {
-			_, err := os.Stat(filepath.Join(chartDir, "nics", s.Profile+".yaml"))
+			_, err := os.Stat(filepath.Join(chartDir, "profiles", "nics", s.Profile+".yaml"))
 			require.NoError(t, err, "%s: slot %s", path, s.Slot)
 		}
 	}
@@ -395,7 +395,7 @@ func TestShippedSlotsNameShippedProfiles(t *testing.T) {
 // selected for a slot and resolves like a shipped one.
 func TestFileModeCustomNICProfile(t *testing.T) {
 	t.Setenv("NODE_NAME", "node-a")
-	data, err := os.ReadFile(filepath.Join(chartDir, "nics", "bf3-b3240.yaml"))
+	data, err := os.ReadFile(filepath.Join(chartDir, "profiles", "nics", "bf3-b3240.yaml"))
 	require.NoError(t, err)
 	var custom map[string]any
 	require.NoError(t, yaml.Unmarshal(data, &custom))

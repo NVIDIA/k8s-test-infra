@@ -607,11 +607,10 @@ pcie_topology:
 # each with a Data Direct function in a GPU's PCIe domain, and the
 # BlueField-3 front-end NIC, as captured on a GB300 NVL72 tray running
 # InfiniBand (tests/hardware-captures/gb300-ib). Each slot names a NIC profile
-# in the chart's nics/ directory and places its PCI devices. GPUs, NIC devices
-# and NIC switch ports share one PCIe tree below the root ports. The same
-# slots, root ports and GPU parents are in
-# internal/nic/testdata/rackprofiles/gb300.yaml, and a test keeps them
-# equal.
+# in the chart's profiles/nics/ directory and places its PCI devices. GPUs, NIC
+# devices and NIC switch ports share one PCIe tree below the root ports. The
+# same slots, root ports and GPU parents are in
+# internal/nic/testdata/rackprofiles/gb300.yaml, and a test keeps them equal.
 #
 # The node agent resolves these slots into its NIC state, which it reports but
 # doesn't render yet: the infiniband block above still drives what the node

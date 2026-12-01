@@ -25,7 +25,7 @@ tests:
           pattern: '(?m)^    name: bf3-b3240$'
       - notMatchRegex:
           path: data["config.yaml"]
-          pattern: '(?m)^    name: (bf4-vr|cx7-hhhl|cx8-aws-vf|cx9-vr|efa-c5n)$'
+          pattern: '(?m)^    name: (bf4-vr|cx7-hhhl|cx9-vr)$'
       # The GPU profile stays as written, comments included.
       - matchRegex:
           path: data["config.yaml"]
@@ -44,7 +44,7 @@ tests:
           pattern: '(?m)^    name: bf4-vr$'
       - notMatchRegex:
           path: data["config.yaml"]
-          pattern: '(?m)^    name: (bf3-b3240|cx7-hhhl|cx8-aws-vf|cx8-c8280z|efa-c5n)$'
+          pattern: '(?m)^    name: (bf3-b3240|cx7-hhhl|cx8-c8280z)$'
 
   - it: should append nothing for a profile without NIC slots
     set:
@@ -79,7 +79,7 @@ tests:
               - {name: network, rootComplex: pci0007:00, address: "0007:01:00", numaNode: 0}
     asserts:
       - failedTemplate:
-          errorMessage: 'NIC slot nic0 names unknown NIC profile "cx10". Available NIC profiles: bf3-b3240, bf4-vr, cx7-hhhl, cx8-aws-vf, cx8-c8280z, cx9-vr, efa-c5n. Or add it to nics.customProfiles.'
+          errorMessage: 'NIC slot nic0 names unknown NIC profile "cx10". Available NIC profiles: bf3-b3240, bf4-vr, cx7-hhhl, cx8-c8280z, cx9-vr. Or add it to nics.customProfiles.'
 
   # Mistakes the chart can see fail the render, before any node drops its NICs.
   - it: should fail on a choice naming an unknown slot, listing the node's
