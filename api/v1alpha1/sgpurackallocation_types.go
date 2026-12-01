@@ -20,7 +20,7 @@ type SGPURackAllocation struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	// Nodes omits nodes with no recorded assignments.
+	// Nodes with no recorded assignments are omitted.
 	// +optional
 	// +listType=map
 	// +listMapKey=name
@@ -57,9 +57,11 @@ func (a *SGPURackAllocation) OwnedByRack(rack *SGPURack) bool {
 
 // NodeAllocation groups Pod assignments so the allocator can find GPUs in use on this node.
 type NodeAllocation struct {
+	// Name identifies the Kubernetes Node that hosts these Pods.
 	// +kubebuilder:validation:MinLength=1
 	Name string `json:"name"`
 
+	// Pods with allocations on this Node are keyed by Pod UID.
 	// +listType=map
 	// +listMapKey=uid
 	Pods []PodAllocation `json:"pods"`
@@ -71,10 +73,12 @@ type PodAllocation struct {
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
 	Pod string `json:"pod"`
 
+	// UID identifies the exact Pod instance, even if another Pod reuses its name.
 	// +kubebuilder:validation:Type=string
 	// +kubebuilder:validation:MinLength=1
 	UID types.UID `json:"uid"`
 
+	// Containers with allocations are keyed by their name in the Pod spec.
 	// +listType=map
 	// +listMapKey=name
 	Containers []ContainerAllocation `json:"containers"`
@@ -82,9 +86,11 @@ type PodAllocation struct {
 
 // ContainerAllocation keeps GPU assignments separate for containers in the same Pod.
 type ContainerAllocation struct {
+	// Name identifies the container within its Pod.
 	// +kubebuilder:validation:MinLength=1
 	Name string `json:"name"`
 
+	// GPUs assigned to this container are listed by their simulated device UUIDs.
 	// +optional
 	// +listType=set
 	// +kubebuilder:validation:items:Pattern=`^GPU-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
