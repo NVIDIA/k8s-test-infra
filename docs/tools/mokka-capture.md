@@ -257,7 +257,7 @@ profile key and its source; the verb says how GPUs that disagree are handled:
 | --- | --- | --- |
 | Property of the board | limits, maximum clocks, PCI IDs, ECC mode, MIG table | From the capture. Once in `device_defaults` when every GPU agrees, otherwise under each `devices[]` entry. The engine replaces a `devices[]` block such as `memory` or `power` whole, so that block repeats the values the GPUs share. GPUs that disagree on a key the engine reads only from `device_defaults`, such as `pcie`, stop the generator |
 | Derived | thermal thresholds, the largest MIG instance count | Computed from several capture values; the comment shows the working on each GPU |
-| Reading | temperature, power draw, current clocks and PCIe link, utilisation, and counts of faults: ECC and SRAM errors, PCIe replays, retired pages, remapped rows | The capture's idle reading, never `-base`'s: GPU 0's for the temperature, the lower median for the rest when GPUs differ, so one faulty GPU neither stops the generator nor gives the mock its errors |
+| Reading | temperature, power draw, current clocks and PCIe link, utilisation, and counts of faults: ECC and SRAM errors, PCIe replays, retired pages, remapped rows, bank remaps and the bank remapper's spare capacity | The capture's idle reading, never `-base`'s: GPU 0's for the temperature, the lower median for the rest when GPUs differ, so one faulty GPU neither stops the generator nor gives the mock its errors |
 | Rest of a total | free memory, free BAR1 | The total less the reserved and used values written, so they add up; the comment gives the capture's reading beside it. Worked out per GPU: on a GPU that reserves more than its siblings, a used reading it has no room for is lowered to what it has |
 | Identifier | UUID, serial, chassis serial, fabric cluster UUID | From `-base`; otherwise the placeholder the scrubbed capture holds |
 | Host CPU | `cpu` | Written only when the GPUs reach the CPU over NVLink-C2C, so the CPU is part of the board: the family and cores per socket from `host-lscpu.txt`, `memory_gb` from the first NUMA node with CPUs in `host-numactl.txt`, as other values are GPU 0's |
@@ -431,7 +431,7 @@ is excluded from the value rate and counted separately:
 
 | Left out | Calls |
 | --- | --- |
-| Readings that move with load | temperatures, power draw and energy, utilisation (including `GetDynamicPstatesInfo`), the clocks in use (`GetClockInfo`, `GetClock` with clock ID 0, `GetCurrentClockFreqs`), clock event reasons, fan speed, processes, PCIe and NVLink throughput and error counters, ECC, retired-page and remapped-row counts |
+| Readings that move with load | temperatures, power draw and energy, utilisation (including `GetDynamicPstatesInfo`), the clocks in use (`GetClockInfo`, `GetClock` with clock ID 0, `GetCurrentClockFreqs`), clock event reasons, fan speed, processes, PCIe and NVLink throughput and error counters, ECC, retired-page, remapped-row and remapped-bank counts |
 | Readings that move with time | `GetBBXTimeData` (how long the GPU has run), `GetLastBBXFlushTime`, `GetSamples`, `GetViolationStatus` |
 | What the host decides | `GetCpuAffinity`, `GetCpuAffinityWithinScope`: a Kind node has its own CPUs |
 | Identifiers | UUID, serial, PDI, platform and fabric information |
@@ -444,6 +444,9 @@ the readings are left out of those:
   driver's `Reserved` are compared. The same holds for `GetBAR1MemoryInfo` and
   `GetConfComputeProtectedMemoryUsage`.
 - `GetThermalSettings`: each sensor's `CurrentTemp`.
+- `GetBankRemapperStatus_v1`: `ActiveRemappings`, `InactiveRemappings` and
+  `BPending`, the banks remapped so far. The `Histogram` of spare capacity is
+  compared, as `GetRowRemapperHistogram` is.
 - Every answer's `Version`, the struct version the call carries back, which
   belongs to the API and not to the GPU.
 - `GetFieldValues`: the fields that are counters, energy, power draw or
