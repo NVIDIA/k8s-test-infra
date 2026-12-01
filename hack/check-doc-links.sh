@@ -44,11 +44,14 @@ trap 'rm -f "${findings}"' EXIT
 git ls-files '*.md' | while IFS= read -r file; do
   dir="$(dirname "${file}")"
 
-  # -o prints one match per line and -n prefixes each with its line number, so
-  # several links on one line are still reported individually. `|| true`
-  # because grep exits 1 on a file with no links, which pipefail would
-  # otherwise turn into a failure of the whole scan.
-  { grep -n -o ']([^)]*)' "${file}" || true; } | while IFS= read -r hit; do
+  # Skip backtick-delimited code spans. A regexp in a CRD reference, for
+  # example, can contain ]( without being a link. Keep scanning the same
+  # line so links next to the code span are still checked.
+  perl -ne '
+    while (/(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)(*SKIP)(*FAIL)|\]\([^)]*\)/g) {
+      print "$.:$&\n";
+    }
+  ' "${file}" | while IFS= read -r hit; do
     line="${hit%%:*}"
     target="${hit#*:](}"
     target="${target%)}"
