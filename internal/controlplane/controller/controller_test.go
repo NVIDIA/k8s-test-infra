@@ -18,6 +18,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
@@ -1558,17 +1559,61 @@ func TestRunLeaderCancelsAndWaitsForWorkers(t *testing.T) {
 }
 
 func TestFilteredNodeListWatchUsesServerSideSelector(t *testing.T) {
-	nodes := &recordingNodeAPI{watcher: watch.NewFake()}
-	listWatch := newFilteredNodeListWatch(nodes)
-	_, err := listWatch.ListWithContext(t.Context(), metav1.ListOptions{})
+	for _, selector := range []string{eligibleNodeSelector(), recordedNodeSelector()} {
+		nodes := &recordingNodeAPI{watcher: watch.NewFake()}
+		listWatch := newFilteredNodeListWatch(nodes, selector)
+		_, err := listWatch.ListWithContext(t.Context(), metav1.ListOptions{})
+		require.NoError(t, err)
+		watcher, err := listWatch.WatchWithContext(t.Context(), metav1.ListOptions{})
+		require.NoError(t, err)
+		watcher.Stop()
+		require.Equal(t, []string{selector, selector}, nodes.selectors())
+	}
+	require.Equal(t, allocate.EligibleNodeLabel+"=true", eligibleNodeSelector())
+	require.Equal(t,
+		sgpumetadata.AssignmentRecordedLabel+"=true,"+allocate.EligibleNodeLabel+"!=true", recordedNodeSelector())
+}
+
+func TestNodeWatchesKeepANodeWithAnAssignmentThatLosesTheEligibleLabel(t *testing.T) {
+	eligible, err := labels.Parse(eligibleNodeSelector())
 	require.NoError(t, err)
-	watcher, err := listWatch.WatchWithContext(t.Context(), metav1.ListOptions{})
+	recorded, err := labels.Parse(recordedNodeSelector())
 	require.NoError(t, err)
-	watcher.Stop()
-	require.Equal(t, []string{
-		allocate.EligibleNodeLabel + "=true",
-		allocate.EligibleNodeLabel + "=true",
-	}, nodes.selectors())
+
+	tests := []struct {
+		name          string
+		labels        map[string]string
+		eligibleWatch bool
+		recordedWatch bool
+	}{
+		{name: "an eligible Node", labels: map[string]string{allocate.EligibleNodeLabel: "true"}, eligibleWatch: true},
+		{
+			name: "an eligible Node with an assignment",
+			labels: map[string]string{
+				allocate.EligibleNodeLabel: "true", sgpumetadata.AssignmentRecordedLabel: "true",
+			},
+			eligibleWatch: true,
+		},
+		{
+			name:          "a Node with an assignment that lost the eligible label",
+			labels:        map[string]string{sgpumetadata.AssignmentRecordedLabel: "true"},
+			recordedWatch: true,
+		},
+		{
+			name: "a Node with an assignment and another eligible value",
+			labels: map[string]string{
+				allocate.EligibleNodeLabel: "false", sgpumetadata.AssignmentRecordedLabel: "true",
+			},
+			recordedWatch: true,
+		},
+		{name: "a Node that Mokka never assigned", labels: map[string]string{"pool": "a"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.eligibleWatch, eligible.Matches(labels.Set(tt.labels)))
+			require.Equal(t, tt.recordedWatch, recorded.Matches(labels.Set(tt.labels)))
+		})
+	}
 }
 
 func TestCompactNodeObjectRetainsOnlyControllerReadSurface(t *testing.T) {
@@ -1720,11 +1765,12 @@ func TestProjectedMetadataEventDoesNotReapplyExactBinding(t *testing.T) {
 	projected.ResourceVersion = "2"
 	projected.Labels[sgpumetadata.AssignedLabel] = "true"
 	projected.Labels[sgpumetadata.CliqueLabel] = "fabric.0"
+	projected.Labels[sgpumetadata.AssignmentRecordedLabel] = "true"
 	assignment, err := sgpuassignment.EncodeAssignment(rack, &rack.Spec.Nodes[0], 1)
 	require.NoError(t, err)
 	projected.Annotations = map[string]string{sgpumetadata.AssignmentAnnotation: assignment}
-	setNodeManagedFields(projected, sgpuprojection.FieldManager,
-		[]string{sgpumetadata.AssignedLabel, sgpumetadata.CliqueLabel}, []string{sgpumetadata.AssignmentAnnotation})
+	setNodeManagedFields(projected, sgpuprojection.FieldManager, sgpumetadata.ProjectionLabelKeys(),
+		[]string{sgpumetadata.AssignmentAnnotation})
 	router.nodeUpdate(node, projected)
 	require.Empty(t, drainQueue(queues.groups))
 	require.Empty(t, drainQueue(queues.projections), "the successful projection event must not enqueue itself")

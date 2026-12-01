@@ -127,8 +127,9 @@ Verify the drain before changing the Helm release. The first command must
 produce no objects. The second must produce no Node names: it lists the Nodes
 the control plane still assigns. A released Node keeps an unassigned
 `mokka.nvidia.com/sgpu-assignment` tombstone with its latest assignment
-generation, so a later assignment of that Node never reuses an older one; the
-next step removes the tombstones.
+generation, so a later assignment of that Node never reuses an older one, and
+the `mokka.nvidia.com/sgpu-assignment-recorded` label; the next step removes
+both.
 
 ```bash
 kubectl get \
@@ -152,14 +153,15 @@ helm upgrade "$MOKKA_RELEASE" deployments/nvml-mock/helm/nvml-mock \
 helm uninstall "$MOKKA_RELEASE" --namespace "$MOKKA_NAMESPACE"
 ```
 
-Then remove the tombstones, which nothing reads once the control plane is gone,
-and check that no field owned by the `mokka-controller` server-side apply
+Then remove the tombstones and their label, which nothing reads once the
+control plane is gone, and check that no field owned by the `mokka-controller` server-side apply
 manager remains. The second command must produce no Node names. A clique-only
 label owned by another manager is deliberately not treated as Mokka projection
 state.
 
 ```bash
 kubectl annotate nodes --all mokka.nvidia.com/sgpu-assignment-
+kubectl label nodes --all mokka.nvidia.com/sgpu-assignment-recorded-
 
 kubectl get nodes --show-managed-fields=true \
   -o go-template='{{range .items}}{{$node := .metadata.name}}{{range .metadata.managedFields}}{{if eq .manager "mokka-controller"}}{{printf "%s\n" $node}}{{end}}{{end}}{{end}}'
@@ -264,11 +266,14 @@ A node with the `mokka.nvidia.com/node-type=KWOK` label or the
 accept nodes without a type label. The `mokka.nvidia.com/kwok-shard` label on each KWOK rack
 identifies the data-plane replica responsible for it.
 
-Only Nodes with `mokka.nvidia.com/sgpu-node=true` enter the control plane's cache.
-An empty placement selector matches every eligible Node of the group's type.
-A nonempty selector also requires the Node to match its labels. Placement selectors cannot reference
-`mokka.nvidia.com/sgpu-assigned` or `nvidia.com/gpu.clique` because those labels
-are derived from placement. Such an inventory is rejected without changing its
+Only Nodes with `mokka.nvidia.com/sgpu-node=true` are placed. The control
+plane's cache holds them, and the Nodes without that label that carry an
+assignment, so every replica still reads a bound Node that loses the label until
+its release ends. An empty placement selector matches every eligible Node of the
+group's type. A nonempty selector also requires the Node to match its labels.
+Placement selectors cannot reference `mokka.nvidia.com/sgpu-assigned`,
+`mokka.nvidia.com/sgpu-assignment-recorded` or `nvidia.com/gpu.clique` because
+those labels are derived from placement. Such an inventory is rejected without changing its
 last materialized racks or bindings.
 
 For KWOK rack groups, placement selectors also exclude GPU discovery labels,
@@ -302,6 +307,9 @@ change an unchanged coordinate.
 For each successfully projected binding the control plane owns only:
 
 - `mokka.nvidia.com/sgpu-assigned=true`;
+- `mokka.nvidia.com/sgpu-assignment-recorded=true`, which marks a Node that
+  carries the annotation below, because a watch can select Nodes by label but
+  not by annotation;
 - `nvidia.com/gpu.clique=<fabric UUID>.<clique ID>`;
 - `mokka.nvidia.com/sgpu-assignment`, compact JSON containing the Node UID, its
   assignment generation, the exact rack and coordinate, and the lowest rack
@@ -313,8 +321,9 @@ Node is bound, moved or released. The control plane writes the annotation only
 after the rack's published state covers the binding, so a reader never pairs a
 new binding with older rack state. A profile or runtime policy change advances
 the rack's published state without writing the Node. When the control plane
-releases a Node, it removes the two labels and replaces the annotation with an
-unassigned tombstone that keeps the Node's latest assignment generation. If the
+releases a Node, it removes `mokka.nvidia.com/sgpu-assigned` and the clique
+label, and replaces the annotation with an unassigned tombstone that keeps the
+Node's latest assignment generation; the recorded label stays with it. If the
 leader stops between the rack and Node writes, the next leader finishes the
 change from what the rack and the Node store. An assignment generation never
 repeats or goes down.
@@ -412,7 +421,7 @@ has cluster permissions. Within that release, its namespace-local Lease
 prevents replicas from reconciling concurrently; cluster-wide Lease permissions
 are unnecessary under the single-installation invariant. Every replica keeps a
 synchronized informer view of profiles, inventories, racks, runtime policies,
-eligible Nodes, and durable rack-slot assignments. Only the elected leader attaches reconciliation
+eligible Nodes, Nodes that carry an assignment, and durable rack-slot assignments. Only the elected leader attaches reconciliation
 handlers and runs workers. A standby reports ready after its caches synchronize
 and it observes the elected leader; the leader additionally waits for its
 handlers to replay the current caches and its workers to start. Upgrades use a
@@ -426,4 +435,5 @@ heartbeat-based reclamation, Node lease, or cross-rack switch graph. The only
 Lease is Kubernetes leader election. A rack's
 [published state](crd-reference.md#sgpurackpublication) in `SGPURack.status.published`
 advances when a Node is bound, moved or released, and when an inventory, profile
-or runtime policy change alters the inputs the rack's state is built from.
+or runtime policy change alters the inputs the rack's state is built from. No
+endpoint serves a rack's state yet.

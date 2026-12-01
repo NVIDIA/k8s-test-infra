@@ -925,9 +925,10 @@ func setStatusProjection(
 		node.Labels = make(map[string]string)
 	}
 	node.Labels[sgpumetadata.AssignedLabel] = "true"
+	node.Labels[sgpumetadata.AssignmentRecordedLabel] = "true"
 	node.Labels[sgpumetadata.CliqueLabel] =
 		fmt.Sprintf("%s.%d", rack.Spec.Identity.FabricUUID, rack.Spec.Identity.CliqueID)
-	labels := []string{sgpumetadata.AssignedLabel, sgpumetadata.CliqueLabel}
+	labels := []string{sgpumetadata.AssignedLabel, sgpumetadata.CliqueLabel, sgpumetadata.AssignmentRecordedLabel}
 	if node.Annotations == nil {
 		node.Annotations = make(map[string]string)
 	}

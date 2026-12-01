@@ -471,7 +471,7 @@ spec:
     # Nodes 1-17
 ```
 
-KWOK racks are rendered and bound exactly like CPU racks, so their simulated GPUs keep stable UUIDs, serials, PCI addresses, and NUMA placement, and their Nodes get the same [projection](../0001-mokka-control-plane/README.md#architecture): `mokka.nvidia.com/sgpu-assigned`, `nvidia.com/gpu.clique` and the `mokka.nvidia.com/sgpu-assignment` annotation. The `mokka.nvidia.com/kwok-shard` label names the data plane replica that serves the rack ([Sharding](#sharding)).
+KWOK racks are rendered and bound exactly like CPU racks, so their simulated GPUs keep stable UUIDs, serials, PCI addresses, and NUMA placement, and their Nodes get the same [projection](../0001-mokka-control-plane/README.md#architecture): `mokka.nvidia.com/sgpu-assigned`, `mokka.nvidia.com/sgpu-assignment-recorded`, `nvidia.com/gpu.clique` and the `mokka.nvidia.com/sgpu-assignment` annotation. The `mokka.nvidia.com/kwok-shard` label names the data plane replica that serves the rack ([Sharding](#sharding)).
 
 #### KWOK Components
 
@@ -544,7 +544,7 @@ The source owns the Node: its name, taints, and CPU, memory and pod capacity. Th
 
 Once the control plane binds the Node to a rack slot, two things happens to it:
 
-- the control plane projects the binding, exactly as on a CPU Node: `mokka.nvidia.com/sgpu-assigned`, `nvidia.com/gpu.clique` and the `mokka.nvidia.com/sgpu-assignment` annotation;
+- the control plane projects the binding, exactly as on a CPU Node: `mokka.nvidia.com/sgpu-assigned`, `mokka.nvidia.com/sgpu-assignment-recorded`, `nvidia.com/gpu.clique` and the `mokka.nvidia.com/sgpu-assignment` annotation;
 - the [KWOK data plane](#kwok-data-plane) publishes the GPUs, as `nvidia.com/gpu` in Node's capacity and allocatable or as a ResourceSlice, and GFD and NFD labels ([Publishing the GPUs](#publishing-the-gpus)).
 
 The control plane binds KWOK Nodes as it binds CPU Nodes: 
@@ -1050,7 +1050,7 @@ zones:
 
 ##### Rack State
 
-The data plane applies the same compiled state the node daemon applies on CPU racks ([MEP0003](../0003-node-agent/README.md#state)), but it doesn't compile it. The state holds everything the daemons of a GPU Node would report: software versions such as the driver and CUDA, the GPU model, each GPU's identity with its PCIe and NUMA placement, the fabric clique, and each GPU's effective runtime state, its profile defaults with the accepted [`SGPURuntimePolicy`](../0001-mokka-control-plane/README.md#sgpuruntimepolicy) overrides applied. [MEP0001](../0001-mokka-control-plane/README.md#runtime-view-computation-and-delivery) gives policy acceptance and this compilation to the control plane, which compiles the state on request and never stores it. DRA devices, ComputeDomain reports, NodeResourceTopology zones and metric labels need the static part, and the runtime part drives telemetry now and GPU health once fault injection is in scope, so the data plane fetches the whole state instead of reading racks and profiles itself. It publishes a Node's GPUs only once the control plane serves the Node's assignment with its state, as the node daemon waits for its assignment on a CPU Node.
+The data plane applies the same compiled state the node daemon applies on CPU racks ([MEP0003](../0003-node-agent/README.md#state)), but it doesn't compile it. The state holds everything the daemons of a GPU Node would report: software versions such as the driver and CUDA, the GPU model, each GPU's identity with its PCIe and NUMA placement, the fabric clique, and each GPU's effective runtime state, its profile defaults with the accepted [`SGPURuntimePolicy`](../0001-mokka-control-plane/README.md#sgpuruntimepolicy) overrides applied. [MEP0001](../0001-mokka-control-plane/README.md#runtime-view-computation-and-delivery) gives policy acceptance and this compilation to the control plane, which compiles the state on request and never stores it. DRA devices, ComputeDomain reports, NodeResourceTopology zones and metric labels need the static part, and the runtime part drives telemetry now and GPU health once fault injection is in scope, so the data plane fetches the whole state instead of reading racks and profiles itself. It publishes a Node's GPUs once the state lists the Node in a slot.
 
 Of the runtime settings a SGPURuntimePolicy can make, KWOK Nodes show only GPU utilization, through `DCGM_FI_DEV_GPU_UTIL` ([DCGM Metrics](#dcgm-metrics)). A GPU Node shows the rest through NVML and through DCGM fields the data plane doesn't serve: `deviceState`, `modes`, and the performance state, memory utilization, power, temperature and clocks in `telemetry`. The data plane ignores them, but the control plane still [accepts](../0001-mokka-control-plane/README.md#sgpuruntimepolicy) a policy that sets them, since one policy can select both CPU and KWOK racks, and on CPU racks they take effect. When an accepted policy sets them for KWOK racks, the control plane records a Warning Event on the policy that names those settings and the KWOK rack groups they don't affect. The control plane keeps the list of settings KWOK Nodes show.
 
@@ -1146,7 +1146,7 @@ A rack's state is compiled from the published generation it names. For each rack
 
 Only a replica that isn't ready at all answers `503`, and the data plane retries the batch with backoff. 
 
-This is [MEP0001's minimum-generation check](../0001-mokka-control-plane/README.md#runtime-view-computation-and-delivery), applied per rack. Each Node entry names the Kubernetes Node bound to the slot and its assignment generation, and the data plane applies [the node daemon's ordering](../0001-mokka-control-plane/README.md#node-agent) to each Node: it accepts a Node's state only if the pair of assignment generation and rack published generation doesn't go backwards. The control plane includes a Node only once its projection is published, so the data plane never publishes GPUs for an unsettled binding, and keeps a Node whose binding it's releasing, marked `releasing`, until the data plane has [removed what it published](#publishing-the-gpus). The endpoint is a batch form of the per-Node one the node daemon polls.
+This is [MEP0001's minimum-generation check](../0001-mokka-control-plane/README.md#runtime-view-computation-and-delivery), applied per rack. Each Node entry names the Kubernetes Node bound to the slot and its assignment generation, and the data plane applies [the node daemon's ordering](../0001-mokka-control-plane/README.md#node-agent) to each Node: it accepts a Node's state only if the pair of assignment generation and rack published generation doesn't go backwards. The control plane lists a bound Node with its GPUs as soon as the rack's published state includes the binding, without waiting for the Node's projection. The rack holds the binding, and the data plane orders each Node by that pair, so a Node whose projection fails doesn't hold back its rack. The control plane keeps a Node whose binding it's releasing, marked `releasing`, until the data plane has [removed what it published](#publishing-the-gpus). The endpoint is a batch form of the per-Node one the node daemon polls.
 
 Batching keeps both sides cheap:
 
@@ -1254,13 +1254,14 @@ The scheme accepts three limits:
 
 Each service lists and watches only the objects it needs, and the API server applies the selectors, so little else reaches the service's cache.
 
-The control plane's first two filters exist today, and the [Lease](#shard-leases) watch is new:
+The control plane's first three filters exist today, and the [Lease](#shard-leases) watch is new:
 
-| Resource                                       | Server-side selector                          | Result                                                |
-|------------------------------------------------|-----------------------------------------------|-------------------------------------------------------|
-| `SGPUInventory`, `SGPURackProfile`, `SGPURack` | none                                          | creates and retires every rack                        |
-| `Node`                                         | `mokka.nvidia.com/sgpu-node=true`             | receives every Node that asks for a slot, CPU or KWOK |
-| `Lease`                                        | `mokka.nvidia.com/shard-ring=kwok-data-plane` | the data plane's shard Leases                         |
+| Resource                                       | Server-side selector                                                              | Result                                                                 |
+|------------------------------------------------|-----------------------------------------------------------------------------------|------------------------------------------------------------------------|
+| `SGPUInventory`, `SGPURackProfile`, `SGPURack` | none                                                                              | creates and retires every rack                                         |
+| `Node`                                         | `mokka.nvidia.com/sgpu-node=true`                                                 | receives every Node that asks for a slot, CPU or KWOK                  |
+| `Node`                                         | `mokka.nvidia.com/sgpu-assignment-recorded=true,mokka.nvidia.com/sgpu-node!=true` | keeps a bound Node that stops asking for a slot until its release ends |
+| `Lease`                                        | `mokka.nvidia.com/shard-ring=kwok-data-plane`                                     | the data plane's shard Leases                                          |
 
 The [KWOK provisioner](#kwok-provisioner) reads its groups and sees only the Nodes it created:
 

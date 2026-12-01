@@ -17,34 +17,39 @@ import (
 )
 
 // ErrNotPublished reports that the rack's published state does not cover its
-// current spec, or that the profile or a runtime policy is not the version the
-// published state names. A reader retries once its cache holds the published
-// inputs.
+// current spec, or that the inventory, the profile or a runtime policy is not
+// the version the published state names. A reader retries once its cache holds
+// the published inputs.
 var ErrNotPublished = errors.New("the rack's published state does not name these inputs")
 
 // Input is what a rack's state is compiled from, as the caller's caches hold
 // it.
 type Input struct {
-	Rack    *mokkav1alpha1.SGPURack
-	Profile *mokkav1alpha1.SGPURackProfile
+	Rack *mokkav1alpha1.SGPURack
+	// Inventory is the rack's inventory. The state takes nothing from it, but
+	// the inventory's version decided which policies the published state
+	// lists, so the state is compiled only while the inventory is the version
+	// the published state names.
+	Inventory *mokkav1alpha1.SGPUInventory
+	Profile   *mokkav1alpha1.SGPURackProfile
 	// Policies are cached runtime policies, such as those that target the
 	// rack's inventory. Only those the rack's published state lists apply, at
 	// the generations it lists, so a deleted policy still in the cache doesn't.
 	Policies []*mokkav1alpha1.SGPURuntimePolicy
 	// Assignments are the assignment annotations of the rack's bound Nodes,
-	// decoded and keyed by Node UID. They include Nodes that lost the
-	// mokka.nvidia.com/sgpu-node label, which the control plane's filtered
-	// Node cache drops: losing the label releases the binding, and only the
-	// release's tombstone marks the slot releasing.
+	// decoded and keyed by Node UID. Only a release's tombstone changes the
+	// state. They must include a Node that lost the mokka.nvidia.com/sgpu-node
+	// label: it stays bound until its release ends, and only its annotation
+	// shows the release.
 	Assignments map[types.UID]sgpuassignment.Assignment
 }
 
-// Compile builds the rack's state from the rack and the profile and runtime
-// policy versions its published state names. It makes no API calls and copies
-// what it takes from its inputs, so every replica compiles the same state from
-// the same objects.
+// Compile builds the rack's state from the rack and the inventory, profile and
+// runtime policy versions its published state names. It makes no API calls and
+// copies what it takes from its inputs, so every replica compiles the same state
+// from the same objects.
 func Compile(in Input) (RackState, error) {
-	if err := checkPublished(in.Rack, in.Profile); err != nil {
+	if err := checkPublished(in.Rack, in.Inventory, in.Profile); err != nil {
 		return RackState{}, err
 	}
 	policies, err := publishedPolicies(in.Rack, in.Policies)
@@ -72,12 +77,22 @@ func Compile(in Input) (RackState, error) {
 }
 
 // checkPublished reports ErrNotPublished unless the rack's published state
-// covers its current spec and names the profile's exact version.
-func checkPublished(rack *mokkav1alpha1.SGPURack, profile *mokkav1alpha1.SGPURackProfile) error {
+// covers its current spec and names the inventory's and the profile's exact
+// versions.
+func checkPublished(
+	rack *mokkav1alpha1.SGPURack,
+	inventory *mokkav1alpha1.SGPUInventory,
+	profile *mokkav1alpha1.SGPURackProfile,
+) error {
 	published := rack.Status.Published
 	if published == nil || published.RackSpecGeneration != rack.Generation {
 		return fmt.Errorf("%w: rack %q has no published state for spec generation %d",
 			ErrNotPublished, rack.Name, rack.Generation)
+	}
+	if !publishedInventory(rack, inventory) {
+		return fmt.Errorf("%w: rack %q publishes SGPUInventory %q UID %q at generation %d",
+			ErrNotPublished, rack.Name, rack.Spec.InventoryRef.Name, published.InventoryRef.UID,
+			published.InventoryRef.Generation)
 	}
 	named := published.ProfileRef
 	if profile == nil || profile.Name != rack.Spec.ProfileRef.Name || profile.UID != named.UID ||
@@ -86,6 +101,14 @@ func checkPublished(rack *mokkav1alpha1.SGPURack, profile *mokkav1alpha1.SGPURac
 			ErrNotPublished, rack.Name, rack.Spec.ProfileRef.Name, named.UID, named.Generation)
 	}
 	return nil
+}
+
+// publishedInventory reports whether the inventory is the rack's, at the
+// version the rack's published state names.
+func publishedInventory(rack *mokkav1alpha1.SGPURack, inventory *mokkav1alpha1.SGPUInventory) bool {
+	named := rack.Status.Published.InventoryRef
+	return inventory != nil && inventory.Name == rack.Spec.InventoryRef.Name && inventory.UID == named.UID &&
+		inventory.Generation == named.Generation
 }
 
 // publishedPolicies returns the cached runtime policies the rack's published
@@ -123,7 +146,9 @@ func defaultRuntime(profile *mokkav1alpha1.SGPURackProfile) *mokkav1alpha1.Runti
 // compileNodes lists every slot in index order. A slot whose binding is being
 // released lists only its Node, at the generation of the release's tombstone;
 // every other slot lists its GPUs in index order, each with its effective
-// runtime.
+// runtime. A bound slot lists its GPUs whatever its Node's annotation records:
+// the rack is the authority for the binding, so a Node whose projection lags or
+// fails doesn't hold back its rack.
 func compileNodes(
 	rack *mokkav1alpha1.SGPURack,
 	defaults *mokkav1alpha1.RuntimeState,
