@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 NVIDIA CORPORATION
 
-package kwok
+package dataplane
 
 import (
 	"context"
@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/urfave/cli/v3"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -22,52 +21,7 @@ import (
 	mokkafake "github.com/NVIDIA/k8s-test-infra/pkg/generated/clientset/versioned/fake"
 )
 
-func parseConfig(t *testing.T, args []string) (config, error) {
-	t.Helper()
-	var c config
-	app := NewCommand()
-	app.Commands[0].Action = func(_ context.Context, cmd *cli.Command) error {
-		var err error
-		c, err = configFrom(cmd)
-		return err
-	}
-	err := app.Run(t.Context(), append([]string{"mokka-kwok"}, args...))
-	return c, err
-}
-
-func TestKubeAPILimits(t *testing.T) {
-	t.Parallel()
-	args := []string{"data-plane", "--shard-name=replica-0"}
-	c, err := parseConfig(t, append(args, "--kube-api-qps=12.5", "--kube-api-burst=23"))
-	require.NoError(t, err)
-	require.InDelta(t, 12.5, c.kubeQPS, 0.001)
-	require.Equal(t, 23, c.kubeBurst)
-	for _, flag := range []string{"--kube-api-qps=0", "--kube-api-qps=NaN", "--kube-api-burst=0"} {
-		_, err := parseConfig(t, append(args, flag))
-		require.Error(t, err)
-	}
-}
-
-func TestLoggingOptions(t *testing.T) {
-	t.Setenv("MOKKA_LOG_LEVEL", "invalid-level")
-	args := []string{"mokka-kwok", "data-plane", "--shard-name=replica-0", "--log-level=warn"}
-	require.ErrorContains(t, NewCommand().Run(t.Context(), args[:3]), "unknown log level")
-	t.Setenv("MOKKA_LOG_FORMAT", "invalid-format")
-	require.ErrorContains(t, NewCommand().Run(t.Context(), args), "unknown log format")
-}
-
-func TestConfig(t *testing.T) {
-	t.Parallel()
-	c, err := parseConfig(t, []string{"data-plane", "--shard-name", "replica-0"})
-	require.NoError(t, err)
-	require.Equal(t, config{kubeQPS: 50, kubeBurst: 100, shard: "replica-0", listen: ":8080"}, c)
-	for _, args := range [][]string{nil, {"data-plane"}, {"data-plane", "--shard-name", "bad/name"}, {"data-plane", "--shard-name", "valid", "--listen-addr", "bad"}} {
-		_, err = parseConfig(t, args)
-		require.Error(t, err)
-	}
-}
-
-func TestRackDataPlane(t *testing.T) {
+func TestReplica(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	rack := &mokkav1.SGPURack{ObjectMeta: metav1.ObjectMeta{Name: "owned", UID: "first", Labels: map[string]string{inventory.KWOKShardLabel: "replica-0"}}}
@@ -85,12 +39,14 @@ func TestRackDataPlane(t *testing.T) {
 	initial.Name = "initial"
 	initial.Spec.NodeName = "initial-node"
 	kube := kubefake.NewSimpleClientset(pod, foreign, initial)
-	m := newDataPlane(mokka, kube, "replica-0")
+	m, err := newReplica(mokka, kube, "replica-0")
+	require.NoError(t, err)
+	require.False(t, m.Readiness().OK)
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- m.run(runCtx, config{shard: "replica-0", listen: "127.0.0.1:0"}) }()
+	go func() { done <- m.Run(runCtx) }()
 	t.Cleanup(func() { cancel(); require.NoError(t, <-done) })
-	require.Eventually(t, m.pods.hasSynced, 5*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return m.Readiness().OK }, 5*time.Second, 10*time.Millisecond)
 	require.Equal(t, []string{"owned"}, m.racks.GetStore().ListKeys())
 	owned, err := m.racks.GetIndexer().IndexKeys(rackUIDIndex, "first")
 	require.NoError(t, err)

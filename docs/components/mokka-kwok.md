@@ -6,8 +6,10 @@ in memory by UID and keeps Pods only for nodes bound to those racks. When a
 node gains a slot, the data plane lists Pods already on that node. When the
 node leaves its last assigned rack, it drops those Pods from memory.
 
-The process uses its Kubernetes service account. It listens on `:8080` by
-default. Use `--listen-addr` to change the address. `/healthz` reports process
+By default, the replica connects to the Kubernetes API with its Pod service
+account. To use a kubeconfig file, pass `--kubeconfig=/path/to/config`.
+
+The process listens on `:8080` by default. Use `--listen-addr` to change the address. `/healthz` reports process
 health. `/readyz` becomes healthy after the rack and Pod watches sync.
 
 Use `--kube-api-qps` and `--kube-api-burst` to set the request rate and burst
