@@ -94,11 +94,8 @@ type scrubber struct {
 	seen         map[string]map[string]string
 	next         map[string]int
 	learned      map[string]string // serial value -> kind, found by learn
-	// knownGUIDs holds the GUIDs learn found standing alone (guidKey form), so
-	// a link-local GID that carries one keeps that GUID's placeholder.
-	knownGUIDs map[string]bool
-	log        []substitution
-	counts     map[string]int
+	log          []substitution
+	counts       map[string]int
 }
 
 type substitution struct{ kind, from, to string }
@@ -113,7 +110,6 @@ func newScrubber(replacements [][2]string) *scrubber {
 		seen:         map[string]map[string]string{},
 		next:         map[string]int{},
 		counts:       map[string]int{},
-		knownGUIDs:   map[string]bool{},
 		learned:      map[string]string{},
 	}
 }
@@ -182,9 +178,48 @@ func (s *scrubber) placeholder(kind, value string) string {
 	return out
 }
 
+// eui64MAC returns the MAC a 64-bit ID (16 hex digits) is the modified EUI-64
+// of: one with ff:fe in its middle, as a RoCE port's GUID and link-local GID
+// are its interface's MAC.
+func eui64MAC(key string) (string, bool) {
+	if len(key) != 16 || key[6:10] != "fffe" {
+		return "", false
+	}
+	b0, err := strconv.ParseUint(key[0:2], 16, 8)
+	if err != nil {
+		return "", false
+	}
+	return fmt.Sprintf("%02x:%s:%s:%s:%s:%s", b0^2, key[2:4], key[4:6], key[10:12], key[12:14], key[14:16]), true
+}
+
+// eui64Placeholder is the placeholder of an ID that is a MAC's EUI-64, as 16
+// hex digits: the EUI-64 of that MAC's placeholder. So the MAC, the port GUID
+// and the link-local GID built from it keep their relation, wherever each
+// appears. An ID built from a placeholder MAC stays.
+func (s *scrubber) eui64Placeholder(key string) (string, bool) {
+	mac, ok := eui64MAC(key)
+	if !ok {
+		return "", false
+	}
+	if isPlaceholder("mac", mac) {
+		return key, true
+	}
+	m, err := net.ParseMAC(s.placeholder(kindMAC, mac))
+	if err != nil {
+		return "", false
+	}
+	return fmt.Sprintf("%02x%02x%02xfffe%02x%02x%02x", m[0]^2, m[1], m[2], m[3], m[4], m[5]), true
+}
+
 // guidPlaceholder keeps the notation of the original: an RDMA node GUID written
 // as cc30:8903:00cb:be0e stays four groups of four digits.
 func (s *scrubber) guidPlaceholder(value string) string {
+	if p, ok := s.eui64Placeholder(guidKey(value)); ok {
+		out := groupHex(p, 4, ":")
+		s.counts[kindGUID]++
+		s.log = append(s.log, substitution{kindGUID, value, out})
+		return out
+	}
 	n := s.number(kindGUID, value)
 	s.counts[kindGUID]++
 	out := fmt.Sprintf("0000:0000:0000:%04x", n)
@@ -237,10 +272,6 @@ var (
 	// flint prints a NIC's GUIDs and MACs as bare hex: Base GUID, Base MAC
 	// and, on a ConnectX-8, System, Node, Port and Allocated GUID.
 	baseIDRE = regexp.MustCompile(`(?m)^((?:Orig )?(?:[A-Z][a-z]+ )?(GUID|MAC):\s+)([0-9a-fA-F]{12,16})\b`)
-
-	// GUIDs that stand alone, not inside a longer address: in colon form or
-	// as 0x and 16 digits.
-	guidAloneRE = regexp.MustCompile(`(?:^|[^0-9a-fA-F:])([0-9a-fA-F]{4}(?::[0-9a-fA-F]{4}){3})(?:$|[^0-9a-fA-F:])|\b0x([0-9a-fA-F]{16})\b`)
 
 	xmlElementRE = regexp.MustCompile(
 		`(<(serial|chassis_serial_number|pdi|gpu_fabric_guid)>)([^<]*)(</(?:serial|chassis_serial_number|pdi|gpu_fabric_guid)>)`)
@@ -338,19 +369,8 @@ func groupHex(hex string, n int, sep string) string {
 	return strings.Join(parts, sep)
 }
 
-// learnGUIDs records the GUIDs that stand alone in text, so a link-local GID
-// that carries one takes that GUID's placeholder wherever the two appear.
-func (s *scrubber) learnGUIDs(text string) {
-	for _, m := range guidAloneRE.FindAllStringSubmatch(text, -1) {
-		if v := m[1] + m[2]; !notAnID(v) {
-			s.knownGUIDs[guidKey(v)] = true
-		}
-	}
-}
-
 // learn records the serial numbers in text, so scrub can find them elsewhere.
 func (s *scrubber) learn(text string) {
-	s.learnGUIDs(text)
 	for _, p := range learnPatterns {
 		for _, m := range p.re.FindAllStringSubmatch(text, -1) {
 			values := []string{m[1]}
@@ -368,7 +388,6 @@ func (s *scrubber) learn(text string) {
 
 //nolint:cyclop // one branch per kind of identifier; splitting it would hide the order the rules apply in
 func (s *scrubber) scrub(text string) string {
-	s.learnGUIDs(text)
 	for _, r := range s.replacements {
 		text = strings.ReplaceAll(text, r[0], r[1])
 	}
@@ -498,9 +517,17 @@ func (s *scrubber) replaceToken(group, match, text string, start, end int) (stri
 	case "ipoib":
 		return s.ipoibPlaceholder(match)
 	case "hex16":
-		// Kernel virtual addresses (module load addresses) look like GUIDs.
-		if strings.HasPrefix(strings.ToLower(match), "0xffff") {
+		// Kernel virtual addresses (module load addresses) look like GUIDs,
+		// and so do flag words and masks, such as ibv_devinfo's
+		// device_cap_flags_ex.
+		if strings.HasPrefix(strings.ToLower(match), "0xffff") || onFlagLine(text, start) {
 			return "", false
+		}
+		if p, ok := s.eui64Placeholder(guidKey(match)); ok {
+			out := "0x" + p
+			s.counts[kindGUID]++
+			s.log = append(s.log, substitution{kindGUID, match, out})
+			return out, true
 		}
 		return s.placeholder(kindGUID, match), true
 	case "guid":
@@ -552,7 +579,7 @@ func (s *scrubber) linkLocalPlaceholder(addr netip.Addr) (string, bool) {
 	if notAnID(id) {
 		return "", false
 	}
-	if s.knownGUIDs[guidKey(id)] || b[11] != 0xff || b[12] != 0xfe {
+	if b[11] != 0xff || b[12] != 0xfe {
 		return "fe80:0000:0000:0000:" + s.guidPlaceholder(id), true
 	}
 	mac := fmt.Sprintf("%02x:%02x:%02x:%02x:%02x:%02x", b[8]^2, b[9], b[10], b[13], b[14], b[15])
@@ -564,11 +591,12 @@ func (s *scrubber) linkLocalPlaceholder(addr netip.Addr) (string, bool) {
 }
 
 // ipoibPlaceholder scrubs an IPoIB hardware address: its last 8 bytes are the
-// port GUID, which takes that GUID's placeholder. An address that carries no
-// link-local GID, such as the broadcast address, names no port and stays.
+// port GUID, which takes that GUID's placeholder, whatever the subnet prefix
+// before it. A multicast GID, such as the broadcast address's, names no port
+// and stays.
 func (s *scrubber) ipoibPlaceholder(match string) (string, bool) {
 	b := strings.Split(strings.ToLower(match), ":")
-	if b[4] != "fe" || b[5] != "80" {
+	if b[4] == "ff" {
 		return "", false
 	}
 	id := strings.Join([]string{b[12] + b[13], b[14] + b[15], b[16] + b[17], b[18] + b[19]}, ":")
@@ -672,20 +700,32 @@ func isPlaceholder(group, v string) bool {
 	case "enx":
 		return strings.HasPrefix(v, "enx02000000")
 	case "hex16", "guid":
-		return notAnID(v)
+		return notAnID(v) || strings.HasPrefix(guidKey(v), eui64PlaceholderPrefix)
 	case "ipv6":
 		v = strings.ToLower(v)
 		return strings.HasPrefix(v, "fe80:0000:0000:0000:0000:0000:0000:") || // a GUID's, or an older scrub's
 			strings.HasPrefix(v, "fe80:0000:0000:0000:0000:00ff:fe") || // a MAC's
 			strings.HasPrefix(v, "2001:0db8:0000:0000:0000:0000:0000:")
 	case "ipoib":
-		return strings.HasPrefix(strings.ToLower(v)[12*3:], "00:00:00:00:00:00:")
+		guid := strings.ToLower(v)[12*3:]
+		return strings.HasPrefix(guid, "00:00:00:00:00:00:") || strings.HasPrefix(guid, "00:00:00:ff:fe:00:")
 	case "machine":
 		return strings.HasPrefix(v, "0000000000000000000000000000")
 	case "ipv4":
 		return strings.HasPrefix(v, "192.0.2.") || strings.HasPrefix(v, "198.51.100.")
 	}
 	return false
+}
+
+// eui64PlaceholderPrefix starts the EUI-64 of every placeholder MAC
+// (02:00:00:00:…), in guidKey form.
+const eui64PlaceholderPrefix = "000000fffe00"
+
+// onFlagLine reports whether the value at start sits on a line whose field
+// is a flag word or a mask, which a 16-digit hex value there is, not an ID.
+func onFlagLine(text string, start int) bool {
+	field := strings.ToLower(text[strings.LastIndexByte(text[:start], '\n')+1 : start])
+	return strings.Contains(field, "flags") || strings.Contains(field, "mask")
 }
 
 // guidKey is the 64-bit value a GUID names, the same in 0x and colon notation.

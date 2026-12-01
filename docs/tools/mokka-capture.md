@@ -200,7 +200,7 @@ every source directory.
 | Link-local IPv6 addresses (`fe80::…`), such as RDMA GIDs, whose interface ID is a GUID or a MAC | Built from that GUID's or MAC's placeholder: `fe80:0000:0000:0000:0000:0000:0000:000N` or `fe80:0000:0000:0000:0000:00ff:fe00:000N` |
 | Other IPv6 addresses in any notation (`fd00::12`, `::ffff:10.0.0.7`), such as node addresses and RoCE GIDs of IP addresses | `2001:0db8:0000:…:000N` |
 | MAC addresses, and `enx<mac>` interface names | `02:00:00:00:00:0N` |
-| IPoIB hardware addresses (20 bytes, ending in the port GUID) | The first 12 bytes, then the GUID's placeholder: `…:fe:80:00:00:00:00:00:00:00:00:00:00:00:0N` |
+| IPoIB hardware addresses (20 bytes, ending in the port GUID), whatever their subnet prefix | The first 12 bytes, then the GUID's placeholder: `…:fe:80:00:00:00:00:00:00:00:00:00:00:00:0N` |
 | IPv4 addresses | `192.0.2.N` |
 | Anything given with `-replace old=new` | `new` |
 
@@ -220,15 +220,21 @@ Rules that follow from keeping the data useful:
 - **Relations inside a value survive.** GID 0 of an InfiniBand port carries the
   port GUID, a RoCE link-local GID carries its interface's MAC, and an IPoIB
   address carries the port GUID, so their placeholders carry that GUID's or
-  MAC's placeholder. An interface ID that appears elsewhere as a GUID is taken
-  as a GUID; otherwise one with `ff:fe` in its middle is taken as a MAC.
+  MAC's placeholder. An ID with `ff:fe` in its middle is a MAC's EUI-64, as a
+  RoCE port's GUID is, wherever it appears: as a GUID, inside a GID or inside an
+  IPoIB address, it takes the EUI-64 of that MAC's placeholder
+  (`0000:00ff:fe00:000N`, `0x000000fffe00000N`), so the MAC, the port GUID and
+  the GID stay related.
 - **Absent values stay.** Empty, `N/A` and all-zero values are not rewritten.
 - **Things that look like identifiers but are not stay.** Version numbers
   (`99.00.16.55`), netmasks, the unspecified, loopback and broadcast addresses,
   16-digit hex values below 2^32 or all ones in their low bits, such as clock
-  event and timestamp masks (no ID is either), kernel virtual addresses
+  event and timestamp masks (no ID is either), 16-digit hex values on a line
+  whose field names flags or a mask, such as `device_cap_flags_ex` in
+  `ibv_devinfo -v`, kernel virtual addresses
   (`0xffff…`) and the link-local prefix `fe80::` of a GID; IPv6 loopback,
-  multicast and the unspecified address; and colon-separated text that is not an
+  multicast and the unspecified address, and IPoIB addresses of multicast GIDs,
+  such as the broadcast address; and colon-separated text that is not an
   address on its own: times, `std::vector`, or `a::b`, which has no digit.
 - **File and directory names are scrubbed too**, so `-replace worker-7=node-a`
   renames a `worker-7/` directory.

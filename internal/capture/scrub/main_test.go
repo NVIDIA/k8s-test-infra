@@ -69,9 +69,58 @@ func TestGUIDForms(t *testing.T) {
 	out := s.scrub("node_guid cc30:8903:00cb:be0e\nport 0xcc30890300cbbe0e\nsys 0xCC30890300CBBE0E\n" +
 		"other 0xce3089fffecbbe0e\ngid fe80:0000:0000:0000:ce30:89ff:fecb:be0e\nsubnet_prefix fe80:0000:0000:0000\n")
 
+	// other is a MAC's EUI-64 (ff:fe in its middle), so it and the GID built
+	// from it take the EUI-64 of that MAC's placeholder.
 	want := "node_guid 0000:0000:0000:0001\nport 0x0000000000000001\nsys 0x0000000000000001\n" +
-		"other 0x0000000000000002\ngid fe80:0000:0000:0000:0000:0000:0000:0002\nsubnet_prefix fe80:0000:0000:0000\n"
+		"other 0x000000fffe000001\ngid fe80:0000:0000:0000:0000:00ff:fe00:0001\nsubnet_prefix fe80:0000:0000:0000\n"
 	require.Equal(t, want, out, "one ID keeps one number in every notation; a link-local prefix is not an identifier")
+}
+
+// TestFlagWordsStay checks that a 16-digit hex value on a flags or mask line,
+// such as ibv_devinfo's device_cap_flags_ex, keeps its value: it is no ID.
+func TestFlagWordsStay(t *testing.T) {
+	t.Parallel()
+	in := "\tdevice_cap_flags_ex:\t\t0x2000001021361C36\n" +
+		"\t\t\t\t\tUnknown flags: 0x200000000000000c\n" +
+		"\tport_cap_mask:\t0x123456789abcdef0\n" +
+		"\tnode_guid:\t0x2000001021361c36\n"
+	want := "\tdevice_cap_flags_ex:\t\t0x2000001021361C36\n" +
+		"\t\t\t\t\tUnknown flags: 0x200000000000000c\n" +
+		"\tport_cap_mask:\t0x123456789abcdef0\n" +
+		"\tnode_guid:\t0x0000000000000001\n"
+	require.Equal(t, want, newScrubber(nil).scrub(in), "the same value on a GUID line is still scrubbed")
+}
+
+// TestARoCEPortKeepsItsMACRelation checks that a RoCE port's GUID, which
+// ibstat prints as its interface's MAC in EUI-64 form, its link-local GID and
+// the MAC itself keep their relation, whichever comes first.
+func TestARoCEPortKeepsItsMACRelation(t *testing.T) {
+	t.Parallel()
+	in := "Port GUID: 0x5e2573fffea1b2c3\n" +
+		"port_guid 5e25:73ff:fea1:b2c3\n" +
+		"gid fe80:0000:0000:0000:5e25:73ff:fea1:b2c3\n" +
+		"address 5c:25:73:a1:b2:c3\n" +
+		"Base GUID: 5e2573fffea1b2c3\n"
+	want := "Port GUID: 0x000000fffe000001\n" +
+		"port_guid 0000:00ff:fe00:0001\n" +
+		"gid fe80:0000:0000:0000:0000:00ff:fe00:0001\n" +
+		"address 02:00:00:00:00:01\n" +
+		"Base GUID: 000000fffe000001\n"
+	out := newScrubber(nil).scrub(in)
+	require.Equal(t, want, out)
+	require.Equal(t, want, newScrubber(nil).scrub(out), "scrubbing the output again changes nothing")
+}
+
+// TestIPoIBAddressesWithAnySubnetPrefix checks that an IPoIB address's port
+// GUID is scrubbed whatever the subnet prefix before it, and that a multicast
+// address, such as the broadcast one, names no port and stays.
+func TestIPoIBAddressesWithAnySubnetPrefix(t *testing.T) {
+	t.Parallel()
+	in := "a 00:00:10:87:fe:c0:00:00:00:00:00:01:b8:3f:d2:03:00:12:34:56\n" +
+		"brd 00:ff:ff:ff:ff:12:40:1b:80:00:00:00:00:00:00:00:ff:ff:ff:ff\n"
+	want := "a 00:00:10:87:fe:c0:00:00:00:00:00:01:00:00:00:00:00:00:00:01\n" +
+		"brd 00:ff:ff:ff:ff:12:40:1b:80:00:00:00:00:00:00:00:ff:ff:ff:ff\n"
+	require.Equal(t, want, newScrubber(nil).scrub(in))
 }
 
 func TestSmallHexValuesStay(t *testing.T) {
@@ -143,8 +192,8 @@ func TestScrubbingItsOwnOutputChangesNothing(t *testing.T) {
 		"gid fe80:0000:0000:0000:ce30:89ff:fecb:be0e m 968e60b5fb53f1118000cc3089cbbe0e")
 
 	want := "GPU-00000000-0000-0000-0000-000000000000 uid 00000001-0000-0000-0000-000000000001 " +
-		"mac 02:00:00:00:00:01 ip 192.0.2.1 guid 0000:0000:0000:0001 0x0000000000000002 " +
-		"gid fe80:0000:0000:0000:0000:0000:0000:0002 m 00000000000000000000000000000001"
+		"mac 02:00:00:00:00:01 ip 192.0.2.1 guid 0000:0000:0000:0001 0x000000fffe000002 " +
+		"gid fe80:0000:0000:0000:0000:00ff:fe00:0002 m 00000000000000000000000000000001"
 	require.Equal(t, want, once)
 	require.Equal(t, want, newScrubber(nil).scrub(once), "scrubbing the output again changes nothing")
 }
