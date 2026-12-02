@@ -18,10 +18,10 @@ listed, the flag wins when both are set.
 | `--feature-gates` | `MOKKA_FEATURE_GATES` | empty | Comma-separated `Name=true\|false` pairs. See [Feature Gates](../feature-gates.md) |
 | `--config-source` | — | `file` | Read a local profile (`file`) or poll a configured HTTPS endpoint (`control-plane`). |
 | `--config` | `MOKKA_AGENT_CONFIG` | none | Path to the mock NVML YAML profile. Required only in file mode. |
-| `--control-plane-url` | — | none | HTTPS origin serving the node-state endpoint. |
+| `--control-plane-url` | — | none | Root HTTPS URL of the delivery server. |
 | `--control-plane-ca` | — | system trust | Optional PEM trust bundle for that endpoint. |
-| `--control-plane-token-file` | — | none | File containing the rotating Mokka delivery credential. Do not use the Kubernetes API token. |
-| `--control-plane-checkpoint-dir` | — | none | Existing agent-owned persistent directory with `0700` permissions, outside the injected driver tree. |
+| `--control-plane-token-file` | — | none | File containing the rotating delivery bearer token. |
+| `--control-plane-checkpoint-dir` | — | none | Directory for the last applied snapshot. |
 | `--control-plane-poll-interval` | — | `30s` | Time between successful polls, before jitter. |
 | `--topology` | `MOKKA_AGENT_TOPOLOGY` | empty | Path to the cluster ComputeDomain topology document |
 | `--host-root` | `MOKKA_AGENT_HOST_ROOT` | `/host` | Where the host filesystem is mounted in this process's namespace |
@@ -78,14 +78,43 @@ simulator, so no flag shadows them. The chart sets them — see
 
 ### Control-plane source
 
-The agent can poll an **authenticated** `GET /v1alpha1/nodes/{name}/state`
-endpoint. The in-tree control-plane service does not yet serve it; follow
+The polling client is implemented. To use it, deploy the agent manually with
+`--config-source=control-plane` and supply a server implementing the
+[authenticated node-state endpoint](../../enhancements/meps/0001-mokka-control-plane/node-agent-delivery.md).
+The in-tree control plane does not serve this endpoint, and the nvml-mock
+chart has no switch for this mode. Follow
 [#1285](https://github.com/NVIDIA/k8s-test-infra/issues/1285) and
-[#1287](https://github.com/NVIDIA/k8s-test-infra/issues/1287). The agent uses
-`NODE_NAME` and its Kubernetes API credential to GET that Node and verify its
-UID. This needs permission to `get` Nodes, not to list or modify them. The
-separate delivery credential must be authorized for that Node by the HTTPS
-endpoint.
+[#1287](https://github.com/NVIDIA/k8s-test-infra/issues/1287) for the remaining work.
+
+- Run the agent in a Kubernetes Pod with in-cluster service account credentials.
+  Set `NODE_NAME` from `spec.nodeName` using the Downward API. To verify the
+  Node's UID, grant the service account only `get` on the cluster-scoped
+  `nodes` resource for this lookup; restrict it to that Node's name with
+  `resourceNames` where practical. No Node list, watch, or write access is needed.
+- Mount a separate bearer credential at `--control-plane-token-file`. The
+  endpoint must authorize that token for this Node. Do not reuse the Kubernetes
+  API token. The agent rereads the delivery token on each request.
+- Set `--control-plane-url` to a root HTTPS URL, such as
+  `https://delivery.example.com` (an optional trailing slash is allowed). Do
+  not include a path prefix, credentials, query, or fragment.
+- Point `--control-plane-checkpoint-dir` at an absolute path to an existing,
+  writable, agent-owned `0700` directory on storage that survives agent Pod
+  replacement. The directory must not be a symlink or be inside the injected
+  driver tree.
+- Set `--control-plane-poll-interval` to a duration greater than `0` and at most
+  `5m`. The bounds apply to the configured interval, before jitter or retries.
+
+A node can start without an assignment. In that case `/startedz` waits for the
+first staging and apply waves, which may never run while the node stays idle.
+If the deployment must tolerate idle startup, use `/healthz` for the startup
+probe instead. This does not signal readiness or replace the `/stagedz` gate
+for device injection. If dependent containers rely on the `/startedz` startup
+barrier, require an assignment within the startup probe budget.
+
+Strict delivery cannot use `--container-runtime=containerd` with
+`--container-runtime-restart=none`: the agent cannot verify a manual restart
+and commit the snapshot. Use `systemd` for managed containerd, or leave runtime
+setup disabled if it is managed separately.
 
 A successful reconcile persists the snapshot and its cursor together. On
 restart, the agent re-applies that snapshot if the Kubernetes API still
