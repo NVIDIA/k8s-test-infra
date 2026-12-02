@@ -34,6 +34,9 @@ func agentSources(cmd *cli.Command, log *zap.Logger) (agent.StateSource, agent.D
 		}
 		return source.NewFileSource(path, cmd.String("topology"), cmd.Duration("resync-interval"), log), nil, nil
 	case "control-plane":
+		if err := validateDeliveryRuntime(cmd); err != nil {
+			return nil, nil, err
+		}
 		cp, err := controlPlaneSource(cmd)
 		return nil, cp, err
 	default:
