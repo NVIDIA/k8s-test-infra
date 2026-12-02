@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v3"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
 	"github.com/NVIDIA/k8s-test-infra/internal/cri"
 	"github.com/NVIDIA/k8s-test-infra/internal/cri/containerd"
 )
@@ -136,6 +137,80 @@ func TestStartContainerRuntimeRestartMode(t *testing.T) {
 			args := append([]string{"node-agent", "start", "--host-root=" + root}, tc.args...)
 			require.ErrorContains(t, newCLI().Run(t.Context(), args), tc.wantErr)
 			require.FileExists(t, overrides, "startup must fail before resetting runtime overrides")
+		})
+	}
+}
+
+func TestStartNUMASimulationMode(t *testing.T) {
+	t.Setenv("NODE_NAME", "")
+	for _, tc := range []struct {
+		name    string
+		mode    string
+		env     string
+		flags   []string
+		wantErr string
+	}{
+		{
+			name: "control-plane rejects NUMA flag",
+			mode: "control-plane", env: "false", flags: []string{"--numa-simulation"},
+			wantErr: "--numa-simulation is not supported with --config-source=control-plane",
+		},
+		{
+			name: "control-plane rejects NUMA environment",
+			mode: "control-plane", env: "true",
+			wantErr: "--numa-simulation is not supported with --config-source=control-plane",
+		},
+		{
+			name: "control-plane accepts NUMA disabled",
+			mode: "control-plane", env: "false",
+			wantErr: "control-plane mode requires NODE_NAME",
+		},
+		{
+			name: "file accepts NUMA enabled",
+			mode: "file", env: "true", flags: []string{"--config="},
+			wantErr: "--config is required in file mode",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MOKKA_NUMA_SIMULATION", tc.env)
+			root := t.TempDir()
+			overrides := filepath.Join(root, "config", "overrides.yaml")
+			require.NoError(t, os.Mkdir(filepath.Dir(overrides), 0o700))
+			require.NoError(t, os.WriteFile(overrides, []byte("previous overrides"), 0o600))
+
+			args := append([]string{"node-agent", "start", "--host-root=" + root, "--config-source=" + tc.mode}, tc.flags...)
+			require.ErrorContains(t, newCLI().Run(t.Context(), args), tc.wantErr)
+			require.FileExists(t, overrides, "startup must fail before resetting runtime overrides")
+		})
+	}
+}
+
+func TestFileModeNUMA(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		mode          string
+		enabled       string
+		wantSims      int
+		wantEnrichers int
+	}{
+		{mode: "file", enabled: "true", wantSims: 1, wantEnrichers: 1},
+		// File mode needs the simulator even when disabled to restore prior setup.
+		{mode: "file", enabled: "false", wantSims: 1},
+		// Delivery must not run file-mode NUMA reconcile or teardown.
+		{mode: "control-plane", enabled: "false"},
+	} {
+		t.Run(tc.mode+"/enabled="+tc.enabled, func(t *testing.T) {
+			t.Parallel()
+			h := host.New(t.TempDir())
+			command := newCLI()
+			command.Commands[0].Action = func(_ context.Context, cmd *cli.Command) error {
+				simulators, enrichers, err := fileModeNUMA(cmd, h)
+				require.NoError(t, err)
+				require.Len(t, simulators, tc.wantSims)
+				require.Len(t, enrichers, tc.wantEnrichers)
+				return nil
+			}
+			require.NoError(t, command.Run(t.Context(), []string{"node-agent", "start", "--config-source=" + tc.mode, "--numa-simulation=" + tc.enabled}))
 		})
 	}
 }

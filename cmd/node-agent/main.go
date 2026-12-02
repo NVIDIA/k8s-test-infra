@@ -69,7 +69,7 @@ func startCommand() *cli.Command {
 			&cli.StringFlag{Name: "control-plane-token-file", Usage: "path to the rotating Mokka delivery bearer token, not the Kubernetes API token"},
 			&cli.StringFlag{Name: "control-plane-checkpoint-dir", Usage: "existing agent-owned persistent 0700 directory for the last applied snapshot"},
 			&cli.DurationFlag{Name: "control-plane-poll-interval", Value: 30 * time.Second, Usage: "interval between successful control-plane polls"},
-			&cli.BoolFlag{Name: "numa-simulation", Usage: "simulate the host NUMA topology and configure and restart kubelet", Sources: cli.EnvVars("MOKKA_NUMA_SIMULATION")},
+			&cli.BoolFlag{Name: "numa-simulation", Usage: "simulate the host NUMA topology and configure and restart kubelet (file mode only)", Sources: cli.EnvVars("MOKKA_NUMA_SIMULATION")},
 			&cli.StringFlag{Name: "numa-memory-manager-policy", Value: "none", Usage: "Memory Manager policy (none or static)", Sources: cli.EnvVars("MOKKA_NUMA_MEMORY_MANAGER_POLICY")},
 			&cli.StringFlag{Name: "numa-system-reserved-cpu", Usage: "system CPU reservation instead of an explicit reserved CPU list", Sources: cli.EnvVars("MOKKA_NUMA_SYSTEM_RESERVED_CPU")},
 			&cli.StringFlag{Name: "numa-system-reserved-memory", Value: "256Mi", Usage: "system memory reservation when Memory Manager is Static", Sources: cli.EnvVars("MOKKA_NUMA_SYSTEM_RESERVED_MEMORY")},
@@ -302,31 +302,16 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		zap.String("numa_system_reserved_memory", cmd.String("numa-system-reserved-memory")),
 	)
 
-	numaSimulator, err := numa.New(h, numa.Options{
-		Enabled:              cmd.Bool("numa-simulation"),
-		Policy:               cmd.String("numa-topology-manager-policy"),
-		CPUManagerPolicy:     cmd.String("numa-cpu-manager-policy"),
-		ReservedCPUs:         cmd.String("numa-reserved-cpus"),
-		MemoryManagerPolicy:  cmd.String("numa-memory-manager-policy"),
-		SystemReservedMemory: cmd.String("numa-system-reserved-memory"),
-		SystemReservedCPU:    cmd.String("numa-system-reserved-cpu"),
-	})
+	simulators, enrichers, err := fileModeNUMA(cmd, h)
 	if err != nil {
 		return err
-	}
-
-	// With NUMA disabled, nothing reads the node's CPU and memory layout.
-	var enrichers []agent.Enricher
-	if cmd.Bool("numa-simulation") {
-		enrichers = append(enrichers, numatopology.NewEnricher(h))
 	}
 
 	events, stopEvents := podEvents(log)
 	defer stopEvents()
 
 	a := agent.New(agent.Config{
-		Simulators: []agent.Simulator{
-			numaSimulator,
+		Simulators: append(simulators,
 			gpudriver.New(h),
 			pcibus.New(h),
 			crisim.New(h, criOpts),
@@ -346,7 +331,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 				TCPPort: cmd.Int("ib-fabric-port"),
 				Fabric:  cmd.Bool("ib-fabric"),
 			}),
-		},
+		),
 		Enrichers:       enrichers,
 		Source:          fileSource,
 		Delivery:        deliveredSource,
@@ -365,6 +350,33 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	g.Go(func() error { return healthSrv.Run(gctx) })
 	g.Go(func() error { return a.Run(gctx) })
 	return g.Wait()
+}
+
+func fileModeNUMA(cmd *cli.Command, h *host.Host) ([]agent.Simulator, []agent.Enricher, error) {
+	// Even a disabled NUMA simulator restores prior file-mode state on Apply.
+	// Keep it out of delivery entirely so neither reconcile nor teardown can
+	// touch the file-mode kubelet configuration.
+	if cmd.String("config-source") != "file" {
+		return nil, nil, nil
+	}
+	enabled := cmd.Bool("numa-simulation")
+	sim, err := numa.New(h, numa.Options{
+		Enabled:              enabled,
+		Policy:               cmd.String("numa-topology-manager-policy"),
+		CPUManagerPolicy:     cmd.String("numa-cpu-manager-policy"),
+		ReservedCPUs:         cmd.String("numa-reserved-cpus"),
+		MemoryManagerPolicy:  cmd.String("numa-memory-manager-policy"),
+		SystemReservedMemory: cmd.String("numa-system-reserved-memory"),
+		SystemReservedCPU:    cmd.String("numa-system-reserved-cpu"),
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	sims := []agent.Simulator{sim}
+	if !enabled {
+		return sims, nil, nil
+	}
+	return sims, []agent.Enricher{numatopology.NewEnricher(h)}, nil
 }
 
 // criOptions builds the cri simulator's options: without --container-runtime
