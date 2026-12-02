@@ -204,7 +204,10 @@ func (s *ControlPlaneSource) verifyNode(ctx context.Context, p *deliveryProgress
 
 func (s *ControlPlaneSource) restoreCheckpoint(ctx context.Context, p *deliveryProgress, node delivery.NodeIdentity, reconcile agent.DeliveryReconcile) error {
 	cached, err := s.store.load(node)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err != nil && !errors.Is(err, errCheckpointAbsent) {
+		if !cached.ownershipKnown {
+			return fmt.Errorf("verify delivery checkpoint ownership: %w", err)
+		}
 		zap.L().Warn("ignoring unusable control-plane checkpoint snapshot", zap.Error(err))
 	}
 	if cached.owned && (cached.snapshot == nil || cached.snapshot.State == delivery.Unassigned) {
