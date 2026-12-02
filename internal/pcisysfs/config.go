@@ -24,8 +24,20 @@ type PCI struct {
 	// block, not the PCI identity, so it is never read from YAML.
 	VGPUHostDriver *VGPUHostDriver `json:"-" yaml:"-"`
 
-	// The fields below describe functions other than GPUs and NVSwitches,
-	// such as NIC functions. None is read from YAML.
+	// The fields below place and describe functions other than GPUs and
+	// NVSwitches: PCIe root ports, NIC switch ports and NIC functions. None
+	// is read from YAML.
+
+	// Parent is the address of the bridge the function sits below, in the
+	// same root complex; empty puts it on the root complex's root bus.
+	Parent string `json:"-" yaml:"-"`
+	// Bridge gives the function a type 1 (PCI-to-PCI bridge) config header,
+	// whose bus numbers the renderer derives from the functions below it.
+	Bridge bool `json:"-" yaml:"-"`
+	// VPD is the function's vital product data in PCI VPD format, served in
+	// a vpd file only root can read, as the kernel does; nil for none. See
+	// EncodeVPD.
+	VPD []byte `json:"-" yaml:"-"`
 
 	// Revision is the PCI revision ID.
 	Revision uint8 `json:"-" yaml:"-"`

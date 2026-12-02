@@ -15,37 +15,117 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
 )
 
-// withNICs adds the node's NIC functions, from its resolved NIC state, to the
-// GPU topology and identities, so GPUs and NICs form one PCI tree. Each
-// function joins the root complex the state names, creating it when no GPU
-// is in it; localCPUs gives the CPU list of such a root complex.
+// The class and driver of every PCIe root port and NIC switch port.
+const (
+	pciClassPCIBridge = 0x060400
+	bridgeDriver      = "pcieport"
+)
+
+// withNICs adds the node's NIC tree, from its resolved NIC state, to the GPU
+// topology and identities: the root ports, the NICs' switch ports and
+// functions, Data Direct functions included, and each GPU below the port the
+// state names. GPUs, switch ports and NIC functions then form one tree, as
+// lspci -t draws it on the real node. A root complex no GPU is in is created;
+// localCPUs gives its CPU list.
 //
 // A node with no GPU tree renders no NICs: the tree is served only with its
-// GPUs. The inputs are not modified. An error means the NIC functions don't
-// fit the GPUs' tree, and the caller renders the GPUs alone.
+// GPUs. The inputs are not modified. An error means the NIC tree doesn't fit
+// the GPUs' tree, and the caller renders the GPUs alone.
 func withNICs(topo *pcisysfs.PCIeTopology, ids map[string]pcisysfs.PCI, nics *nicstate.NICs,
 	localCPUs func(agent.RootComplex) string) (*pcisysfs.PCIeTopology, map[string]pcisysfs.PCI, error) {
-	if len(nics.Functions) == 0 || topo == nil || len(topo.RootComplexes) == 0 {
+	if len(nics.Functions) == 0 && len(nics.RootPorts) == 0 && len(nics.Bridges) == 0 {
+		return topo, ids, nil
+	}
+	if topo == nil || len(topo.RootComplexes) == 0 {
 		return topo, ids, nil
 	}
 
 	out, outIDs, taken := cloneTree(topo, ids)
+	t := nicTree{topo: out, ids: outIDs, taken: taken, numa: rootComplexNUMA(nics), localCPUs: localCPUs}
+	if err := t.addNICs(nics); err != nil {
+		return nil, nil, err
+	}
+	if err := placeGPUs(t.topo, t.ids, nics.GPUs); err != nil {
+		return nil, nil, err
+	}
+	if _, err := pcisysfs.DeviceDirs(t.topo, t.ids); err != nil {
+		return nil, nil, err
+	}
+	return t.topo, t.ids, nil
+}
 
+// nicTree is the PCI tree withNICs builds.
+type nicTree struct {
+	topo *pcisysfs.PCIeTopology
+	ids  map[string]pcisysfs.PCI
+	// taken is every address the tree holds, with an identity or without one.
+	taken     map[string]bool
+	numa      map[string]int
+	localCPUs func(agent.RootComplex) string
+}
+
+// addNICs adds the root ports, the switch ports and the NIC functions, in
+// that order.
+func (t *nicTree) addNICs(nics *nicstate.NICs) error {
+	for _, rp := range nics.RootPorts {
+		id, err := bridgeIdentity(rp.Address, "", rp.ID)
+		if err != nil {
+			return fmt.Errorf("root port %s: %w", rp.Address, err)
+		}
+		if err := t.add(rp.RootComplex, rp.Address, id); err != nil {
+			return err
+		}
+	}
+	for _, b := range nics.Bridges {
+		id, err := bridgeIdentity(b.Address, b.Parent, &b.ID)
+		if err != nil {
+			return fmt.Errorf("switch port %s: %w", b.Address, err)
+		}
+		if err := t.add(b.RootComplex, b.Address, id); err != nil {
+			return err
+		}
+	}
 	for i := range nics.Functions {
 		f := &nics.Functions[i]
 		id, err := functionIdentity(f)
 		if err != nil {
-			return nil, nil, fmt.Errorf("NIC function %s: %w", f.Address, err)
+			return fmt.Errorf("NIC function %s: %w", f.Address, err)
 		}
-		bdf := strings.ToLower(f.Address)
-		if _, dup := outIDs[bdf]; dup || taken[bdf] {
-			return nil, nil, fmt.Errorf("PCI address %s is claimed twice", bdf)
+		if err := t.add(f.RootComplex, f.Address, id); err != nil {
+			return err
 		}
-		taken[bdf] = true
-		outIDs[bdf] = id
-		addToRootComplex(out, f.RootComplex, int(f.NUMANode), bdf, localCPUs)
 	}
-	return out, outIDs, nil
+	return nil
+}
+
+// add puts bdf, with id, in the root complex rcID.
+func (t *nicTree) add(rcID, bdf string, id pcisysfs.PCI) error {
+	bdf = strings.ToLower(bdf)
+	if _, dup := t.ids[bdf]; dup || t.taken[bdf] {
+		return fmt.Errorf("PCI address %s is claimed twice", bdf)
+	}
+	t.taken[bdf] = true
+	t.ids[bdf] = id
+	addToRootComplex(t.topo, rcID, t.numa[rcID], bdf, t.localCPUs)
+	return nil
+}
+
+// placeGPUs puts each GPU the topology renders below the port the NIC state
+// names for it.
+func placeGPUs(topo *pcisysfs.PCIeTopology, ids map[string]pcisysfs.PCI, gpus []nicstate.GPU) error {
+	for _, g := range gpus {
+		bdf := strings.ToLower(g.Address)
+		id, ok := ids[bdf]
+		if !ok {
+			continue // a GPU GPU_COUNT left out
+		}
+		if !inRootComplex(topo, g.RootComplex, bdf) {
+			return fmt.Errorf("GPU %d at %s is not in %s", g.Index, bdf, g.RootComplex)
+		}
+		id.Parent = g.Parent
+		ids[bdf] = id
+	}
+	return nil
 }
 
 // cloneTree copies topo and ids, and lists every address topo holds, with an
@@ -83,6 +163,54 @@ func addToRootComplex(topo *pcisysfs.PCIeTopology, rcID string, numa int, bdf st
 	})
 }
 
+func inRootComplex(topo *pcisysfs.PCIeTopology, rcID, bdf string) bool {
+	for _, rc := range topo.RootComplexes {
+		if rc.ID == rcID {
+			return slices.ContainsFunc(rc.Devices, func(d string) bool { return strings.EqualFold(d, bdf) })
+		}
+	}
+	return false
+}
+
+// rootComplexNUMA is the NUMA node of each root complex the NIC tree uses:
+// that of the first GPU or function in it, else unknown (-1).
+func rootComplexNUMA(nics *nicstate.NICs) map[string]int {
+	out := map[string]int{}
+	for _, g := range nics.GPUs {
+		if _, ok := out[g.RootComplex]; !ok {
+			out[g.RootComplex] = int(g.NUMANode)
+		}
+	}
+	for _, f := range nics.Functions {
+		if _, ok := out[f.RootComplex]; !ok {
+			out[f.RootComplex] = int(f.NUMANode)
+		}
+	}
+	for _, rp := range nics.RootPorts {
+		if _, ok := out[rp.RootComplex]; !ok {
+			out[rp.RootComplex] = -1
+		}
+	}
+	return out
+}
+
+// bridgeIdentity is a root port or NIC switch port as the renderer takes it:
+// a PCI-to-PCI bridge bound to pcieport. A root port without declared IDs
+// gets the renderer's defaults.
+func bridgeIdentity(address, parent string, pciID *nicstate.PCIID) (pcisysfs.PCI, error) {
+	id := pcisysfs.PCI{
+		BusID: address, Class: pciClassPCIBridge, Bridge: true, Driver: bridgeDriver, Parent: parent,
+	}
+	if pciID != nil {
+		device, err := packID(*pciID)
+		if err != nil {
+			return pcisysfs.PCI{}, fmt.Errorf("PCI ID: %w", err)
+		}
+		id.DeviceID, id.Declared = device, true
+	}
+	return id, nil
+}
+
 // functionIdentity is a NIC function as the renderer takes it.
 func functionIdentity(f *nicstate.Function) (pcisysfs.PCI, error) {
 	class, err := parseHex(f.Class, 24)
@@ -103,6 +231,12 @@ func functionIdentity(f *nicstate.Function) (pcisysfs.PCI, error) {
 	if err != nil {
 		return pcisysfs.PCI{}, fmt.Errorf("subsystem ID: %w", err)
 	}
+	var vpd []byte
+	if f.VPD != nil {
+		if vpd, err = pcisysfs.EncodeVPD(f.VPD); err != nil {
+			return pcisysfs.PCI{}, err
+		}
+	}
 	numa := int(f.NUMANode)
 	return pcisysfs.PCI{
 		BusID:       f.Address,
@@ -113,6 +247,8 @@ func functionIdentity(f *nicstate.Function) (pcisysfs.PCI, error) {
 		Driver:      f.Driver,
 		NUMANode:    &numa,
 		Declared:    true,
+		Parent:      f.Parent,
+		VPD:         vpd,
 	}, nil
 }
 

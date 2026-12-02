@@ -90,12 +90,12 @@ func TestPCIDomainsMoveOffTheHostOnEverySlottedProfile(t *testing.T) {
 }
 
 // requireTreeAvoids checks the rendered tree holds every function of the
-// State, in its root complex, and none in a domain the host uses.
+// State, where the State puts it, and none in a domain the host uses.
 func requireTreeAvoids(t *testing.T, h *host.Host, state *agent.State, hostDomains ...uint16) {
 	t.Helper()
 	entries, err := os.ReadDir(h.RootPath("sys/bus/pci/devices"))
 	require.NoError(t, err)
-	require.Len(t, entries, len(state.Devices)+len(state.NICs.Functions))
+	require.Len(t, entries, len(state.Devices)+nicTreeSize(&state.NICs))
 	for _, e := range entries {
 		require.NotContains(t, hostDomains, domainOf(t, e.Name()), e.Name())
 	}
@@ -105,7 +105,7 @@ func requireTreeAvoids(t *testing.T, h *host.Host, state *agent.State, hostDomai
 	for _, f := range state.NICs.Functions {
 		link, err := os.Readlink(h.RootPath("sys/bus/pci/devices", f.Address))
 		require.NoError(t, err, f.Address)
-		require.Equal(t, "../../../devices/"+f.RootComplex+"/"+f.Address, link)
+		require.Equal(t, "../../../"+treePath(t, &state.NICs, f.Address), link)
 	}
 }
 
