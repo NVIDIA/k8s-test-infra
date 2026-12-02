@@ -250,6 +250,8 @@ The node agent reports the hook as the `procfs-hook` component of its
 Limitations:
 
 - Only runc is tested. crun and CRI-O run OCI hooks too, but are untested.
+- The hook needs Linux 5.12 or later, to prepare its mount read-only before
+  attaching it. On an older kernel it skips every container.
 - A pod created while the NRI plugin is down stays unserved until it is
   restarted, as with every NRI adjustment. With
   `nodeAgent.containerRuntime.enabled=true`, the default, the node agent
@@ -257,7 +259,8 @@ Limitations:
   rollout restarts containerd twice on each node and the NRI plugin with it;
   see [when containerd restarts](node-daemon.md#container-runtime-setup).
 - The agent removes the hook only after the NRI plugin stops, because a
-  container the plugin has just adjusted may still need it. With
+  container the plugin has just adjusted may still need it; it stops new
+  containers from getting the hook at once. With
   `nri.nativeSidecar=false` the two stop in no fixed order, so an uninstall can
   leave the hook binary under `/var/lib/nvml-mock/procfs-hook`; the plugin
   never references it once it stops, and the next install replaces it.

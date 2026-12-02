@@ -73,17 +73,20 @@ func hostSysMounts(cfg Config, container Container) []string {
 // a static Go reader finds the simulated GPUs under /proc/driver. runc
 // refuses a spec mount inside /proc, so a hook makes the mount instead.
 //
-// The node agent installs the binary only on a node that serves the view,
-// and removes it only after this plugin stops. Its absence is how a node
-// without NIC slots says no, and injecting a hook the runtime cannot run
-// would fail the container, so the reference is emitted only once it is
-// there.
+// The node agent marks a node that serves the view and installs the binary
+// there; it withdraws the marker as soon as the node stops serving, and
+// removes the binary only after this plugin stops. A node without NIC slots
+// says no by the marker's absence, and injecting a hook the runtime cannot
+// run would fail the container, so the reference is emitted only while both
+// are there.
 func attachProcfsHook(cfg Config, container Container, adjustment *Adjustment) {
 	binary := procfshook.BinaryPath(cfg.HostOverlayPath)
-	if _, err := os.Stat(binary); err != nil {
-		zap.L().Debug("procfs hook not installed on this node; the container keeps its own /proc/driver",
-			zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Error(err))
-		return
+	for _, required := range []string{procfshook.ServingPath(cfg.HostOverlayPath), binary} {
+		if _, err := os.Stat(required); err != nil {
+			zap.L().Debug("this node serves no /proc/driver; the container keeps its own",
+				zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Error(err))
+			return
+		}
 	}
 	adjustment.Hooks = append(adjustment.Hooks, Hook{
 		Path: binary,

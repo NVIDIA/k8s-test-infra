@@ -41,6 +41,11 @@ const (
 	// StagedEntry is the directory whose presence means the agent has staged
 	// the GPUs below SourceRelPath.
 	StagedEntry = "nvidia"
+	// ServingName marks a node that serves /proc/driver to new containers.
+	// The binary outlives it: the agent withdraws the marker at once, and
+	// removes the binary only after the NRI plugin stops, because a hook
+	// already handed to the runtime still runs it.
+	ServingName = "serving"
 )
 
 // Timeouts. The runtime kills a hook that outlives Timeout and fails the
@@ -50,10 +55,16 @@ const (
 	Timeout  = 5 * time.Second
 	Deadline = 2 * time.Second
 	Wait     = 1500 * time.Millisecond
+	// ExitGrace is how long, past Deadline, the hook waits for its report
+	// and log to be written before it exits anyway.
+	ExitGrace = 500 * time.Millisecond
 )
 
 // BinaryPath is where the node agent installs the hook under root.
 func BinaryPath(root string) string { return filepath.Join(root, DirRelPath, BinaryName) }
+
+// ServingPath is the marker under root; see ServingName.
+func ServingPath(root string) string { return filepath.Join(root, DirRelPath, ServingName) }
 
 // ReportPath is where the hook reports its last run under root.
 func ReportPath(root string) string { return filepath.Join(root, DirRelPath, ReportName) }

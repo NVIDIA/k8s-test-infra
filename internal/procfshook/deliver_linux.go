@@ -26,14 +26,20 @@ const targetRelPath = "proc/driver"
 // openat2 skips the mount rather than resolving unsafely.
 var openat2 = unix.Openat2
 
-// deliver binds the staged /proc/driver over the container's own, read-only.
+// deliver mounts the staged /proc/driver over the container's own,
+// read-only.
 //
 // The rootfs comes from an image, and the hook runs as root before
 // pivot_root with the node's filesystem still visible, so a path walk that
 // followed the image's symlinks could mount over a node path. The target is
 // therefore resolved with openat2 under RESOLVE_IN_ROOT, which keeps every
-// symlink and ".." inside the rootfs, and mounted through /proc/self/fd, so
-// the mount names the inode already resolved and no second walk can race it.
+// symlink and ".." inside the rootfs, and the mount is attached to that
+// descriptor, so the mount lands on the inode already resolved and no second
+// walk can race it.
+//
+// The mount is prepared detached, already read-only, and attached in one
+// step, so no deadline can leave a writable bind in the container. That takes
+// the mount API of Linux 5.12 (mount_setattr); an older kernel gets a skip.
 // Fail open on delivery, fail closed on safety: whatever cannot be delivered
 // safely is skipped, never delivered another way.
 func deliver(st ociState, opts Options, waitUntil time.Time) (Outcome, string) {
@@ -57,21 +63,51 @@ func deliver(st ociState, opts Options, waitUntil time.Time) (Outcome, string) {
 	}
 	defer closeFD(target)
 
-	if err := unix.Mount(fdPath(src), fdPath(target), "", unix.MS_BIND, ""); err != nil {
-		return OutcomeSkipped, fmt.Sprintf("bind %s: %v", opts.Source, err)
-	}
-	if err := remountReadOnly(root, src); err != nil {
-		// The target fd still names the directory under the new mount, so
-		// detaching through it removes what this run added.
-		if uerr := unix.Unmount(fdPath(target), unix.MNT_DETACH); uerr != nil {
-			err = errors.Join(err, fmt.Errorf("undo bind: %w", uerr))
-		}
+	tree, err := readOnlyTree(src)
+	if err != nil {
 		return OutcomeSkipped, err.Error()
+	}
+	defer closeFD(tree)
+	if err := moveMount(tree, "", target, "", unix.MOVE_MOUNT_F_EMPTY_PATH|unix.MOVE_MOUNT_T_EMPTY_PATH); err != nil {
+		return OutcomeSkipped, fmt.Sprintf("attach the read-only mount at /%s: %v", targetRelPath, err)
 	}
 	if !staged {
 		return OutcomeMounted, "GPUs not staged yet; they appear once the node agent stages them"
 	}
 	return OutcomeMounted, ""
+}
+
+// Mount API seams. Tests replace mountSetattr to prove that a kernel without
+// it skips the container rather than mounting writable.
+var (
+	openTree     = unix.OpenTree
+	mountSetattr = unix.MountSetattr
+	moveMount    = unix.MoveMount
+)
+
+// readOnlyTree returns a detached copy of src's mount at src, read-only,
+// nosuid, nodev, noexec and private, ready to attach.
+func readOnlyTree(src int) (int, error) {
+	tree, err := openTree(src, "", unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC|unix.AT_EMPTY_PATH)
+	if err != nil {
+		return -1, mountAPIError("clone the staged tree", err)
+	}
+	attr := &unix.MountAttr{
+		Attr_set:    unix.MOUNT_ATTR_RDONLY | unix.MOUNT_ATTR_NOSUID | unix.MOUNT_ATTR_NODEV | unix.MOUNT_ATTR_NOEXEC,
+		Propagation: unix.MS_PRIVATE,
+	}
+	if err := mountSetattr(tree, "", unix.AT_EMPTY_PATH, attr); err != nil {
+		closeFD(tree)
+		return -1, mountAPIError("make the staged tree read-only", err)
+	}
+	return tree, nil
+}
+
+func mountAPIError(step string, err error) error {
+	if errors.Is(err, unix.ENOSYS) {
+		return fmt.Errorf("%s: the mount API of Linux 5.12 is unavailable on this kernel; not mounting writable", step)
+	}
+	return fmt.Errorf("%s: %w", step, err)
 }
 
 // resolveProcDriver opens /proc/driver inside root without leaving it, and
@@ -91,38 +127,6 @@ func resolveProcDriver(root int) (int, error) {
 		return -1, fmt.Errorf("refusing /%s: it resolves off procfs (type %#x)", targetRelPath, fs.Type)
 	}
 	return fd, nil
-}
-
-// remountReadOnly makes the new mount read-only, nosuid, nodev and noexec.
-// A bind ignores those flags, so they take a remount, and the remount must
-// land on the new mount: /proc/driver is resolved again, now crossing into
-// it, and must be the source itself.
-func remountReadOnly(root, src int) error {
-	mounted, err := openInRoot(root)
-	if err != nil {
-		return err
-	}
-	defer closeFD(mounted)
-	var got, want unix.Stat_t
-	if err := unix.Fstat(mounted, &got); err != nil {
-		return fmt.Errorf("stat mounted /%s: %w", targetRelPath, err)
-	}
-	if err := unix.Fstat(src, &want); err != nil {
-		return fmt.Errorf("stat source: %w", err)
-	}
-	if got.Dev != want.Dev || got.Ino != want.Ino {
-		return fmt.Errorf("/%s is not the bound source after the bind", targetRelPath)
-	}
-	flags := uintptr(unix.MS_REMOUNT | unix.MS_BIND | unix.MS_RDONLY | unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC)
-	if err := unix.Mount("", fdPath(mounted), "", flags, ""); err != nil {
-		return fmt.Errorf("remount /%s read-only: %w", targetRelPath, err)
-	}
-	// The container's mount namespace is its own; keep this mount out of
-	// any peer group its root may belong to.
-	if err := unix.Mount("", fdPath(mounted), "", unix.MS_PRIVATE, ""); err != nil {
-		return fmt.Errorf("make /%s private: %w", targetRelPath, err)
-	}
-	return nil
 }
 
 func openInRoot(root int) (int, error) {

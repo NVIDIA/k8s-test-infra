@@ -48,6 +48,7 @@ func newFixture(t *testing.T) fixture {
 	write(t, filepath.Join(f.procDriver, "snd", "cards"), "0 [Dummy]\n")
 	// A real driver on the node never shadows the simulated GPUs.
 	write(t, filepath.Join(f.procDriver, "nvidia", "version"), "the node's own driver\n")
+	write(t, filepath.Join(f.procDriver, "nvidia-caps", "mig-minors"), "the node's own MIG table\n")
 	require.NoError(t, os.MkdirAll(filepath.Dir(f.pluginLock), 0o755))
 	return f
 }
@@ -92,8 +93,9 @@ func TestServesANodeWithNICSlots(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	sim := f.simulator(true)
-	// gpudriver's GPUs, staged beside the mirror.
+	// gpudriver's GPUs and migcaps' MIG table, staged beside the mirror.
 	write(t, f.staged("nvidia/gpus/0008:06:00.0/information"), "GPU UUID: GPU-00000000-0000-0000-0000-000000000001\n")
+	write(t, f.staged("nvidia-caps/mig-minors"), "gpu0/gi1/access 22\n")
 
 	require.NoError(t, sim.Stage(t.Context(), nicNode()))
 	require.Equal(t, health.OK(), component(sim))
@@ -105,6 +107,8 @@ func TestServesANodeWithNICSlots(t *testing.T) {
 	require.Equal(t, "0 [Dummy]\n", read(t, f.staged("snd/cards")))
 	require.FileExists(t, f.staged("nvidia/gpus/0008:06:00.0/information"))
 	require.NoFileExists(t, f.staged("nvidia/version"), "the node's own nvidia/ is never mirrored")
+	require.Equal(t, "gpu0/gi1/access 22\n", read(t, f.staged("nvidia-caps/mig-minors")), "nor its nvidia-caps/")
+	require.FileExists(t, procfshook.ServingPath(f.host.Root))
 
 	// The node drops an entry; the next pass drops it too and keeps the GPUs.
 	require.NoError(t, os.Remove(filepath.Join(f.procDriver, "rtc")))
@@ -114,9 +118,29 @@ func TestServesANodeWithNICSlots(t *testing.T) {
 
 	// A profile edit that drops the NIC slots withdraws the hook.
 	require.NoError(t, sim.Stage(t.Context(), &agent.State{}))
+	require.NoFileExists(t, procfshook.ServingPath(f.host.Root))
 	require.NoFileExists(t, procfshook.BinaryPath(f.host.Root))
 	require.NoFileExists(t, f.staged("snd/cards"))
 	require.FileExists(t, f.staged("nvidia/gpus/0008:06:00.0/information"))
+	require.FileExists(t, f.staged("nvidia-caps/mig-minors"), "the other simulators' entries stay")
+}
+
+// A node that stops serving while the NRI plugin runs withdraws the marker
+// at once, so no new container gets the hook, and keeps the binary for the
+// hooks already handed to the runtime.
+func TestWithdrawingWhileThePluginRunsStopsNewHooks(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	sim := f.simulator(true)
+	require.NoError(t, sim.Stage(t.Context(), nicNode()))
+	require.NoError(t, staginggate.CreatePluginLock(f.pluginLock))
+	plugin, err := staginggate.HoldPlugin(f.pluginLock)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = plugin.Close() })
+
+	require.NoError(t, sim.Stage(t.Context(), &agent.State{}))
+	require.NoFileExists(t, procfshook.ServingPath(f.host.Root))
+	require.FileExists(t, procfshook.BinaryPath(f.host.Root))
 }
 
 func TestReportsAHookItCannotInstall(t *testing.T) {
@@ -153,12 +177,14 @@ func TestDiscardKeepsTheHookWhileThePluginRuns(t *testing.T) {
 
 	require.NoError(t, sim.Discard(t.Context()))
 	require.FileExists(t, procfshook.BinaryPath(f.host.Root))
+	require.FileExists(t, procfshook.ServingPath(f.host.Root), "the node keeps serving across an agent restart")
 	require.NoFileExists(t, f.staged("rtc"))
 	require.DirExists(t, procfshook.SourcePath(f.host.Root), "running containers have the directory bound")
 
 	require.NoError(t, plugin.Close())
 	require.NoError(t, sim.Discard(t.Context()))
 	require.NoFileExists(t, procfshook.BinaryPath(f.host.Root))
+	require.NoFileExists(t, procfshook.ServingPath(f.host.Root))
 }
 
 func TestReportsAHookThatTimedOut(t *testing.T) {

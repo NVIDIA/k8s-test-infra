@@ -9,17 +9,23 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/fsutil"
 	"github.com/NVIDIA/k8s-test-infra/internal/procfshook"
 )
 
-// mirror copies the node's /proc/driver entries into dst, beside the
-// simulated nvidia/, which it never touches: on a node with a real NVIDIA
-// driver the simulated GPUs still win. Entries the node no longer has are
-// pruned. A copy is a snapshot taken on each pass, the pattern kmod.Render
-// uses for /sys/module; the entries it covers, such as rtc, are small text.
-func mirror(src, dst string) error {
+// mirror copies the node's /proc/driver entries into dst, beside what the
+// GPU simulators stage there: nvidia/ (gpudriver) and nvidia-caps/ (migcaps).
+// The node's own nvidia* entries are never copied, so on a node with a real
+// NVIDIA driver the simulated ones still win. A copy is a snapshot taken on
+// each pass, the pattern kmod.Render uses for /sys/module; the entries it
+// covers, such as rtc, are small text.
+//
+// manifest records the names mirror wrote, and only those are ever pruned:
+// the other simulators stage into dst concurrently.
+func mirror(src, dst, manifest string) error {
 	entries, err := os.ReadDir(src)
 	if errors.Is(err, os.ErrNotExist) {
 		entries = nil
@@ -32,7 +38,7 @@ func mirror(src, dst string) error {
 	keep := make(map[string]bool, len(entries))
 	var errs []error
 	for _, e := range entries {
-		if e.Name() == procfshook.StagedEntry {
+		if !mirrored(e.Name()) {
 			continue
 		}
 		keep[e.Name()] = true
@@ -40,16 +46,41 @@ func mirror(src, dst string) error {
 			errs = append(errs, err)
 		}
 	}
-	errs = append(errs, pruneMirror(dst, keep))
+	errs = append(errs, pruneMirror(dst, manifest, keep))
+	names := make([]string, 0, len(keep))
+	for name := range keep {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	errs = append(errs, fsutil.Write(manifest, []byte(strings.Join(names, "\n")), 0o644))
 	return errors.Join(errs...)
 }
 
-// pruneMirror removes every mirrored entry of dst that keep rejects; nil
-// keeps none. nvidia/ is gpudriver's and always stays.
-func pruneMirror(dst string, keep map[string]bool) error {
-	return fsutil.PruneDir(dst, func(name string) bool {
-		return name == procfshook.StagedEntry || keep[name]
-	})
+// mirrored reports whether a node entry is mirrored: everything but the
+// nvidia* entries, which the simulators own.
+func mirrored(name string) bool {
+	return !strings.HasPrefix(name, procfshook.StagedEntry)
+}
+
+// pruneMirror removes from dst every entry the manifest lists and keep
+// rejects; nil keeps none. Entries mirror never wrote are left alone.
+func pruneMirror(dst, manifest string, keep map[string]bool) error {
+	data, err := os.ReadFile(manifest)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	var errs []error
+	for _, name := range strings.Fields(string(data)) {
+		if keep[name] || !mirrored(name) || filepath.Base(name) != name {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(dst, name)); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func copyEntry(src, dst string, depth int) error {
