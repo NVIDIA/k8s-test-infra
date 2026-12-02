@@ -185,6 +185,7 @@ func TestHostSysHookFollowsThePluginLock(t *testing.T) {
 	binary := procfshook.BinaryPath(cfg.Inject.HostOverlayPath)
 	require.NoError(t, os.MkdirAll(filepath.Dir(binary), 0o755))
 	require.NoError(t, os.WriteFile(binary, []byte("hook"), 0o755))
+	require.NoError(t, os.WriteFile(procfshook.ServingPath(cfg.Inject.HostOverlayPath), nil, 0o644))
 	plugin := NewPlugin(cfg)
 
 	pod := &api.PodSandbox{Name: "broker", Namespace: "topograph",

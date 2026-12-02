@@ -29,13 +29,16 @@ The runtime passes the container's state on standard input. The hook:
    node, and checks that the result is on procfs. On a kernel without
    `openat2` (before 5.6) it skips the container rather than resolve the path
    unsafely.
-3. Binds the staged directory over it through `/proc/self/fd`, then remounts
-   the bind read-only, `nosuid`, `nodev` and `noexec`, and makes it private.
-   If the remount fails it removes the bind, so a container never gets a
-   writable `/proc/driver`.
+3. Clones the staged directory into a detached mount, makes that mount
+   read-only, `nosuid`, `nodev`, `noexec` and private, and only then attaches
+   it to the descriptor it resolved. A container therefore never has a
+   writable `/proc/driver`, not even when the deadline ends the run halfway.
+   This takes the mount API of Linux 5.12 (`open_tree`, `mount_setattr`,
+   `move_mount`); on an older kernel the hook skips the container.
 
 It exits 0 on every path, including a panic and its own `--deadline`, because
-a hook that exits non-zero fails the container. A container it skips starts
+a hook that exits non-zero fails the container. At the deadline it exits
+within half a second even if writing its report or log is stuck. A container it skips starts
 with the node's own `/proc/driver`.
 
 After each run it writes the outcome to `--report`. The node agent reads it and
@@ -57,4 +60,12 @@ mokka-procfs-hook --source=<dir> --report=<file> [--deadline=2s] [--wait=1.5s]
 
 The node agent installs the statically linked executable at
 `/var/lib/nvml-mock/procfs-hook/mokka-procfs-hook`, replacing it atomically,
-and removes it only after the NRI plugin stops.
+and marks the node as serving with `/var/lib/nvml-mock/procfs-hook/serving`.
+The NRI plugin adds the hook only while both are there. When the node stops
+serving, the agent removes the marker at once, so no new container gets the
+hook, and removes the executable only after the NRI plugin stops, because a
+container the plugin has just adjusted may still run it.
+
+The agent copies the node's own `/proc/driver` entries beside the simulated
+ones on each pass, except those named `nvidia*`, which the GPU simulators own:
+on a node with a real NVIDIA driver the simulated entries still win.

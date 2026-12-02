@@ -26,6 +26,7 @@ func hostSysConfig(t *testing.T, selectors string) Config {
 	binary := procfshook.BinaryPath(cfg.HostOverlayPath)
 	require.NoError(t, os.MkdirAll(filepath.Dir(binary), 0o755))
 	require.NoError(t, os.WriteFile(binary, []byte("hook"), 0o755))
+	require.NoError(t, os.WriteFile(procfshook.ServingPath(cfg.HostOverlayPath), nil, 0o644))
 	return cfg
 }
 
@@ -103,18 +104,30 @@ func TestHostSysGetsTheProcfsHookAndNothingElse(t *testing.T) {
 	require.Less(t, procfshook.Deadline, procfshook.Timeout, "the hook gives up before the runtime kills it")
 }
 
-// A node without NIC slots, or whose agent has not installed the hook, says
-// no by its absence: a hook the runtime cannot run fails the container.
-func TestNoHookWhereNoneIsInstalled(t *testing.T) {
+// A node that serves no /proc/driver says no by the agent's marker: a node
+// without NIC slots has none, and one that just stopped serving withdrew it
+// while the binary stays for hooks already handed to the runtime. A hook the
+// runtime cannot run would fail the container, so a missing binary says no
+// too.
+func TestNoHookWhereTheNodeServesNone(t *testing.T) {
 	t.Parallel()
-	cfg := hostSysConfig(t, "")
-	require.NoError(t, os.Remove(procfshook.BinaryPath(cfg.HostOverlayPath)))
 	container := Container{Namespace: "default", Mounts: []Mount{hostSys},
 		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
 
-	adjustment, ok := Adjust(cfg, container)
-	require.True(t, ok)
-	require.Empty(t, adjustment.Hooks)
+	for name, remove := range map[string]func(root string) string{
+		"no marker": procfshook.ServingPath,
+		"no binary": procfshook.BinaryPath,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg := hostSysConfig(t, "")
+			require.NoError(t, os.Remove(remove(cfg.HostOverlayPath)))
+
+			adjustment, ok := Adjust(cfg, container)
+			require.True(t, ok)
+			require.Empty(t, adjustment.Hooks)
+		})
+	}
 }
 
 // A container selected for the host /sys view alone is decided without the

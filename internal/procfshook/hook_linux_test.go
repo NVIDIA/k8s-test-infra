@@ -7,6 +7,7 @@ package procfshook
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,6 +51,44 @@ func TestNoOpenat2SkipsRatherThanResolvingUnsafely(t *testing.T) { //nolint:para
 	_, err := openInRoot(unix.AT_FDCWD)
 	require.ErrorContains(t, err, "openat2 is unavailable")
 }
+
+// Without the mount API that prepares the mount read-only before attaching
+// it, the hook skips the container rather than mount it writable first.
+func TestNoMountSetattrSkipsRatherThanMountingWritable(t *testing.T) { //nolint:paralleltest // replaces the package mount API
+	saved := mountSetattr
+	t.Cleanup(func() { mountSetattr = saved })
+	mountSetattr = func(int, string, uint, *unix.MountAttr) error { return unix.ENOSYS }
+	src, err := unix.Open(t.TempDir(), unix.O_PATH|unix.O_DIRECTORY, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { closeFD(src) })
+
+	_, err = readOnlyTree(src)
+	if errors.Is(err, unix.EPERM) {
+		t.Skip("open_tree needs CAP_SYS_ADMIN; run with make test-privileged")
+	}
+	require.ErrorContains(t, err, "not mounting writable")
+}
+
+// A report or log write that never returns still lets the hook exit 0
+// shortly after its deadline, before the runtime's timeout.
+func TestStuckReportStillExits(t *testing.T) { //nolint:paralleltest // runs Main's watchdog
+	codes := make(chan int, 2)
+	started := time.Now()
+	go Main([]string{"--source=/nonexistent", "--deadline=100ms"}, strings.NewReader(`{}`), stuckWriter{}, func(code int) { codes <- code })
+
+	select {
+	case code := <-codes:
+		require.Zero(t, code)
+		require.Less(t, time.Since(started), 100*time.Millisecond+ExitGrace+time.Second)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the hook did not exit")
+	}
+	require.Less(t, Deadline+ExitGrace, Timeout, "the hook exits before the runtime kills it")
+}
+
+type stuckWriter struct{}
+
+func (stuckWriter) Write([]byte) (int, error) { select {} }
 
 // Every path out of the hook exits 0 and reports what it did: a non-zero
 // exit, or a hook the runtime kills at its timeout, fails the container.
@@ -108,9 +147,8 @@ func TestMainAlwaysExitsZero(t *testing.T) { //nolint:paralleltest // subtests s
 	}
 }
 
-// The staged tree lands over the container's /proc/driver read-only: the
-// check after the bind must find the source, not procfs, or every bind stays
-// writable.
+// The staged tree lands over the container's /proc/driver read-only, with
+// nosuid, nodev and noexec, from the moment it is attached.
 func TestDeliverBindsTheStagedTreeReadOnly(t *testing.T) { //nolint:paralleltest // mounts
 	skipUnlessRootLinux(t)
 	staged := t.TempDir()

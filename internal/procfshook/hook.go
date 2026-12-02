@@ -55,12 +55,16 @@ func Main(args []string, stdin io.Reader, stderr io.Writer, exit func(int)) {
 	flags.DurationVar(&opts.Wait, "wait", opts.Wait, "how long to wait for the staged GPUs before binding anyway")
 
 	var (
-		once      sync.Once
+		reported  sync.Once
+		exited    sync.Once
 		container atomic.Value
 	)
 	container.Store("")
+	// exitZero is the only way out, and it never waits on a write: a hook
+	// that the runtime kills at its timeout fails the container.
+	exitZero := func() { exited.Do(func() { exit(0) }) }
 	finish := func(r Report) {
-		once.Do(func() {
+		reported.Do(func() {
 			r.Time = time.Now().UTC()
 			r.Container = container.Load().(string)
 			logf(stderr, "container %s: %s: %s", r.Container, r.Outcome, r.Detail)
@@ -69,8 +73,8 @@ func Main(args []string, stdin io.Reader, stderr io.Writer, exit func(int)) {
 					logf(stderr, "report: %v", err)
 				}
 			}
-			exit(0)
 		})
+		exitZero()
 	}
 	defer func() {
 		if p := recover(); p != nil {
@@ -82,9 +86,13 @@ func Main(args []string, stdin io.Reader, stderr io.Writer, exit func(int)) {
 		finish(Report{Outcome: OutcomeSkipped, Detail: err.Error()})
 		return
 	}
+	// The watchdog reports a timeout, and exits once ExitGrace has passed
+	// even if that report, or a report already under way, is stuck.
 	go func() {
 		time.Sleep(opts.Deadline)
-		finish(Report{Outcome: OutcomeTimedOut, Detail: fmt.Sprintf("gave up after %s", opts.Deadline)})
+		go finish(Report{Outcome: OutcomeTimedOut, Detail: fmt.Sprintf("gave up after %s", opts.Deadline)})
+		time.Sleep(ExitGrace)
+		exitZero()
 	}()
 
 	st, err := decodeState(stdin)

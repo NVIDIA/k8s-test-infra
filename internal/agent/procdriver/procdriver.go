@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -53,6 +54,10 @@ const (
 	defaultProcDriver = "/proc/driver"
 	defaultPoll       = 5 * time.Second
 )
+
+// manifestName lists the node entries the simulator mirrored, beside the
+// binary.
+const manifestName = "mirrored"
 
 // Mirror limits. /proc/driver holds a handful of small text files; the
 // limits keep an unexpected entry from turning each pass into a large copy.
@@ -159,22 +164,32 @@ func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 
 func (s *Simulator) serve() {
 	s.setOff("")
-	if err := mirror(s.opts.ProcDriver, procfshook.SourcePath(s.host.Root)); err != nil {
+	if err := mirror(s.opts.ProcDriver, procfshook.SourcePath(s.host.Root), s.manifest()); err != nil {
 		// The hook still serves the GPUs; only the node's own entries are
 		// missing from selected containers.
 		zap.L().Warn("mirroring the node's /proc/driver entries failed; selected containers see only the simulated GPUs there",
 			zap.String("source", s.opts.ProcDriver), zap.Error(err))
 	}
 	err := fsutil.Copy(s.opts.HookSource, procfshook.BinaryPath(s.host.Root), 0o755)
+	if err == nil {
+		// The plugin injects the hook only while this marker is there.
+		err = fsutil.Write(procfshook.ServingPath(s.host.Root), nil, 0o644)
+	}
 	s.setUnavailable(err)
 }
 
-// withdraw stops serving: without the binary the plugin injects nothing.
+func (s *Simulator) manifest() string {
+	return filepath.Join(s.host.Root, procfshook.DirRelPath, manifestName)
+}
+
+// withdraw stops serving: without the marker the plugin injects nothing
+// from now on. The binary goes once the plugin has stopped.
 func (s *Simulator) withdraw(reason string) {
 	if s.setOff(reason) {
 		zap.L().Info("not serving /proc/driver to node daemons", zap.String("reason", reason))
 	}
-	if err := s.clear(); err != nil {
+	err := errors.Join(removeIfPresent(procfshook.ServingPath(s.host.Root)), s.clear())
+	if err != nil {
 		zap.L().Warn("withdrawing the procfs hook", zap.Error(err))
 	}
 }
@@ -188,19 +203,28 @@ func (s *Simulator) Discard(_ context.Context) error {
 }
 
 func (s *Simulator) clear() error {
-	errs := []error{pruneMirror(procfshook.SourcePath(s.host.Root), nil)}
-	if err := os.Remove(procfshook.ReportPath(s.host.Root)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		errs = append(errs, err)
-	}
-	errs = append(errs, s.removeHook())
-	return errors.Join(errs...)
+	return errors.Join(
+		pruneMirror(procfshook.SourcePath(s.host.Root), s.manifest(), nil),
+		removeIfPresent(s.manifest()),
+		removeIfPresent(procfshook.ReportPath(s.host.Root)),
+		s.removeHook(),
+	)
 }
 
-// removeHook removes the binary only once no NRI plugin runs beside this
-// agent. A plugin that is still running may have just injected a reference
-// to it, and a hook the runtime cannot execute fails the container. The
-// binary left behind is replaced when the agent starts again; on a pod that
-// stops, the plugin stops first and the agent then removes it.
+func removeIfPresent(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// removeHook removes the marker and the binary once no NRI plugin runs
+// beside this agent. A plugin that is still running may have just injected a
+// reference to the binary, and a hook the runtime cannot execute fails the
+// container. While the plugin runs, both stay: across an agent restart the
+// node keeps serving, and the hook waits for the agent to stage the GPUs
+// again. On a pod that stops, the plugin stops first and the agent then
+// removes both.
 func (s *Simulator) removeHook() error {
 	if s.opts.PluginLockPath != "" {
 		running, err := staginggate.PluginRunning(s.opts.PluginLockPath)
@@ -212,7 +236,7 @@ func (s *Simulator) removeHook() error {
 			return nil
 		}
 	}
-	if err := os.Remove(procfshook.BinaryPath(s.host.Root)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := errors.Join(removeIfPresent(procfshook.ServingPath(s.host.Root)), removeIfPresent(procfshook.BinaryPath(s.host.Root))); err != nil {
 		return fmt.Errorf("remove procfs hook: %w", err)
 	}
 	return nil
