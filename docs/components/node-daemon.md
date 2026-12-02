@@ -239,12 +239,18 @@ before the daemon starts or restarts. The NRI plugin points a container's
 `/var/lib/nvml-mock/ib`, keeps only links into the overlay root, so tools that
 read it, like those in the agent's own container, see the same devices.
 
-Values that software writes at runtime, such as a port's state or a LID,
-survive a re-render. The renderer records the values it seeded in
-`/var/lib/nvml-mock/state/nicsysfs-seeds.json` and keeps any file whose value
-differs from its seed while the device or interface keeps its identity.
-Writers change a file in place, with one write, so a reader never sees it
-missing.
+Values that software writes at runtime, such as a LID, a GID or a counter,
+survive a re-render and an agent restart. The renderer records the values it
+seeded in `/var/lib/nvml-mock/state/nicsysfs-seeds.json` and keeps any file
+whose value differs from its seed while the device or interface keeps its
+identity. When the agent stops, it saves those values to
+`/var/lib/nvml-mock/state/nicsysfs-kept.json`, and its next start gives them
+back. Writers change a file in place, with one write that never leaves it
+empty, so a reader never sees it missing.
+
+With the InfiniBand mock tier off (`infiniband.mockTier: off`), the node shows
+no RDMA devices from its NIC slots, as it shows none from the `infiniband`
+block. Its NIC functions and netdevs still render.
 
 The agent reports the source under the `rdma-source` component of `/readyz`,
 `nic-slots` or `legacy`, which never fails the probe. It also logs the source

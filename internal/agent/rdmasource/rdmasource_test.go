@@ -52,11 +52,21 @@ func TestEnrich(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := NewEnricher(tc.enabled)
+			e := NewEnricher(tc.enabled, true)
 			for i := range tc.states {
 				require.NoError(t, e.Enrich(t.Context(), &tc.states[i]))
 				require.Equal(t, tc.want[i], tc.states[i].RDMASource, "state %d", i)
+				require.False(t, tc.states[i].RDMAOff, "state %d", i)
 			}
 		})
+	}
+}
+
+// With the InfiniBand mock tier off, the node keeps its source and shows no
+// RDMA devices from it.
+func TestEnrichOffTier(t *testing.T) {
+	for _, st := range []agent.State{{NICsDeclared: true}, {}} {
+		require.NoError(t, NewEnricher(true, false).Enrich(t.Context(), &st))
+		require.True(t, st.RDMAOff)
 	}
 }

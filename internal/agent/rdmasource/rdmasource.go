@@ -13,16 +13,21 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 )
 
-// Enricher sets State.RDMASource.
+// Enricher sets State.RDMASource and State.RDMAOff.
 type Enricher struct {
-	enabled bool
+	enabled   bool
+	simulated bool
 	// last is the source of the previous State; empty before the first.
 	last string
 }
 
 // NewEnricher returns an Enricher. enabled is the NodeNetworkSurfaces
-// feature gate: off puts every node on the legacy path.
-func NewEnricher(enabled bool) *Enricher { return &Enricher{enabled: enabled} }
+// feature gate: off puts every node on the legacy path. simulated is false
+// when the InfiniBand mock tier is off, so the node shows no RDMA devices from
+// either source.
+func NewEnricher(enabled, simulated bool) *Enricher {
+	return &Enricher{enabled: enabled, simulated: simulated}
+}
 
 // Name identifies the enricher in errors.
 func (e *Enricher) Name() string { return "rdma-source" }
@@ -42,6 +47,7 @@ func (e *Enricher) Enrich(ctx context.Context, state *agent.State) error {
 	if e.enabled && slotted {
 		state.RDMASource = agent.RDMASourceNICSlots
 	}
+	state.RDMAOff = !e.simulated
 	e.last = state.RDMASource
 	return nil
 }

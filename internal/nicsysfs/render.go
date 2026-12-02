@@ -42,12 +42,15 @@ func Render(o Options) error {
 	errs := make([]error, 0, len(plan)+3)
 	errs = append(errs, planErr, Retract(o.Root, plan, o.Dirs))
 
-	base := loadSeeds(o.Root)
+	base, kept := loadSeeds(o.Root), loadKept(o.Root)
 	next := seeds{}
 	for _, e := range plan {
-		errs = append(errs, renderEntry(o.Root, e, base, next))
+		errs = append(errs, renderEntry(o.Root, e, base, kept, next))
 	}
 	errs = append(errs, saveSeeds(o.Root, next))
+	if err := os.Remove(filepath.Join(o.Root, KeptRelPath)); err != nil && !os.IsNotExist(err) {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
 }
 
@@ -106,9 +109,17 @@ func retractLink(root string, k Kind, de fs.DirEntry, want map[string]Entry, byD
 	// The directory the link named, if it is an entry directory.
 	dir := filepath.Clean(filepath.Join(filepath.Dir(rel), target))
 	if strings.HasPrefix(dir, "sys/devices/") && filepath.Base(filepath.Dir(dir)) == k.subdir() && !byDir[dir] {
-		return os.RemoveAll(filepath.Join(root, dir))
+		err := os.RemoveAll(filepath.Join(root, dir))
+		removeIfEmpty(filepath.Join(root, filepath.Dir(dir)))
+		return err
 	}
 	return nil
+}
+
+// removeIfEmpty removes a function's infiniband or net directory once its
+// last entry is gone: a function with no RDMA device or netdev has none.
+func removeIfEmpty(dir string) {
+	_ = os.Remove(dir) // fails, as it should, while the directory has entries
 }
 
 // retractOrphans removes the entry directories in dirs' functions that have
@@ -127,6 +138,7 @@ func retractOrphans(root string, dirs map[string]string, byDir map[string]bool) 
 					errs = append(errs, os.RemoveAll(filepath.Join(root, sub, de.Name())))
 				}
 			}
+			removeIfEmpty(filepath.Join(root, sub))
 		}
 	}
 	return errors.Join(errs...)
@@ -135,7 +147,7 @@ func retractOrphans(root string, dirs map[string]string, byDir map[string]bool) 
 // renderEntry writes one entry: attributes, links back to its function, and
 // its class link last, so the class never shows a half-written entry. Files
 // in its directory that the entry no longer has are removed.
-func renderEntry(root string, e Entry, base, next seeds) error {
+func renderEntry(root string, e Entry, base, kept, next seeds) error {
 	var files []file
 	if e.Kind == RDMA {
 		files = rdmaFiles(e.rdma)
@@ -155,7 +167,7 @@ func renderEntry(root string, e Entry, base, next seeds) error {
 			// where the seed itself didn't change.
 			last, known := base[rel]
 			next[rel] = identity(e) + "\x1f" + f.value
-			errs = append(errs, mergeRuntime(full, last, known, next[rel], f.value))
+			errs = append(errs, mergeRuntime(full, last, known, next[rel], f.value, kept[rel]))
 			continue
 		}
 		errs = append(errs, writeIfChanged(full, f.value+"\n"))
@@ -241,13 +253,15 @@ func identity(e Entry) string {
 	return id.String()
 }
 
-// Clear removes every entry: the class links, the directories they name, and
-// the record of seeded values, on a node whose RDMA devices no longer come
-// from its NIC slots. The functions the entries were on are pcisysfs's.
+// Clear removes every entry, the class links and the directories they name,
+// on a node whose RDMA devices no longer come from its NIC slots and when the
+// agent stops. The functions the entries were on are pcisysfs's. It keeps the
+// record of seeded values, and records in KeptRelPath each runtime value a
+// writer changed, so the next Render gives them back to the same devices.
 func Clear(root string) error {
 	var errs []error
 	if rendered(root) {
-		errs = append(errs, Retract(root, nil, nil))
+		errs = append(errs, keep(root, loadSeeds(root)), Retract(root, nil, nil))
 	}
 	for _, k := range []Kind{RDMA, Netdev} {
 		// Retract keeps the class directories for a render to fill; nothing
@@ -259,9 +273,6 @@ func Clear(root string) error {
 	// sys/class goes too once nothing else renders into it.
 	if err := os.Remove(filepath.Join(root, filepath.Dir(ClassNet))); err != nil &&
 		!os.IsNotExist(err) && !errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, syscall.EEXIST) {
-		errs = append(errs, err)
-	}
-	if err := os.Remove(filepath.Join(root, SeedsRelPath)); err != nil && !os.IsNotExist(err) {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)

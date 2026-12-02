@@ -40,7 +40,7 @@ type node struct {
 // gate is the NodeNetworkSurfaces feature gate.
 func boot(prefix string, gate bool) *node {
 	h := host.New(prefix)
-	return &node{h: h, pci: pcibus.New(h, pcibus.Options{KernelFiles: gate}), ib: ib.New(h, ib.Options{Mode: ib.ModeSysfs}), source: rdmasource.NewEnricher(gate)}
+	return &node{h: h, pci: pcibus.New(h, pcibus.Options{KernelFiles: gate}), ib: ib.New(h, ib.Options{Mode: ib.ModeSysfs}), source: rdmasource.NewEnricher(gate, true)}
 }
 
 // reconcile runs one reconcile as the agent does: both Stages concurrently,
@@ -489,3 +489,31 @@ type (
 	nicstateBridge   = nicstate.Bridge
 	nicstateInstance = nicstate.Instance
 )
+
+// With the InfiniBand mock tier off, a node on its NIC slots shows no RDMA
+// devices, as the legacy path shows none, and keeps its netdevs. Restarting
+// with the tier off takes the devices a previous start rendered.
+func TestRDMAOffTierShowsNoRDMADevices(t *testing.T) {
+	prefix := t.TempDir()
+	h := host.New(prefix)
+	boot(prefix, true).reconcile(t, gb300State(t, "[]"), true)
+	require.NotEmpty(t, classNames(t, h.Root, nicsysfs.ClassInfiniband))
+
+	n := &node{h: h, pci: pcibus.New(h, pcibus.Options{KernelFiles: true}), ib: ib.New(h, ib.Options{Mode: ib.ModeOff}), source: rdmasource.NewEnricher(true, false)}
+	state := gb300State(t, "[]")
+	require.NoError(t, n.source.Enrich(t.Context(), state))
+	require.Equal(t, agent.RDMASourceNICSlots, state.RDMASource)
+	require.NoError(t, n.pci.Stage(t.Context(), state))
+	require.NoError(t, n.ib.Stage(t.Context(), state))
+
+	require.Empty(t, classNames(t, h.Root, nicsysfs.ClassInfiniband))
+	require.NotEmpty(t, classNames(t, h.Root, nicsysfs.ClassNet))
+	for _, dir := range []string{"sys/class/infiniband_verbs", "sys/class/infiniband_mad", "dev/infiniband"} {
+		require.Empty(t, classNames(t, h.Root, dir), dir)
+	}
+	require.NoError(t, filepath.WalkDir(h.Root+"/sys/devices", func(p string, d fs.DirEntry, err error) error {
+		require.NoError(t, err)
+		require.False(t, d.IsDir() && d.Name() == "infiniband", "%s: an RDMA device directory is left on a function", p)
+		return nil
+	}))
+}

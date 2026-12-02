@@ -34,7 +34,7 @@ func stageNode(t *testing.T, profile, configurations string, nics bool) (*agent.
 	require.Empty(t, state.NICError)
 	h := host.New(t.TempDir())
 	state.NetworkSurfaces = nics
-	require.NoError(t, rdmasource.NewEnricher(nics).Enrich(t.Context(), state))
+	require.NoError(t, rdmasource.NewEnricher(nics, true).Enrich(t.Context(), state))
 	require.NoError(t, pcibus.New(h, pcibus.Options{}).Stage(t.Context(), state))
 	return state, h
 }
@@ -209,7 +209,7 @@ func TestNICFunctionsStayOutWithTheGateOff(t *testing.T) {
 func TestNICFunctionsLeaveWhenTheGateTurnsOff(t *testing.T) {
 	state, h := stageNode(t, "gb300", "[]", true)
 	state.NetworkSurfaces = false
-	require.NoError(t, rdmasource.NewEnricher(false).Enrich(t.Context(), state))
+	require.NoError(t, rdmasource.NewEnricher(false, true).Enrich(t.Context(), state))
 	require.NoError(t, pcibus.New(h, pcibus.Options{}).Stage(t.Context(), state))
 	_, never := stageNode(t, "gb300", "[]", false)
 
