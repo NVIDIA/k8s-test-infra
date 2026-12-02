@@ -273,6 +273,66 @@ func TestFirstTombstoneDoesNotWithdrawUnownedHost(t *testing.T) {
 	}
 }
 
+func TestPollRetriesWithdrawalSaveBeforeFetching(t *testing.T) {
+	t.Parallel()
+	prior := testAssignedSnapshot(t)
+	node := prior.Node
+	tombstone := delivery.Response{APIVersion: delivery.APIVersion, Node: node,
+		Cursor: delivery.Cursor{AssignmentRevision: prior.AssignmentRevision + 1}, State: delivery.Unassigned}
+
+	for _, tc := range []struct {
+		name  string
+		owned bool
+	}{
+		{name: "ownerless"},
+		{name: "owned", owned: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := &memoryCheckpoint{}
+			var initialCursor *delivery.Cursor
+			var wantReconciles []bool // true for assignment, false for withdrawal
+			if tc.owned {
+				require.NoError(t, store.save(prior))
+				initialCursor = &prior.Cursor
+				wantReconciles = []bool{true, false} // replay the baseline, then withdraw
+			}
+			saveErr := errors.New("checkpoint save failed")
+			store.err = saveErr
+			offered := tombstone
+			var cursors []*delivery.Cursor
+			s := ControlPlaneSource{
+				name: node.NodeName, store: store,
+				lookup: func(context.Context, string) (string, error) { return node.NodeUID, nil },
+				client: fetchSnapshot(func(_ context.Context, req delivery.Request) (delivery.Response, error) {
+					cursors = append(cursors, req.LastApplied)
+					return offered, offered.Validate(req)
+				}),
+			}
+			var reconciles []bool
+			apply := func(_ context.Context, state *agent.State, authorize func() error) error {
+				reconciles = append(reconciles, state != nil)
+				return authorize()
+			}
+			var p deliveryProgress
+			require.ErrorIs(t, s.poll(t.Context(), &p, apply), saveErr)
+			require.Equal(t, wantReconciles, reconciles)
+
+			offered = prior
+			for range 2 {
+				require.ErrorIs(t, s.poll(t.Context(), &p, apply), saveErr)
+				require.Equal(t, []*delivery.Cursor{initialCursor}, cursors, "do not fetch while the tombstone is uncommitted")
+			}
+
+			store.err = nil
+			require.ErrorContains(t, s.poll(t.Context(), &p, apply), "regresses the last-applied cursor")
+			require.Equal(t, []*delivery.Cursor{initialCursor, &tombstone.Cursor}, cursors)
+			require.Equal(t, tombstone, store.stored)
+			require.Equal(t, wantReconciles, reconciles, "neither save retries nor the stale offer should touch the host")
+		})
+	}
+}
+
 func testAssignedSnapshot(t *testing.T) delivery.Response {
 	t.Helper()
 	node := delivery.NodeIdentity{NodeName: "worker-01", NodeUID: "node-instance-a"}
