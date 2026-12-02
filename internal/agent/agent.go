@@ -10,7 +10,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -170,12 +169,6 @@ func (a *Agent) Readiness() health.Probe {
 		}
 		probe.Components[sim.Name()] = component
 	}
-	// Fail-open surfaces attribute themselves without touching the verdict.
-	for _, sim := range a.simulators {
-		if r, ok := sim.(Reporter); ok {
-			maps.Copy(probe.Components, r.Report())
-		}
-	}
 	// A bad NIC declaration degrades the node rather than failing it: its GPUs
 	// still serve, so readiness stays up and says what the node does instead.
 	if status := a.nicStatus.Load(); status != nil && *status != "" {
@@ -186,6 +179,9 @@ func (a *Agent) Readiness() health.Probe {
 	a.board.Merge(&probe)
 	return probe
 }
+
+// Board returns the board whose components Readiness shows.
+func (a *Agent) Board() *health.Board { return a.board }
 
 // Run starts the agent and blocks until ctx is cancelled or a required component
 // fails. On return it executes a best-effort Revoke → Discard teardown.

@@ -5,8 +5,6 @@ package agent
 
 import (
 	"context"
-
-	"github.com/NVIDIA/k8s-test-infra/internal/health"
 )
 
 // Simulator owns one simulated component's reconciliation lifecycle.
@@ -74,12 +72,4 @@ type DaemonStarter interface {
 // the rest of the tree instead of being written while NRI decides.
 type Requeuer interface {
 	Requeue() <-chan struct{}
-}
-
-// Reporter is implemented by simulators that fail open: a surface they can't
-// serve whole degrades the node without failing it. Report names a /readyz
-// component per surface. A component's OK says whether its surface is whole
-// and its Reason what the node serves; neither ever fails /readyz.
-type Reporter interface {
-	Report() map[string]health.Probe
 }

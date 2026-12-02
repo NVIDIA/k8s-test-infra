@@ -212,8 +212,11 @@ func TestReportsAHookThatTimedOut(t *testing.T) {
 	require.Equal(t, health.OK(), component(sim), "a later run that mounts clears it")
 }
 
+// component is the procfs-hook entry the simulator put on its Board.
 func component(sim *Simulator) health.Probe {
-	return sim.Report()[name]
+	var probe health.Probe
+	sim.opts.Board.Merge(&probe)
+	return probe.Components[name]
 }
 
 func write(t *testing.T, path, content string) {

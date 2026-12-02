@@ -77,6 +77,9 @@ type Options struct {
 	PluginLockPath string
 	// Events records on the node agent's pod; nil records nothing.
 	Events agent.Events
+	// Board is where the procfs-hook component of /readyz goes; nil keeps
+	// it to the simulator.
+	Board *health.Board
 	// ProcDriver is the node's /proc/driver.
 	ProcDriver string
 	// Poll is how often the hook's run report is read.
@@ -101,7 +104,6 @@ type Simulator struct {
 var (
 	_ agent.Simulator = (*Simulator)(nil)
 	_ agent.Daemon    = (*Simulator)(nil)
-	_ agent.Reporter  = (*Simulator)(nil)
 )
 
 // New returns the simulator for h.
@@ -118,23 +120,24 @@ func New(h *host.Host, opts Options) *Simulator {
 	if opts.Events == nil {
 		opts.Events = noEvents{}
 	}
+	if opts.Board == nil {
+		opts.Board = health.NewBoard()
+	}
 	return &Simulator{host: h, opts: opts, off: "not staged yet"}
 }
 
 // Name implements agent.Simulator.
 func (s *Simulator) Name() string { return name }
 
-// Ready implements agent.Simulator. The surface never fails the node; Report
-// says how it degraded.
+// Ready implements agent.Simulator. The surface never fails the node; the
+// procfs-hook component on the Board says how it degraded.
 func (s *Simulator) Ready() bool { return true }
 
-// Report implements agent.Reporter. The component is up while the node
-// serves /proc/driver to selected containers, or serves none by design, with
-// the reason; it is down, without failing /readyz, while the hook is not
-// installed or last timed out on a container.
-func (s *Simulator) Report() map[string]health.Probe {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// publish sets the procfs-hook component of /readyz on the Board. It is up
+// while the node serves /proc/driver to selected containers, or serves none
+// by design, with the reason; it is down, without failing /readyz, while the
+// hook is not installed or last timed out on a container. Callers hold mu.
+func (s *Simulator) publish() {
 	probe := health.OK()
 	switch {
 	case s.off != "":
@@ -144,12 +147,12 @@ func (s *Simulator) Report() map[string]health.Probe {
 	case s.timedOut != "":
 		probe = health.Probe{Reason: s.timedOut}
 	}
-	return map[string]health.Probe{name: probe}
+	s.opts.Board.Set(name, probe)
 }
 
 // Stage installs the hook and mirrors the node's entries on a node that
 // serves /proc/driver, and withdraws both on one that doesn't. It never
-// fails: a node without the hook still serves its GPUs, and Report says so.
+// fails: a node without the hook still serves its GPUs, and the Board says so.
 func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 	switch {
 	case !s.opts.Enabled:
@@ -273,6 +276,7 @@ func (s *Simulator) readReport() {
 		return
 	}
 	s.lastRun = r.Time
+	defer s.publish()
 	switch r.Outcome {
 	case procfshook.OutcomeTimedOut:
 		s.timedOut = fmt.Sprintf("timed out on container %s at %s: %s", r.Container, r.Time.Format(time.RFC3339), r.Detail)
@@ -296,6 +300,7 @@ func (s *Simulator) setOff(reason string) bool {
 	defer s.mu.Unlock()
 	changed := s.off != reason
 	s.off = reason
+	s.publish()
 	return changed
 }
 
@@ -309,6 +314,7 @@ func (s *Simulator) setUnavailable(err error) {
 	if err != nil {
 		s.unavailable = err.Error()
 	}
+	s.publish()
 	switch {
 	case s.unavailable == prev:
 	case s.unavailable != "":
