@@ -16,18 +16,19 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/gpuarch"
 )
 
-// adaptiveTGP returns the device's Adaptive TGP config, or nil when the device
-// does not have the feature: NVML documents it for Rubin and newer, and the
-// profile must opt in.
-func (d *ConfigurableDevice) adaptiveTGP() *AdaptiveTGPConfig {
+// adaptiveTGPPower returns the device's power config when it has Adaptive TGP
+// Mode, or nil when it does not: NVML documents it for Rubin and newer, and the
+// profile must opt in. Callers read everything from the one snapshot returned,
+// since a concurrent override can replace the config between two reads.
+func (d *ConfigurableDevice) adaptiveTGPPower() *PowerConfig {
 	if !gpuarch.Arch(d.Config.Architecture).AtLeast(gpuarch.Rubin) {
 		return nil
 	}
-	c := d.cfg()
-	if c.Power == nil || c.Power.AdaptiveTGP == nil || !c.Power.AdaptiveTGP.Supported {
+	p := d.cfg().Power
+	if p == nil || p.AdaptiveTGP == nil || !p.AdaptiveTGP.Supported {
 		return nil
 	}
-	return c.Power.AdaptiveTGP
+	return p
 }
 
 // GetAdaptiveTgpModeInfo_v1 reports the in-band request, the administrator
@@ -40,11 +41,12 @@ func (d *ConfigurableDevice) GetAdaptiveTgpModeInfo_v1() (nvml.AdaptiveTgpModeIn
 	if ret := d.tickFailure(); ret != nvml.SUCCESS {
 		return nvml.AdaptiveTgpModeInfo_v1{}, ret
 	}
-	cfg := d.adaptiveTGP()
-	if cfg == nil {
+	power := d.adaptiveTGPPower()
+	if power == nil {
 		debugLog("[NVML] nvmlDeviceGetAdaptiveTgpModeInfo_v1 -> NOT_SUPPORTED\n")
 		return nvml.AdaptiveTgpModeInfo_v1{}, nvml.ERROR_NOT_SUPPORTED
 	}
+	cfg := power.AdaptiveTGP
 
 	requested := cfg.Requested == "enabled"
 	allowed := cfg.AllowedByAdmin == nil || *cfg.AllowedByAdmin
@@ -57,7 +59,7 @@ func (d *ConfigurableDevice) GetAdaptiveTgpModeInfo_v1() (nvml.AdaptiveTgpModeIn
 		EnablementStatus:      enableStateValue(enabled),
 	}
 	if enabled {
-		info.AdjustedLimitMw = d.adaptiveTGPAdjustedLimit(cfg)
+		info.AdjustedLimitMw = adaptiveTGPAdjustedLimit(power)
 	}
 	debugLog("[NVML] nvmlDeviceGetAdaptiveTgpModeInfo_v1 -> requested=%t allowed=%t override=%t enabled=%t limit=%d mW\n",
 		requested, allowed, cfg.AdminOverride, enabled, info.AdjustedLimitMw)
@@ -72,7 +74,7 @@ func (d *ConfigurableDevice) SetAdaptiveTgpMode_v1(mode nvml.EnableState) nvml.R
 		debugLog("[NVML] %s(%d) -> %d (injected failure)\n", op, mode, ret)
 		return ret
 	}
-	if d.adaptiveTGP() == nil {
+	if d.adaptiveTGPPower() == nil {
 		debugLog("[NVML] %s(%d) -> NOT_SUPPORTED\n", op, mode)
 		return nvml.ERROR_NOT_SUPPORTED
 	}
@@ -92,11 +94,11 @@ func (d *ConfigurableDevice) SetAdaptiveTgpMode_v1(mode nvml.EnableState) nvml.R
 
 // adaptiveTGPAdjustedLimit is the configured adjusted base power, falling back
 // to the default power limit a profile that names none already declares.
-func (d *ConfigurableDevice) adaptiveTGPAdjustedLimit(cfg *AdaptiveTGPConfig) uint32 {
-	if cfg.AdjustedLimitMW != 0 {
-		return cfg.AdjustedLimitMW
+func adaptiveTGPAdjustedLimit(power *PowerConfig) uint32 {
+	if power.AdaptiveTGP.AdjustedLimitMW != 0 {
+		return power.AdaptiveTGP.AdjustedLimitMW
 	}
-	return d.cfg().Power.DefaultLimitMW
+	return power.DefaultLimitMW
 }
 
 func enableStateValue(enabled bool) uint32 {
