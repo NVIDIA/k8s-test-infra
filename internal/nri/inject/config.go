@@ -79,6 +79,11 @@ type Config struct {
 	// is the feature gate's value; a pod opts in with the label.
 	NodeNetworkSurfaces bool
 	HostSysLabel        string
+	// NodeSysfsPath is the node's /sys as this plugin sees it, through a
+	// hostPath volume: its own /sys shows its pod's network namespace. The
+	// plugin checks there that a simulated port's interface exists before it
+	// mounts over the kernel's entry for it. Empty serves no port.
+	NodeSysfsPath string
 
 	// ComputeDomain topology — NodeName gives the mock NVML engine's per-node
 	// overlay its lookup key, so every mock GPU reports the node's clique and

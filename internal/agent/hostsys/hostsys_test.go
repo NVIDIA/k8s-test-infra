@@ -1,0 +1,281 @@
+// Copyright 2026 NVIDIA CORPORATION
+// SPDX-License-Identifier: Apache-2.0
+
+package hostsys
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/agent"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
+	"github.com/NVIDIA/k8s-test-infra/internal/health"
+	"github.com/NVIDIA/k8s-test-infra/internal/liveports"
+	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
+	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
+)
+
+// Synthetic PCI addresses: a GPU root complex and a NIC behind a switch.
+const (
+	gpuRC   = "pci0008:00"
+	gpuBDF  = "0008:06:00.0"
+	nicRC   = "pci0003:00"
+	nicBDF  = "0003:03:00.0"
+	nicPath = nicRC + "/0003:00:00.0/0003:01:00.0/0003:02:00.0/" + nicBDF
+)
+
+func nicNode() *agent.State {
+	return &agent.State{NICs: nicstate.NICs{Instances: []nicstate.Instance{{}}}}
+}
+
+type fixture struct {
+	t      *testing.T
+	host   *host.Host
+	probed int
+	refuse error
+	events *events
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := &fixture{t: t, host: host.New(t.TempDir()), events: &events{}}
+	// pcibus' rendered tree.
+	f.render(filepath.Join(gpuRC, gpuBDF, "vendor"), "0x10de\n")
+	f.render(filepath.Join(nicPath, "vendor"), "0x15b3\n")
+	f.lookup(gpuBDF, gpuRC+"/"+gpuBDF)
+	f.lookup(nicBDF, nicPath)
+	// The node's own /sys: its devices and the kernel's entry for one port.
+	f.mkdir(f.host.SysPath("devices/pci0000:00"))
+	f.mkdir(f.host.SysPath(syslayer.NetRelPath, "enp3s0f0np0"))
+	return f
+}
+
+func (f *fixture) simulator(enabled bool) *Simulator {
+	return New(f.host, Options{Enabled: enabled, Events: f.events, Probe: func(layer, node string) error {
+		f.probed++
+		require.Equal(f.t, filepath.Join(syslayer.Dir(f.host.Root), "devices"), layer)
+		require.Equal(f.t, f.host.SysPath("devices"), node)
+		return f.refuse
+	}})
+}
+
+func (f *fixture) render(rel, content string) {
+	f.t.Helper()
+	path := filepath.Join(f.host.Root, pcisysfs.SysDevicesRelPath, rel)
+	f.mkdir(filepath.Dir(path))
+	require.NoError(f.t, os.WriteFile(path, []byte(content), 0o644))
+}
+
+func (f *fixture) lookup(bdf, rel string) {
+	f.t.Helper()
+	dir := filepath.Join(f.host.Root, pcisysfs.PCIDevicesRelPath)
+	f.mkdir(dir)
+	require.NoError(f.t, os.Symlink("../../../devices/"+rel, filepath.Join(dir, bdf)))
+}
+
+func (f *fixture) ports(ports ...liveports.Port) {
+	f.t.Helper()
+	require.NoError(f.t, liveports.Write(liveports.Path(f.host.Root), ports))
+}
+
+func (f *fixture) mkdir(path string) {
+	f.t.Helper()
+	require.NoError(f.t, os.MkdirAll(path, 0o755))
+}
+
+func (f *fixture) layer(rel string) string { return filepath.Join(syslayer.Dir(f.host.Root), rel) }
+
+// component is the sys-overlay entry the simulator put on its Board.
+func component(sim *Simulator) health.Probe {
+	var probe health.Probe
+	sim.opts.Board.Merge(&probe)
+	return probe.Components[name]
+}
+
+func port(name, function string) liveports.Port {
+	return liveports.Port{Name: name, MAC: "02:00:00:00:00:01", Function: function}
+}
+
+func TestServesTheRenderedTreeAndEachLivePort(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.ports(port("enp3s0f0np0", nicBDF), port("enp3s0f1np1", "0003:03:00.1"))
+	sim := f.simulator(true)
+
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	require.FileExists(t, syslayer.ReadyPath(f.host.Root))
+	require.Equal(t, "0x10de\n", read(t, f.layer("devices/"+gpuRC+"/"+gpuBDF+"/vendor")))
+	require.Equal(t, "0x15b3\n", read(t, f.layer("devices/"+nicPath+"/vendor")))
+	require.NoDirExists(t, f.layer("devices/pci0000:00"), "the layer only adds: nothing of the node's is copied")
+	link, err := os.Readlink(f.layer("bus/pci/devices/" + nicBDF))
+	require.NoError(t, err)
+	require.Equal(t, "../../../devices/"+nicPath, link)
+
+	// The device link resolves, inside the layer, to the NIC wherever the
+	// rendered tree put it.
+	device := f.layer(filepath.Join(syslayer.NetRelPath, "enp3s0f0np0", "device"))
+	link, err = os.Readlink(device)
+	require.NoError(t, err)
+	require.Equal(t, "../../../"+nicPath, link)
+	require.Equal(t, "0x15b3\n", read(t, filepath.Join(device, "vendor")))
+	require.NoDirExists(t, f.layer(filepath.Join(syslayer.NetRelPath, "enp3s0f1np1")), "no interface on the node, so not listed")
+	require.Equal(t, health.OK(), component(sim))
+}
+
+// An overlay keeps serving the old content of a lower entry that was
+// deleted and created again, so a running consumer sees a change only if
+// the layer changes it in place.
+func TestChangesTheLayerInPlace(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.ports(port("enp3s0f0np0", nicBDF))
+	sim := f.simulator(true)
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	vendor := f.layer("devices/" + gpuRC + "/" + gpuBDF + "/vendor")
+	before := inode(t, vendor)
+	link := f.layer(filepath.Join(syslayer.NetRelPath, "enp3s0f0np0", "device"))
+	linkBefore := inode(t, link)
+
+	f.render(filepath.Join(gpuRC, gpuBDF, "vendor"), "0x10df\n")
+	f.render(filepath.Join(gpuRC, "0008:07:00.0", "vendor"), "0x10de\n")
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+
+	require.Equal(t, "0x10df\n", read(t, vendor))
+	require.Equal(t, before, inode(t, vendor), "rewritten through the same inode")
+	require.Equal(t, linkBefore, inode(t, link), "an unchanged link is left alone")
+	require.DirExists(t, f.layer("devices/"+gpuRC+"/0008:07:00.0"))
+
+	// A function the renderer drops goes from the layer too.
+	require.NoError(t, os.RemoveAll(filepath.Join(f.host.Root, pcisysfs.SysDevicesRelPath, gpuRC, "0008:07:00.0")))
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	require.NoDirExists(t, f.layer("devices/"+gpuRC+"/0008:07:00.0"))
+	require.Equal(t, 1, f.probed, "the kernel is probed until it accepts once")
+}
+
+func TestReportsAPortWithoutItsFunction(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.mkdir(f.host.SysPath(syslayer.NetRelPath, "enp9s0f0np0"))
+	f.ports(port("enp3s0f0np0", nicBDF), port("enp9s0f0np0", "0009:03:00.0"))
+	sim := f.simulator(true)
+
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	require.DirExists(t, f.layer(filepath.Join(syslayer.NetRelPath, "enp3s0f0np0")))
+	require.NoDirExists(t, f.layer(filepath.Join(syslayer.NetRelPath, "enp9s0f0np0")))
+	report := component(sim)
+	require.True(t, report.OK)
+	require.Contains(t, report.Reason, "enp9s0f0np0")
+}
+
+// A mount the runtime rejects fails the container, so the plugin gets no
+// marker until the kernel accepts sysfs as an overlay lower layer.
+func TestReportsAKernelThatRefusesTheOverlay(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.refuse = errors.New("the kernel refuses /sys/devices as an overlay lower layer: invalid argument")
+	sim := f.simulator(true)
+
+	require.NoError(t, sim.Apply(t.Context(), nicNode()), "a refused overlay never fails the agent")
+	require.NoFileExists(t, syslayer.ReadyPath(f.host.Root))
+	require.NoDirExists(t, f.layer("devices/"+gpuRC))
+	require.Equal(t, health.Probe{Reason: f.refuse.Error()}, component(sim))
+	require.Equal(t, []string{"Warning " + ReasonUnavailable + ": selected containers get the node's /sys, without the simulated NICs: " + f.refuse.Error()}, f.events.list())
+
+	f.refuse = nil
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	require.FileExists(t, syslayer.ReadyPath(f.host.Root))
+	require.Equal(t, health.OK(), component(sim))
+	require.Len(t, f.events.list(), 2, "one Event per change")
+}
+
+func TestOffWithoutNICSlotsOrWithTheGateOff(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+		state   *agent.State
+		reason  string
+	}{
+		{"gate off", false, nicNode(), "off: the NodeNetworkSurfaces feature gate is off"},
+		{"GPU-only profile", true, &agent.State{}, "off: the profile declares no NIC slots"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.ports(port("enp3s0f0np0", nicBDF))
+			require.NoError(t, f.simulator(true).Apply(t.Context(), nicNode()))
+			sim := f.simulator(tc.enabled)
+
+			require.NoError(t, sim.Apply(t.Context(), tc.state))
+			require.NoFileExists(t, syslayer.ReadyPath(f.host.Root), "without the marker the plugin mounts nothing")
+			require.NoDirExists(t, f.layer("devices/"+gpuRC))
+			require.NoFileExists(t, f.layer("bus/pci/devices/"+nicBDF))
+			// Running consumers have these as lower layers.
+			require.DirExists(t, f.layer("devices"))
+			require.DirExists(t, f.layer("bus/pci/devices"))
+			require.Equal(t, health.Probe{OK: true, Reason: tc.reason}, component(sim))
+		})
+	}
+}
+
+// The agent cannot tell an uninstall from a restart, and emptying the layer
+// then filling it again would leave running consumers with the old content.
+// Only the ports, which go with the agent, lose their directories.
+func TestDiscardKeepsTheLayerForRunningConsumers(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.ports(port("enp3s0f0np0", nicBDF))
+	sim := f.simulator(true)
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	vendor := f.layer("devices/" + gpuRC + "/" + gpuBDF + "/vendor")
+	before := inode(t, vendor)
+
+	require.NoError(t, sim.Revoke(t.Context()))
+	require.NoError(t, sim.Discard(t.Context()))
+	require.NoDirExists(t, f.layer(filepath.Join(syslayer.NetRelPath, "enp3s0f0np0")))
+	require.FileExists(t, syslayer.ReadyPath(f.host.Root))
+
+	require.NoError(t, f.simulator(true).Apply(t.Context(), nicNode()))
+	require.Equal(t, before, inode(t, vendor), "the next start keeps the same entries")
+	require.DirExists(t, f.layer(filepath.Join(syslayer.NetRelPath, "enp3s0f0np0")))
+}
+
+func read(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return string(data)
+}
+
+func inode(t *testing.T, path string) uint64 {
+	t.Helper()
+	info, err := os.Lstat(path)
+	require.NoError(t, err)
+	return inodeOf(info)
+}
+
+type events struct {
+	mu   sync.Mutex
+	recs []string
+}
+
+func (e *events) Warning(reason, message string) { e.add("Warning", reason, message) }
+func (e *events) Normal(reason, message string)  { e.add("Normal", reason, message) }
+
+func (e *events) add(kind, reason, message string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.recs = append(e.recs, kind+" "+reason+": "+message)
+}
+
+func (e *events) list() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string(nil), e.recs...)
+}

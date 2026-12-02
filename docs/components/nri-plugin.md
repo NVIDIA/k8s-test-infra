@@ -42,7 +42,7 @@ that were selected. None of them brings another along.
 | Pod annotated `nvml-mock.nvidia.com/devices: "true"`, no allocation | The overlay with mock NVML active, and every mock GPU on the node |
 | Pod annotated `nvml-mock.nvidia.com/infiniband: "true"` | The overlay with the mock InfiniBand tools active |
 | Pod annotated `nvml-mock.nvidia.com/imex-channels: "true"` | The mock IMEX channel nodes, and nothing else |
-| Mounts the node's `/sys` through a `hostPath` and is labeled `nvml-mock.nvidia.com/host-sys: "true"`, on a node whose profile declares NIC slots | The simulated GPUs under `/proc/driver/nvidia`, and nothing else. See [Node daemons that read the node](#node-daemons-that-read-the-node) |
+| Mounts the node's `/sys` through a `hostPath` and is labeled `nvml-mock.nvidia.com/host-sys: "true"`, on a node whose profile declares NIC slots | The simulated PCI tree merged into that `/sys`, and the simulated GPUs under `/proc/driver/nvidia`, and nothing else. See [Node daemons that read the node](#node-daemons-that-read-the-node) |
 | The DRA driver's `compute-domain-daemon` container, in a pod labeled `resource.nvidia.com/computeDomain` | `nvidia-imex.real`, only while staged, and nothing else |
 | Anything else | Nothing |
 
@@ -109,7 +109,7 @@ flowchart TB
     gpu -->|devices annotation,<br/>no allocation| all[Overlay, mock NVML +<br/>every mock GPU, raw or CDI]
     ib -->|yes| fabric[Overlay, mock InfiniBand]
     imex -->|yes| channels[IMEX channel nodes]
-    hostsys -->|yes, on a node<br/>with NIC slots| procfs[procfs hook:<br/>/proc/driver]
+    hostsys -->|yes, on a node<br/>with NIC slots| procfs[Merged /sys +<br/>procfs hook: /proc/driver]
 ```
 
 When no branch selects anything, the container is left exactly as authored.
@@ -261,6 +261,68 @@ Limitations:
   plugin still running; keeping the procfs hook served" during the uninstall,
   remove `/var/lib/nvml-mock/procfs-hook/` on that node.
 
+### The merged `/sys`
+
+A selected container also finds the simulated node in the `/sys` it mounts:
+the simulated GPUs and NICs beside the host's own devices under `devices` and
+`bus/pci/devices`, and a `device` link on each simulated network port, so
+`class/net/<port>/device` leads to the port's NIC function as on a real node.
+The host's own entries stay the kernel's and stay live.
+
+The node agent keeps the simulated entries in a layer under
+`/var/lib/nvml-mock/sys-layer`, rendered from its PCI tree, and the plugin
+adds these read-only mounts at each path where the container mounts the
+node's `/sys`:
+
+| Mount | At | Shows |
+|---|---|---|
+| Overlay | `devices` | The layer's root complexes beside the node's own |
+| Bind | `devices/virtual` | The node's own, so its network and other virtual devices stay live |
+| Overlay, one per simulated port | `devices/virtual/net/<port>` | The kernel's entry for the port plus its `device` link |
+| Overlay | `bus/pci/devices` | The layer's PCI functions beside the node's own |
+
+A port appears only while its interface exists on the node. The agent lists
+it after the interface is created, and the plugin checks the node's `/sys`
+again before it adds the port's mount, because the runtime fails a container
+whose mount has nothing under it. For that check, the plugin's container
+mounts the node's `/sys` read-only. The `device` link targets the port's NIC
+function wherever the rendered tree puts it under `bus/pci/devices`.
+
+A mount the runtime rejects would fail the container, so before the plugin
+adds any overlay, the agent mounts the layer over the node's sysfs once in a
+namespace of its own, to check that the kernel accepts sysfs as an overlay
+lower layer. Until it does, the plugin adds none of these mounts and the
+container reads the node's own `/sys`.
+
+An overlay keeps serving the old content of a lower entry that was deleted
+and created again, so the agent changes the layer only in place: a file is
+rewritten with a single write, never replaced. When the agent stops, it keeps
+the layer for the containers that still have it, removing only the ports, and
+the next start brings the layer up to date. It empties the layer, keeping its
+top-level directories, only when the node stops serving the merged `/sys`:
+the gate is turned off, or the profile no longer declares NIC slots.
+
+The node agent reports the merged `/sys` as the `sys-overlay` component of its
+`/readyz`, which never fails the probe:
+
+| Component | Means |
+|---|---|
+| `ok: true`, no reason | The node serves the merged `/sys` to selected containers |
+| `ok: true`, reason `off: …` | The node serves none, because its profile declares no NIC slots or the gate is off |
+| `ok: true`, reason `no device link for …` | The named ports have no `device` link, because the rendered tree lacks their NIC function; the agent logs a warning for each |
+| `ok: false`, reason `the kernel refuses …` | The kernel does not accept sysfs as an overlay lower layer, so selected containers get the node's own `/sys`. A Warning Event `SysOverlayUnavailable` on the agent's pod says why |
+
+Limitations:
+
+- A port created after a container started is not in that container's
+  `/sys` until the container restarts. The agent creates the ports again
+  when it restarts, so a running container loses their `device` links until
+  it restarts too.
+- Where the host and the profile use the same PCI address, the simulated
+  entry hides the host's in the merged view.
+- `helm uninstall` leaves the layer in `/var/lib/nvml-mock/sys-layer`, like
+  the agent's other files there.
+
 ## Device injection modes
 
 When the plugin delivers GPUs to a `devices`-annotated pod with no allocation,
@@ -289,7 +351,7 @@ One pod label selects a node daemon:
 
 | Label | Effect |
 |---|---|
-| `nvml-mock.nvidia.com/host-sys: "true"` | With a `hostPath` mount of the node's `/sys`, on a node whose profile declares NIC slots: receive the simulated GPUs at `/proc/driver/nvidia`. See [Node daemons that read the node](#node-daemons-that-read-the-node) |
+| `nvml-mock.nvidia.com/host-sys: "true"` | With a `hostPath` mount of the node's `/sys`, on a node whose profile declares NIC slots: receive the simulated PCI tree in that `/sys` and the simulated GPUs at `/proc/driver/nvidia`. See [Node daemons that read the node](#node-daemons-that-read-the-node) |
 
 ## Failing open
 

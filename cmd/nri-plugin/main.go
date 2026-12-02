@@ -259,6 +259,11 @@ func hostSysFlags(defaults nri.Config) []cli.Flag {
 			Sources: cli.EnvVars("MOKKA_NRI_HOST_SYS_LABEL"),
 			Usage:   "pod label key; value true selects a container that mounts the node's /sys for the simulated node",
 		},
+		&cli.StringFlag{
+			Name:    "node-sysfs-path",
+			Sources: cli.EnvVars("MOKKA_NRI_NODE_SYSFS_PATH"),
+			Usage:   "the node's /sys, mounted into this container through a hostPath, where the plugin checks that a simulated port's interface exists before serving it; empty serves no port",
+		},
 	}
 }
 
@@ -307,6 +312,7 @@ func configFrom(cmd *cli.Command) (nri.Config, error) {
 			Shims:                 cmd.StringSlice("ld-preload-shims"),
 			NodeNetworkSurfaces:   features.Enabled(features.NodeNetworkSurfaces),
 			HostSysLabel:          cmd.String("host-sys-label"),
+			NodeSysfsPath:         cmd.String("node-sysfs-path"),
 		},
 	}, nil
 }
@@ -343,6 +349,7 @@ func run(ctx context.Context, cmd *cli.Command) error {
 		zap.Strings("excluded_namespaces", cfg.Inject.ExcludedNamespaces),
 		zap.Bool("node_network_surfaces", cfg.Inject.NodeNetworkSurfaces),
 		zap.String("host_sys_label", cfg.Inject.HostSysLabel),
+		zap.String("node_sysfs_path", cfg.Inject.NodeSysfsPath),
 	)
 
 	signalCtx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
