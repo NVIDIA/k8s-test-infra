@@ -70,8 +70,8 @@ simulator, so no flag shadows them. The chart sets them — see
   because a nil document would retract the topology already staged on the node.
 - A read error on either document keeps the cached state, so a briefly
   unreadable ConfigMap does not tear the node's mock GPUs down.
-- Before the first reconcile, the runtime overrides `nvml-mock-ctl` writes are
-  cleared at both locations the mock NVML engine resolves:
+- In file mode, before the first reconcile, the runtime overrides
+  `nvml-mock-ctl` writes are cleared at both locations the mock NVML engine resolves:
   `<host-root>/var/lib/nvml-mock/config/overrides.yaml` and
   `<host-root>/var/lib/nvml-mock/driver/config/overrides.yaml`. Restarting the
   pod is therefore the way back to the pristine profile.
@@ -103,6 +103,32 @@ chart has no switch for this mode. Follow
   driver tree.
 - Set `--control-plane-poll-interval` to a duration greater than `0` and at most
   `5m`. The bounds apply to the configured interval, before jitter or retries.
+
+#### Exclusive host assets
+
+Use control-plane mode only on a dedicated simulation node with one node
+agent. Do not run file mode, a real GPU driver/CDI publisher, or another
+installer that uses the same host assets on the node. This reservation lasts
+for the entire deployment, even while the node is unassigned. The checkpoint
+lock prevents concurrent agents using the same directory; it cannot protect
+against a second deployment using a different directory or external writers.
+
+At first startup, the agent checks that `/var/lib/nvml-mock` is absent or
+empty and that `/run/cdi/{nvidia.yaml,nvml-mock-nri.yaml}`,
+`/run/nvidia/driver`, and the NFD `nvml-mock.features` file are absent. It also
+checks the fabric readiness marker if configured and Mokka's toolkit directory
+and containerd drop-in if the agent manages the runtime. These are host paths;
+mount the actual node assets at the paths the agent checks. Existing files
+(including dangling symlinks) block startup rather than being taken over.
+Delivery startup does not reset node-local runtime overrides.
+
+The agent persists its reservation alongside the checkpoint so a replacement
+can clean up its own interrupted first apply. Keep that directory private and
+node-local, with the same host assets and paths across Pod replacements. Do not
+copy it between nodes, pre-create the reservation marker, or start with a draft
+checkpoint that has no reservation. Resolve existing artifacts and receipts
+with the previous owner offline before provisioning a fresh deployment; the
+agent does not migrate them or delete them to make its check pass.
 
 A node can start without an assignment. In that case `/startedz` waits for the
 first staging and apply waves, which may never run while the node stays idle.

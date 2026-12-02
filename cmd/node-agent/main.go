@@ -32,6 +32,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/ib"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/kernellog"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/source"
 	"github.com/NVIDIA/k8s-test-infra/internal/cri"
 	"github.com/NVIDIA/k8s-test-infra/internal/cri/containerd"
 	"github.com/NVIDIA/k8s-test-infra/internal/features"
@@ -272,8 +273,17 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
-	// TODO: we should consider keeping runtime state in /var/ dir so it naturally gets reset on container restart
-	if err := resetRuntimeOverrides(h, log); err != nil {
+	if deliveredSource != nil {
+		// Check exclusivity before any poll or cold withdrawal, and hold the
+		// checkpoint lock through the agent's shutdown cleanup.
+		reservation, err := source.ReserveDeliveryHostAssets(cmd.String("control-plane-checkpoint-dir"), func() error {
+			return checkDeliveryHostAssets(h, cmd)
+		})
+		if err != nil {
+			return err
+		}
+		defer func() { _ = reservation.Close() }()
+	} else if err := resetRuntimeOverrides(h, log); err != nil {
 		return err
 	}
 
