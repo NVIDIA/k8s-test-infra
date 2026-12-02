@@ -26,6 +26,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -48,6 +49,7 @@ const name = "sys-overlay"
 const (
 	ReasonUnavailable = "SysOverlayUnavailable"
 	ReasonAvailable   = "SysOverlayAvailable"
+	ReasonUnlinked    = "SysOverlayPortUnlinked"
 )
 
 // Options are the node agent's settings for the simulator; the probe is an
@@ -151,7 +153,7 @@ func (s *Simulator) publish() {
 	case s.refused != "":
 		probe = health.Probe{Reason: s.refused}
 	case len(s.unlinked) > 0:
-		probe = health.Probe{OK: true, Reason: fmt.Sprintf("no device link for %s: the rendered tree lacks the PCI function", strings.Join(s.unlinked, ", "))}
+		probe = health.Probe{Reason: unlinkedReason(s.unlinked)}
 	}
 	s.opts.Board.Set(name, probe)
 }
@@ -338,6 +340,9 @@ func (s *Simulator) linkPorts(layer string) error {
 	}
 	sort.Strings(unlinked)
 	s.mu.Lock()
+	if len(unlinked) > 0 && !slices.Equal(unlinked, s.unlinked) {
+		s.opts.Events.Warning(ReasonUnlinked, "selected containers see these ports without a device link: "+unlinkedReason(unlinked))
+	}
 	s.unlinked = unlinked
 	s.mu.Unlock()
 	errs = append(errs, prune(netDir, func(name string) bool { return keep[name] }))
@@ -401,6 +406,10 @@ func (s *Simulator) Discard(_ context.Context) error {
 	s.work.Lock()
 	defer s.work.Unlock()
 	return prune(filepath.Join(syslayer.Dir(s.host.Root), syslayer.NetRelPath), func(string) bool { return false })
+}
+
+func unlinkedReason(ports []string) string {
+	return fmt.Sprintf("no device link for %s: the rendered tree lacks the PCI function", strings.Join(ports, ", "))
 }
 
 func makeTopDirs(layer string) error {
