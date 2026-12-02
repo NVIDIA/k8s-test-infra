@@ -66,6 +66,15 @@ func (m *Manager) Ready() bool {
 	)
 }
 
+// RackStates answers rack state requests from this replica's caches, in
+// request order.
+func (m *Manager) RackStates(
+	ctx context.Context,
+	requests []controller.RackStateRequest,
+) ([]controller.RackStateResult, error) {
+	return m.reconciler.RackStates(ctx, requests)
+}
+
 // Run synchronizes process-lifetime caches before participating in Lease election.
 func (m *Manager) Run(ctx context.Context) error {
 	return runWithCaches(

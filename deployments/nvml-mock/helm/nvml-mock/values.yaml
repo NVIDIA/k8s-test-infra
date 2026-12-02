@@ -740,6 +740,15 @@ controlPlane:
     type: ClusterIP
     # -- Kubernetes Service port for the control plane.
     port: 8080
+  rackAPI:
+    # Each batch holds the states of its racks until it is sent. Beyond the
+    # limit, a replica answers 429 and the KWOK data plane retries.
+    # -- Rack state batches one control-plane replica serves at once.
+    maxConcurrentBatches: 8
+    # A request that names more racks gets 400, so a reader such as the KWOK
+    # data plane must not batch more. The request body may take 1 KiB per rack.
+    # -- Racks one rack state request may name.
+    maxRacksPerBatch: 100
   # Total shutdown budget on the pod: preStop sleep + in-flight request drain
   # (shutdownTimeout above) must fit inside this. 30s matches the kube default
   # and leaves headroom over the current 10s preStop + 5s drain; raise this

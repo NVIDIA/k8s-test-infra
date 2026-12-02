@@ -13,17 +13,31 @@ import (
 	"time"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/controlplane"
+	"github.com/NVIDIA/k8s-test-infra/internal/controlplane/controller"
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
-	"github.com/NVIDIA/k8s-test-infra/internal/logging"
 	"github.com/stretchr/testify/require"
 )
 
+// testReplica answers as the functions it holds. A probe test leaves states
+// nil: it never asks for rack states.
+type testReplica struct {
+	ready  func() bool
+	states func(context.Context, []controller.RackStateRequest) ([]controller.RackStateResult, error)
+}
+
+func (r testReplica) Ready() bool { return r.ready() }
+
+func (r testReplica) RackStates(
+	ctx context.Context,
+	requests []controller.RackStateRequest,
+) ([]controller.RackStateResult, error) {
+	return r.states(ctx, requests)
+}
+
 func TestHealthEndpoints(t *testing.T) {
 	cfg := controlplane.DefaultConfig()
-	logger := logging.NewLogger(logging.Config{})
 
-	server := controlplane.NewServer(cfg, logger)
-	ts := httptest.NewServer(server.Router())
+	ts := httptest.NewServer(controlplane.NewRouter(cfg.Server, testReplica{ready: func() bool { return true }}))
 	t.Cleanup(ts.Close)
 
 	for _, path := range []string{"/healthz", "/readyz"} {
@@ -42,17 +56,16 @@ func TestHealthEndpoints(t *testing.T) {
 
 func TestReadinessWaitsForController(t *testing.T) {
 	cfg := controlplane.DefaultConfig()
-	logger := logging.NewLogger(logging.Config{})
 	ready := false
-	server := controlplane.NewServerWithReadiness(cfg, logger, func() bool { return ready })
+	router := controlplane.NewRouter(cfg.Server, testReplica{ready: func() bool { return ready }})
 
 	response := httptest.NewRecorder()
-	server.Router().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 	require.Equal(t, http.StatusServiceUnavailable, response.Code)
 
 	ready = true
 	response = httptest.NewRecorder()
-	server.Router().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 	require.Equal(t, http.StatusOK, response.Code)
 }
 
@@ -62,12 +75,11 @@ func TestReadinessWaitsForController(t *testing.T) {
 func TestServerShutdownOnContextCancel(t *testing.T) {
 	cfg := controlplane.DefaultConfig()
 	cfg.Server.ShutdownTimeout = 500 * time.Millisecond
-	logger := logging.NewLogger(logging.Config{})
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
-	server := controlplane.NewServer(cfg, logger)
+	server := controlplane.NewServer(cfg.Server, http.NotFoundHandler())
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)

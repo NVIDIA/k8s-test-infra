@@ -391,6 +391,74 @@ kubectl get sgpuruntimepolicy example-node-1-failed \
   -o jsonpath='{.status.conditions[?(@.type=="Accepted")].message}'
 ```
 
+## Read rack state
+
+Every control-plane replica, the leader and each standby, serves the compiled
+state of racks: for each GPU of a rack's Nodes, its identity, its placement and
+its effective runtime state. It is there for the KWOK data plane, which reads
+many racks per request
+([MEP0008](../enhancements/meps/0008-fgo-integration/README.md#rack-state)); no
+Mokka component calls it yet. To read a rack's state yourself, forward the
+control plane's port in one terminal:
+
+```bash
+kubectl -n mokka port-forward service/nvml-mock-control-plane 8080:8080
+```
+
+Then ask for the first rack in another:
+
+```bash
+RACK=$(kubectl get sgpuracks -o jsonpath='{.items[0].metadata.name}')
+RACK_UID=$(kubectl get sgpurack "$RACK" -o jsonpath='{.metadata.uid}')
+curl -s --compressed -X POST http://localhost:8080/v1alpha1/racks/state:batchGet \
+  -H 'Content-Type: application/json' \
+  -d "{\"racks\": [{\"name\": \"$RACK\", \"uid\": \"$RACK_UID\"}]}"
+```
+
+A request names at least one rack, each by name and UID, and at most
+`controlPlane.rackAPI.maxRacksPerBatch` racks, 100 by default; a reader
+must not batch more. A rack may also carry
+`minPublishedGeneration`, the lowest
+[published generation](crd-reference.md#sgpurackpublication) the reader accepts,
+usually the one it last saw on the rack. The response has one entry per
+requested rack, in request order:
+
+| Entry | When |
+| --- | --- |
+| The rack's state | The replica's caches hold the rack at or above `minPublishedGeneration`, with the inventory, profile and runtime policy versions its published state names. |
+| `"status": "NotReady"` | The replica's caches lag what the rack's state needs. Retry, at this replica or at another one. |
+| `"status": "NotFound"` | The replica caches no rack under this name and UID, for example after the rack was recreated, or before a new rack reaches its caches. |
+
+When the whole request fails, the response is an error with the HTTP status
+`code`, a `reason` that identifies the failure for code to act on, a `message`
+for a person, and `details` when the reason has data of its own: a
+`TooManyBatches` error says in `details.retryAfterSeconds` how long to wait
+before a retry.
+
+```json
+{"code": 429, "reason": "TooManyBatches", "message": "this control plane replica serves its limit of concurrent rack state batches", "details": {"retryAfterSeconds": 1}}
+```
+
+| Status | Reason | When |
+| --- | --- | --- |
+| `400` | `UnreadableRequest` | The body isn't this API's JSON, has unknown fields or data after its JSON object, or doesn't arrive within 10 seconds. |
+| `413` | `RequestTooLarge` | The body is larger than 1 KiB per rack the limit allows, 100 KiB by default. |
+| `422` | `InvalidRequest` | The request names no rack, a rack without a name or UID, or a negative `minPublishedGeneration`. The message names each invalid field, such as `racks[2].uid`. |
+| `422` | `TooManyRacks` | The request names more racks than `controlPlane.rackAPI.maxRacksPerBatch`, 100 by default. A client splits its batch. |
+| `429` | `TooManyBatches` | The replica already serves `controlPlane.rackAPI.maxConcurrentBatches` batches, 8 by default. Retry after `details.retryAfterSeconds`, which `Retry-After` repeats. |
+| `500` | `InternalError` | A rack failed for a reason other than a lagging cache. A retry doesn't fix it; the control-plane log names the rack. |
+| `503` | `NotReady` | The replica isn't ready, as its `/readyz` probe reports. |
+
+Any other path gets `404` with reason `UnknownPath`, and any other method
+`405` with reason `MethodNotAllowed`. The probes keep their own format:
+`/healthz` and `/readyz` answer `{"ok": true}`, or `{"ok": false}` with a
+reason.
+
+Responses are gzip-compressed for clients that accept it, as Go's HTTP client
+and `curl --compressed` do. The endpoint is plain HTTP without authentication,
+behind the control plane's Service, which is `ClusterIP` by default; it only
+reads.
+
 ## Observe and troubleshoot
 
 ```bash
@@ -430,10 +498,10 @@ to preserve serving overlap while leader election maintains single-writer mutati
 
 ## Stage 1 exclusions
 
-Stage 1 has no agent or driver, workload GPU injection, REST API, Redis,
+Stage 1 has no agent or driver, workload GPU injection, Redis,
 heartbeat-based reclamation, Node lease, or cross-rack switch graph. The only
-Lease is Kubernetes leader election. A rack's
+Lease is Kubernetes leader election, and the only HTTP API besides the probes is
+the [rack state read](#read-rack-state). A rack's
 [published state](crd-reference.md#sgpurackpublication) in `SGPURack.status.published`
 advances when a Node is bound, moved or released, and when an inventory, profile
-or runtime policy change alters the inputs the rack's state is built from. No
-endpoint serves a rack's state yet.
+or runtime policy change alters the inputs the rack's state is built from.
