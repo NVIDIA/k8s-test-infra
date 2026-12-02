@@ -20,7 +20,7 @@ func TestDeliveryReservationRejectsLegacyClaim(t *testing.T) {
 	store := deliveryCheckpoint{dir: path, authority: "https://delivery.example.com"}
 	node := delivery.NodeIdentity{NodeName: "worker", NodeUID: "uid-a"}
 	// The old process persisted the initial claim then exited before staging.
-	require.NoError(t, store.claim(node, nil))
+	require.NoError(t, store.record(&node, nil, nil))
 
 	vacancyChecked := false
 	lock, err := ReserveDeliveryHostAssets(path, func() error {
@@ -55,13 +55,19 @@ func TestDeliveryReservationSurvivesFirstClaimAndExcludesConcurrentAgent(t *test
 	require.Nil(t, other)
 	store := deliveryCheckpoint{dir: path, authority: "https://delivery.example.com"}
 	node := delivery.NodeIdentity{NodeName: "worker", NodeUID: "uid-a"}
-	require.NoError(t, store.claim(node, nil))
+	require.NoError(t, store.record(&node, nil, nil))
 	require.NoError(t, lock.Close())
 
 	lock, err = ReserveDeliveryHostAssets(path, checkVacant)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, lock.Close()) })
 	require.Equal(t, 1, checks, "a reserved deployment can recover its own partial publication")
+	cached, err := store.load(node)
+	require.NoError(t, err)
+	require.True(t, cached.ownershipKnown)
+	require.True(t, cached.owned)
+	require.Nil(t, cached.snapshot)
+	require.Nil(t, cached.intent)
 }
 
 func TestDeliveryReservationRejectsSymlinkMarker(t *testing.T) {
