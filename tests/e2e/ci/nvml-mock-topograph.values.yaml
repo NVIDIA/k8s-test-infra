@@ -16,5 +16,6 @@ nics:
 # and /proc/driver by the label it already has.
 nri:
   hostSys:
-    podSelector:
-      app.kubernetes.io/name: node-data-broker
+    podSelectors:
+      - matchLabels:
+          app.kubernetes.io/name: node-data-broker
