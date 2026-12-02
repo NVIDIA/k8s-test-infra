@@ -22,6 +22,12 @@ type withdrawalSim struct {
 	mockSimApplier
 	withdrawErr error
 	withdrawals int
+	revokes     int
+}
+
+func (s *withdrawalSim) Revoke(ctx context.Context) error {
+	s.revokes++
+	return s.mockSimApplier.Revoke(ctx)
 }
 
 func (s *withdrawalSim) RevokeDelivery(context.Context) error {
@@ -41,6 +47,7 @@ func TestDeliveryWithdrawalDoesNotStageAnEmptyProfile(t *testing.T) {
 	s.withdrawErr = errors.New("cannot withdraw publication")
 	require.ErrorIs(t, a.applyDelivery(t.Context(), nil, nil), s.withdrawErr)
 	require.False(t, a.Staged().OK)
+	require.True(t, a.deliveryTouched, "failed withdrawal must leave shutdown cleanup eligible")
 	require.Zero(t, s.discards.Load())
 	s.withdrawErr = nil
 	require.NoError(t, a.applyDelivery(t.Context(), nil, nil))
@@ -51,7 +58,31 @@ func TestDeliveryWithdrawalDoesNotStageAnEmptyProfile(t *testing.T) {
 
 	require.NoError(t, a.applyDelivery(t.Context(), &State{AssignmentRevision: 9, RackDeliveryGeneration: 2}, claim))
 	require.True(t, a.Staged().OK)
+	require.True(t, a.deliveryTouched, "a new assignment must restore shutdown cleanup eligibility")
 	require.EqualValues(t, 2, s.stageCalls.Load())
+}
+
+func TestDeliveryShutdownAfterWithdrawalDoesNotTearDownSimulators(t *testing.T) {
+	t.Parallel()
+	sim := &withdrawalSim{mockSimApplier: mockSimApplier{name: "driver"}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	source := deliveryDrive(func(ctx context.Context, _ <-chan struct{}, apply DeliveryReconcile) error {
+		state := &State{AssignmentRevision: 1, RackDeliveryGeneration: 1}
+		if err := apply(ctx, state, func() error { return nil }); err != nil {
+			return err
+		}
+		if err := apply(ctx, nil, nil); err != nil {
+			return err
+		}
+		cancel()
+		return nil
+	})
+	a := New(Config{Simulators: []Simulator{sim}, Delivery: source, Log: zap.NewNop()})
+	require.NoError(t, a.Run(ctx))
+	require.Equal(t, 1, sim.withdrawals)
+	require.Zero(t, sim.revokes, "shutdown must not revoke another publisher's artifacts or shared runtime state")
+	require.EqualValues(t, 1, sim.discards.Load(), "only the live withdrawal should discard staged artifacts")
 }
 
 func TestDeliveryClaimFailureLeavesHostUntouched(t *testing.T) {

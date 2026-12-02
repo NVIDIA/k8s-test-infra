@@ -83,7 +83,7 @@ func (a *Agent) withdrawDelivery(ctx context.Context) error {
 	// Close NRI's gate before waiting for decisions already holding the lock.
 	// No workload using an existing injection is drained by this operation.
 	a.staged.Store(false)
-	return a.withStagingLock(ctx, func() error {
+	if err := a.withStagingLock(ctx, func() error {
 		if err := a.revokeDelivery(ctx); err != nil {
 			return err
 		}
@@ -91,7 +91,13 @@ func (a *Agent) withdrawDelivery(ctx context.Context) error {
 			return err
 		}
 		return a.discardDelivery(ctx)
-	})
+	}); err != nil {
+		return err
+	}
+	// After withdrawal another publisher may reuse these paths. Shutdown
+	// must not touch them unless a new assignment has been accepted.
+	a.deliveryTouched = false
+	return nil
 }
 
 func (a *Agent) revokeDelivery(ctx context.Context) error {
