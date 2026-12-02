@@ -54,7 +54,9 @@ func withNICs(topo *pcisysfs.PCIeTopology, ids map[string]pcisysfs.PCI, nics *ni
 	return t.topo, t.ids, nil
 }
 
-// nicTree is the PCI tree withNICs builds.
+// nicTree starts from copies of the GPUs' topology and identities, so a NIC
+// address that a GPU already claims is caught, and the caller's inputs stay
+// untouched when the NIC tree doesn't fit.
 type nicTree struct {
 	topo *pcisysfs.PCIeTopology
 	ids  map[string]pcisysfs.PCI
@@ -64,8 +66,6 @@ type nicTree struct {
 	localCPUs func(agent.RootComplex) string
 }
 
-// addNICs adds the root ports, the switch ports and the NIC functions, in
-// that order.
 func (t *nicTree) addNICs(nics *nicstate.NICs) error {
 	for _, rp := range nics.RootPorts {
 		id, err := bridgeIdentity(rp.Address, "", rp.ID)
@@ -98,7 +98,6 @@ func (t *nicTree) addNICs(nics *nicstate.NICs) error {
 	return nil
 }
 
-// add puts bdf, with id, in the root complex rcID.
 func (t *nicTree) add(rcID, bdf string, id pcisysfs.PCI) error {
 	bdf = strings.ToLower(bdf)
 	if _, dup := t.ids[bdf]; dup || t.taken[bdf] {

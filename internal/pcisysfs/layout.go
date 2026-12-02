@@ -21,8 +21,11 @@ type layout struct {
 	// dir is each function's directory relative to the overlay root:
 	// sys/devices/<root complex>/<bridges from the root bus down>/<bdf>.
 	dir map[string]string
-	// secondary and subordinate are each bridge's bus numbers: the bus of the
-	// functions directly below it, and the highest bus below it.
+	// secondary and subordinate are each bridge's bus numbers: the lowest bus
+	// of the functions directly below it, and the highest bus below it. A
+	// root port's children may sit on several buses, as the platform bridges
+	// between them aren't modeled; taking the lowest keeps the header the same
+	// on every render, and the range still spans every child.
 	secondary, subordinate map[string]uint8
 	// multiFunction marks the functions of a device with more than one.
 	multiFunction map[string]bool
@@ -58,15 +61,8 @@ func newLayout(topo *PCIeTopology, ids map[string]PCI) (*layout, error) {
 		}
 		l.dir[bdf] = filepath.Join(append([]string{SysDevicesRelPath, rc}, chain...)...)
 
-		bus, err := busOf(bdf)
-		if err != nil {
+		if err := l.bridgeBuses(bdf, chain); err != nil {
 			return nil, err
-		}
-		for i, bridge := range chain[:len(chain)-1] {
-			if i == len(chain)-2 {
-				l.secondary[bridge] = bus
-			}
-			l.subordinate[bridge] = max(l.subordinate[bridge], bus)
 		}
 		functions[device(bdf)]++
 	}
@@ -74,6 +70,22 @@ func newLayout(topo *PCIeTopology, ids map[string]PCI) (*layout, error) {
 		l.multiFunction[bdf] = functions[device(bdf)] > 1
 	}
 	return l, nil
+}
+
+// bridgeBuses widens the bus numbers of the bridges in bdf's chain to bdf's
+// bus.
+func (l *layout) bridgeBuses(bdf string, chain []string) error {
+	bus, err := busOf(bdf)
+	if err != nil {
+		return err
+	}
+	for i, bridge := range chain[:len(chain)-1] {
+		if cur, ok := l.secondary[bridge]; i == len(chain)-2 && (!ok || bus < cur) {
+			l.secondary[bridge] = bus
+		}
+		l.subordinate[bridge] = max(l.subordinate[bridge], bus)
+	}
+	return nil
 }
 
 // parentChain is bdf's bridges from the root bus down, then bdf itself.

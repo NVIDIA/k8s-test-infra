@@ -103,6 +103,28 @@ func TestRender_BridgeHeadersAndMultiFunctionDevices(t *testing.T) {
 	require.Equal(t, byte(0x00), config("0008:06:00.0")[0x0e])
 }
 
+// A root port whose children sit on two buses, as the platform bridges
+// between them aren't modeled, gets the same header on every layout: the
+// lower bus as its secondary, the higher as its subordinate.
+func TestLayout_RootPortWithChildrenOnTwoBuses(t *testing.T) {
+	t.Parallel()
+
+	topo := &PCIeTopology{RootComplexes: []RootComplex{{
+		ID: "pci0008:00", Devices: []string{"0008:00:00.0", "0008:01:00.0", "0008:40:00.0"},
+	}}}
+	ids := map[string]PCI{
+		"0008:00:00.0": {Class: 0x060400},
+		"0008:01:00.0": {Parent: "0008:00:00.0"},
+		"0008:40:00.0": {Parent: "0008:00:00.0"},
+	}
+	for range 20 {
+		l, err := newLayout(topo, ids)
+		require.NoError(t, err)
+		require.Equal(t, uint8(0x01), l.secondary["0008:00:00.0"])
+		require.Equal(t, uint8(0x40), l.subordinate["0008:00:00.0"])
+	}
+}
+
 // A function that moves in the hierarchy leaves its old place, and what other
 // renderers keep in a function's directory stays.
 func TestRender_PrunesFunctionsThatMoved(t *testing.T) {
