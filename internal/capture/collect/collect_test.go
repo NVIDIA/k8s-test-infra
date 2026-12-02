@@ -252,6 +252,14 @@ func TestHostDriverAndExecInExcludeEachOther(t *testing.T) {
 	require.NoFileExists(t, log)
 }
 
+// -mock creates a stand-in pod too, and a borrowed pod has none of the mocks
+// the -mock host pod opts into.
+func TestMockAndExecInExcludeEachOther(t *testing.T) {
+	dir, log, kubectl := setup(t, "")
+	require.Equal(t, 2, runCLI(kubectl, "-out", filepath.Join(dir, "c"), "-exec-in", "ns/agent", "-mock", "network", "node-a"))
+	require.NoFileExists(t, log)
+}
+
 // Without a driver pod and without -host-driver, the node is skipped and the
 // message names the flag that captures it.
 func TestNodeWithoutADriverPodPointsAtHostDriver(t *testing.T) {
@@ -337,6 +345,23 @@ func TestExecInNeedsANamespaceAndAPodName(t *testing.T) {
 	require.Equal(t, 2, runCLI(kubectl, "-out", filepath.Join(dir, "c"), "-exec-in", "bad", "host", "node-a"))
 }
 
+// ConnectionDropped is the one pattern for a lost cluster connection: collect
+// retries a command that printed it, and nic-surfaces counts a file that
+// still failed with it as not captured.
+func TestConnectionDroppedMatchesALostClusterOnly(t *testing.T) {
+	t.Parallel()
+	for _, line := range []string{
+		"Unable to connect to the server: net/http: TLS handshake timeout",
+		"error dialing backend: EOF",
+		"dial tcp 10.0.0.1:443: connect: connection refused",
+		"read tcp 10.0.0.2:50000->10.0.0.1:443: read: connection reset by peer",
+		"dial tcp 10.0.0.1:443: i/o timeout",
+	} {
+		require.True(t, ConnectionDropped.MatchString(line), line)
+	}
+	require.False(t, ConnectionDropped.MatchString("Error from server: boom"))
+}
+
 // A dropped connection is retried, with the same standard input; an answer
 // from the node, even an error, is not.
 func TestACommandWhoseConnectionDroppedIsRunAgain(t *testing.T) {
@@ -348,7 +373,7 @@ echo "$*" >> "$0.log"
 n=$(grep -c . "$0.log")
 case "$*" in
   *uname*) [ "$n" -ge 2 ] || { echo "Unable to connect to the server: net/http: TLS handshake timeout" >&2; exit 1; }; echo "Linux node";;
-  *" -i "*) [ "$n" -ge 4 ] || { echo "error dialing backend: EOF" >&2; exit 1; }; cat;;
+  *" -i "*) [ "$n" -ge 4 ] || { echo "dial tcp 10.0.0.1:443: connect: connection refused" >&2; exit 1; }; cat;;
   *ibstat*) echo "Error from server: boom" >&2; exit 1;;
 esac
 `

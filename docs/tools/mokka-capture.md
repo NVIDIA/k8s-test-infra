@@ -122,6 +122,9 @@ is deleted like the host pod. A tool the node lacks, such as `nm`, leaves its
 file empty and its error in `errors.log`.
 
 `-host-driver` excludes `-mock`, and `-exec-in`, which creates nothing on the node.
+`-exec-in` also excludes `-mock`: a borrowed pod lacks the annotations that
+give the `-mock` host pod the node's mocks, so the run would capture the bare
+node.
 
 ### A Mokka node
 

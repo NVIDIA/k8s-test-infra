@@ -23,12 +23,12 @@ var yamlBlock = regexp.MustCompile("(?s)```yaml\n(.*?)```")
 // with a shipped profile, equal it; a rack example's NIC slots, root ports,
 // GPU slots and RDMA software must equal the rack fixture of the same name;
 // and an inventory example's configuration choices for a rack fixture must
-// equal its inventory fixture's. Set MEP_README to the MEP's README.md to run
-// it.
+// equal its inventory fixture's. MEP_README names another copy of the MEP's
+// README.md to check, such as a draft.
 func TestMEPExamples(t *testing.T) {
 	readme := os.Getenv("MEP_README")
 	if readme == "" {
-		t.Skip("MEP_README not set")
+		readme = mepReadme
 	}
 	data, err := os.ReadFile(readme)
 	require.NoError(t, err)

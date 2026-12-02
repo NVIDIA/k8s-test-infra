@@ -44,6 +44,8 @@ const (
 	// inventoryFixtures select the configurations of rack fixtures that don't
 	// run their profiles' defaults.
 	inventoryFixtures = repo + "/internal/nic/testdata/inventories"
+	// mepReadme is MEP-0016, whose examples TestMEPExamples checks.
+	mepReadme = repo + "/enhancements/meps/0016-nic-declaration/README.md"
 )
 
 type fixture struct {
@@ -326,7 +328,8 @@ func setFunctionType(p *v1alpha1.SNICProfile, name string, mutate func(*v1alpha1
 }
 
 // TestMutationsAreCaught checks that the comparison isn't vacuous: each wrong
-// declaration must fail the checks it affects.
+// declaration must fail the checks it affects, and no entry in the fixture's
+// causes file may explain the failure away.
 func TestMutationsAreCaught(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -442,6 +445,17 @@ func TestMutationsAreCaught(t *testing.T) {
 			want: []string{"pci.device pci/0017:01:00.0", "pci.device pci/0007:01:00.1"},
 		},
 		{
+			name: "ConnectX-8 port 1 as InfiniBand under switchdev", fixture: gb300RoCE, profile: "cx8-c8280z",
+			mutate: func(p *v1alpha1.SNICProfile, _ *v1alpha1.SGPURackProfile) {
+				c, ok := p.Spec.Configuration("eth-multiplane")
+				if !ok {
+					panic("cx8-c8280z has no configuration eth-multiplane")
+				}
+				c.Ports[0].Technology, c.Ports[0].Width, c.Ports[0].LaneSpeed = v1alpha1.NICTechnologyIB, 4, "XDR"
+			},
+			want: []string{"port.link_layer port/0000:03:00.0/dev/1", "port.rate port/0000:03:00.0/dev/1"},
+		},
+		{
 			name: "EFA declared as RoCE", fixture: awsEFA, profile: "efa-c5n",
 			mutate: func(p *v1alpha1.SNICProfile, _ *v1alpha1.SGPURackProfile) {
 				p.Spec.Configurations[0].Ports[0].Technology = v1alpha1.NICTechnologyRoCE
@@ -464,15 +478,16 @@ func TestMutationsAreCaught(t *testing.T) {
 			p, ok := d.profiles[tc.profile]
 			require.True(t, ok, "no NIC profile %s", tc.profile)
 			tc.mutate(p, d.rack)
-			checks, _, _ := diffNIC(t, filepath.Join(repo, tc.fixture.real), surfacesOf(t, d), "")
+			causes := filepath.Join("testdata", tc.fixture.name+".nic-causes.yaml")
+			checks, _, _ := diffNIC(t, filepath.Join(repo, tc.fixture.real), surfacesOf(t, d), causes)
 			failed := map[string]bool{}
 			for _, c := range checks {
-				if c.Status == "FAIL" {
+				if c.Status == "FAIL" && c.Cause == "unclassified" {
 					failed[c.Rule+" "+c.Object] = true
 				}
 			}
 			for _, w := range tc.want {
-				require.True(t, failed[w], "expected %q to fail", w)
+				require.True(t, failed[w], "expected %q to fail, unexplained by the fixture's causes", w)
 			}
 		})
 	}

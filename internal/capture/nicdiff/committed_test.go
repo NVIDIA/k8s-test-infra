@@ -25,7 +25,10 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/capture/nicsurfaces"
 )
 
-const gb300IB = "../../../tests/hardware-captures/gb300-ib/node-a"
+const (
+	gb300IB   = "../../../tests/hardware-captures/gb300-ib/node-a"
+	gb300RoCE = "../../../tests/hardware-captures/gb300-roce/node-a"
+)
 
 // copyCapture copies a committed capture to a temporary directory, applying
 // edit to each file's text.
@@ -97,4 +100,22 @@ func TestMistakesOnTheGB300InfiniBandCaptureAreCaught(t *testing.T) {
 		"rel.sys_image_guid.is_node_guid_of rel/sys_image_guid/0016:01:00.1",
 		"rel.vu_serial.starts_with_serial rel/vu_serial/0016:01:00.0",
 	}, failures(t, gb300IB, mutated))
+}
+
+// A committed GB300 capture without net-sysfs.txt or pci-nic-sysfs.txt,
+// compared with itself either way round, has only blind spots: what the
+// missing file keys is not compared rather than one-sided.
+func TestACaptureWithoutAKeyingFileHasOnlyBlindSpots(t *testing.T) {
+	t.Parallel()
+	for _, capture := range []string{gb300IB, gb300RoCE} {
+		for _, file := range []string{"net-sysfs.txt", "pci-nic-sysfs.txt"} {
+			t.Run(filepath.Base(filepath.Dir(capture))+"/"+file, func(t *testing.T) {
+				t.Parallel()
+				cut := copyCapture(t, capture, func(_, text string) string { return text })
+				require.NoError(t, os.Remove(filepath.Join(cut, file)))
+				require.Empty(t, failures(t, capture, cut))
+				require.Empty(t, failures(t, cut, capture))
+			})
+		}
+	}
 }
