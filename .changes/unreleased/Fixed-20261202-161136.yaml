@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  node-agent: Control-plane assignment withdrawal no longer skips restarting kubelet if withdrawal is interrupted or NUMA restoration fails.
+time: 2026-12-02T16:11:36Z
+custom:
+  Issue: "1086"

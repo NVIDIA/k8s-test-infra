@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
 	"github.com/NVIDIA/k8s-test-infra/internal/fsutil"
@@ -115,13 +117,85 @@ func TestHostApplyMountsConfigWithoutChangingOriginalAndRestores(t *testing.T) {
 	require.Contains(t, *calls, "systemctl start kubelet")
 }
 
+func TestDeliveryWithdrawalRestartsKubeletAfterCancellation(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	withdrawing := false
+	setup, calls := hostFixture(t, func(ops *hostOperations) {
+		run := ops.run
+		ops.run = func(ctx context.Context, name string, args ...string) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if withdrawing && name == "systemctl" && args[0] == "stop" && args[1] == "kubelet" {
+				cancel() // The caller goes away as kubelet stops.
+			}
+			return run(ctx, name, args...)
+		}
+	})
+	require.NoError(t, setup.apply(t.Context()))
+	sim := &Simulator{host: setup.host, setup: setup}
+	withdrawing = true
+	*calls = nil
+	require.ErrorIs(t, sim.RevokeDelivery(ctx), context.Canceled)
+	require.Equal(t, []string{
+		"systemctl stop kubelet",
+		"umount " + setup.host.HostPath(kubeletConfig),
+		"umount " + setup.host.SysPath("bus/node/devices"),
+		"umount " + setup.host.SysPath("devices/system/node"),
+		"systemctl start kubelet",
+	}, *calls)
+	require.FileExists(t, setup.host.RunPath(appliedRel), "an unverified restore must remain retryable")
+	withdrawing = false
+	require.NoError(t, sim.RevokeDelivery(t.Context()))
+	require.NoFileExists(t, setup.host.RunPath(appliedRel))
+}
+
+func TestDeliveryWithdrawalReservesTimeToRestartKubelet(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		withdrawing := false
+		unmountErr := errors.New("unmount did not complete")
+		setup, calls := hostFixture(t, func(ops *hostOperations) {
+			run := ops.run
+			ops.run = func(ctx context.Context, name string, args ...string) error {
+				if withdrawing && name == "umount" {
+					<-ctx.Done()
+					return errors.Join(unmountErr, ctx.Err())
+				}
+				err := run(ctx, name, args...)
+				if withdrawing && name == "systemctl" && args[0] == "start" {
+					require.NoError(t, ctx.Err(), "restart needs time even after restoration times out")
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return err
+			}
+		})
+		require.NoError(t, setup.apply(t.Context()))
+		sim := &Simulator{host: setup.host, setup: setup}
+		withdrawing = true
+		*calls = nil
+		started := time.Now()
+		err := sim.RevokeDelivery(t.Context())
+		require.ErrorIs(t, err, unmountErr)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorContains(t, err, "start kubelet after NUMA restore")
+		require.Equal(t, []string{"systemctl stop kubelet", "systemctl start kubelet"}, *calls)
+		require.LessOrEqual(t, time.Since(started), 120*time.Second)
+		require.FileExists(t, setup.host.RunPath(appliedRel))
+		require.DirExists(t, setup.host.RunPath("mokka/numa/original"))
+	})
+}
+
 func TestHostRestoreRetainsBackupsOnFailure(t *testing.T) {
 	t.Parallel()
 	for _, step := range []string{"systemctl stop kubelet", "copy-cpu", "copy-memory", "umount", "systemctl daemon-reload", "systemctl start kubelet", "healthcheck"} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
 			restoring := false
-			s, _ := hostFixture(t, func(ops *hostOperations) {
+			s, calls := hostFixture(t, func(ops *hostOperations) {
 				run := ops.run
 				ops.run = func(ctx context.Context, name string, args ...string) error {
 					if restoring && (name+" "+strings.Join(args, " ") == step || (step == "umount" && name == "umount")) {
@@ -148,7 +222,11 @@ func TestHostRestoreRetainsBackupsOnFailure(t *testing.T) {
 				require.NoError(t, fsutil.Remove(path))
 				require.NoError(t, os.Mkdir(path, 0700))
 			}
+			*calls = nil
 			require.Error(t, s.restore(t.Context()))
+			if step != "systemctl start kubelet" {
+				require.Contains(t, *calls, "systemctl start kubelet")
+			}
 			requireFileContent(t, h.RunPath("mokka/numa/original/cpu_manager_state"), "original cpu")
 			requireFileContent(t, h.RunPath("mokka/numa/original/memory_manager_state"), "original memory")
 			requireFileContent(t, h.RunPath(appliedRel), "layout\n")
