@@ -26,13 +26,13 @@ type deliveryRequest struct {
 
 type testDelivery chan deliveryRequest
 
-func (d testDelivery) Run(ctx context.Context, _ <-chan struct{}, apply func(context.Context, *agent.State) error) error {
+func (d testDelivery) Run(ctx context.Context, _ <-chan struct{}, apply agent.DeliveryReconcile) error {
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case req := <-d:
-			req.result <- apply(ctx, req.state)
+			req.result <- apply(ctx, req.state, func() error { return nil })
 		}
 	}
 }

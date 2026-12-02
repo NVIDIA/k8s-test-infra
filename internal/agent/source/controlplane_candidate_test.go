@@ -51,8 +51,9 @@ func TestPollCandidateFence(t *testing.T) {
 			high := saved.RackDeliveryGeneration + 2
 			stageErr := errors.New("stage failed after writing host state")
 			failReconcile := tc.failReconcile
-			apply := func(_ context.Context, state *agent.State) error {
+			apply := func(_ context.Context, state *agent.State, claim func() error) error {
 				require.NotNil(t, state)
+				require.NoError(t, claim())
 				mutations = append(mutations, state.RackDeliveryGeneration)
 				if failReconcile && state.RackDeliveryGeneration == high {
 					return stageErr

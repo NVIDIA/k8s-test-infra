@@ -44,6 +44,8 @@ type Agent struct {
 	supervisor *errgroup.Group
 	// started needs no mutex: reconcile only runs on reconcileLoop's goroutine.
 	started map[string]daemonRun
+	// Only reconciliation of an assignment can install shared runtime tooling.
+	deliveryTouched bool
 }
 
 // Config carries Agent constructor arguments.
@@ -172,8 +174,12 @@ func (a *Agent) Run(ctx context.Context) error {
 
 	err := g.Wait()
 
-	a.log.Info("agent stopping; tearing down simulators")
 	a.staged.Store(false)
+	if a.delivery != nil && !a.deliveryTouched {
+		// An idle delivery agent must not tear down another mode's artifacts.
+		return err
+	}
+	a.log.Info("agent stopping; tearing down simulators")
 
 	// Teardown: Revoke then Discard, best-effort with a fresh context because
 	// gctx is already cancelled at this point.

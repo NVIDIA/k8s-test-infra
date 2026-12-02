@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  node-agent: Withdraw stale control-plane assignments after a crash without removing CDI or NUMA state on nodes that received no assignment.
+time: 2026-12-02T16:18:51Z
+custom:
+  Issue: "1086"

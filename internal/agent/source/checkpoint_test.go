@@ -29,13 +29,13 @@ func TestDeliveryCheckpoint(t *testing.T) {
 	require.NoError(t, store.save(snapshot))
 	got, err := store.load(node)
 	require.NoError(t, err)
-	require.Equal(t, snapshot, got)
+	require.Equal(t, checkpointContents{owned: true, snapshot: &snapshot}, got)
 
 	tombstone := delivery.Response{APIVersion: delivery.APIVersion, Node: node, Cursor: delivery.Cursor{AssignmentRevision: 20}, State: delivery.Unassigned}
 	require.NoError(t, store.save(tombstone))
 	got, err = store.load(node)
 	require.NoError(t, err)
-	require.Equal(t, tombstone, got)
+	require.Equal(t, checkpointContents{snapshot: &tombstone}, got)
 	info, err := os.Stat(filepath.Join(dir, checkpointName))
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
