@@ -359,6 +359,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 				Enabled:        features.Enabled(features.NodeNetworkSurfaces),
 				PluginLockPath: pluginLock,
 				Events:         events,
+				Board:          board,
 			}),
 			ib.New(h, ib.Options{
 				Mode:    ibMode,
