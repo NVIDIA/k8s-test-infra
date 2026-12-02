@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  helm: the `mokka-crds` chart adds `status.published` and `spec.nodes[].nodeRef.assignmentGeneration` to `SGPURack`, which version rack state and Node assignments (MEP-0001); nothing writes them yet.
+time: 2026-11-25T13:43:16Z
+custom:
+  Issue: "1254"

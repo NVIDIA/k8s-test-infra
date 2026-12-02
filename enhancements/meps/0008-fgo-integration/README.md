@@ -1056,7 +1056,7 @@ Of the runtime settings a SGPURuntimePolicy can make, KWOK Nodes show only GPU u
 
 The data plane takes each input from where it's published:
 
-- **Which racks it owns, and when they change, come from Kubernetes.** It watches only the racks labeled with its shard, for their [delivery generation](../0001-mokka-control-plane/README.md#node-agent) ([Separating CPU and KWOK Racks](#separating-cpu-and-kwok-racks)).
+- **Which racks it owns, and when they change, come from Kubernetes.** It watches only the racks labeled with its shard, for their [published generation](../0001-mokka-control-plane/README.md#node-agent) ([Separating CPU and KWOK Racks](#separating-cpu-and-kwok-racks)).
 - **Everything about a rack's Nodes comes from the control plane API**, for many racks per request: the Node bound to each slot and the compiled state.
 - **Profiles and policies aren't watched.** No KWOK component watches `SGPUInventory`, `SGPURackProfile` or `SGPURuntimePolicy`. The data plane could compile the state with [`internal/sgpu/rackrender`](../../../internal/sgpu/rackrender) and [`internal/sgpu/policy`](../../../internal/sgpu/policy), which make no API calls, but it would then be a second compiler of what a GPU Node looks like. While the two caches disagree, it could publish a profile revision the control plane hasn't delivered, apply a policy the control plane reports as rejected, or one already deleted.
 
@@ -1069,8 +1069,8 @@ POST /v1alpha1/racks/state:batchGet
 ```json
 {
   "racks": [
-    {"name": "dev-ci-0-3f9c2a17b04e", "uid": "<rack UID>", "minRackDeliveryGeneration": 13},
-    {"name": "dev-ci-7-9b1e04c2a6d1", "uid": "<rack UID>", "minRackDeliveryGeneration": 4}
+    {"name": "dev-ci-0-3f9c2a17b04e", "uid": "<rack UID>", "minRackPublishedGeneration": 13},
+    {"name": "dev-ci-7-9b1e04c2a6d1", "uid": "<rack UID>", "minRackPublishedGeneration": 4}
   ]
 }
 ```
@@ -1083,7 +1083,7 @@ The response has one entry per requested rack, in request order. Facts that ever
   "racks": [
     {
       "rack": {"name": "dev-ci-0-3f9c2a17b04e", "uid": "<rack UID>"},
-      "rackDeliveryGeneration": 13,
+      "rackPublishedGeneration": 13,
       "software": {"driverVersion": "570.124.06", "cudaVersion": "12.8"},
       "gpuModel": {"productName": "NVIDIA GB300 NVL", "architecture": "blackwell", "computeCapability": "10.0", "memory": "288Gi"},
       "fabric": {"fabricUUID": "<fabric UUID>", "cliqueID": 0},
@@ -1091,7 +1091,7 @@ The response has one entry per requested rack, in request order. Facts that ever
         {
           "index": 0,
           "node": {"name": "kwok-node-17", "uid": "<Node UID>"},
-          "assignmentRevision": 3,
+          "assignmentGeneration": 3,
           "gpus": [
             {
               "index": 0,
@@ -1115,7 +1115,7 @@ The response has one entry per requested rack, in request order. Facts that ever
         {
           "index": 1,
           "node": {"name": "kwok-node-18", "uid": "<Node UID>"},
-          "assignmentRevision": 2,
+          "assignmentGeneration": 2,
           "releasing": true
         }
       ]
@@ -1130,14 +1130,14 @@ The response has one entry per requested rack, in request order. Facts that ever
 
 It's a `POST` because a request names up to 100 racks (a proposed value, may need to increase it based on experiments), more than fits in a URL, but it only reads. 
 
-A rack's state is compiled from the delivery generation it names. For each rack, 
+A rack's state is compiled from the published generation it names. For each rack, 
 - the data plane passes the generation it last saw on the rack as the minimum. 
 - A rack the replica can't serve at that generation yet, because its cache is behind, comes back `NotReady`, 
 - and a rack it doesn't know under that name and UID comes back `NotFound`, without failing the rest of the batch. 
 
 Only a replica that isn't ready at all answers `503`, and the data plane retries the batch with backoff. 
 
-This is [MEP0001's publication-floor check](../0001-mokka-control-plane/README.md#runtime-view-computation-and-delivery), applied per rack. Each Node entry names the Kubernetes Node bound to the slot and its assignment revision, and the data plane applies [the node daemon's ordering](../0001-mokka-control-plane/README.md#node-agent) to each Node: it accepts a Node's state only if the pair of assignment revision and rack delivery generation doesn't go backwards. The control plane includes a Node only once its projection is published, so the data plane never publishes GPUs for an unsettled binding, and keeps a Node whose binding it's releasing, marked `releasing`, until the data plane has [removed what it published](#publishing-the-gpus). The endpoint is a batch form of the per-Node one the node daemon polls.
+This is [MEP0001's minimum-generation check](../0001-mokka-control-plane/README.md#runtime-view-computation-and-delivery), applied per rack. Each Node entry names the Kubernetes Node bound to the slot and its assignment generation, and the data plane applies [the node daemon's ordering](../0001-mokka-control-plane/README.md#node-agent) to each Node: it accepts a Node's state only if the pair of assignment generation and rack published generation doesn't go backwards. The control plane includes a Node only once its projection is published, so the data plane never publishes GPUs for an unsettled binding, and keeps a Node whose binding it's releasing, marked `releasing`, until the data plane has [removed what it published](#publishing-the-gpus). The endpoint is a batch form of the per-Node one the node daemon polls.
 
 Batching keeps both sides cheap:
 
@@ -1145,7 +1145,7 @@ Batching keeps both sides cheap:
 - **Bursts turn into a few requests.** A replica that starts with 125 racks fetches them in two requests. A policy that selects all 1,000 racks of the example inventory costs each of eight replicas two requests, 16 in total instead of 1,000.
 - **The control plane shares work.** Any ready control plane replica serves batches, as it serves the node daemon's polls, so the load spreads across replicas. A replica looks up what racks share, such as their profile and the policies selecting their inventory or rack group, once per request, and answers `429` with `Retry-After` when it already serves its limit of concurrent batches.
 
-The rack tells the data plane when to fetch. The control plane leader bumps a rack's delivery generation whenever anything feeding its state changes: 
+The rack tells the data plane when to fetch. The control plane leader bumps a rack's published generation whenever anything feeding its state changes: 
 - a slot is bound, or its release starts or completes, 
 - a policy that selects the rack is added, edited or deleted, the set of accepted policies changes, 
 - or the rack's profile changes. 
@@ -1156,7 +1156,7 @@ For each rack UID, the data plane keeps the generation it last applied and queue
 
 Values that change on their own never trigger a fetch. The state carries settings, such as a `Bursty` utilization pattern and its range, and [DCGM Metrics](#dcgm-metrics) describes how the data plane turns them into values.
 
-This puts two requirements on the control plane: a batch endpoint for racks next to the per-Node one, and releases of KWOK Nodes that [wait for the data plane](#publishing-the-gpus). Both endpoints serve the state from the same compilation, so a KWOK Node and a CPU Node bound to slots of the same profile get the same facts. KWOK racks go through allocation like CPU racks, so their delivery generation advances with bindings, policies and profile changes without extra work.
+This puts two requirements on the control plane: a batch endpoint for racks next to the per-Node one, and releases of KWOK Nodes that [wait for the data plane](#publishing-the-gpus). Both endpoints serve the state from the same compilation, so a KWOK Node and a CPU Node bound to slots of the same profile get the same facts. KWOK racks go through allocation like CPU racks, so their published generation advances with bindings, policies and profile changes without extra work.
 
 Everything the data plane publishes for a Node waits for the Node's first state. After that, GPU allocation and NodeResourceTopology availability follow Pods and don't wait for the endpoint.
 
@@ -1168,7 +1168,7 @@ Each data plane replica serves DCGM metrics for the GPUs of its racks behind the
 
 KWOK virtual nodes are cheap. We can have a gigantic number of KWOK nodes to care about, much more than a typical, real Kubernetes CPU cluster can afford. KWOK data plane needs to emit K8s resources and then metrics for every single sGPU node it owns. So we need a way to distibute that ownership load across multiple KWOK Data Plane replicas. We propose to use sharding here.
 
-Each rack has exactly one owning data plane replica, so the data plane needs no leader election even though it writes. The rack is the shard unit because it's also the unit of the [rack state](#rack-state) and the delivery generation, so everything about a rack stays in one replica. With eight replicas, each owns 2,250 Nodes and 9,000 GPUs of [the example inventory](#kwok-integration) and serves 27,000 series.
+Each rack has exactly one owning data plane replica, so the data plane needs no leader election even though it writes. The rack is the shard unit because it's also the unit of the [rack state](#rack-state) and the published generation, so everything about a rack stays in one replica. With eight replicas, each owns 2,250 Nodes and 9,000 GPUs of [the example inventory](#kwok-integration) and serves 27,000 series.
 
 Which replica owns a rack is an assignment, so the control plane makes it, as it [assigns Nodes to slots](#kwok-nodes). It labels each KWOK rack with its owner, `mokka.nvidia.com/kwok-shard: mokka-kwok-data-plane-2`, and each replica watches only the racks labeled with its own name. The control plane learns which replicas exist from their [shard Leases](#shard-leases) rather than from a replica count, so an autoscaler can change the count without telling it. A similar idea is employed by [kubernetes-controller-sharding PoC](https://github.com/timebertt/kubernetes-controller-sharding).
 

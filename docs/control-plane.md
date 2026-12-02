@@ -154,7 +154,7 @@ helm uninstall "$MOKKA_RELEASE" --namespace "$MOKKA_NAMESPACE"
 
 Profiles, runtime policies, and the retained CRDs may remain for a later
 control-plane installation. To remove the API completely, uninstall the
-`mokka-crds` Helm release and then explicitly delete all five retained CRDs,
+`mokka-crds` Helm release and then explicitly delete the retained CRDs,
 but only after the drain above:
 
 ```bash
@@ -164,6 +164,7 @@ helm uninstall mokka-crds --namespace "$MOKKA_CRD_NAMESPACE"
 kubectl delete customresourcedefinitions.apiextensions.k8s.io \
   sgpuinventories.mokka.nvidia.com \
   sgpuracks.mokka.nvidia.com \
+  sgpurackallocations.mokka.nvidia.com \
   sgpurackprofiles.mokka.nvidia.com \
   sgpuruntimepolicies.mokka.nvidia.com \
   snicprofiles.mokka.nvidia.com
@@ -179,6 +180,54 @@ docker build -f deployments/control-plane/Dockerfile \
 For local Tilt development, pass `--control-plane`; the control plane and its
 CRDs are otherwise disabled and existing Tilt defaults are unchanged.
 
+## Enable the KWOK data plane
+
+Install the Mokka CRDs and provide a running KWOK controller and virtual nodes.
+Set both flags in the nvml-mock chart values for a new installation.
+
+```yaml
+controlPlane:
+  enabled: true
+kwok:
+  enabled: true
+```
+
+Helm starts one [KWOK data-plane](components/mokka-kwok.md) Pod. The node daemon
+excludes nodes labeled `mokka.nvidia.com/node-type=KWOK` from its placement.
+The data plane watches rack assignments and bound Pods. GPU capacity
+publication and per-Pod GPU allocation are future work.
+
+### Placement with annotation-only KWOK nodes
+
+Mokka recognizes the `kwok.x-k8s.io/node` annotation when it binds racks.
+Kubernetes node affinity reads labels. If a virtual node has only this
+annotation and no scheduling taint, the scheduler can place the data-plane
+Pod on it. Its containers cannot start there.
+
+Before you install the chart, label the real workers that can host Mokka.
+For example, replace `REAL_WORKER` with a real node name and run:
+
+```bash
+kubectl label node REAL_WORKER example.com/mokka-host=true
+```
+
+Apply these Helm values to select those workers for the data plane, control
+plane, and node daemon. Set the label only on real workers.
+
+```yaml
+nodeSelector:
+  example.com/mokka-host: "true"
+controlPlane:
+  enabled: true
+  nodeSelector:
+    example.com/mokka-host: "true"
+kwok:
+  enabled: true
+  dataPlane:
+    nodeSelector:
+      example.com/mokka-host: "true"
+```
+
 ## Declare capacity
 
 Apply the [example profile](https://github.com/NVIDIA/k8s-test-infra/blob/main/examples/controlplane-crds/sgpu-rack-profile.yaml)
@@ -193,12 +242,34 @@ kubectl label node NODE \
   mokka.nvidia.com/pool=example
 ```
 
+Set `spec.rackGroups[].node.type` to `CPU` (the default) or `KWOK`.
+Each generated rack records the value in `spec.nodeType`. To change the type,
+create a group with a new ID. The API rejects `mokka.nvidia.com/node-type`
+in placement selectors. The control plane applies the group selector and node type together.
+A node with the `mokka.nvidia.com/node-type=KWOK` label or the
+`kwok.x-k8s.io/node` annotation matches only KWOK groups. CPU groups also
+accept nodes without a type label. The `mokka.nvidia.com/kwok-shard` label on each KWOK rack
+identifies the data-plane replica responsible for it.
+
 Only Nodes with `mokka.nvidia.com/sgpu-node=true` enter the control plane's cache.
-An empty group selector matches every eligible Node; otherwise both eligibility
-and the selector must match. Placement selectors cannot reference
+An empty placement selector matches every eligible Node of the group's type.
+A nonempty selector also requires the Node to match its labels. Placement selectors cannot reference
 `mokka.nvidia.com/sgpu-assigned` or `nvidia.com/gpu.clique` because those labels
 are derived from placement. Such an inventory is rejected without changing its
 last materialized racks or bindings.
+
+For KWOK rack groups, placement selectors also exclude GPU discovery labels,
+including:
+
+- `nvidia.com/gpu.product`
+- `nvidia.com/gpu.count`
+- `nvidia.com/gpu.memory`
+- `nvidia.com/mig.strategy`
+- `feature.node.kubernetes.io/pci-10de.present`
+
+A rack group must select a Node before the data plane can publish GPU labels
+on it. Use a label set when the Node is created, such as `mokka.nvidia.com/pool`,
+for rack placement. Pods can use GPU discovery labels in their own Node selectors.
 
 The supported topology envelope is 100,000 eligible Nodes, 100,000 generated
 racks, and 64 declared rack groups across all `SGPUInventory` resources. A rack
@@ -324,4 +395,6 @@ to preserve serving overlap while leader election maintains single-writer mutati
 
 Stage 1 has no agent or driver, workload GPU injection, REST API, Redis,
 heartbeat-based reclamation, Node lease, or cross-rack switch graph. The only
-Lease is Kubernetes leader election.
+Lease is Kubernetes leader election. It leaves the
+[published rack state](crd-reference.md#sgpurackpublication) in `SGPURack.status.published`
+and the assignment generation in `spec.nodes[].nodeRef.assignmentGeneration` unset.

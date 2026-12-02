@@ -194,7 +194,7 @@ func TestDeclaredProfileFeaturesRemainSupported(t *testing.T) {
 				if thermal := cfg.DeviceDefaults.Thermal; thermal != nil && thermal.TargetTemperature_C != nil {
 					target, ret := d.GetTemperatureThreshold(nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_CURR)
 					require.Equal(t, nvml.SUCCESS, ret)
-					require.Equal(t, uint32(*thermal.TargetTemperature_C), target)
+					require.Equal(t, uint32(thermal.MaxOperating_C), target)
 				}
 			})
 		}
@@ -256,5 +256,21 @@ func TestProfileSparseModeMatchesHardwareCapture(t *testing.T) {
 				require.Equal(t, nvml.FEATURE_DISABLED, mode)
 			})
 		}
+	}
+}
+
+func TestLegacyAcousticThresholdsKeepMaxOperating(t *testing.T) {
+	t.Parallel()
+	d := newTestDeviceWithConfig(t, &DeviceConfig{Thermal: &ThermalConfig{
+		MaxOperating_C: 89, TargetTemperature_C: new(83),
+	}})
+	for _, kind := range []nvml.TemperatureThresholds{
+		nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_MIN,
+		nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_CURR,
+		nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_MAX,
+	} {
+		value, ret := d.GetTemperatureThreshold(kind)
+		require.Equal(t, nvml.SUCCESS, ret)
+		require.EqualValues(t, 89, value)
 	}
 }

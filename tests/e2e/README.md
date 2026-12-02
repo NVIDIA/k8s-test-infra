@@ -87,6 +87,25 @@ fabric means no fabric-health checks, no InfiniBand means no `ibping`, fewer
 than two GPUs means no isolation check. A consolidated list of skipped specs is
 printed at the end of every run, so a skip is never silent.
 
+## KWOK rack binding
+
+This test uses one real kind worker and one virtual KWOK node. Both match the
+same placement selector. It checks the node reference in each rack and the node-daemon Pod on the worker.
+
+From the repository root:
+
+```bash
+make cluster-create KIND_CLUSTER_NAME=mokka-kwok-e2e KIND_CLUSTER_CONFIG=tests/e2e/kwok/kind.yaml
+make e2e-kwok-setup
+make e2e-kwok
+```
+
+Setup runs `tilt ci -- --kwok` on the selected kind cluster. Tilt builds the
+Mokka images and installs KWOK v0.8.0, its fast Stages, and the rack fixture.
+For interactive use, run `tilt up --context kind-mokka-kwok-e2e -- --kwok`.
+Repeat `make e2e-kwok` to check the running cluster. Remove the test cluster
+with `make cluster-delete KIND_CLUSTER_NAME=mokka-kwok-e2e`.
+
 ## Getting started
 
 ### Prerequisites
