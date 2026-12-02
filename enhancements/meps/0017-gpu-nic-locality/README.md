@@ -497,7 +497,12 @@ and a Warning Event when it degrades, besides the log line:
 | `sys-overlay` | The kernel refuses sysfs as an overlay lower layer, so no merged `/sys` is served (D12) |
 | `procfs-hook` | The hook isn't installed, or timed out on a container (D13) |
 
-The e2e asserts that every component is up before it checks anything else.
+Every component is listed under `components` in the agent's `/readyz` after
+the first reconcile. Up is `ok: true`; degraded is `ok: false` with a
+`reason`, and the overall probe still returns 200; a surface that is off on
+the node is `ok: true` with the reason `off: <why>`. `rdma-source` gives
+`nic-slots` or `legacy` as its reason. The e2e asserts that every component is
+up before it checks anything else.
 
 #### D16. Pinning Topograph in the e2e
 
@@ -589,6 +594,17 @@ such as hiding `bonding_masters` from consumers.
   resolves it from the tree, never from a fixed layout.
 - **Interface names** come from `State.NICs`, so track 2's domain remap reaches
   track 4's veths without extra work.
+- **Health components** (tracks 2–4 set them, track 5 asserts them):
+  `pci-domains` and `rdma-source` (track 2), `sys-overlay` and `procfs-hook`
+  (track 3), and `netdev` and `lldp` (track 4), in the `/readyz` form given
+  under [D15](#d15-how-the-new-behaviour-is-enabled). All parts publish
+  through one shared health board that the agent's readiness merges last
+  without changing the overall result. A simulator whose surface degrades
+  stays ready.
+- **NIC slot in the e2e** (track 5): the e2e joins the live ports file to
+  `State.NICs` by MAC, which the domain move doesn't change, and resolves
+  `State.NICs` through an exported resolver. The slot-to-GPU table stays fixed
+  in the test ([D16](#d16-pinning-topograph-in-the-e2e)).
 
 ## Open Questions
 
