@@ -26,7 +26,7 @@ func (e enricherFunc) Enrich(_ context.Context, s *State) error { return e.fn(s)
 func TestEnrichersRunInOrderOnACopyBeforeStage(t *testing.T) {
 	t.Parallel()
 
-	source := &State{Generation: 3}
+	source := &State{AssignmentRevision: 3}
 	layout := &NUMATopology{Zones: []NUMAZone{{ID: 0, CPUs: []int{0}}}}
 	var order []string
 	var seenByLast *NUMATopology
@@ -71,7 +71,7 @@ func TestRequeueDoesNotEnrichAgain(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()
 
-	updates <- Update{State: &State{Generation: 7}}
+	updates <- Update{State: &State{AssignmentRevision: 7}}
 	enriched := <-sim.staged
 	sim.requeue <- struct{}{}
 	require.Same(t, enriched, <-sim.staged)
@@ -110,21 +110,21 @@ func TestFailedEnrichmentKeepsTheLastStateAndRetries(t *testing.T) {
 	go func() { done <- a.Run(ctx) }()
 
 	fail.Store(true)
-	updates <- Update{State: &State{Generation: 1}}
+	updates <- Update{State: &State{AssignmentRevision: 1}}
 	require.Eventually(t, func() bool { return calls.Load() >= 3 }, 5*time.Second, time.Millisecond, "enrichment is retried")
 	require.Empty(t, sim.staged, "nothing is staged before the first enrichment succeeds")
 	fail.Store(false)
 	first := <-sim.staged
-	require.EqualValues(t, 1, first.Generation)
+	require.EqualValues(t, 1, first.AssignmentRevision)
 
 	fail.Store(true)
 	before := calls.Load()
-	updates <- Update{State: &State{Generation: 2}}
+	updates <- Update{State: &State{AssignmentRevision: 2}}
 	require.Eventually(t, func() bool { return calls.Load() >= before+2 }, 5*time.Second, time.Millisecond, "enrichment is retried")
 	sim.requeue <- struct{}{}
 	require.Same(t, first, <-sim.staged, "a requeue restages the last fully enriched State")
 	fail.Store(false)
-	require.EqualValues(t, 2, (<-sim.staged).Generation)
+	require.EqualValues(t, 2, (<-sim.staged).AssignmentRevision)
 
 	cancel()
 	require.NoError(t, <-done)

@@ -4,10 +4,11 @@ This document specifies the `v1alpha1` read protocol for the
 [MEP0001 node agent](README.md#node-agent).
 
 **Implementation status:** shared wire types, validation and payload fixtures live
-in [`internal/sgpu/delivery`](../../../internal/sgpu/delivery). The HTTP endpoint,
-controller publication machinery, polling client and persistent cache are not
-implemented by this contract. The current server still exposes health endpoints
-only; these request examples describe the target API, not a runnable service.
+in [`internal/sgpu/delivery`](../../../internal/sgpu/delivery). The agent can
+poll an authenticated HTTPS endpoint and recover from a local checkpoint. The
+in-tree server still exposes only health endpoints: the per-Node handler and
+its publication prerequisites are separate work. These examples describe the
+target API, not an endpoint the chart deploys today.
 
 ## Ownership
 

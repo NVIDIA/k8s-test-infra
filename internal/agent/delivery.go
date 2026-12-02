@@ -1,0 +1,110 @@
+// Copyright 2026 NVIDIA CORPORATION
+// SPDX-License-Identifier: Apache-2.0
+
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+)
+
+// DeliveredStateSource drives reconciliation until cancellation. A nil State
+// withdraws the assignment. The callback must succeed before the source can
+// persist or advance its applied cursor.
+type DeliveredStateSource interface {
+	Run(context.Context, <-chan struct{}, func(context.Context, *State) error) error
+}
+
+type daemonRun struct {
+	cancel context.CancelFunc
+	done   <-chan struct{}
+}
+
+// deliveryApplier makes a required setup error visible to delivery without
+// changing file mode's best-effort behavior.
+type deliveryApplier interface {
+	ApplyDelivery(context.Context, *State) error
+}
+
+// deliveryRevoker retracts an assignment without uninstalling shared runtime
+// tooling. Ordinary shutdown can still perform the full Revoke operation.
+type deliveryRevoker interface {
+	RevokeDelivery(context.Context) error
+}
+
+func (a *Agent) applySimulator(ctx context.Context, app Applier, state *State) error {
+	if a.delivery != nil {
+		if required, ok := app.(deliveryApplier); ok {
+			return required.ApplyDelivery(ctx, state)
+		}
+	}
+	return app.Apply(ctx, state)
+}
+
+func (a *Agent) applyDelivery(ctx context.Context, state *State) error {
+	if state == nil {
+		return a.withdrawDelivery(ctx)
+	}
+	enriched, err := a.enrich(ctx, state)
+	if err != nil {
+		return err
+	}
+	return a.reconcile(ctx, enriched)
+}
+
+func (a *Agent) withdrawDelivery(ctx context.Context) error {
+	// Close NRI's gate before waiting for decisions already holding the lock.
+	// No workload using an existing injection is drained by this operation.
+	a.staged.Store(false)
+	return a.withStagingLock(ctx, func() error {
+		if err := a.revokeDelivery(ctx); err != nil {
+			return err
+		}
+		if err := a.stopDeliveryDaemons(ctx); err != nil {
+			return err
+		}
+		return a.discardDelivery(ctx)
+	})
+}
+
+func (a *Agent) revokeDelivery(ctx context.Context) error {
+	var errs error
+	for _, sim := range a.simulators {
+		if app, ok := sim.(Applier); ok {
+			revoke := app.Revoke
+			if live, ok := app.(deliveryRevoker); ok {
+				revoke = live.RevokeDelivery
+			}
+			if err := revoke(ctx); err != nil {
+				errs = errors.Join(errs, fmt.Errorf("revoke %s: %w", sim.Name(), err))
+			}
+		}
+	}
+	return errs
+}
+
+func (a *Agent) stopDeliveryDaemons(ctx context.Context) error {
+	for _, daemon := range a.started {
+		daemon.cancel()
+	}
+	for name, daemon := range a.started {
+		select {
+		case <-daemon.done:
+			delete(a.started, name)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func (a *Agent) discardDelivery(ctx context.Context) error {
+	var errs error
+	for _, sim := range a.simulators {
+		if err := sim.Discard(ctx); err != nil {
+			errs = errors.Join(errs, fmt.Errorf("discard %s: %w", sim.Name(), err))
+		}
+	}
+	return errs
+}

@@ -28,6 +28,7 @@ type Agent struct {
 	simulators      []Simulator
 	enrichers       []Enricher
 	source          StateSource
+	delivery        DeliveredStateSource
 	log             *zap.Logger
 	shutdownTimeout time.Duration
 	stagingLockPath string
@@ -42,12 +43,10 @@ type Agent struct {
 	rdmaSource       atomic.Pointer[string]         // where the node's RDMA devices come from, as last reported
 	events           Events
 
-	// Daemons launch into this group from reconcile but bind to supervisorCtx,
-	// so they outlive the reconcile that started them.
-	supervisor    *errgroup.Group
-	supervisorCtx context.Context //nolint:containedctx // agent lifetime, outlives each reconcile
+	// Daemons launch into this group from the reconciliation loop.
+	supervisor *errgroup.Group
 	// started needs no mutex: reconcile only runs on reconcileLoop's goroutine.
-	started map[string]bool
+	started map[string]daemonRun
 }
 
 // Config carries Agent constructor arguments.
@@ -56,6 +55,7 @@ type Config struct {
 	// Enrichers run in this order on each new State, before Stage.
 	Enrichers       []Enricher
 	Source          StateSource
+	Delivery        DeliveredStateSource
 	Log             *zap.Logger
 	ShutdownTimeout time.Duration
 	StagingLockPath string
@@ -107,13 +107,14 @@ func New(cfg Config) *Agent {
 		simulators:       cfg.Simulators,
 		enrichers:        cfg.Enrichers,
 		source:           cfg.Source,
+		delivery:         cfg.Delivery,
 		log:              cfg.Log,
 		shutdownTimeout:  cfg.ShutdownTimeout,
 		stagingLockPath:  cfg.StagingLockPath,
 		enrichRetryFirst: enrichRetryFirst,
 		events:           cfg.Events,
 		board:            cfg.Board,
-		started:          make(map[string]bool),
+		started:          make(map[string]daemonRun),
 	}
 	if a.board == nil {
 		a.board = health.NewBoard()
@@ -189,11 +190,16 @@ func (a *Agent) Run(ctx context.Context) error {
 	// on disk first. Publishing the group up front does not race errgroup's
 	// Go-after-Wait rule: reconcile runs inside reconcileLoop, so Wait cannot
 	// advance while a Go call is still possible.
-	a.supervisor, a.supervisorCtx = g, gctx
+	a.supervisor = g
 
 	a.log.Info("agent started; watching state source", zap.Int("simulators", len(a.simulators)))
 
-	g.Go(func() error { return a.reconcileLoop(gctx) })
+	g.Go(func() error {
+		if a.delivery != nil {
+			return a.delivery.Run(gctx, a.requeues(gctx), a.applyDelivery)
+		}
+		return a.reconcileLoop(gctx)
+	})
 
 	err := g.Wait()
 
@@ -264,9 +270,9 @@ func (a *Agent) reconcileLoop(ctx context.Context) error {
 
 func (a *Agent) reconcileLogged(ctx context.Context, state *State) {
 	if err := a.reconcile(ctx, state); err != nil {
-		a.log.Error("reconcile failed", zap.Int64("generation", state.Generation), zap.Error(err))
+		a.log.Error("reconcile failed", zap.Error(err))
 	} else {
-		a.log.Debug("reconcile succeeded", zap.Int64("generation", state.Generation))
+		a.log.Debug("reconcile succeeded")
 	}
 }
 
@@ -354,7 +360,7 @@ func (a *Agent) reconcile(ctx context.Context, state *State) error {
 
 	// Supervisor wave sits on the barrier: a daemon starts against surfaces Stage
 	// has written, and before Apply publishes them off-node.
-	a.supervise(ctx, state)
+	reloadErr := a.supervise(ctx, state)
 
 	// Apply wave: appliers run after the Stage barrier, which orders their
 	// cross-component dependencies (a CDI spec references chardevs Stage wrote).
@@ -371,7 +377,7 @@ func (a *Agent) reconcile(ctx context.Context, state *State) error {
 			continue
 		}
 		applyG.Go(func() error {
-			if err := app.Apply(ctx, state); err != nil {
+			if err := a.applySimulator(ctx, app, state); err != nil {
 				return fmt.Errorf("apply %s: %w", applierName(app), err)
 			}
 			return nil
@@ -379,6 +385,9 @@ func (a *Agent) reconcile(ctx context.Context, state *State) error {
 	}
 	err := applyG.Wait()
 	a.applied.Store(true)
+	if a.delivery != nil {
+		return errors.Join(err, reloadErr)
+	}
 	return err
 }
 
@@ -457,23 +466,27 @@ func (a *Agent) stage(ctx context.Context, state *State) error {
 // and delivers later States via Reload. Once, because a daemon owns a socket
 // or port that a second instance would fight over rather than converge with.
 // Start and Reload run here, before the Apply wave; Run runs on its own.
-func (a *Agent) supervise(ctx context.Context, state *State) {
+func (a *Agent) supervise(ctx context.Context, state *State) error {
+	var reloadErr error
 	for _, sim := range a.simulators {
 		d, ok := sim.(Daemon)
 		if !ok {
 			continue
 		}
 
-		if a.started[sim.Name()] {
+		if _, ok := a.started[sim.Name()]; ok {
 			// Non-fatal: the daemon keeps serving the previous state, which
 			// beats tearing it down.
 			if err := d.Reload(ctx, state); err != nil {
 				a.log.Error("daemon reload failed", zap.String("simulator", sim.Name()), zap.Error(err))
+				reloadErr = errors.Join(reloadErr, fmt.Errorf("reload %s: %w", sim.Name(), err))
 			}
 			continue
 		}
 
-		a.started[sim.Name()] = true
+		daemonCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		a.started[sim.Name()] = daemonRun{cancel, done}
 		a.log.Info("starting simulator daemon", zap.String("simulator", sim.Name()))
 		if s, ok := sim.(DaemonStarter); ok {
 			// Non-fatal, as a failed Reload is: Run still starts.
@@ -482,12 +495,15 @@ func (a *Agent) supervise(ctx context.Context, state *State) {
 			}
 		}
 		a.supervisor.Go(func() error {
-			if err := d.Run(a.supervisorCtx); err != nil {
+			defer close(done)
+			defer cancel()
+			if err := d.Run(daemonCtx); err != nil {
 				a.log.Error("simulator daemon exited", zap.String("simulator", sim.Name()), zap.Error(err))
 			}
 			return nil // daemon errors are non-fatal to the agent
 		})
 	}
+	return reloadErr
 }
 
 // revoke calls Revoke on all Applier simulators concurrently, best-effort.

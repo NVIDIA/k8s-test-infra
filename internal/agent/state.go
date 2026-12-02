@@ -21,15 +21,17 @@ import (
 // It maps 1:1 to what MEP-0001's Control Plane will emit, except for the
 // fields an Enricher fills from this node.
 type State struct {
-	Generation int64
-	Node       NodeMeta
-	Software   SoftwareVersions
-	NodeShape  NodeShape
-	Devices    []DeviceSpec
-	Switches   []SwitchSpec
-	Fabric     FabricState
-	IMEX       IMEXState
-	MIG        MIGState
+	// Delivery counters are unset for file-mode observations.
+	AssignmentRevision     int64
+	RackDeliveryGeneration int64
+	Node                   NodeMeta
+	Software               SoftwareVersions
+	NodeShape              NodeShape
+	Devices                []DeviceSpec
+	Switches               []SwitchSpec
+	Fabric                 FabricState
+	IMEX                   IMEXState
+	MIG                    MIGState
 	// NICs is the node's resolved NIC state (MEP-0016): empty for a profile
 	// without NIC slots. With the NodeNetworkSurfaces feature gate on, pcibus
 	// renders its PCI functions, with its RDMA devices and netdevs, in place of

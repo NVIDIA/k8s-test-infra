@@ -187,6 +187,22 @@ func TestApplyReportsTheRuntimeSetup(t *testing.T) {
 	}
 }
 
+func TestDeliveryRequiresTheRuntimeSetup(t *testing.T) {
+	r := newSetupRig(t)
+	r.rt.setupErr = cri.ErrRestartPending
+	require.NoError(t, r.sim.Stage(t.Context(), testState()))
+	require.ErrorIs(t, r.sim.ApplyDelivery(t.Context(), testState()), cri.ErrRestartPending)
+	require.False(t, r.sim.Ready())
+	r.rt.setupErr = nil
+	require.NoError(t, r.sim.ApplyDelivery(t.Context(), testState()))
+	require.True(t, r.sim.Ready())
+
+	require.NoError(t, r.sim.RevokeDelivery(t.Context()))
+	require.NoFileExists(t, r.h.RunPath(nvidiaSpecFile))
+	require.NoFileExists(t, r.h.RunPath(nriSpecFile))
+	require.Zero(t, r.rt.cleanups, "withdrawal must not remove the runtime handler")
+}
+
 func TestApplyWithoutTheBinaries(t *testing.T) {
 	r := newSetupRig(t)
 	require.NoError(t, os.Remove(filepath.Join(r.sim.opts.ToolkitSource, "nvidia-ctk")))
