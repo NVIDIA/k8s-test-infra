@@ -15,7 +15,10 @@ import (
 	nvmlconfig "github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/config"
 )
 
-var canonicalPCIAddress = regexp.MustCompile(`^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$`)
+var (
+	canonicalPCIAddress    = regexp.MustCompile(`^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$`)
+	driverVersionComponent = regexp.MustCompile(`^[A-Za-z0-9._+-]+$`)
+)
 
 func (c Configuration) validate() error {
 	if c.NVML == nil || c.Infiniband == nil {
@@ -51,6 +54,10 @@ func validateSystem(config *nvmlconfig.YAMLConfig) error {
 	system := config.System
 	if system.DriverVersion == "" || system.NVMLVersion == "" || system.CUDAVersion == "" || system.CUDAVersionMajor <= 0 || system.CUDAVersionMinor < 0 {
 		return errors.New("nvml.system requires resolved driver, NVML and CUDA versions")
+	}
+	// The node agent uses the delivered version in shim filenames.
+	if version := system.DriverVersion; version == "." || version == ".." || !driverVersionComponent.MatchString(version) {
+		return errors.New("nvml.system.driver_version must be a safe filename component")
 	}
 	if system.NumDevices <= 0 || system.NumDevices > nvmlconfig.MaxDevices || system.NumDevices != len(config.Devices) {
 		return fmt.Errorf("nvml.system.num_devices must be between 1 and %d and match the explicit device list", nvmlconfig.MaxDevices)

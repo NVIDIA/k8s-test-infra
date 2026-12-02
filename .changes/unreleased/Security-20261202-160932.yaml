@@ -1,0 +1,4 @@
+kind: Security
+body: |-
+  node-agent: rejects delivered driver versions that cannot be used safely as shim filenames.
+time: 2026-12-02T16:09:32Z

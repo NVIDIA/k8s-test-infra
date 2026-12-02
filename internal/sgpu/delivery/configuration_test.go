@@ -79,6 +79,43 @@ func TestConfigurationRequiresResolvedIdentity(t *testing.T) {
 	}
 }
 
+func TestDecodeResponseDriverVersion(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, version string
+		valid         bool
+	}{
+		{"release", "580.65.06", true},
+		{"short version", "580", true},
+		{"release candidate", "580.65.06-rc1", true},
+		{"build suffix", "580.65.06+build_2", true},
+		{"traversal", "580/../../other", false},
+		{"absolute path", "/580.65.06", false},
+		{"backslash", `580\65`, false},
+		{"dot", ".", false},
+		{"dot-dot", "..", false},
+		{"NUL", "580\x00", false},
+		{"newline", "580.65.06\n", false},
+		{"space", "580.65.06 rc1", false},
+		{"shell metacharacter", "580.65.06$test", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			candidate := response(t, "assigned-a100")
+			candidate.Configuration.NVML.System.DriverVersion = tc.version
+			data, err := json.Marshal(candidate)
+			require.NoError(t, err)
+			decoded, err := delivery.DecodeResponse(data, request())
+			if tc.valid {
+				require.NoError(t, err)
+				require.Equal(t, tc.version, decoded.Configuration.NVML.System.DriverVersion)
+			} else {
+				require.ErrorContains(t, err, "nvml.system.driver_version must be a safe filename component")
+			}
+		})
+	}
+}
+
 func TestConfigurationRejectsCountsBeyondConsumerCapacity(t *testing.T) {
 	t.Parallel()
 	for _, count := range []int{engine.MaxDevices, engine.MaxDevices + 1} {
