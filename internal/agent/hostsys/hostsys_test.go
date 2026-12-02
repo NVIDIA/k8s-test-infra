@@ -183,8 +183,10 @@ func TestReportsAPortWithoutItsFunction(t *testing.T) {
 	require.DirExists(t, f.layer(filepath.Join(syslayer.NetRelPath, "enp3s0f0np0")))
 	require.NoDirExists(t, f.layer(filepath.Join(syslayer.NetRelPath, "enp9s0f0np0")))
 	report := component(sim)
-	require.True(t, report.OK)
-	require.Contains(t, report.Reason, "enp9s0f0np0")
+	require.False(t, report.OK, "a port without its device link degrades the surface")
+	require.Equal(t, "no device link for enp9s0f0np0: the rendered tree lacks the PCI function", report.Reason)
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	require.Equal(t, []string{"Warning " + ReasonUnlinked + ": selected containers see these ports without a device link: " + report.Reason}, f.events.list(), "one Event per change")
 }
 
 // A mount the runtime rejects fails the container, so the plugin gets no
@@ -305,10 +307,21 @@ func TestDiscardKeepsTheLayerForRunningConsumers(t *testing.T) {
 	vendor := f.layer("devices/" + gpuRC + "/" + gpuBDF + "/vendor")
 	before := inode(t, vendor)
 
+	lookup := f.layer(filepath.Join(syslayer.PCIDevicesRelPath, gpuBDF))
+	target, err := os.Readlink(lookup)
+	require.NoError(t, err)
+
+	// A normal stop: the files stay as they are, through the same inodes; only
+	// the ports, which go with the agent, leave.
 	require.NoError(t, sim.Revoke(t.Context()))
 	require.NoError(t, sim.Discard(t.Context()))
-	require.NoDirExists(t, f.layer(filepath.Join(syslayer.NetRelPath, "enp3s0f0np0")))
+	require.Equal(t, before, inode(t, vendor), "Discard leaves the layer's files in place")
+	require.Equal(t, "0x10de\n", read(t, vendor))
+	after, err := os.Readlink(lookup)
+	require.NoError(t, err)
+	require.Equal(t, target, after)
 	require.FileExists(t, syslayer.ReadyPath(f.host.Root))
+	require.NoDirExists(t, f.layer(filepath.Join(syslayer.NetRelPath, "enp3s0f0np0")))
 
 	require.NoError(t, f.simulator(true).Apply(t.Context(), nicNode()))
 	require.Equal(t, before, inode(t, vendor), "the next start keeps the same entries")

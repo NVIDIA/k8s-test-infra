@@ -311,7 +311,7 @@ The node agent reports the merged `/sys` as the `sys-overlay` component of its
 |---|---|
 | `ok: true`, no reason | The node serves the merged `/sys` to selected containers |
 | `ok: true`, reason `off: …` | The node serves none, because its profile declares no NIC slots or the gate is off |
-| `ok: true`, reason `no device link for …` | The named ports have no `device` link, because the rendered tree lacks their NIC function; the agent logs a warning for each |
+| `ok: false`, reason `no device link for …` | The named ports have no `device` link, because the rendered tree lacks their NIC function. A Warning Event `SysOverlayPortUnlinked` names them |
 | `ok: false`, reason `the kernel refuses …` | The kernel does not accept sysfs as an overlay lower layer, so selected containers get the node's own `/sys`. A Warning Event `SysOverlayUnavailable` on the agent's pod says why |
 
 Limitations:
