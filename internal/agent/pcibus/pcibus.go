@@ -85,6 +85,10 @@ func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 		return err
 	}
 
+	if err := writePCIDomainRecord(s.host, state); err != nil {
+		return err
+	}
+
 	zap.L().Info("simulator staged", zap.String("simulator", name))
 	return nil
 }

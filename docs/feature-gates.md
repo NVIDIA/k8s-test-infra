@@ -28,12 +28,16 @@ It is to be deprecated once Mokka publishes the IMEX binaries image.
 software on that node, on every node whose profile declares NIC slots, such as
 `gb300` and `vrnvl72`. With the gate on, the node agent renders each NIC's PCI
 functions in the node's PCI tree, next to the GPUs, with the IDs, class,
-driver and NUMA node the NIC declaration resolves. On every node, it also gives
-each PCI function the files the kernel adds (`modalias`, `uevent`, and the
-`subsystem` and `driver` links) and serves `/sys/bus/pci/drivers` to the
-containers it serves the PCI tree to. The gate covers these kernel files on
-every node, not only on nodes with NICs. Off, the PCI tree holds only GPUs and
-NVSwitches, without kernel files or driver links, containers see the host's
+driver and NUMA node the NIC declaration resolves. It also renders each PCI
+domain the profile declares and the host already uses, such as `0000`, as a
+free one, so the simulated functions never hide the host's; see
+[PCI domains the host already uses](components/node-daemon.md#pci-domains-the-host-already-uses).
+On every node, it also gives each PCI function the files the kernel adds
+(`modalias`, `uevent`, and the `subsystem` and `driver` links) and serves
+`/sys/bus/pci/drivers` to the containers it serves the PCI tree to. The gate
+covers these kernel files on every node, not only on nodes with NICs. Off, the
+PCI tree holds only GPUs and NVSwitches, in the domains the profile declares,
+without kernel files or driver links, containers see the host's
 `/sys/bus/pci/drivers`, and the agent removes what the gate rendered.
 
 ## Set gates

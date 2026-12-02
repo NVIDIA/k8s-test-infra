@@ -34,6 +34,7 @@ func compileNetworking(data []byte, cfg *engine.YAMLConfig, state *agent.State, 
 		return err
 	}
 	state.NodeShape.Network = network
+	state.NICsDeclared = declaration.DeclaresSlots(data)
 	compileNICs(data, cfg, nodeName(state), state, retained)
 	return nil
 }

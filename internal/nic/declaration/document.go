@@ -54,6 +54,21 @@ func (d *Document) Declares() bool {
 	return len(d.Slots) > 0 || len(d.Configurations) > 0 || len(d.Profiles) > 0
 }
 
+// DeclaresSlots reports whether a config document declares NIC slots, even
+// one DecodeDocument rejects: a node with slots gets the NIC surfaces whether
+// or not its declaration resolves, and a bad edit must not change that.
+func DeclaresSlots(data []byte) bool {
+	var doc struct {
+		NICs struct {
+			Slots []json.RawMessage `json:"slots"`
+		} `json:"nics"`
+	}
+	if yaml.Unmarshal(data, &doc) != nil {
+		return false
+	}
+	return len(doc.NICs.Slots) > 0
+}
+
 // DecodeDocument reads the NIC part of a config document. It decodes that
 // part strictly, so a misspelled field is an error rather than a value
 // silently dropped, and validates each NIC profile. The slots need the

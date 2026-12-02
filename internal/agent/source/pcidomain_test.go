@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright 2026 NVIDIA CORPORATION
+
+package source
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/agent"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcibus"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcidomain"
+	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/engine"
+)
+
+// remapNode compiles a chart profile, as its node agent named node-a does, on
+// a host whose /sys lists one function in each of hostDomains, runs the
+// pcidomain enricher with the gate set to gate, and stages pcibus with it.
+// enricher is reused when given, as a running node's is.
+func remapNode(t *testing.T, h *host.Host, enricher *pcidomain.Enricher, profile string, gate bool,
+	hostDomains ...uint16) (*agent.State, *pcidomain.Enricher) {
+	t.Helper()
+	t.Setenv("NODE_NAME", "node-a")
+	for _, d := range hostDomains {
+		addr := fmt.Sprintf("%04x:00:00.0", d)
+		require.NoError(t, os.MkdirAll(h.SysPath("bus/pci/devices", addr), 0o755))
+		require.NoError(t, os.WriteFile(h.SysPath("bus/pci/devices", addr, "vendor"), []byte("0x8086\n"), 0o644))
+	}
+	state, err := compileState(assembledDocument(t, profile, "[]"), filepath.Join(chartDir, "profiles", profile+".yaml"))
+	require.NoError(t, err)
+	require.Empty(t, state.NICError)
+	if enricher == nil {
+		enricher = pcidomain.NewEnricher(h, gate)
+	}
+	require.NoError(t, enricher.Enrich(t.Context(), state))
+	require.NoError(t, pcibus.New(h, pcibus.Options{NICs: gate}).Stage(t.Context(), state))
+	return state, enricher
+}
+
+func domainOf(t *testing.T, addr string) uint16 {
+	t.Helper()
+	d, ok := pcidomain.Domain(addr)
+	require.True(t, ok, addr)
+	return d
+}
+
+// On every slotted profile, a host that uses the lowest declared domain and
+// the first GPU's moves both, and every surface shows the same addresses: the
+// rendered tree, the State the other simulators read, mock NVML's engine
+// config and the interface names derived from an address. The expected
+// addresses come from the resolved state, never from the profile.
+func TestPCIDomainsMoveOffTheHostOnEverySlottedProfile(t *testing.T) {
+	for _, profile := range []string{"gb300", "vrnvl72"} {
+		t.Run(profile, func(t *testing.T) {
+			h := host.New(t.TempDir())
+			declared, _ := remapNode(t, host.New(t.TempDir()), nil, profile, false)
+			lowest := slices.Min(pcidomain.Declared(declared))
+			gpuDomain := domainOf(t, declared.Devices[0].PCIBusID)
+
+			state, _ := remapNode(t, h, nil, profile, true, lowest, gpuDomain)
+			moved := pcidomain.MapOf(state.PCIDomains)
+			require.Contains(t, moved, lowest)
+			require.Contains(t, moved, gpuDomain)
+			require.Empty(t, state.PCIDomains.Problems)
+			for from, to := range moved {
+				require.NotContains(t, pcidomain.Declared(declared), to, "%04x moved onto a declared domain", from)
+			}
+
+			requireTreeAvoids(t, h, state, lowest, gpuDomain)
+			requireStateMoved(t, declared, state, moved)
+			requireEngineMoved(t, state, lowest)
+			require.Equal(t, moved, pcidomain.Recorded(h.RootPath(pcidomain.RecordFile)), "the record holds the moves")
+		})
+	}
+}
+
+// requireTreeAvoids checks the rendered tree holds every function of the
+// State, in its root complex, and none in a domain the host uses.
+func requireTreeAvoids(t *testing.T, h *host.Host, state *agent.State, hostDomains ...uint16) {
+	t.Helper()
+	entries, err := os.ReadDir(h.RootPath("sys/bus/pci/devices"))
+	require.NoError(t, err)
+	require.Len(t, entries, len(state.Devices)+len(state.NICs.Functions))
+	for _, e := range entries {
+		require.NotContains(t, hostDomains, domainOf(t, e.Name()), e.Name())
+	}
+	for _, d := range state.Devices {
+		require.FileExists(t, h.RootPath("sys/bus/pci/devices", strings.ToLower(d.PCIBusID), "vendor"))
+	}
+	for _, f := range state.NICs.Functions {
+		link, err := os.Readlink(h.RootPath("sys/bus/pci/devices", f.Address))
+		require.NoError(t, err, f.Address)
+		require.Equal(t, "../../../devices/"+f.RootComplex+"/"+f.Address, link)
+	}
+}
+
+// requireStateMoved checks the State moved as a whole, keeping bus, device
+// and function, and its netdevs took the names the kernel derives on their
+// new domain, with every reference to them.
+func requireStateMoved(t *testing.T, declared, state *agent.State, moved pcidomain.Map) {
+	t.Helper()
+	for i, d := range state.Devices {
+		was := declared.Devices[i].PCIBusID
+		require.Equal(t, moved.Addr(was), d.PCIBusID)
+		require.Equal(t, strings.ToLower(was[4:]), strings.ToLower(d.PCIBusID[4:]))
+	}
+	require.NotEmpty(t, state.NICs.Netdevs)
+	renamed := 0
+	for i, n := range state.NICs.Netdevs {
+		was := declared.NICs.Netdevs[i]
+		if n.Name != was.Name {
+			renamed++
+		}
+		require.Equal(t, moved.Addr(was.Function), n.Function)
+		require.Equal(t, pcidomain.IfName(was.Name, domainOf(t, was.Function), domainOf(t, n.Function)), n.Name)
+		require.LessOrEqual(t, len(n.Name), 15, n.Name)
+	}
+	require.NotZero(t, renamed, "a netdev on a moved domain takes the name the kernel derives there")
+	names := map[string]bool{}
+	for _, n := range state.NICs.Netdevs {
+		names[n.Name] = true
+	}
+	for _, dev := range state.NICs.Devices {
+		for _, p := range dev.Ports {
+			require.True(t, p.Netdev == "" || names[p.Netdev],
+				"%s port %d names netdev %s, which the node doesn't render", dev.Name, p.Number, p.Netdev)
+		}
+	}
+}
+
+// requireEngineMoved checks mock NVML reports the State's addresses.
+func requireEngineMoved(t *testing.T, state *agent.State, hostDomain uint16) {
+	t.Helper()
+	var cfg engine.YAMLConfig
+	require.NoError(t, yaml.Unmarshal(state.ConfigRaw, &cfg))
+	for _, d := range cfg.Devices {
+		if d.PCI == nil || d.PCI.BusID == "" {
+			continue
+		}
+		require.True(t, slices.ContainsFunc(state.Devices, func(s agent.DeviceSpec) bool {
+			return strings.EqualFold(s.PCIBusID, d.PCI.BusID)
+		}), "engine device %d at %s, which the State doesn't have", d.Index, d.PCI.BusID)
+	}
+	if cfg.PCIeTopology != nil {
+		for _, rc := range cfg.PCIeTopology.RootComplexes {
+			require.Contains(t, pcidomain.Declared(state), domainOf(t, rc.ID), rc.ID)
+			require.NotEqual(t, hostDomain, domainOf(t, rc.ID), rc.ID)
+		}
+	}
+}
+
+// A GPU-only profile keeps its addresses, whatever the host uses, as does a
+// slotted profile with the gate off; the component says why.
+func TestPCIDomainsStayOffTheGPUOnlyProfilesAndWithTheGateOff(t *testing.T) {
+	for _, tc := range []struct {
+		profile string
+		gate    bool
+		off     string
+	}{
+		{"a100", true, pcidomain.OffNoSlots},
+		{"gb300", false, pcidomain.OffGate},
+	} {
+		t.Run(tc.profile, func(t *testing.T) {
+			declared, _ := remapNode(t, host.New(t.TempDir()), nil, tc.profile, tc.gate)
+			h := host.New(t.TempDir())
+			state, _ := remapNode(t, h, nil, tc.profile, tc.gate, pcidomain.Declared(declared)...)
+			require.Equal(t, agent.PCIDomainState{Off: tc.off}, state.PCIDomains)
+			require.Equal(t, declared.Devices, state.Devices)
+			require.Equal(t, declared.ConfigRaw, state.ConfigRaw)
+			require.NoFileExists(t, h.RootPath(pcidomain.RecordFile))
+		})
+	}
+}
+
+// A restart keeps the domain the node recorded while the host still avoids
+// it, and a running node never renumbers: when the host takes a domain it
+// renders, it keeps it and reports the clash.
+func TestPCIDomainsStayPutAcrossRestartsAndWhileRunning(t *testing.T) {
+	h := host.New(t.TempDir())
+	declared, _ := remapNode(t, host.New(t.TempDir()), nil, "gb300", false)
+	lowest := slices.Min(pcidomain.Declared(declared))
+
+	// Start on a host that also uses the lowest free domain.
+	first, _ := remapNode(t, h, nil, "gb300", true, lowest, lowest+1)
+	to := pcidomain.MapOf(first.PCIDomains)[lowest]
+	require.Greater(t, to, lowest+1)
+
+	// Restart once the host no longer uses lowest+1: the record wins.
+	require.NoError(t, os.RemoveAll(h.SysPath("bus/pci/devices", fmt.Sprintf("%04x:00:00.0", lowest+1))))
+	restarted, running := remapNode(t, h, nil, "gb300", true)
+	require.Equal(t, to, pcidomain.MapOf(restarted.PCIDomains)[lowest])
+	require.Equal(t, first.NICs, restarted.NICs)
+
+	// The host takes the rendered domain while the node runs.
+	again, _ := remapNode(t, h, running, "gb300", true, to)
+	require.Equal(t, to, pcidomain.MapOf(again.PCIDomains)[lowest])
+	require.Equal(t, first.NICs, again.NICs)
+	require.Len(t, again.PCIDomains.Problems, 1)
+	require.Equal(t, agent.ReasonPCIDomainClash, again.PCIDomains.Problems[0].Reason)
+	require.False(t, again.PCIDomains.Status().OK)
+}

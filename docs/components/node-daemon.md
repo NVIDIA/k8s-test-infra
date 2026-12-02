@@ -77,7 +77,7 @@ implements its staging, publication, and daemon interfaces.
 
 | Interface | Implemented by | Purpose |
 |---|---|---|
-| `Enricher` | the NUMA topology enricher, registered only with NUMA simulation enabled | `Enrich` reads the node, never changes it, and writes only the state fields it owns |
+| `Enricher` | the PCI domain enricher, first; then the NUMA topology enricher, registered only with NUMA simulation enabled | `Enrich` reads the node, never changes it, and writes only the state fields it owns |
 | `StagePreparer` | `numa` | `PrepareStage` restores a changed host setup before any simulator stages files, under the staging lock |
 | `Simulator` | all simulators | `Stage` writes artifacts that are not yet externally visible. Idempotent, re-runs on every state change |
 | `Applier` | `numa`, `gpudriver`, `pcibus`, `cri` | `Apply` publishes artifacts that something *outside* the node acts on — containerd, NFD, the GPU Operator validator |
@@ -110,6 +110,40 @@ keeps the last fully enriched state, and the agent retries the enrichment with
 a delay that starts at 5 seconds and doubles up to 5 minutes. Before the first
 success, nothing is staged. Simulators share enriched fields, so none of them
 ever sees a state with some of those fields missing.
+
+### PCI domains the host already uses
+
+A profile declares the PCI addresses of the hardware it was captured from, and
+most hosts use domain `0000` too. A node whose profile declares NIC slots
+shows its simulated functions to workloads in one `/sys` with the host's, where
+a simulated function would hide a host function on the same address and two
+`pci0000:00` root complexes would merge. So, on such a node with the
+`NodeNetworkSurfaces` [feature gate](../feature-gates.md) on, the PCI domain
+enricher runs first and renders each declared domain the host uses at all as a
+free one. Bus, device and function numbers stay. The free domain is the lowest
+four-hex-digit domain that neither the host nor the profile uses and that
+keeps every interface name derived from an address within 15 characters, so
+on Docker Desktop and most hosts `0000` renders as `0001`.
+
+The enricher rewrites the whole state, so every surface shows the same
+addresses: the PCI tree, mock NVML's PCI info and PCIe topology, the root
+complexes DRA reads as `pcieRoot`, and the NIC interface names derived from an
+address (`enp3s0f0np0` becomes `enP1p3s0f0np0`). GPU-only profiles keep their
+declared addresses whatever the host uses.
+
+`pcibus` records the moves in `/var/lib/nvml-mock/pci-domains.yaml`, and a
+restarted agent keeps them while the host still avoids the domain it moved to.
+A running agent never renumbers its node. When a new state shows that the host
+now uses a domain the node renders, it keeps it and reports the clash. The
+agent reports what it did under the `pci-domains` component of `/readyz`,
+which is `off` with the reason on a node the move doesn't apply to, and never
+fails the probe. It also records Events on its pod once per change:
+
+| Event | Type | When |
+|---|---|---|
+| `PCIDomainRemapped` | Normal | A declared domain renders as another |
+| `PCIDomainClash` | Warning | The node renders a domain the host uses: no free domain fits, the host took it while the node ran, or the host's `/sys` can't be read. The component is degraded |
+| `HostNICVisible` | Warning | A host Mellanox NIC sits in a declared domain, so a consumer of a merged `/sys` sees it beside the simulated NICs. The component is degraded |
 
 With NUMA simulation enabled, the NUMA topology enricher reads the node's real
 CPUs and RAM and resolves one layout in `State.NodeShape.NUMA`. The NUMA

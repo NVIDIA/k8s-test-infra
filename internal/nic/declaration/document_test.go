@@ -94,3 +94,19 @@ func errString(err error) string {
 	}
 	return err.Error()
 }
+
+// DeclaresSlots tells a node with NIC slots from a GPU-only one, even when
+// the slots don't decode.
+func TestDeclaresSlots(t *testing.T) {
+	for doc, want := range map[string]bool{
+		"version: '1.0'\n":                             false,
+		"nics: {rootPorts: []}\n":                      false,
+		"nics: {slots: []}\n":                          false,
+		"nics: {slots: [{name: nic0, profile: x}]}\n":  true,
+		"nics: {slots: [{name: nic0, misspelt: x}]}\n": true,
+		"nics: {slots: [nic0]}\nnic_profiles: [3]\n":   true,
+		"nics: [\n": false,
+	} {
+		require.Equal(t, want, DeclaresSlots([]byte(doc)), doc)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/health"
 	"github.com/NVIDIA/k8s-test-infra/internal/migcaps"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 )
@@ -38,6 +39,15 @@ type State struct {
 	// NICsKept is set when NICs is the state last resolved, kept in place of
 	// the declaration NICError names.
 	NICsKept bool
+	// NICsDeclared is set when the profile declares NIC slots, whether or not
+	// the declaration resolves. Such a node gets the NIC surfaces, with the
+	// NodeNetworkSurfaces gate on; a GPU-only node never does.
+	NICsDeclared bool
+	// PCIDomains says which declared PCI domains this node renders as others
+	// because the host uses them, as the pcidomain enricher decided. That
+	// enricher has already rewritten every address and derived name in this
+	// State, so the rest of the agent reads rendered addresses only.
+	PCIDomains PCIDomainState
 	// ConfigRaw holds the raw YAML profile bytes so gpudriver can write the
 	// engine config without re-deriving it from the narrower State fields.
 	// TODO(https://github.com/NVIDIA/k8s-test-infra/issues/717): replace with Profile/Runtime *config.YAMLConfig split — Profile carries
@@ -526,4 +536,60 @@ func (s *State) NICStatus() string {
 	default:
 		return "NIC declaration ignored, the node has no NICs until it resolves: " + s.NICError
 	}
+}
+
+// PCIDomainState is what a node did about the PCI domains its profile
+// declares and its host uses.
+type PCIDomainState struct {
+	// Off says why the node renders every domain as declared without looking
+	// at the host; empty when it looked.
+	Off string `json:"off,omitempty"`
+	// Remaps are the declared domains the node renders as others, by
+	// declared domain.
+	Remaps []PCIDomainRemap `json:"remaps,omitempty"`
+	// Problems are what the node renders although a consumer of a merged
+	// /sys sees host functions beside or under the simulated ones.
+	Problems []PCIDomainProblem `json:"problems,omitempty"`
+}
+
+// PCIDomainRemap is one declared PCI domain rendered as another.
+type PCIDomainRemap struct {
+	// From is the declared domain and To the rendered one, four lowercase
+	// hex digits.
+	From string `json:"from"`
+	To   string `json:"to"`
+	// Reason says which host functions use From.
+	Reason string `json:"reason"`
+}
+
+// PCIDomainProblem is a clash the node renders anyway (fail open).
+type PCIDomainProblem struct {
+	// Reason is the Event reason: ReasonPCIDomainClash or
+	// ReasonHostNICVisible.
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
+}
+
+// Status is the pci-domains component of /readyz: degraded while a problem
+// stands, never failing the probe.
+func (p PCIDomainState) Status() health.Probe {
+	if p.Off != "" {
+		return health.Probe{OK: true, Reason: "off: " + p.Off}
+	}
+	var parts []string
+	for _, r := range p.Remaps {
+		parts = append(parts, r.Message())
+	}
+	for _, pr := range p.Problems {
+		parts = append(parts, pr.Message)
+	}
+	if len(parts) == 0 {
+		return health.Probe{OK: true, Reason: "every declared PCI domain renders as declared"}
+	}
+	return health.Probe{OK: len(p.Problems) == 0, Reason: strings.Join(parts, "; ")}
+}
+
+// Message describes the remap for a log line, an Event and /readyz.
+func (r PCIDomainRemap) Message() string {
+	return "PCI domain " + r.From + " renders as " + r.To + ": " + r.Reason
 }
