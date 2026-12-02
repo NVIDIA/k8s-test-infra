@@ -52,7 +52,7 @@ func TestMIGMetadataExports(t *testing.T) {
 					require.Equal(t, nvml.ERROR_INVALID_ARGUMENT, ret)
 				})
 			}
-			for version := range 3 {
+			for _, version := range []int{0, 2} {
 				t.Run(fmt.Sprintf("placements-v%d", version), func(t *testing.T) {
 					placements, ret := migPlacementsForTest(h, 19, version)
 					require.Equal(t, nvml.SUCCESS, ret)
@@ -100,7 +100,7 @@ func TestMIGMetadataExports_LostDevice(t *testing.T) {
 			_, _, ret := migProfileInfoForTest(handle, 999, query.version, query.byID)
 			require.Equal(t, want, ret, query.name)
 		}
-		for version := range 3 {
+		for _, version := range []int{0, 2} {
 			_, ret := migPlacementsForTest(handle, 999, version)
 			require.Equal(t, want, ret)
 		}

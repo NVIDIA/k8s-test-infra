@@ -1,0 +1,22 @@
+# KWOK data plane
+
+The KWOK data plane runs on a real Kubernetes node. It reads the Mokka racks
+assigned to its replica and watches Pods that have a node name. It keeps racks
+in memory by UID and keeps Pods only for nodes bound to those racks. When a
+node gains a slot, the data plane lists Pods already on that node. When the
+node leaves its last assigned rack, it drops those Pods from memory.
+
+By default, the replica connects to the Kubernetes API with its Pod service
+account. To use a kubeconfig file, pass `--kubeconfig=/path/to/config`.
+
+The process listens on `:8080` by default. Use `--listen-addr` to change the address. `/healthz` reports process
+health. `/readyz` becomes healthy after the rack and Pod watches sync.
+
+Use `--kube-api-qps` and `--kube-api-burst` to set the request rate and burst
+limit for each Kubernetes client. The defaults are 50 requests per second and
+a burst of 100 requests.
+
+Use `--log-level` or `MOKKA_LOG_LEVEL` to set the log level (default `info`).
+Use `--log-format` or `MOKKA_LOG_FORMAT` to select `json` (default) or `plain`.
+Use `--feature-gates` or `MOKKA_FEATURE_GATES` to configure Mokka feature gates.
+Run `mokka-kwok data-plane --help` to list the available gates.

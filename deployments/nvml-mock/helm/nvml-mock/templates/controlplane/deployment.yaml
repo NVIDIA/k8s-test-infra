@@ -68,6 +68,9 @@ spec:
             - --shutdown-timeout={{ .Values.controlPlane.shutdownTimeout }}
             - --leader-election-name={{ .Values.controlPlane.leaderElection.name }}
             - --leader-election-namespace=$(POD_NAMESPACE)
+            {{- if (.Values.kwok | default dict).enabled }}
+            - --kwok-shard-name={{ include "nvml-mock.kwokDataPlaneName" . }}-0
+            {{- end }}
             - --workers={{ .Values.controlPlane.workers }}
             - --kube-api-qps={{ .Values.controlPlane.kubeAPIQPS }}
             - --kube-api-burst={{ .Values.controlPlane.kubeAPIBurst }}

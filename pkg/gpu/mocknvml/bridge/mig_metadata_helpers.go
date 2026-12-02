@@ -46,9 +46,6 @@ func migProfileInfoForTest(handle unsafe.Pointer, profile, version int, byID boo
 func migPlacementsForTest(handle unsafe.Pointer, profile, version int) ([]nvml.GpuInstancePlacement, nvml.Return) {
 	device := C.nvmlDevice_t{handle: (*C.struct_nvmlDevice_st)(handle)}
 	query := nvmlDeviceGetGpuInstancePossiblePlacements
-	if version == 1 {
-		query = nvmlDeviceGetGpuInstancePossiblePlacements_v1
-	}
 	if version == 2 {
 		query = nvmlDeviceGetGpuInstancePossiblePlacements_v2
 	}

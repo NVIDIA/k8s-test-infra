@@ -59,7 +59,8 @@ func bridgeTests(deviceCount int) []testResult {
 	results = append(results, testFabricHealth(deviceCount)...)
 	results = append(results, testFabricCliques(deviceCount)...)
 	results = append(results, testThrottleCounters(deviceCount)...)
-	results = append(results, testConfComputeMemory(deviceCount)...)
+	results = append(results, testCoCoMemory(deviceCount)...)
+	results = append(results, testCoCoOff(deviceCount)...)
 	results = append(results, testPowerLimitSetters(deviceCount)...)
 	results = append(results, testWorkloadPowerProfiles(deviceCount)...)
 	results = append(results, testPowerPolicy(deviceCount)...)
@@ -553,12 +554,15 @@ func testMIGRuntimeLifecycle() []testResult {
 		return []testResult{{name, false, fmt.Sprintf("GetHandleByIndex: %v", nvml.ErrorString(ret))}}
 	}
 
-	// The fixture leaves MIG off here, so creating an instance must be refused
-	// until the mode is turned on.
+	// Profiles are discoverable with MIG off; creation still requires enabled MIG.
 	giInfo, ret := device.GetGpuInstanceProfileInfo(nvml.GPU_INSTANCE_PROFILE_1_SLICE)
-	if ret != nvml.ERROR_NOT_SUPPORTED {
+	if ret != nvml.SUCCESS {
 		return []testResult{{name, false, fmt.Sprintf(
-			"GetGpuInstanceProfileInfo with MIG off -> %v; want ERROR_NOT_SUPPORTED", nvml.ErrorString(ret))}}
+			"GetGpuInstanceProfileInfo with MIG off -> %v; want SUCCESS", nvml.ErrorString(ret))}}
+	}
+	if _, ret := device.CreateGpuInstance(&giInfo); ret != nvml.ERROR_NOT_SUPPORTED {
+		return []testResult{{name, false, fmt.Sprintf(
+			"CreateGpuInstance with MIG off -> %v; want ERROR_NOT_SUPPORTED", nvml.ErrorString(ret))}}
 	}
 
 	if ret, _ := device.SetMigMode(nvml.DEVICE_MIG_ENABLE); ret != nvml.SUCCESS {
@@ -713,19 +717,19 @@ func collectMigDevices(device nvml.Device) ([]nvml.Device, error) {
 
 // --- Confidential Compute memory tests ---
 
-// testConfComputeMemory drives the two CC memory getters through the built
+// testCoCoMemory drives the two CC memory getters through the built
 // library. Both write caller-allocated C structs, so a field written at the
 // wrong offset or width only shows up here.
 //
-// CC mode is unmodelled, so every device must answer with zeros regardless of
-// what it configures — what nvidia-smi renders as 0 MiB, and what the reference
-// GB300 tray reports. The one direction that still declines is a driver older
-// than 525, which version_test.go covers.
-func testConfComputeMemory(deviceCount int) []testResult {
+// The fixture leaves CC mode off, so every device must answer with zeros —
+// what nvidia-smi renders as 0 MiB, and what the reference GB300 tray reports.
+// The one direction that still declines is a driver older than 525, which
+// version_test.go covers. cocoOnTests covers the split with CC on.
+func testCoCoMemory(deviceCount int) []testResult {
 	var results []testResult
 
 	for index := range min(2, deviceCount) {
-		name := fmt.Sprintf("confcompute/gpu%d", index)
+		name := fmt.Sprintf("coco/gpu%d", index)
 		device, ret := nvml.DeviceGetHandleByIndex(index)
 		if ret != nvml.SUCCESS {
 			results = append(results, testResult{name, false, fmt.Sprintf("GetHandleByIndex(%d) failed: %v", index, nvml.ErrorString(ret))})
@@ -1500,7 +1504,10 @@ func runBridgeTests(deviceCount int) int {
 // suites are the tests that can run alone, by the name given on the command
 // line.
 var suites = map[string]func(deviceCount int) []testResult{
-	"fabric_v4": testFabricCliques,
+	"fabric_v4":    testFabricCliques,
+	"coco":         cocoOnTests,
+	"ppcie":        protectedPCIeTests,
+	"nvlink_rubin": nvlinkRubinTests,
 }
 
 // report logs each result and returns how many failed.

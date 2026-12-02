@@ -755,7 +755,7 @@ assumptions behind them.
 | Dependency | Owner / integration | Needed for |
 |---|---|---|
 | Control-plane integration | Mokka / MEP-0001 | NIC identities, inventory relationships, and delivery of consistent GPU and NVLink domain identities to node agents |
-| Runtime state and delivery generations | Mokka / MEP-0001 and MEP-0015 | Reuse node-local runtime mechanisms, introduce fabric-owned policies, and propagate node-visible changes through `SGPURack` delivery generations |
+| Runtime state and published generations | Mokka / MEP-0001 and MEP-0015 | Reuse node-local runtime mechanisms, introduce fabric-owned policies, and propagate node-visible changes through `SGPURack` published generations |
 | NRI and sysfs integration | Mokka / MEP-0005 | Merged device views, network namespace handling, and coexistence with genuine hardware |
 | Topograph integration | Topograph team | A provider for Mokka's generic topology interface, potentially a reusable generic provider, and topology refresh. Transport and provider details will be determined during implementation. |
 | Kernel RDMA limitations | Mokka and relevant consumer teams | Identifying discovery and allocation workflows that require additional kernel support |

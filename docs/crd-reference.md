@@ -17,6 +17,7 @@ Package v1alpha1 contains API types for the mokka.nvidia.com group.
 ### Resource Types
 - [SGPUInventory](#sgpuinventory)
 - [SGPURack](#sgpurack)
+- [SGPURackAllocation](#sgpurackallocation)
 - [SGPURackProfile](#sgpurackprofile)
 - [SGPURuntimePolicy](#sgpuruntimepolicy)
 - [SNICProfile](#snicprofile)
@@ -95,6 +96,24 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `major` _integer_ | Major is the major CUDA compute capability version. |  |  |
 | `minor` _integer_ | Minor is the minor CUDA compute capability version. |  |  |
+
+
+#### ContainerAllocation
+
+
+
+ContainerAllocation keeps GPU assignments separate for containers in the same Pod.
+
+
+
+_Appears in:_
+- [PodAllocation](#podallocation)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | Name identifies the container within its Pod. |  | MinLength: 1 <br /> |
+| `gpus` _string array_ | GPUs assigned to this container are listed by their simulated device UUIDs. |  | items:Pattern: `^GPU-[0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}$` <br />Optional: \{\} <br /> |
+| `numaZone` _integer_ | NUMAZone is absent when no zone was assigned. Zero is a valid zone. |  | Minimum: 0 <br />Optional: \{\} <br /> |
 
 
 #### DeviceState
@@ -520,6 +539,24 @@ _Appears in:_
 | `rdmaDevices` _[NICRDMADevice](#nicrdmadevice) array_ | RDMADevices are the RDMA devices the driver creates. |  | Optional: \{\} <br /> |
 
 
+#### NICConfigurationChoice
+
+
+
+NICConfigurationChoice selects one configuration for NIC slots of a rack
+profile. Only the choice lives here; the configuration is the profile's.
+
+
+
+_Appears in:_
+- [RackGroup](#rackgroup)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `slots` _string array_ | Slots are the names of the slots that run the configuration. A slot<br />appears in one choice at most. |  | MinItems: 1 <br />items:MinLength: 1 <br /> |
+| `configuration` _string_ | Configuration is one of the configurations of every listed slot's<br />profile. |  | MinLength: 1 <br /> |
+
+
 #### NICDevicePlacement
 
 
@@ -534,6 +571,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `name` _string_ | Name is the PCI device the configurations' functions name in their<br />pciDevice, such as network or hostA. |  | MinLength: 1 <br /> |
 | `rootComplex` _string_ | RootComplex is the root complex, such as pci0009:00. A GPU slot naming<br />the same root complex shares it. |  | Pattern: `^pci[0-9a-f]\{4\}:[0-9a-f]\{2\}$` <br /> |
 | `bridges` _[PCIBridge](#pcibridge) array_ | Bridges are the NIC's switch ports above or beside the device, parents<br />first. A GPU slot may name one as its parent. |  | Optional: \{\} <br /> |
 | `address` _string_ | Address is the device's DDDD:BB:DD address. |  | Pattern: `^[0-9a-f]\{4\}:[0-9a-f]\{2\}:[0-9a-f]\{2\}$` <br /> |
@@ -577,12 +615,13 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `name` _string_ | Name is what a function's type and a vfType refer to, such as network. |  | MinLength: 1 <br /> |
 | `vendorID` _string_ | VendorID is four lowercase hex digits, without 0x. |  | Pattern: `^[0-9a-f]\{4\}$` <br /> |
 | `deviceID` _string_ | DeviceID is four lowercase hex digits, without 0x. |  | Pattern: `^[0-9a-f]\{4\}$` <br /> |
 | `subsystemVendorID` _string_ | SubsystemVendorID is four lowercase hex digits; empty means 0000. |  | Pattern: `^[0-9a-f]\{4\}$` <br />Optional: \{\} <br /> |
 | `subsystemDeviceID` _string_ | SubsystemDeviceID is four lowercase hex digits; empty means 0000. |  | Pattern: `^[0-9a-f]\{4\}$` <br />Optional: \{\} <br /> |
-| `driver` _string_ | Driver is the bound kernel driver, such as mlx5_core. |  | MinLength: 1 <br /> |
-| `rdmaNamePrefix` _string_ | RDMANamePrefix is the kernel's RDMA device name prefix, such as mlx5_. |  | Optional: \{\} <br /> |
+| `driver` _string_ | Driver is the bound kernel driver, such as mlx5_core: lowercase<br />letters, digits, _ and -. It names a path the node agent renders, so it<br />can't hold a slash or a dot. |  | MinLength: 1 <br />Pattern: `^[a-z0-9_-]+$` <br /> |
+| `rdmaNamePrefix` _string_ | RDMANamePrefix is the kernel's RDMA device name prefix, such as mlx5_:<br />lowercase letters, digits and _. RDMA device names, and the paths the<br />node agent renders for them, start with it. Empty is the same as unset. |  | Pattern: `^[a-z0-9_]*$` <br />Optional: \{\} <br /> |
 | `rdmaNodeType` _string_ | RDMANodeType is the node_type the driver reports; empty means "1: CA". |  | Optional: \{\} <br /> |
 | `rdmaOmit` _[RDMAAttribute](#rdmaattribute) array_ | RDMAOmit lists RDMA attributes the driver doesn't create: the file is<br />absent. |  | Enum: [fw_ver hca_type board_id hw_rev] <br />Optional: \{\} <br /> |
 | `rdmaEmpty` _[RDMAAttribute](#rdmaattribute) array_ | RDMAEmpty lists RDMA attributes the driver creates with an empty value. |  | Enum: [fw_ver hca_type board_id hw_rev] <br />Optional: \{\} <br /> |
@@ -615,27 +654,6 @@ _Appears in:_
 | `partNumber` _string_ | PartNumber is the board part number and the default for VPD PN. |  | Optional: \{\} <br /> |
 | `hwRev` _string_ | HWRev is the RDMA hw_rev and the ibv_devinfo hw_ver; empty means 0x0. |  | Pattern: `^0x[0-9a-fA-F]+$` <br />Optional: \{\} <br /> |
 | `vendorOUI` _string_ | VendorOUI is the IEEE OUI verbs report as vendor_id, such as "0x02c9". |  | Pattern: `^0x[0-9a-f]+$` <br />Optional: \{\} <br /> |
-
-
-#### NICOverride
-
-
-
-NICOverride changes NIC slots of a rack profile for one rack group.
-
-
-
-_Appears in:_
-- [RackGroup](#rackgroup)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `slots` _string array_ | Slots are the names of the slots the override applies to. |  | MinItems: 1 <br /> |
-| `profile` _string_ | Profile replaces the slot's profile. The slot's configuration, firmware<br />version, VPD and a systemImageGUID that names an RDMA device belong to<br />the old model, so they no longer apply; the new profile's own do, unless<br />this override sets them. A distinct systemImageGUID carries over. |  | Optional: \{\} <br /> |
-| `configuration` _string_ | Configuration replaces the slot's configuration. |  | Optional: \{\} <br /> |
-| `firmwareVersion` _string_ | FirmwareVersion replaces the slot's firmware version. |  | Optional: \{\} <br /> |
-| `vpd` _object (keys:string, values:string)_ | VPD overrides model VPD keywords, on top of the slot's own overrides. |  | Optional: \{\} <br /> |
-| `systemImageGUID` _string_ | SystemImageGUID replaces the slot's systemImageGUID: "distinct", or an<br />RDMA device of the selected configuration. |  | Optional: \{\} <br /> |
 
 
 #### NICPCIeLink
@@ -701,8 +719,9 @@ _Appears in:_
 
 
 
-NICSlot is one NIC instance on a Node. It names the profile and selects one
-of its configurations; configuration data never lives in the slot.
+NICSlot is one NIC instance on a Node. It names the profile and places its
+PCI devices; the configuration it runs is the cluster's choice, made in the
+SGPUInventory, and configuration data never lives in the slot.
 
 
 
@@ -713,13 +732,11 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `slot` _string_ | Slot names the instance, unique per Node, such as nic0 or frontend0. |  | MaxLength: 63 <br />MinLength: 1 <br /> |
 | `profile` _string_ | Profile is the name of an SNICProfile. |  | MinLength: 1 <br /> |
-| `configuration` _string_ | Configuration is one of the profile's configurations; empty means its<br />default. |  | Optional: \{\} <br /> |
 | `board` _integer_ | Board groups the slots whose ASICs share one physical board. Board<br />numbers are Node-wide. |  | Minimum: 0 <br />Optional: \{\} <br /> |
 | `systemImageGUID` _string_ | SystemImageGUID is the system image GUID of the NIC's RDMA devices:<br />empty for the node GUID of its lowest-addressed RDMA device, an RDMA<br />device ID for that device's node GUID, or "distinct" for a GUID that is<br />no device's node GUID. |  | Optional: \{\} <br /> |
 | `gpus` _integer array_ | GPUs are the indexes of the GPUs the NIC serves. They record locality;<br />they don't restrict which GPUs may use the NIC. |  | items:Maximum: 63 <br />items:Minimum: 0 <br />Optional: \{\} <br /> |
-| `firmwareVersion` _string_ | FirmwareVersion overrides the profile's identity.firmwareVersion. |  | Optional: \{\} <br /> |
 | `vpd` _object (keys:string, values:string)_ | VPD overrides model VPD keywords, such as EC. |  | Optional: \{\} <br /> |
-| `devices` _object (keys:string, values:[NICDevicePlacement](#nicdeviceplacement))_ | Devices places each PCI device the profile's configurations name. One<br />NIC's devices may sit under different root complexes. |  | MinProperties: 1 <br /> |
+| `devices` _[NICDevicePlacement](#nicdeviceplacement) array_ | Devices places each PCI device the profile's configurations name. One<br />NIC's devices may sit under different root complexes. |  | MinItems: 1 <br /> |
 
 
 #### NICTechnology
@@ -756,6 +773,42 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `keywords` _object (keys:string, values:string)_ | Keywords are model values by VPD keyword, such as PN, EC or V2. "name"<br />is the product name, to which a device's vpdPosition is appended. PN<br />defaults to identity.partNumber. |  | Optional: \{\} <br /> |
 | `identities` _object (keys:string, values:[VPDScope](#vpdscope))_ | Identities are the keywords whose value is a generated identifier,<br />mapped to the scope that shares one value. |  | Optional: \{\} <br /> |
+
+
+#### NodeAllocation
+
+
+
+NodeAllocation groups Pod assignments so the allocator can find GPUs in use on this node.
+
+
+
+_Appears in:_
+- [SGPURackAllocation](#sgpurackallocation)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | Name identifies the Kubernetes Node that hosts these Pods. |  | MinLength: 1 <br /> |
+| `pods` _[PodAllocation](#podallocation) array_ | Pods with allocations on this Node are keyed by Pod UID. |  |  |
+
+
+#### NodeType
+
+_Underlying type:_ _string_
+
+NodeType identifies the kind of Node simulated by a rack.
+
+_Validation:_
+- Enum: [CPU KWOK]
+
+_Appears in:_
+- [RackGroupNode](#rackgroupnode)
+- [SGPURackSpec](#sgpurackspec)
+
+| Field | Description |
+| --- | --- |
+| `CPU` |  |
+| `KWOK` |  |
 
 
 #### PCIBridge
@@ -826,6 +879,24 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `minimum` _integer_ | Minimum is the lower utilization percentage bound. |  | Maximum: 100 <br />Minimum: 0 <br /> |
 | `maximum` _integer_ | Maximum is the upper utilization percentage bound. |  | Maximum: 100 <br />Minimum: 0 <br /> |
+
+
+#### PodAllocation
+
+
+
+PodAllocation uses the Pod UID to distinguish replacements with the same name.
+
+
+
+_Appears in:_
+- [NodeAllocation](#nodeallocation)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `pod` _string_ | Pod gives operators a namespace/name for lookup. UID identifies the instance. |  | Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-a-z0-9.]*[a-z0-9])?$` <br /> |
+| `uid` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#uid-types-pkg)_ | UID identifies the exact Pod instance, even if another Pod reuses its name. |  | MinLength: 1 <br />Type: string <br /> |
+| `containers` _[ContainerAllocation](#containerallocation) array_ | Containers with allocations are keyed by their name in the Pod spec. |  |  |
 
 
 #### PolicyTargetRef
@@ -957,8 +1028,25 @@ _Appears in:_
 | `id` _string_ | ID uniquely identifies this group within its inventory. |  | MaxLength: 63 <br />MinLength: 1 <br /> |
 | `count` _integer_ | Count is the number of racks to materialize from this group. |  | Maximum: 100000 <br />Minimum: 1 <br /> |
 | `profileRef` _[ProfileReference](#profilereference)_ | ProfileRef names the rack profile used to materialize each rack. |  |  |
+| `node` _[RackGroupNode](#rackgroupnode)_ | Node identifies the kind of Nodes in this group. | \{  \} | Optional: \{\} <br /> |
 | `placement` _[RackPlacement](#rackplacement)_ | Placement optionally restricts the Nodes eligible for this rack group. |  | Optional: \{\} <br /> |
-| `nicOverrides` _[NICOverride](#nicoverride) array_ | NICOverrides replace the profile, configuration, firmware or VPD of NIC<br />slots for this group's racks, so groups sharing a rack profile can run<br />other NICs or modes. Overrides apply in order; a later one wins for a<br />field both set. |  | Optional: \{\} <br /> |
+| `nicConfigurations` _[NICConfigurationChoice](#nicconfigurationchoice) array_ | NICConfigurations select the configuration NIC slots of this group's<br />racks run, so groups sharing a rack profile can run their NICs in other<br />modes. A slot no entry names runs its profile's default configuration. |  | Optional: \{\} <br /> |
+
+
+#### RackGroupNode
+
+
+
+RackGroupNode describes the Nodes that a rack group uses.
+
+
+
+_Appears in:_
+- [RackGroup](#rackgroup)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `type` _[NodeType](#nodetype)_ | Type is fixed for the lifetime of the rack group. | CPU | Enum: [CPU KWOK] <br />Optional: \{\} <br /> |
 
 
 #### RackGroupStatus
@@ -980,6 +1068,23 @@ _Appears in:_
 | `usage` _[InventoryUsage](#inventoryusage)_ | Usage summarizes Node allocation for this group. |  |  |
 
 
+#### RackNodeSelector
+
+
+
+RackNodeSelector is a Kubernetes label selector for rack group placement.
+
+
+
+_Appears in:_
+- [RackPlacement](#rackplacement)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `matchLabels` _object (keys:string, values:string)_ | MatchLabels requires each listed label to match. |  | Optional: \{\} <br /> |
+| `matchExpressions` _[LabelSelectorRequirement](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#labelselectorrequirement-v1-meta) array_ | MatchExpressions requires each listed selector requirement to match. |  | items:XValidation: \{self.key != 'mokka.nvidia.com/node-type' use node.type instead of selecting mokka.nvidia.com/node-type    <nil>\} <br />Optional: \{\} <br /> |
+
+
 #### RackPlacement
 
 
@@ -993,7 +1098,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `nodeSelector` _[LabelSelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#labelselector-v1-meta)_ | NodeSelector restricts placement to Nodes matching these labels. |  | Optional: \{\} <br /> |
+| `nodeSelector` _[RackNodeSelector](#racknodeselector)_ | NodeSelector restricts placement to Nodes matching these labels. |  | Optional: \{\} <br /> |
 
 
 #### RootPort
@@ -1118,7 +1223,7 @@ _Appears in:_
 
 
 
-SGPUInventory is a set of simulated GPU racks to distribute across CPU nodes.
+SGPUInventory is a set of simulated GPU racks to distribute across nodes.
 
 
 
@@ -1202,6 +1307,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `name` _string_ | Name is the Kubernetes Node name. |  | MinLength: 1 <br /> |
 | `uid` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#uid-types-pkg)_ | UID distinguishes this Node instance from a replacement with the same name. |  |  |
+| `assignmentGeneration` _integer_ | AssignmentGeneration is this binding's generation in the Node's<br />assignment annotation. It grows each time this Node UID is bound, moved,<br />or released, so readers can tell a newer assignment from an older one.<br />Bindings recorded before assignment generations have none. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 
 
 #### SGPURack
@@ -1223,6 +1329,43 @@ spec.inventoryRef.
 | `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
 | `spec` _[SGPURackSpec](#sgpurackspec)_ | Spec is the rendered rack definition and its logical Node bindings. |  |  |
 | `status` _[SGPURackStatus](#sgpurackstatus)_ | Status summarizes the rack's durable Node assignments. |  | Optional: \{\} <br /> |
+
+
+#### SGPURackAllocation
+
+
+
+SGPURackAllocation records container allocations for one rack. The KWOK data
+plane names the record after its owning rack and updates it with resourceVersion.
+
+
+
+
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `mokka.nvidia.com/v1alpha1` | | |
+| `kind` _string_ | `SGPURackAllocation` | | |
+| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
+| `nodes` _[NodeAllocation](#nodeallocation) array_ | Nodes with no recorded assignments are omitted. |  | Optional: \{\} <br /> |
+
+
+#### SGPURackDependency
+
+
+
+SGPURackDependency pins an input of a rack's published state to an exact
+object revision.
+
+
+
+_Appears in:_
+- [SGPURackPublication](#sgpurackpublication)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `uid` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#uid-types-pkg)_ | UID identifies the exact object instance. |  |  |
+| `generation` _integer_ | Generation is the object's metadata.generation. |  | Minimum: 1 <br /> |
 
 
 #### SGPURackGPU
@@ -1336,6 +1479,25 @@ _Appears in:_
 | `runtime` _[RuntimeState](#runtimestate)_ | Runtime provides initial sparse runtime settings for newly materialized GPUs. |  | Optional: \{\} <br /> |
 
 
+#### SGPURackProfileDependency
+
+
+
+SGPURackProfileDependency pins a rack's published state to an exact profile
+revision.
+
+
+
+_Appears in:_
+- [SGPURackPublication](#sgpurackpublication)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `uid` _[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#uid-types-pkg)_ | UID identifies the exact profile instance. |  |  |
+| `generation` _integer_ | Generation is the profile's metadata.generation. |  | Minimum: 1 <br /> |
+| `revision` _string_ | Revision identifies the rendered profile content. |  | Pattern: `^[0-9a-f]\{64\}$` <br /> |
+
+
 #### SGPURackProfileReference
 
 
@@ -1374,6 +1536,28 @@ _Appears in:_
 | `defaults` _[SGPURackProfileDefaults](#sgpurackprofiledefaults)_ | Defaults provides initial runtime settings for newly materialized GPUs. |  | Optional: \{\} <br /> |
 
 
+#### SGPURackPublication
+
+
+
+SGPURackPublication is a rack's published generation and its dependency
+manifest: the exact rack, inventory, profile, and accepted-policy revisions
+the published state was computed from. It holds no runtime state itself.
+
+
+
+_Appears in:_
+- [SGPURackStatus](#sgpurackstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `generation` _integer_ | Generation grows whenever a binding in the rack or an input in its<br />manifest changes, and is never reused for this rack UID. Readers order<br />rack state by it. |  | Minimum: 1 <br /> |
+| `rackSpecGeneration` _integer_ | RackSpecGeneration is the rack metadata.generation the state was<br />computed from. |  | Minimum: 1 <br /> |
+| `inventoryRef` _[SGPURackDependency](#sgpurackdependency)_ | InventoryRef is the inventory revision the state was computed from. |  |  |
+| `profileRef` _[SGPURackProfileDependency](#sgpurackprofiledependency)_ | ProfileRef is the profile revision the state was computed from. |  |  |
+| `acceptedPolicies` _[SGPURackDependency](#sgpurackdependency) array_ | AcceptedPolicies are the accepted runtime policies that apply to the<br />rack, at the revisions the state was computed from. Readers apply these<br />policies and no others. |  | Optional: \{\} <br /> |
+
+
 #### SGPURackShape
 
 
@@ -1404,6 +1588,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `nodeType` _[NodeType](#nodetype)_ | NodeType is inherited from the inventory rack group. | CPU | Enum: [CPU KWOK] <br />Optional: \{\} <br /> |
 | `inventoryRef` _[SGPURackInventoryReference](#sgpurackinventoryreference)_ | InventoryRef pins ownership to an exact inventory instance so a<br />same-name replacement cannot inherit this rack. |  |  |
 | `profileRef` _[SGPURackProfileReference](#sgpurackprofilereference)_ | ProfileRef records the exact profile revision used to render the rack. |  |  |
 | `identity` _[SGPURackIdentity](#sgpurackidentity)_ | Identity is the stable coordinate used by agents and topology consumers. |  |  |
@@ -1425,6 +1610,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `observedGeneration` _integer_ | ObservedGeneration is the latest spec generation reflected by this status. |  | Minimum: 0 <br />Optional: \{\} <br /> |
 | `assignedNodes` _integer_ | AssignedNodes is the number of logical Nodes with an exact Kubernetes<br />Node binding. |  | Minimum: 0 <br />Optional: \{\} <br /> |
+| `published` _[SGPURackPublication](#sgpurackpublication)_ | Published identifies the rack state that control-plane replicas may<br />serve: its generation and the exact inputs it was computed from. It does<br />not record which node daemons applied that state. It is absent until the<br />control plane first publishes the rack's state. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#condition-v1-meta) array_ | Conditions report whether the rendered assignment is ready for agents. |  | Optional: \{\} <br /> |
 
 
@@ -1523,7 +1709,7 @@ _Appears in:_
 | `rootPorts` _[RootPort](#rootport) array_ | RootPorts are the platform's PCIe root ports, once per Node. |  | MaxItems: 256 <br />Optional: \{\} <br /> |
 | `gpuSlots` _[GPUSlot](#gpuslot) array_ | GPUSlots maps each GPU index to its PCI and host topology coordinates. |  | MaxItems: 64 <br />MinItems: 1 <br /> |
 | `gpuFabric` _[GPUFabric](#gpufabric)_ | GPUFabric describes optional NVLink/NVSwitch connectivity. |  | Optional: \{\} <br /> |
-| `nics` _[NICSlot](#nicslot) array_ | NICs places one NIC instance per entry on the Node: an SNICProfile, the<br />configuration it runs and where each of its PCI devices sits. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
+| `nics` _[NICSlot](#nicslot) array_ | NICs places one NIC instance per entry on the Node: an SNICProfile and<br />where each of its PCI devices sits. The configuration it runs is the<br />rack group's choice in the SGPUInventory, else the profile's default. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
 
 
 #### SNICProfile
@@ -1564,8 +1750,8 @@ _Appears in:_
 | `sources` _string array_ | Sources cites the captures or documents the values come from. |  | Optional: \{\} <br /> |
 | `switchPort` _[PCIID](#pciid)_ | SwitchPort identifies the ports of the NIC's own PCIe switch, which slots<br />place as bridges. |  | Optional: \{\} <br /> |
 | `vpd` _[NICVPD](#nicvpd)_ | VPD is the vital product data of the functions whose type has vpd set. |  | Optional: \{\} <br /> |
-| `functionTypes` _object (keys:string, values:[NICFunctionType](#nicfunctiontype))_ | FunctionTypes are the kinds of PCI function the NIC can expose, keyed by<br />the name configurations use. |  | MinProperties: 1 <br /> |
-| `defaultConfiguration` _string_ | DefaultConfiguration names the configuration used when neither the<br />cluster nor the slot selects one. |  | MinLength: 1 <br /> |
+| `functionTypes` _[NICFunctionType](#nicfunctiontype) array_ | FunctionTypes are the kinds of PCI function the NIC can expose, each<br />named for the configurations to refer to. |  | MinItems: 1 <br /> |
+| `defaultConfiguration` _string_ | DefaultConfiguration names the configuration a slot runs when the<br />cluster selects none. |  | MinLength: 1 <br /> |
 | `configurations` _[NICConfiguration](#nicconfiguration) array_ | Configurations are the firmware configurations the card can run, each<br />declared as its result. |  | MinItems: 1 <br /> |
 
 

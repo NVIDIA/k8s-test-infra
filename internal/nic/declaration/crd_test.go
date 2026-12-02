@@ -52,22 +52,20 @@ func crdValidator(t *testing.T, file string) func(obj any) error {
 }
 
 // TestShapesMatchTheCRD keeps the Go rules file mode uses in step with the
-// CRDs: every shipped profile passes both, and a field the CRD rejects is
+// CRDs: every profile passes both, and a field the CRD rejects is
 // rejected in file mode too, so a declaration that works in one mode works in
 // the other.
 func TestShapesMatchTheCRD(t *testing.T) {
 	t.Parallel()
 	crd := crdValidator(t, "mokka.nvidia.com_snicprofiles.yaml")
 
-	shipped := loadChartProfiles(t)
-	for name, p := range shipped {
-		require.NoError(t, crd(p), "shipped profile %s", name)
+	for name, p := range loadProfiles(t) {
+		require.NoError(t, crd(p), "profile %s", name)
 	}
 
 	setType := func(p *v1alpha1.SNICProfile, mutate func(*v1alpha1.NICFunctionType)) {
-		ft := p.Spec.FunctionTypes["network"]
-		mutate(&ft)
-		p.Spec.FunctionTypes["network"] = ft
+		ft, _ := p.Spec.FunctionType("network")
+		mutate(ft)
 	}
 	port := func(p *v1alpha1.SNICProfile) *v1alpha1.NICPort { return &p.Spec.Configurations[0].Ports[0] }
 	function := func(p *v1alpha1.SNICProfile) *v1alpha1.NICFunction { return &p.Spec.Configurations[0].Functions[0] }
@@ -84,7 +82,19 @@ func TestShapesMatchTheCRD(t *testing.T) {
 		"subsystem ID too short": func(p *v1alpha1.SNICProfile) {
 			setType(p, func(f *v1alpha1.NICFunctionType) { f.SubsystemDeviceID = "208" })
 		},
-		"driver empty":       func(p *v1alpha1.SNICProfile) { setType(p, func(f *v1alpha1.NICFunctionType) { f.Driver = "" }) },
+		"driver empty": func(p *v1alpha1.SNICProfile) { setType(p, func(f *v1alpha1.NICFunctionType) { f.Driver = "" }) },
+		"driver with a path": func(p *v1alpha1.SNICProfile) {
+			setType(p, func(f *v1alpha1.NICFunctionType) { f.Driver = "../../etc" })
+		},
+		"driver uppercase": func(p *v1alpha1.SNICProfile) {
+			setType(p, func(f *v1alpha1.NICFunctionType) { f.Driver = "MLX5_core" })
+		},
+		"RDMA name prefix with a slash": func(p *v1alpha1.SNICProfile) {
+			setType(p, func(f *v1alpha1.NICFunctionType) { f.RDMANamePrefix = "mlx5/" })
+		},
+		"RDMA name prefix with a dot": func(p *v1alpha1.SNICProfile) {
+			setType(p, func(f *v1alpha1.NICFunctionType) { f.RDMANamePrefix = ".." })
+		},
 		"revision one digit": func(p *v1alpha1.SNICProfile) { setType(p, func(f *v1alpha1.NICFunctionType) { f.Revision = "0x0" }) },
 		"RDMA attribute unknown": func(p *v1alpha1.SNICProfile) {
 			setType(p, func(f *v1alpha1.NICFunctionType) { f.RDMAOmit = []v1alpha1.RDMAAttribute{"node_guid"} })
@@ -125,7 +135,7 @@ func TestShapesMatchTheCRD(t *testing.T) {
 }
 
 // TestRackExampleDeclaresValidNICs checks the shipped rack profile example's
-// NICs against the CRD and the Go rules, with the chart's NIC profiles.
+// NICs against the CRD and the Go rules, with the NIC profiles.
 func TestRackExampleDeclaresValidNICs(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(rackExample)
@@ -134,7 +144,7 @@ func TestRackExampleDeclaresValidNICs(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, r.Spec.Node.Topology.NICs)
 	require.NoError(t, crdValidator(t, "mokka.nvidia.com_sgpurackprofiles.yaml")(r))
-	require.NoError(t, ValidateNode(r.Spec.Node.Topology, nil, loadChartProfiles(t)))
+	require.NoError(t, ValidateNode(r.Spec.Node.Topology, nil, loadProfiles(t)))
 	require.NoError(t, ValidateRDMA(r.Spec.Software.RDMA))
 }
 
@@ -143,7 +153,7 @@ func TestRackExampleDeclaresValidNICs(t *testing.T) {
 func TestSlotShapesMatchTheCRD(t *testing.T) {
 	t.Parallel()
 	crd := crdValidator(t, "mokka.nvidia.com_sgpurackprofiles.yaml")
-	profiles := loadChartProfiles(t)
+	profiles := loadProfiles(t)
 
 	base := func() *v1alpha1.SGPURackProfile {
 		data, err := os.ReadFile(rackExample)
@@ -154,8 +164,8 @@ func TestSlotShapesMatchTheCRD(t *testing.T) {
 		r.Spec.Node.Topology.RootPorts = append(r.Spec.Node.Topology.RootPorts, v1alpha1.RootPort{Address: "0000:20:00.0", RootComplex: "pci0000:20"})
 		r.Spec.Node.Topology.NICs = []v1alpha1.NICSlot{{
 			Slot: "efa0", Profile: "efa-c5n", Board: ptr[int32](0), GPUs: []int32{0},
-			Devices: map[string]v1alpha1.NICDevicePlacement{
-				"efa": {RootComplex: "pci0000:00", Address: "0000:00:1f", NUMANode: -1},
+			Devices: []v1alpha1.NICDevicePlacement{
+				{Name: "efa", RootComplex: "pci0000:00", Address: "0000:00:1f", NUMANode: -1},
 			},
 		}}
 		return &r
@@ -168,9 +178,8 @@ func TestSlotShapesMatchTheCRD(t *testing.T) {
 	require.NoError(t, goErr(r))
 
 	device := func(r *v1alpha1.SGPURackProfile, mutate func(*v1alpha1.NICDevicePlacement)) {
-		d := r.Spec.Node.Topology.NICs[0].Devices["efa"]
-		mutate(&d)
-		r.Spec.Node.Topology.NICs[0].Devices["efa"] = d
+		d, _ := r.Spec.Node.Topology.NICs[0].Device("efa")
+		mutate(d)
 	}
 	for name, mutate := range map[string]func(*v1alpha1.SGPURackProfile){
 		"slot name empty": func(r *v1alpha1.SGPURackProfile) { r.Spec.Node.Topology.NICs[0].Slot = "" },
@@ -273,17 +282,32 @@ func TestRawDocumentsMatchTheCRD(t *testing.T) {
 		"function zero":              {valid: true, mutate: func(r map[string]any) { get(r, pf0).(map[string]any)["function"] = 0 }},
 		"planes omitted":             {mutate: func(r map[string]any) { delete(get(r, port).(map[string]any), "planes") }},
 		"planes zero":                {valid: true, mutate: func(r map[string]any) { get(r, port).(map[string]any)["planes"] = 0 }},
+		// An optional field set to its empty value means the same in both.
+		"rdmaNamePrefix empty": {valid: true, mutate: func(r map[string]any) {
+			get(r, "spec.functionTypes.0").(map[string]any)["rdmaNamePrefix"] = ""
+		}},
+		"rdmaNamePrefix not a kernel name": {mutate: func(r map[string]any) {
+			get(r, "spec.functionTypes.0").(map[string]any)["rdmaNamePrefix"] = "../mlx5_"
+		}},
 		"a function's port repeated": {mutate: func(r map[string]any) { m := get(r, pf0).(map[string]any); m["ports"] = []any{"p0", "p0"} }},
 		"configuration repeated": {mutate: func(r map[string]any) {
 			s := get(r, "spec").(map[string]any)
 			s["configurations"] = append(s["configurations"].([]any), get(r, "spec.configurations.0"))
 		}},
+		"function type repeated": {mutate: func(r map[string]any) {
+			s := get(r, "spec").(map[string]any)
+			s["functionTypes"] = append(s["functionTypes"].([]any), get(r, "spec.functionTypes.0"))
+		}},
 		"rack as shipped": {rack: true, valid: true, mutate: func(map[string]any) {}},
 		"numaNode omitted": {rack: true, mutate: func(r map[string]any) {
-			delete(get(r, slot+".devices.hostA").(map[string]any), "numaNode")
+			delete(get(r, slot+".devices.0").(map[string]any), "numaNode")
 		}},
 		"numaNode zero": {rack: true, valid: true, mutate: func(r map[string]any) {
-			get(r, slot+".devices.hostA").(map[string]any)["numaNode"] = 0
+			get(r, slot+".devices.0").(map[string]any)["numaNode"] = 0
+		}},
+		"device repeated": {rack: true, mutate: func(r map[string]any) {
+			s := get(r, slot).(map[string]any)
+			s["devices"] = append(s["devices"].([]any), get(r, slot+".devices.0"))
 		}},
 		"a slot's GPU repeated": {rack: true, mutate: func(r map[string]any) { get(r, slot).(map[string]any)["gpus"] = []any{0, 0} }},
 		"slot repeated": {rack: true, mutate: func(r map[string]any) {

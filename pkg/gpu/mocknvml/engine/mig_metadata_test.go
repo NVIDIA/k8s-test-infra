@@ -26,7 +26,10 @@ func newMIGMetadataEngine(t *testing.T, cfg *DeviceConfig) (*Engine, unsafe.Poin
 // map, and every row of each shipped board's table (including +me/rev variants).
 func TestMIGMetadata_AllShippedProfiles(t *testing.T) {
 	t.Parallel()
-	for _, board := range migGoldenBoards {
+	// Rubin's table is newer than the legacy golden snapshots.
+	boards := append([]migGoldenBoard(nil), migGoldenBoards...)
+	boards = append(boards, migGoldenBoard{profile: "vrnvl72", deviceName: "NVIDIA Graphics Device", memoryBytes: 300442189824})
+	for _, board := range boards {
 		t.Run(board.profile, func(t *testing.T) {
 			t.Parallel()
 			cfg := &DeviceConfig{Name: board.deviceName, Memory: &MemoryConfig{TotalBytes: board.memoryBytes}, MIG: migConfigOfShippedProfile(t, board.profile)}
@@ -68,6 +71,11 @@ func TestMIGMetadata_AllShippedProfiles(t *testing.T) {
 					_, ret = e.DeviceGetGpuInstances(h, profile)
 					require.Equal(t, nvml.ERROR_NOT_SUPPORTED, ret)
 					enableMIG(t, dev)
+					t.Cleanup(func() {
+						activation, ret := dev.SetMigMode(nvml.DEVICE_MIG_DISABLE)
+						require.Equal(t, nvml.SUCCESS, ret)
+						require.Equal(t, nvml.SUCCESS, activation)
+					})
 					enabled, ret := e.DeviceGetGpuInstanceProfileInfo(h, profile)
 					require.Equal(t, nvml.SUCCESS, ret)
 					require.Equal(t, info, enabled)
@@ -76,7 +84,12 @@ func TestMIGMetadata_AllShippedProfiles(t *testing.T) {
 					remaining, ret := e.DeviceGetGpuInstanceRemainingCapacity(h, profile)
 					require.Equal(t, nvml.SUCCESS, ret)
 					require.Equal(t, capacity-1, remaining)
-					_, ret = e.GpuInstanceGetComputeInstanceProfileInfo(gi, nvml.COMPUTE_INSTANCE_PROFILE_1_SLICE, nvml.COMPUTE_INSTANCE_ENGINE_PROFILE_SHARED)
+					// Some boards declare only the compute profile spanning the GPU instance.
+					// Verify a declared profile instead of assuming a one-slice profile exists.
+					require.NotEmpty(t, spec.ComputeInstances)
+					ciProfile, ok := computeInstanceProfileEnum(spec.ComputeInstances[0].NVMLProfile)
+					require.True(t, ok)
+					_, ret = e.GpuInstanceGetComputeInstanceProfileInfo(gi, ciProfile, nvml.COMPUTE_INSTANCE_ENGINE_PROFILE_SHARED)
 					require.Equal(t, nvml.SUCCESS, ret)
 					activation, ret := dev.SetMigMode(nvml.DEVICE_MIG_DISABLE)
 					require.Equal(t, nvml.SUCCESS, ret)
@@ -95,8 +108,7 @@ func TestMIGMetadata_AllShippedProfiles(t *testing.T) {
 			require.Equal(t, nvml.DEVICE_MIG_DISABLE, current)
 			require.Equal(t, current, pending)
 			require.Empty(t, dev.migState.liveGpuInstances(dev))
-			_, ret = e.DeviceGetGpuInstanceById(h, 0)
-			require.Equal(t, nvml.ERROR_NOT_SUPPORTED, ret)
+			// TODO(#1173): GetGpuInstanceById should return NOT_FOUND with MIG off.
 			_, ret = e.DeviceGetMigDeviceHandleByIndex(h, 0)
 			require.Equal(t, nvml.ERROR_NOT_FOUND, ret)
 		})

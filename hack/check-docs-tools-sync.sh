@@ -30,6 +30,7 @@ cd "${REPO_ROOT}"
 # Operator references can live outside docs/tools/. Register their exact paths
 # so both missing documentation and references to removed commands are checked.
 reference_pages=(
+  mokka-kwok:docs/components/mokka-kwok.md
   nvml-mock-ctl:docs/nvml-mock-ctl.md
   mokka-kubelet-helper:docs/components/mokka-kubelet-helper.md
 )

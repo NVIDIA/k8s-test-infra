@@ -1,0 +1,62 @@
+# Copyright 2026 NVIDIA CORPORATION
+# SPDX-License-Identifier: Apache-2.0
+
+load('ext://helm_resource', 'helm_resource')
+load('../nvml_mock.tiltfile', 'CONTROL_PLANE_IMAGE', 'NVML_MOCK_IMAGE',
+     'build_control_plane_image', 'build_nvml_mock_image', 'install_control_plane_crds', 'split_image')
+
+_IMAGE = 'ghcr.io/nvidia/mokka-kwok'
+_FIXTURE = 'tests/e2e/kwok'
+
+def install(nvmlmock_image):
+    context = k8s_context()
+    if not context.startswith('kind-'):
+        fail('The KWOK scenario needs a kind cluster. Select one with tilt --context.')
+
+    build_args = {'GOLANG_VERSION': str(local('./hack/golang-version.sh', quiet=True)).strip()}
+    secrets = []
+    goauth = os.getenv('MOKKA_IMAGE_GOAUTH_FILE', '')
+    if goauth:
+        build_args['GOPROXY'] = os.environ['GOPROXY']
+        secrets.append('id=goauth,src=' + goauth)
+    build_control_plane_image(build_args=build_args, secrets=secrets)
+    docker_build(_IMAGE, '.', dockerfile='deployments/mokka-kwok/Dockerfile',
+                 only=['go.mod', 'go.sum', 'api', 'pkg', 'internal', 'cmd/mokka-kwok', 'deployments/mokka-kwok'],
+                 build_args=build_args, secret=secrets)
+    install_control_plane_crds()
+
+    kubectl = 'kubectl --context "$KWOK_CONTEXT" '
+    env = {'KWOK_CONTEXT': context}
+    local_resource('kwok-controller',
+        cmd=' && '.join([
+            _FIXTURE + '/install-manifests.sh',
+            kubectl + 'rollout status -n kube-system deployment/kwok-controller --timeout=3m',
+        ]),
+        deps=[_FIXTURE + '/install-manifests.sh'], env=env, labels=['kwok'])
+
+    rack_commands = [
+        kubectl + 'apply -f ' + _FIXTURE + '/resources.yaml',
+        kubectl + 'wait --for=condition=Ready node/kwok-worker node/kwok-annotation-only --timeout=3m',
+    ]
+    rack_files = [_FIXTURE + '/resources.yaml']
+    local_resource('kwok-rack',
+        cmd=' && '.join([
+            kubectl + 'wait --for=condition=Established crd/sgpuinventories.mokka.nvidia.com crd/sgpurackprofiles.mokka.nvidia.com --timeout=90s',
+        ] + rack_commands),
+        env=env, deps=rack_files, resource_deps=['kwok-controller', 'mokka-crds'], labels=['kwok'])
+
+    flags = ['--values', _FIXTURE + '/values.yaml', '--wait', '--timeout', '5m']
+    images = [CONTROL_PLANE_IMAGE, _IMAGE]
+    keys = [('controlPlane.image.repository', 'controlPlane.image.tag'), ('kwok.image.repository', 'kwok.image.tag')]
+    if nvmlmock_image:
+        repo, tag, digest = split_image(nvmlmock_image)
+        flags += ['--set-string', 'image.repository=' + repo, '--set-string', 'image.tag=' + tag,
+                  '--set-string', 'image.digest=' + digest]
+    else:
+        build_nvml_mock_image()
+        images.append(NVML_MOCK_IMAGE)
+        keys.append(('image.repository', 'image.tag'))
+    update_settings(k8s_upsert_timeout_secs=360)
+    helm_resource('nvml-mock', 'deployments/nvml-mock/helm/nvml-mock',
+        namespace='mokka', flags=flags, image_deps=images, image_keys=keys,
+        deps=[_FIXTURE + '/values.yaml'], resource_deps=['kwok-rack'], labels=['kwok'])
