@@ -79,23 +79,25 @@ type NodeNICTopology struct {
 	} `json:"status"`
 }
 
-// OwnerReference is an owner of a published object.
+// OwnerReference is checked by UID as well as kind: an entry left by a
+// deleted node of the same name must not pass for the current one.
 type OwnerReference struct {
 	Kind string `json:"kind"`
 	Name string `json:"name"`
 	UID  string `json:"uid"`
 }
 
-// NIC is one published NIC.
+// NIC holds the fields of a published NIC the mapping is judged by; the
+// others, such as bestPath, describe how Topograph got there.
 type NIC struct {
 	Interface   string `json:"interface"`
 	SwitchName  string `json:"switchName"`
 	MappingMode string `json:"mappingMode"`
-	BestPath    string `json:"bestPath"`
 	BestGPUs    []GPU  `json:"bestGpus"`
 }
 
-// GPU is a GPU as Topograph names it.
+// GPU is matched by both UUID and address: a UUID alone would pass a NIC
+// paired through the wrong PCI path to a GPU of the right name.
 type GPU struct {
 	UUID       string `json:"uuid"`
 	PCIAddress string `json:"pciAddress"`

@@ -26,7 +26,8 @@ type Lock struct {
 	API     API     `json:"api"`
 }
 
-// Archive is the source archive of the pinned commit.
+// Archive pins the downloaded source by checksum as well as commit: the
+// image is built from the archive, which nothing else verifies.
 type Archive struct {
 	URL    string `json:"url"`
 	SHA256 string `json:"sha256"`
@@ -53,7 +54,8 @@ var (
 	sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-// LoadLock reads and validates a lock file.
+// LoadLock rejects a lock with a short commit, a malformed checksum or an
+// empty API name, so a half-finished bump fails before anything downloads.
 func LoadLock(path string) (Lock, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {

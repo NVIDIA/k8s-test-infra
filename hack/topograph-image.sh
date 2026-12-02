@@ -53,18 +53,21 @@ if [[ ! -d $src ]]; then
 fi
 ln -sfn "src-$commit" "$dir/src"
 
+# The tarball holds the image under a tag named for the commit and arch, not
+# the requested name, so a cached build serves any name asked for.
 tarball=$dir/image-$commit-$arch.tar
+cached=mokka-e2e-cache/topograph:$commit-$arch
 if [[ -f $tarball ]]; then
   docker load -q -i "$tarball" >&2
 else
   # LLDP_VERSION pins the broker's lldpcli to the lldpd release Mokka's node
   # agent runs: a mismatch makes lldpcli report no neighbors and exit 0.
-  docker build -t "$image" \
+  docker build -t "$cached" \
     --build-arg TARGETOS=linux --build-arg TARGETARCH="$arch" \
     --build-arg GIT_REF="${commit:0:7}" --build-arg LLDP_VERSION="$lldpd-*" \
     "$src" >&2
-  docker save -o "$tarball.part" "$image"
+  docker save -o "$tarball.part" "$cached"
   mv "$tarball.part" "$tarball"
 fi
-docker image inspect "$image" >/dev/null
+docker tag "$cached" "$image"
 echo "$image"

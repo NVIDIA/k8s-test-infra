@@ -167,8 +167,8 @@ var _ = Describe("Topograph GPU-to-NIC mapping on gb300 Ethernet", Label("topogr
 	})
 })
 
-// simulatedNodes returns the simulated GPU nodes, each with the nvml-mock pod
-// running on it.
+// simulatedNodes pairs each simulated GPU node with its nvml-mock pod, whose
+// node agent answers /readyz and runs the lldpd the broker reads.
 func simulatedNodes(ctx context.Context, h *harness.Harness) []topographNode {
 	GinkgoHelper()
 	sgpu := sgpuNodes(ctx, h)
@@ -314,7 +314,8 @@ func expectedNode(ctx context.Context, h *harness.Harness, n topographNode) topo
 	}
 }
 
-// gpusByIndex lists node's GPUs by the index nvidia-smi gives them.
+// gpusByIndex keys GPUs by nvidia-smi's index because that index is what the
+// pairing table and the GB300 capture share; addresses and UUIDs differ.
 func gpusByIndex(ctx context.Context, h *harness.Harness, node string) map[int]topograph.GPU {
 	GinkgoHelper()
 	out := nvidiaSMIOnNode(ctx, h, node, "--query-gpu=index,uuid,pci.bus_id", "--format=csv,noheader")
@@ -349,8 +350,8 @@ func publishedProblems(ctx context.Context, h *harness.Harness, lock topograph.L
 	return nil, errors.New("no " + lock.API.Kind + " for node " + n.Name + " yet")
 }
 
-// setLink sets the node end of a simulated port up or down, in the node's
-// network namespace.
+// setLink acts on the node end of a port because that is the end Topograph's
+// broker reads; the far end, inside the node agent, is left alone.
 func setLink(ctx context.Context, n topographNode, ifname, state string) {
 	GinkgoHelper()
 	res, err := runner.RunQuiet(ctx, "docker", "exec", n.container, "ip", "link", "set", ifname, state)
