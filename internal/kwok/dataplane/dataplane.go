@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/tools/cache"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
@@ -41,6 +42,7 @@ type Replica struct {
 	pods       *shardPods
 	podClient  coreclient.PodInterface
 	podWatch   *cache.Reflector
+	discovery  *labelPublisher
 	fetcher    *rackFetcher
 }
 
@@ -65,10 +67,14 @@ func New(cfg Config) (*Replica, error) {
 		return nil, fmt.Errorf("create Kubernetes client: %w", err)
 	}
 
-	return newReplica(mokka, kube, cfg)
+	nodes, err := metadata.NewForConfig(restConfig)
+	if err != nil {
+		return nil, fmt.Errorf("create metadata client: %w", err)
+	}
+	return newReplica(mokka, kube, nodes, cfg)
 }
 
-func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config) (*Replica, error) {
+func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, nodes metadata.Interface, c Config) (*Replica, error) {
 	racks := mokkainformers.NewFilteredSGPURackInformer(mokka, 0, cache.Indexers{
 		rackUIDIndex: func(obj any) ([]string, error) {
 			rack, err := meta.Accessor(obj)
@@ -92,7 +98,9 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 	}
 	pods := newShardPods()
 	podWatch := cache.NewReflectorWithOptions(cache.ToListWatcherWithWatchListSemantics(lw, kube), &corev1.Pod{}, pods, cache.ReflectorOptions{Name: "bound Pods"})
-	views := newRackViews(pods)
+	discovery := newLabelPublisher(kube, nodes, racks)
+	views := newRackViews(pods, discovery.queue.Add)
+	discovery.views = views
 	fetcher := newRackFetcher(c, views)
 	rackEvents, err := racks.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc:    fetcher.observe,
@@ -108,6 +116,7 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 		pods:      pods,
 		podClient: client,
 		podWatch:  podWatch,
+		discovery: discovery,
 	}, nil
 }
 
@@ -115,6 +124,7 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 func (r *Replica) Run(ctx context.Context) error {
 	group, ctx := errgroup.WithContext(ctx)
 
+	group.Go(func() error { return r.discovery.run(ctx) })
 	group.Go(func() error { return r.fetcher.run(ctx) })
 	group.Go(func() error { r.racks.RunWithContext(ctx); return nil })
 	group.Go(func() error {
@@ -142,8 +152,8 @@ func (r *Replica) Run(ctx context.Context) error {
 
 // Readiness reports whether the replica has synced the required caches.
 func (r *Replica) Readiness() health.Probe {
-	if !r.rackEvents.HasSynced() || !r.pods.hasSynced() {
-		return health.Unhealthy("waiting for rack and pod caches")
+	if !r.rackEvents.HasSynced() || !r.pods.hasSynced() || !r.discovery.nodeWatch.HasSynced() {
+		return health.Unhealthy("waiting for rack, pod and node caches")
 	}
 	return health.OK()
 }

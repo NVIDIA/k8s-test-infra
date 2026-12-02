@@ -794,7 +794,7 @@ KWOK_E2E_IMAGE ?=
 e2e-kwok-setup: ## Install KWOK and both Mokka services into the KWOK e2e kind cluster
 	tilt ci --context "kind-$(KWOK_E2E_CLUSTER)" -- --kwok $(if $(KWOK_E2E_IMAGE),--nvmlmock-image="$(KWOK_E2E_IMAGE)")
 
-e2e-kwok: ## Check KWOK rack binding and node daemon placement
+e2e-kwok: ## Check KWOK rack binding, node daemon placement and hardware discovery labels
 	E2E_CLUSTER_NAME="$(KWOK_E2E_CLUSTER)" E2E_KUBE_CONTEXT="kind-$(KWOK_E2E_CLUSTER)" $(MAKE) e2e E2E_GINKGO_FLAGS='--label-filter=kwok'
 
 e2e-dra: ## e2e — DRA scenario
