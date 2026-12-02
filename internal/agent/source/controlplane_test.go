@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/delivery"
 )
 
@@ -58,8 +59,8 @@ func TestPollOnlyAdvancesAfterApplyAndCheckpoint(t *testing.T) {
 			return offered, offered.Validate(req)
 		}),
 	}
-	apply := func(_ context.Context, r *delivery.Response) error {
-		require.NotNil(t, r)
+	apply := func(_ context.Context, state *agent.State) error {
+		require.Nil(t, state, "an unassigned snapshot requests withdrawal")
 		count++
 		return applyErr
 	}
@@ -106,13 +107,13 @@ func TestPollRejectsReplyWhenNodeChangesDuringRequest(t *testing.T) {
 		}),
 	}
 	var p deliveryProgress
-	var applied []*delivery.Response
-	err := s.poll(ctx, &p, func(_ context.Context, snapshot *delivery.Response) error {
-		applied = append(applied, snapshot)
+	var applied []*agent.State
+	err := s.poll(ctx, &p, func(_ context.Context, state *agent.State) error {
+		applied = append(applied, state)
 		return nil
 	})
 	require.ErrorContains(t, err, "no longer matches")
-	require.Equal(t, []*delivery.Response{nil}, applied, "only the identity fence may touch the host")
+	require.Equal(t, []*agent.State{nil}, applied, "only the identity fence may touch the host")
 	require.Equal(t, uid, p.node.NodeUID)
 	require.Nil(t, p.committed)
 	require.Empty(t, store.stored.Node.NodeUID)
@@ -140,9 +141,9 @@ func TestPollRestoresOnlyVerifiedNodeAndFencesReplacement(t *testing.T) {
 			return delivery.Response{}, fetchErr
 		}),
 	}
-	var applied []*delivery.Response
-	apply := func(_ context.Context, r *delivery.Response) error {
-		applied = append(applied, r)
+	var applied []*agent.State
+	apply := func(_ context.Context, state *agent.State) error {
+		applied = append(applied, state)
 		return nil
 	}
 	var p deliveryProgress
@@ -150,15 +151,21 @@ func TestPollRestoresOnlyVerifiedNodeAndFencesReplacement(t *testing.T) {
 	require.Empty(t, applied, "name alone is not enough to restore")
 	lookupErr = nil
 	require.ErrorIs(t, s.poll(ctx, &p, apply), outage)
-	require.Equal(t, []*delivery.Response{&saved}, applied)
+	require.Len(t, applied, 1)
+	restored := applied[0]
+	require.NotNil(t, restored)
+	require.Equal(t, saved.AssignmentRevision, restored.AssignmentRevision)
+	require.Equal(t, saved.RackDeliveryGeneration, restored.RackDeliveryGeneration)
+	require.Equal(t, saved.Configuration.NVML, restored.NVML)
+	require.Equal(t, saved.Configuration.Infiniband, restored.Infiniband)
 	require.Equal(t, &saved.Cursor, request.LastApplied)
 
 	fetchErr = &DeliveryHTTPError{StatusCode: 409, Code: delivery.NodeUIDMismatch}
 	require.ErrorIs(t, s.poll(ctx, &p, apply), fetchErr)
-	require.Equal(t, []*delivery.Response{&saved}, applied, "a response cannot choose the identity")
+	require.Equal(t, []*agent.State{restored}, applied, "a response cannot choose the identity")
 	uid = "replacement"
 	require.ErrorIs(t, s.poll(ctx, &p, apply), fetchErr)
-	require.Equal(t, []*delivery.Response{&saved, nil}, applied)
+	require.Equal(t, []*agent.State{restored, nil}, applied)
 	fetchErr = outage
 	require.ErrorIs(t, s.poll(ctx, &p, apply), outage)
 	require.Equal(t, uid, request.Node.NodeUID)

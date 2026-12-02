@@ -67,22 +67,6 @@ func NewControlPlaneSource(name string, lookup func(context.Context, string) (st
 // Run polls until cancellation. A nil State requests withdrawal rather than
 // staging an empty NVML configuration.
 func (s *ControlPlaneSource) Run(ctx context.Context, requeues <-chan struct{}, reconcile func(context.Context, *agent.State) error) error {
-	return s.run(ctx, requeues, func(ctx context.Context, snapshot *delivery.Response) error {
-		if snapshot == nil || snapshot.State == delivery.Unassigned {
-			return reconcile(ctx, nil)
-		}
-		opts := LocalProjectionOptions(agent.NodeMeta{NodeName: snapshot.Node.NodeName, Hostname: os.Getenv("HOSTNAME"), HostRoot: "/host"})
-		state, err := ProjectConfiguration(*snapshot.Configuration, opts)
-		if err != nil {
-			return err
-		}
-		state.AssignmentRevision = snapshot.AssignmentRevision
-		state.RackDeliveryGeneration = snapshot.RackDeliveryGeneration
-		return reconcile(ctx, state)
-	})
-}
-
-func (s *ControlPlaneSource) run(ctx context.Context, requeues <-chan struct{}, apply func(context.Context, *delivery.Response) error) error {
 	var state deliveryProgress
 	delay := time.Duration(rand.Int64N(int64(s.interval)))
 	timer := time.NewTimer(delay)
@@ -99,12 +83,12 @@ func (s *ControlPlaneSource) run(ctx context.Context, requeues <-chan struct{}, 
 			}
 			if state.pending != nil && state.pending.State == delivery.Assigned {
 				state.materialized = false
-				if err := s.apply(ctx, &state, apply); err != nil {
+				if err := s.apply(ctx, &state, state.pending, reconcile); err != nil {
 					zap.L().Warn("control-plane restage did not complete", zap.Error(err))
 				}
 			}
 		case <-timer.C:
-			pollErr := s.poll(ctx, &state, apply)
+			pollErr := s.poll(ctx, &state, reconcile)
 			delay = s.nextDelay(pollErr, &backoff)
 			timer.Reset(delay)
 		}
@@ -140,9 +124,9 @@ func (p deliveryProgress) needsIdentityCheck() bool {
 	return p.node.NodeUID == "" || p.fenced || time.Since(p.verifiedAt) >= identityInterval
 }
 
-func (s *ControlPlaneSource) poll(ctx context.Context, p *deliveryProgress, apply func(context.Context, *delivery.Response) error) error {
+func (s *ControlPlaneSource) poll(ctx context.Context, p *deliveryProgress, reconcile func(context.Context, *agent.State) error) error {
 	if p.needsIdentityCheck() {
-		if err := s.verifyNode(ctx, p, apply); err != nil {
+		if err := s.verifyNode(ctx, p, reconcile); err != nil {
 			return err
 		}
 	}
@@ -152,21 +136,21 @@ func (s *ControlPlaneSource) poll(ctx context.Context, p *deliveryProgress, appl
 
 	// Restore a matching cache even without a reachable control plane. If a
 	// newer candidate failed previously, retry it even during the outage.
-	applyErr := s.apply(ctx, p, apply)
+	applyErr := s.apply(ctx, p, p.pending, reconcile)
 	if p.fenced || ctx.Err() != nil {
 		return applyErr
 	}
-	snapshot, err := s.fetch(ctx, p, apply)
+	snapshot, err := s.fetch(ctx, p, reconcile)
 	if err != nil {
 		return errors.Join(applyErr, err)
 	}
 	if p.pending != nil && snapshot.Cursor == p.pending.Cursor {
 		return errors.Join(applyErr, snapshot.ValidateSuccessor(*p.pending))
 	}
-	return s.offer(ctx, p, snapshot, apply)
+	return s.offer(ctx, p, snapshot, reconcile)
 }
 
-func (s *ControlPlaneSource) fetch(ctx context.Context, p *deliveryProgress, apply func(context.Context, *delivery.Response) error) (delivery.Response, error) {
+func (s *ControlPlaneSource) fetch(ctx context.Context, p *deliveryProgress, reconcile func(context.Context, *agent.State) error) (delivery.Response, error) {
 	request := delivery.Request{Node: p.node}
 	if p.committed != nil {
 		request.LastApplied = &p.committed.Cursor
@@ -174,23 +158,21 @@ func (s *ControlPlaneSource) fetch(ctx context.Context, p *deliveryProgress, app
 	snapshot, err := s.client.Fetch(ctx, request)
 	var status *DeliveryHTTPError
 	if errors.As(err, &status) && status.StatusCode == http.StatusConflict && status.Code == delivery.NodeUIDMismatch {
-		return delivery.Response{}, errors.Join(err, s.verifyNode(ctx, p, apply))
+		return delivery.Response{}, errors.Join(err, s.verifyNode(ctx, p, reconcile))
 	}
 	return snapshot, err
 }
 
-func (s *ControlPlaneSource) offer(ctx context.Context, p *deliveryProgress, snapshot delivery.Response, apply func(context.Context, *delivery.Response) error) error {
+func (s *ControlPlaneSource) offer(ctx context.Context, p *deliveryProgress, snapshot delivery.Response, reconcile func(context.Context, *agent.State) error) error {
 	if p.pending != nil {
 		if err := snapshot.ValidateSuccessor(*p.pending); err != nil {
 			return err
 		}
 	}
-	p.pending = &snapshot
-	p.materialized = false
-	return s.apply(ctx, p, apply)
+	return s.apply(ctx, p, &snapshot, reconcile)
 }
 
-func (s *ControlPlaneSource) verifyNode(ctx context.Context, p *deliveryProgress, apply func(context.Context, *delivery.Response) error) error {
+func (s *ControlPlaneSource) verifyNode(ctx context.Context, p *deliveryProgress, reconcile func(context.Context, *agent.State) error) error {
 	lookupCtx, cancel := context.WithTimeout(ctx, identityTimeout)
 	defer cancel()
 	uid, err := s.lookup(lookupCtx, s.name)
@@ -201,7 +183,7 @@ func (s *ControlPlaneSource) verifyNode(ctx context.Context, p *deliveryProgress
 		p.fenced = true
 	}
 	if p.fenced {
-		if err := apply(ctx, nil); err != nil {
+		if err := reconcile(ctx, nil); err != nil {
 			return fmt.Errorf("withdraw previous Node identity: %w", err)
 		}
 		*p = deliveryProgress{}
@@ -219,18 +201,25 @@ func (s *ControlPlaneSource) verifyNode(ctx context.Context, p *deliveryProgress
 	return nil
 }
 
-func (s *ControlPlaneSource) apply(ctx context.Context, p *deliveryProgress, apply func(context.Context, *delivery.Response) error) error {
-	if p.pending == nil || p.fenced {
+func (s *ControlPlaneSource) apply(ctx context.Context, p *deliveryProgress, candidate *delivery.Response, reconcile func(context.Context, *agent.State) error) error {
+	if candidate == nil || p.fenced {
 		return nil
 	}
-	candidate := p.pending
-	if !p.materialized {
+	if candidate != p.pending || !p.materialized {
 		if p.committed != candidate {
-			if err := s.confirmCandidate(ctx, p, candidate, apply); err != nil {
+			if err := s.confirmCandidate(ctx, p, candidate, reconcile); err != nil {
 				return err
 			}
 		}
-		if err := apply(ctx, candidate); err != nil {
+		state, err := projectSnapshot(candidate)
+		if err != nil {
+			return fmt.Errorf("project control-plane snapshot: %w", err)
+		}
+		// An invalid profile cannot change the host. Once reconciliation starts,
+		// keep the fence even on error because changes may already be visible.
+		p.pending = candidate
+		p.materialized = false
+		if err := reconcile(ctx, state); err != nil {
 			return fmt.Errorf("apply control-plane snapshot: %w", err)
 		}
 		p.materialized = true
@@ -238,7 +227,7 @@ func (s *ControlPlaneSource) apply(ctx context.Context, p *deliveryProgress, app
 	if p.committed == p.pending {
 		return nil
 	}
-	if err := s.confirmCandidate(ctx, p, candidate, apply); err != nil {
+	if err := s.confirmCandidate(ctx, p, candidate, reconcile); err != nil {
 		return err
 	}
 	if err := s.store.save(*candidate); err != nil {
@@ -248,12 +237,26 @@ func (s *ControlPlaneSource) apply(ctx context.Context, p *deliveryProgress, app
 	return nil
 }
 
-func (s *ControlPlaneSource) confirmCandidate(ctx context.Context, p *deliveryProgress, candidate *delivery.Response, apply func(context.Context, *delivery.Response) error) error {
-	if err := s.verifyNode(ctx, p, apply); err != nil {
+func (s *ControlPlaneSource) confirmCandidate(ctx context.Context, p *deliveryProgress, candidate *delivery.Response, reconcile func(context.Context, *agent.State) error) error {
+	if err := s.verifyNode(ctx, p, reconcile); err != nil {
 		return err
 	}
-	if p.pending != candidate {
+	if p.node != candidate.Node {
 		return errors.New("control-plane snapshot no longer matches the Node identity")
 	}
 	return ctx.Err()
+}
+
+func projectSnapshot(snapshot *delivery.Response) (*agent.State, error) {
+	if snapshot.State == delivery.Unassigned {
+		return nil, nil
+	}
+	opts := LocalProjectionOptions(agent.NodeMeta{NodeName: snapshot.Node.NodeName, Hostname: os.Getenv("HOSTNAME"), HostRoot: "/host"})
+	state, err := ProjectConfiguration(*snapshot.Configuration, opts)
+	if err != nil {
+		return nil, err
+	}
+	state.AssignmentRevision = snapshot.AssignmentRevision
+	state.RackDeliveryGeneration = snapshot.RackDeliveryGeneration
+	return state, nil
 }
