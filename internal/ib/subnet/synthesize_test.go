@@ -252,3 +252,32 @@ func TestTrySynthesize_SelfResolveSecondPort(t *testing.T) {
 	require.Equal(t, uint32(0x102), GetFieldSpec(pi, 128, 16), "LID")
 	require.Equal(t, uint32(2), GetFieldSpec(pi, 224, 8), "LocalPort")
 }
+
+// PortInfo through port 1 for port 2 answers with port 2's LID; a port the
+// device doesn't have gets no answer.
+func TestTrySynthesize_PortInfoForAnotherPort(t *testing.T) {
+	g := fabric.Build([]protocol.PortAdvert{
+		{PortGUID: "a088:c203:00ab:0001", NodeGUID: "a088:c203:00ab:0000", LID: 0x101, CAName: "mlx5_0", Port: 1},
+		{PortGUID: "a088:c203:00ab:0002", NodeGUID: "a088:c203:00ab:0000", LID: 0x102, CAName: "mlx5_0", Port: 2},
+	}, nil)
+	query := func(port uint32) ([]byte, bool) {
+		send := make([]byte, umadMADOffset+ibSMPDataOff+64)
+		mad := send[umadMADOffset:]
+		writeMADHeader(mad, ibClassSMI, ibAttrPortInfo)
+		binary.BigEndian.PutUint32(mad[20:24], port)
+		resp, ok := TrySynthesize(send, g, "mlx5_0", 1)
+		if !ok {
+			return nil, false
+		}
+		return resp[umadMADOffset+ibSMPDataOff:], true
+	}
+	pi, ok := query(2)
+	require.True(t, ok)
+	require.Equal(t, uint32(0x102), GetFieldSpec(pi, 128, 16), "LID")
+	require.Equal(t, uint32(2), GetFieldSpec(pi, 224, 8), "LocalPort")
+	pi, ok = query(1)
+	require.True(t, ok)
+	require.Equal(t, uint32(0x101), GetFieldSpec(pi, 128, 16), "LID")
+	_, ok = query(3)
+	require.False(t, ok)
+}

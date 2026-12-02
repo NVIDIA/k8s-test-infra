@@ -49,7 +49,7 @@ func scanPort(portDir string, port int) (protocol.PortAdvert, error) {
 		// one. The port GUID is then GID 0's interface ID, which on
 		// InfiniBand is the port GUID itself.
 		if guidBytes, err = portGUIDFromGID(portDir); err != nil {
-			return protocol.PortAdvert{}, fmt.Errorf("read %s port GUID: %w", caName, err)
+			return protocol.PortAdvert{}, fmt.Errorf("read %s port_guid, or GID 0 without it: %w", caName, err)
 		}
 	}
 	lidBytes, err := os.ReadFile(filepath.Join(portDir, "lid"))

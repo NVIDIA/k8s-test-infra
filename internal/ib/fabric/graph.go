@@ -121,6 +121,20 @@ func (g *Graph) ByCAPort(caName string, num int) (Port, bool) {
 	return Port{}, false
 }
 
+// Sibling returns port num of p's device, which is p itself when it is that
+// port; false when the graph holds no such port.
+func (g *Graph) Sibling(p Port, num int) (Port, bool) {
+	if p.Num == num {
+		return p, true
+	}
+	for _, q := range g.ports {
+		if q.NodeGUID == p.NodeGUID && q.Local == p.Local && q.Num == num {
+			return q, true
+		}
+	}
+	return Port{}, false
+}
+
 // ByCAName returns the first local port for an HCA name (e.g. mlx5_0).
 func (g *Graph) ByCAName(caName string) (Port, bool) {
 	for _, p := range g.ports {
