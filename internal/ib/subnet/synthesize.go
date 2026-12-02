@@ -137,6 +137,13 @@ func TrySynthesize(sendMad []byte, g *fabric.Graph, localCA string, localPort in
 		fillNodeInfo(respMAD, target, attrMod)
 		return out, true
 	case ibAttrPortInfo:
+		// PortInfo's attribute modifier names a port of the resolved device;
+		// 0 is the port the query arrived on.
+		if attrMod != 0 {
+			if target, ok = g.Sibling(target, int(attrMod)); !ok {
+				return nil, false
+			}
+		}
 		fillPortInfo(respMAD, target, attrMod)
 		return out, true
 	default:
