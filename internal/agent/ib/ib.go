@@ -243,6 +243,18 @@ func (s *Simulator) Discard(_ context.Context) error {
 	if !s.ready.Load() {
 		return nil
 	}
+	return s.discard()
+}
+
+// DiscardDelivery removes artifacts after an authorized withdrawal and daemon
+// shutdown. The host mount can outlive the process, so local readiness is not
+// evidence of ownership.
+func (s *Simulator) DiscardDelivery(_ context.Context) error {
+	s.ready.Store(false)
+	return s.discard()
+}
+
+func (s *Simulator) discard() error {
 	zap.L().Info("discarding simulator", zap.String("simulator", name))
 	return errors.Join(
 		// The whole ib/ subtree: infiniband is its only writer.

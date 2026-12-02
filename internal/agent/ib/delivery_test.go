@@ -124,6 +124,47 @@ func TestDeliveryDoesNotWaitForOptionalIBOrFabricManager(t *testing.T) {
 	}
 }
 
+func TestDeliveryWithdrawsPersistedIBOnColdStart(t *testing.T) {
+	isolateSources(t)
+	seedImageSources(t)
+	h := newTestHost(t)
+	opts := Options{Mode: ModeSysfs}
+	require.NoError(t, New(h, opts).Stage(t.Context(), testState(testNetwork())))
+
+	hca := h.RootPath("ib/sys/class/infiniband/mlx5_0")
+	files := []string{
+		h.RootPath("driver/usr/bin/ibstat"),
+		h.RootPath("driver/usr/lib64/libibmad.so.5"),
+		h.RootPath("driver/usr/local/lib/libibmockumad.so.1"),
+		h.RootPath("driver/etc/libibverbs.d/mlx5.driver"),
+		h.RootPath("driver/usr/bin/check-fabric"),
+	}
+	require.DirExists(t, hca)
+	for _, path := range files {
+		require.FileExists(t, path)
+	}
+	sibling := h.RootPath("driver/usr/lib64/libnvidia-ml.so.1")
+	require.NoError(t, os.WriteFile(sibling, []byte("gpudriver"), 0o644))
+
+	cold := New(h, opts)
+	require.False(t, cold.Ready())
+	require.NoError(t, cold.Discard(t.Context()))
+	require.DirExists(t, hca, "ordinary discard must still require local staging")
+
+	// The source requests an authorized withdrawal before this agent stages anything.
+	apply := startTestDelivery(t, cold)
+	require.NoError(t, apply(nil))
+	require.NoDirExists(t, h.RootPath("ib"))
+	require.NoDirExists(t, h.RootPath("driver/etc/libibverbs.d"))
+	for _, path := range files {
+		require.NoFileExists(t, path)
+	}
+	contents, err := os.ReadFile(sibling)
+	require.NoError(t, err)
+	require.Equal(t, "gpudriver", string(contents))
+	require.NoError(t, apply(nil), "retrying withdrawal must tolerate already removed files")
+}
+
 func requireIBPort(t *testing.T, socket, caName string) {
 	t.Helper()
 	c, err := net.DialTimeout("unix", socket, time.Second)

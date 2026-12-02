@@ -43,6 +43,12 @@ type deliveryRevoker interface {
 	RevokeDelivery(context.Context) error
 }
 
+// deliveryDiscarder removes owned staging artifacts even if they were staged
+// by a previous process. The delivery source authorizes the withdrawal.
+type deliveryDiscarder interface {
+	DiscardDelivery(context.Context) error
+}
+
 func (a *Agent) applySimulator(ctx context.Context, app Applier, state *State) error {
 	if a.delivery != nil {
 		if required, ok := app.(deliveryApplier); ok {
@@ -134,7 +140,11 @@ func (a *Agent) stopDeliveryDaemons(ctx context.Context) error {
 func (a *Agent) discardDelivery(ctx context.Context) error {
 	var errs error
 	for _, sim := range a.simulators {
-		if err := sim.Discard(ctx); err != nil {
+		discard := sim.Discard
+		if owned, ok := sim.(deliveryDiscarder); ok {
+			discard = owned.DiscardDelivery
+		}
+		if err := discard(ctx); err != nil {
 			errs = errors.Join(errs, fmt.Errorf("discard %s: %w", sim.Name(), err))
 		}
 	}
