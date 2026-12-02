@@ -15,7 +15,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	applycore "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/kubernetes/scheme"
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
@@ -39,7 +38,6 @@ type labelTarget struct {
 type nodeResourcePublisher struct {
 	nodes    coreclient.NodeInterface
 	views    *rackViews
-	events   coreclient.EventInterface
 	recorder record.EventRecorder
 	racks    cache.SharedIndexInformer
 	queue    workqueue.TypedRateLimitingInterface[labelTarget]
@@ -47,7 +45,7 @@ type nodeResourcePublisher struct {
 
 func newNodeResourcePublisher(kube kubernetes.Interface, racks cache.SharedIndexInformer) *nodeResourcePublisher {
 	return &nodeResourcePublisher{
-		nodes: kube.CoreV1().Nodes(), events: kube.CoreV1().Events(metav1.NamespaceAll), racks: racks,
+		nodes: kube.CoreV1().Nodes(), racks: racks,
 		queue: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[labelTarget]()),
 	}
 }
@@ -59,10 +57,6 @@ func isKWOK(node metav1.ObjectMeta) bool {
 
 func (p *nodeResourcePublisher) run(ctx context.Context) error {
 	defer p.queue.ShutDown()
-	b := record.NewBroadcaster(record.WithContext(ctx))
-	defer b.Shutdown()
-	b.StartRecordingToSink(&coreclient.EventSinkImpl{Interface: p.events})
-	p.recorder = b.NewRecorder(scheme.Scheme, corev1.EventSource{Component: FieldManager})
 	if !cache.WaitForCacheSync(ctx.Done(), p.racks.HasSynced) {
 		return nil
 	}
@@ -149,6 +143,7 @@ func (p *nodeResourcePublisher) publishBinding(ctx context.Context, target label
 		n.rack.Rack.PublishedGeneration < a.MinRackPublishedGeneration {
 		return errWaitingForAssignment
 	}
+	p.views.confirmBinding(n)
 	return p.publishResources(ctx, node, metadata.DiscoveryLabels(len(n.GPUs), n.rack.Node.GPUs, n.rack.Software))
 }
 
