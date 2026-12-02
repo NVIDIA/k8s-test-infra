@@ -3,10 +3,15 @@
 
 package v1alpha1
 
-import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+import (
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
 
 // SGPUInventory is a set of simulated GPU racks to distribute across nodes.
 //
+// +kubebuilder:validation:XValidation:rule="self.spec.rackGroups.all(g, g.node.source != 'Mokka' || size(self.metadata.name) + size(g.id) <= 56)",message="the inventory name and the ID of a rack group with node source Mokka have at most 56 characters together, so the names of the Nodes the KWOK provisioner creates fit in the kubernetes.io/hostname label"
 // +genclient
 // +genclient:nonNamespaced
 // +kubebuilder:metadata:annotations=helm.sh/resource-policy=keep
@@ -50,6 +55,9 @@ type SGPUInventorySpec struct {
 }
 
 // RackGroup is a homogeneous group of racks sharing a profile.
+//
+// +kubebuilder:validation:XValidation:rule="self.node.source != 'Mokka' || !has(self.placement) || !has(self.placement.nodeSelector) || !has(self.placement.nodeSelector.matchExpressions)",message="a rack group with node source Mokka selects its Nodes by matchLabels only, which the KWOK provisioner puts on the Nodes it creates"
+// +kubebuilder:validation:XValidation:rule="!has(self.node.template) || !has(self.node.template.labels) || !has(self.placement) || !has(self.placement.nodeSelector) || !has(self.placement.nodeSelector.matchLabels) || self.node.template.labels.all(k, !(k in self.placement.nodeSelector.matchLabels))",message="node template labels cannot set a label that placement selects"
 type RackGroup struct {
 	// ID uniquely identifies this group within its inventory.
 	// +kubebuilder:validation:MinLength=1
@@ -64,7 +72,7 @@ type RackGroup struct {
 	// ProfileRef names the rack profile used to materialize each rack.
 	ProfileRef ProfileReference `json:"profileRef"`
 
-	// Node identifies the kind of Nodes in this group.
+	// Node describes the Nodes of this group: their type and who creates them.
 	// +optional
 	// +kubebuilder:default:={}
 	Node RackGroupNode `json:"node,omitzero"`
@@ -97,13 +105,36 @@ type NICConfigurationChoice struct {
 	Configuration string `json:"configuration"`
 }
 
+// The rules of RackGroupNode test even defaulted fields with has(): the API
+// server also runs them on the group's default node, {}, when it creates the
+// CRD.
+
 // RackGroupNode describes the Nodes that a rack group uses.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.source) || self.source != 'Mokka' || (has(self.type) && self.type == 'KWOK')",message="node source Mokka requires node type KWOK"
+// +kubebuilder:validation:XValidation:rule="!has(self.template) || (has(self.source) && self.source == 'Mokka')",message="node template is allowed only with node source Mokka"
 type RackGroupNode struct {
 	// Type is fixed for the lifetime of the rack group.
 	// +optional
 	// +kubebuilder:default:=CPU
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="node type is immutable"
 	Type NodeType `json:"type,omitempty"`
+
+	// Source says who creates the group's Nodes: External, for Nodes created
+	// outside Mokka, such as by kwokctl or a CI harness, or Mokka, for KWOK
+	// Nodes that the KWOK provisioner creates, as many as the group has slots.
+	// Mokka requires type KWOK. Source is fixed for the lifetime of the rack
+	// group.
+	// +optional
+	// +kubebuilder:default:=External
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="node source is immutable"
+	Source NodeSource `json:"source,omitempty"`
+
+	// Template shapes the Nodes that the KWOK provisioner creates. It is
+	// allowed only with source Mokka. Left out, the Nodes get the defaults of
+	// an empty template: KWOK's taint and 110 pods.
+	// +optional
+	Template *NodeTemplate `json:"template,omitempty"`
 }
 
 // NodeType identifies the kind of Node simulated by a rack.
@@ -115,6 +146,48 @@ const (
 	NodeTypeCPU  NodeType = "CPU"
 	NodeTypeKWOK NodeType = "KWOK"
 )
+
+// NodeSource identifies who creates the Nodes of a rack group.
+// +kubebuilder:validation:Enum=External;Mokka
+type NodeSource string
+
+// Supported rack group node sources.
+const (
+	NodeSourceExternal NodeSource = "External"
+	NodeSourceMokka    NodeSource = "Mokka"
+)
+
+// NodeTemplate shapes the Nodes that the KWOK provisioner creates for a rack
+// group.
+type NodeTemplate struct {
+	// Labels are put on each Node, next to the labels that the group's
+	// placement selects and the labels Mokka sets.
+	// +optional
+	// +kubebuilder:validation:MaxProperties=64
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.startsWith('mokka.nvidia.com/') && !k.startsWith('nvidia.com/') && !k.startsWith('feature.node.kubernetes.io/'))",message="node template labels cannot use keys under mokka.nvidia.com/, nvidia.com/ or feature.node.kubernetes.io/, which Mokka sets"
+	Labels map[string]string `json:"labels,omitempty"`
+
+	// Taints are put on each Node. Left out, they default to KWOK's
+	// kwok.x-k8s.io/node=fake:NoSchedule, so only Pods that tolerate it run on
+	// the Nodes. An empty list leaves the Nodes untainted.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:default:={{key: "kwok.x-k8s.io/node", value: "fake", effect: "NoSchedule"}}
+	Taints []corev1.Taint `json:"taints,omitzero"` // omitempty would drop an empty list, and the API server would store the default
+
+	// Capacity is each Node's capacity and allocatable for resources that the
+	// rack profile doesn't define, such as pods and ephemeral-storage. It must
+	// set pods, and left out, it is the kubelet's default of 110 pods. CPU and
+	// memory come from the profile's node.host, and nvidia.com/ resources from
+	// the KWOK data plane.
+	// +optional
+	// +kubebuilder:default:={pods: "110"}
+	// +kubebuilder:validation:MaxProperties=64
+	// +kubebuilder:validation:XValidation:rule="!('cpu' in self) && !('memory' in self)",message="node template capacity cannot set cpu or memory, which come from the rack profile's node.host"
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.startsWith('nvidia.com/'))",message="node template capacity cannot set nvidia.com/ resources, which the KWOK data plane publishes"
+	// +kubebuilder:validation:XValidation:rule="'pods' in self && (type(self.pods) == int ? self.pods >= 1 : int(self.pods) >= 1)",message="node template capacity must set pods to a whole number of at least 1"
+	Capacity map[corev1.ResourceName]resource.Quantity `json:"capacity,omitempty"` // not corev1.ResourceList: controller-gen can't put MaxProperties on it
+}
 
 // NodeSelector returns the group's placement Node selector, or nil when none
 // is set.

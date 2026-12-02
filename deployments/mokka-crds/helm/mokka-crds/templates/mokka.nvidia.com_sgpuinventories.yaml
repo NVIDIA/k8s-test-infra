@@ -112,8 +112,112 @@ spec:
                       x-kubernetes-list-type: atomic
                     node:
                       default: {}
-                      description: Node identifies the kind of Nodes in this group.
+                      description: 'Node describes the Nodes of this group: their
+                        type and who creates them.'
                       properties:
+                        source:
+                          default: External
+                          description: |-
+                            Source says who creates the group's Nodes: External, for Nodes created
+                            outside Mokka, such as by kwokctl or a CI harness, or Mokka, for KWOK
+                            Nodes that the KWOK provisioner creates, as many as the group has slots.
+                            Mokka requires type KWOK. Source is fixed for the lifetime of the rack
+                            group.
+                          enum:
+                          - External
+                          - Mokka
+                          type: string
+                          x-kubernetes-validations:
+                          - message: node source is immutable
+                            rule: self == oldSelf
+                        template:
+                          description: |-
+                            Template shapes the Nodes that the KWOK provisioner creates. It is
+                            allowed only with source Mokka. Left out, the Nodes get the defaults of
+                            an empty template: KWOK's taint and 110 pods.
+                          properties:
+                            capacity:
+                              additionalProperties:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              default:
+                                pods: "110"
+                              description: |-
+                                Capacity is each Node's capacity and allocatable for resources that the
+                                rack profile doesn't define, such as pods and ephemeral-storage. It must
+                                set pods, and left out, it is the kubelet's default of 110 pods. CPU and
+                                memory come from the profile's node.host, and nvidia.com/ resources from
+                                the KWOK data plane.
+                              maxProperties: 64
+                              type: object
+                              x-kubernetes-validations:
+                              - message: node template capacity cannot set cpu or
+                                  memory, which come from the rack profile's node.host
+                                rule: '!(''cpu'' in self) && !(''memory'' in self)'
+                              - message: node template capacity cannot set nvidia.com/
+                                  resources, which the KWOK data plane publishes
+                                rule: self.all(k, !k.startsWith('nvidia.com/'))
+                              - message: node template capacity must set pods to a
+                                  whole number of at least 1
+                                rule: '''pods'' in self && (type(self.pods) == int
+                                  ? self.pods >= 1 : int(self.pods) >= 1)'
+                            labels:
+                              additionalProperties:
+                                type: string
+                              description: |-
+                                Labels are put on each Node, next to the labels that the group's
+                                placement selects and the labels Mokka sets.
+                              maxProperties: 64
+                              type: object
+                              x-kubernetes-validations:
+                              - message: node template labels cannot use keys under
+                                  mokka.nvidia.com/, nvidia.com/ or feature.node.kubernetes.io/,
+                                  which Mokka sets
+                                rule: self.all(k, !k.startsWith('mokka.nvidia.com/')
+                                  && !k.startsWith('nvidia.com/') && !k.startsWith('feature.node.kubernetes.io/'))
+                            taints:
+                              default:
+                              - effect: NoSchedule
+                                key: kwok.x-k8s.io/node
+                                value: fake
+                              description: |-
+                                Taints are put on each Node. Left out, they default to KWOK's
+                                kwok.x-k8s.io/node=fake:NoSchedule, so only Pods that tolerate it run on
+                                the Nodes. An empty list leaves the Nodes untainted.
+                              items:
+                                description: |-
+                                  The node this Taint is attached to has the "effect" on
+                                  any pod that does not tolerate the Taint.
+                                properties:
+                                  effect:
+                                    description: |-
+                                      Required. The effect of the taint on pods
+                                      that do not tolerate the taint.
+                                      Valid effects are NoSchedule, PreferNoSchedule and NoExecute.
+                                    type: string
+                                  key:
+                                    description: Required. The taint key to be applied
+                                      to a node.
+                                    type: string
+                                  timeAdded:
+                                    description: TimeAdded represents the time at
+                                      which the taint was added.
+                                    format: date-time
+                                    type: string
+                                  value:
+                                    description: The taint value corresponding to
+                                      the taint key.
+                                    type: string
+                                required:
+                                - effect
+                                - key
+                                type: object
+                              type: array
+                              x-kubernetes-list-type: atomic
+                          type: object
                         type:
                           default: CPU
                           description: Type is fixed for the lifetime of the rack
@@ -126,6 +230,13 @@ spec:
                           - message: node type is immutable
                             rule: self == oldSelf
                       type: object
+                      x-kubernetes-validations:
+                      - message: node source Mokka requires node type KWOK
+                        rule: '!has(self.source) || self.source != ''Mokka'' || (has(self.type)
+                          && self.type == ''KWOK'')'
+                      - message: node template is allowed only with node source Mokka
+                        rule: '!has(self.template) || (has(self.source) && self.source
+                          == ''Mokka'')'
                     placement:
                       description: Placement optionally restricts the Nodes eligible
                         for this rack group.
@@ -200,6 +311,18 @@ spec:
                   - id
                   - profileRef
                   type: object
+                  x-kubernetes-validations:
+                  - message: a rack group with node source Mokka selects its Nodes
+                      by matchLabels only, which the KWOK provisioner puts on the
+                      Nodes it creates
+                    rule: self.node.source != 'Mokka' || !has(self.placement) || !has(self.placement.nodeSelector)
+                      || !has(self.placement.nodeSelector.matchExpressions)
+                  - message: node template labels cannot set a label that placement
+                      selects
+                    rule: '!has(self.node.template) || !has(self.node.template.labels)
+                      || !has(self.placement) || !has(self.placement.nodeSelector)
+                      || !has(self.placement.nodeSelector.matchLabels) || self.node.template.labels.all(k,
+                      !(k in self.placement.nodeSelector.matchLabels))'
                 maxItems: 64
                 minItems: 1
                 type: array
@@ -411,6 +534,12 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: the inventory name and the ID of a rack group with node source
+            Mokka have at most 56 characters together, so the names of the Nodes the
+            KWOK provisioner creates fit in the kubernetes.io/hostname label
+          rule: self.spec.rackGroups.all(g, g.node.source != 'Mokka' || size(self.metadata.name)
+            + size(g.id) <= 56)
     served: true
     storage: true
     subresources:
