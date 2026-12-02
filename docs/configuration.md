@@ -132,6 +132,45 @@ device_defaults:
     used_bytes: 0
 ```
 
+#### Memory limits
+
+A GPU memory limit caps what the processes of one cgroup may allocate on one
+GPU. The NVIDIA Container Toolkit sets one from its container-creation hook when
+a container is given a share of a GPU's memory, by calling
+`nvmlDeviceSetMemoryLimits_v1` with the container's cgroup path, a soft limit
+and a hard limit. The mock records the limit in the
+[runtime override document](nvml-mock-ctl.md), like a power cap, so
+`nvmlDeviceGetMemoryLimits_v1` reads it back from any process on the node.
+
+The mock records limits and does not enforce them: no simulated allocation
+fails because of one, and `memory.used_bytes` is unaffected.
+
+| Call | Result |
+|------|--------|
+| Set, soft limit 0 and hard limit `NVML_DEVICE_MEMORY_LIMIT_MAX` | Clears the cgroup's limits |
+| Set, soft limit above the hard limit, or either above `memory.total_bytes` | `NVML_ERROR_INVALID_ARGUMENT`. A hard limit of `NVML_DEVICE_MEMORY_LIMIT_MAX` means no hard limit and is accepted |
+| Get, no limit recorded for that GPU and cgroup, or after a clear | `NVML_ERROR_NOT_FOUND` |
+| Either call on a MIG device handle | `NVML_ERROR_NOT_SUPPORTED` |
+
+`currentUsed` is the `used_memory_mib` of the device's
+[processes](#processes) whose `cgroup` is the queried cgroup or one nested
+below it. A process with no `cgroup` counts against no limit.
+
+The cgroup path is a key, not a file the mock opens, so a limit outlives its
+cgroup. Limits stay recorded until they are cleared through NVML or the GPU's
+overrides are dropped with `nvml-mock-ctl reset`.
+
+A profile can also declare limits, for a reader that needs one without a
+toolkit to set it:
+
+```yaml
+device_defaults:
+  memory_limits:
+    /sys/fs/cgroup/kubepods.slice/pod-a/ctr-1:
+      soft_limit_bytes: 10737418240   # 10 GiB
+      hard_limit_bytes: 21474836480   # 20 GiB; omit for no hard limit
+```
+
 ### PCI/PCIe
 
 ```yaml
@@ -986,8 +1025,9 @@ PCI-derived ID.
 ### Processes
 
 `processes` drive the running-process queries, `nvmlDeviceGetProcessUtilization`,
-`nvmlDeviceGetProcessesUtilizationInfo` and the running records in
-[accounting](#accounting). The utilization fields
+`nvmlDeviceGetProcessesUtilizationInfo`, the running records in
+[accounting](#accounting) and the memory used against a cgroup's
+[memory limit](#memory-limits). The utilization fields
 (`sm_util`/`mem_util`/`enc_util`/`dec_util`, all percent) are reported for every
 process, whatever its type.
 
@@ -1022,6 +1062,7 @@ device_defaults:
       used_memory_mib: 1024
       sm_util: 75                     # SM (compute) utilization %
       mem_util: 40                    # memory-bandwidth utilization %
+      cgroup: /sys/fs/cgroup/kubepods.slice/pod-a/ctr-1   # charged to this cgroup's memory limit
     - pid: 5678
       type: "G"
       name: "ffmpeg"

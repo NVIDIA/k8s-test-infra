@@ -147,6 +147,12 @@ func (overrideWriter) SetDramEncryptionPending(index int, enabled bool) error {
 	return mockctl.SetDramEncryptionPending(engine.ConfigOverridePath(), index, enabled)
 }
 
+// SetMemoryLimit records the limit nvmlDeviceSetMemoryLimits_v1 applied or
+// cleared.
+func (overrideWriter) SetMemoryLimit(index int, namespace string, limit *engine.MemoryLimitConfig) error {
+	return mockctl.SetMemoryLimit(engine.ConfigOverridePath(), index, namespace, limit)
+}
+
 // ClearAccountingPids records the clear nvmlDeviceClearAccountingPids applied.
 func (overrideWriter) ClearAccountingPids(index int) error {
 	return mockctl.ClearAccountingPids(engine.ConfigOverridePath(), index)
