@@ -273,7 +273,9 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
+	fabricOpts := fabricmanager.Options{InitDelay: cmd.Duration("fabricmanager-init-delay")}
 	if deliveredSource != nil {
+		fabricOpts.DeliveryStateDir = source.LocalFabricStateDir()
 		// Check exclusivity before any poll or cold withdrawal, and hold the
 		// checkpoint lock through the agent's shutdown cleanup.
 		reservation, err := source.ReserveDeliveryHostAssets(cmd.String("control-plane-checkpoint-dir"), func() error {
@@ -333,9 +335,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 			migcaps.New(h),
 			nvlink.New(h),
 			kernellog.New(h, kernellog.Options{Path: cmd.String("kernel-log")}),
-			fabricmanager.New(h, fabricmanager.Options{
-				InitDelay: cmd.Duration("fabricmanager-init-delay"),
-			}),
+			fabricmanager.New(h, fabricOpts),
 			ib.New(h, ib.Options{
 				Mode:    ibMode,
 				TCPPort: cmd.Int("ib-fabric-port"),
