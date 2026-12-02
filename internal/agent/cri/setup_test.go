@@ -203,16 +203,32 @@ func TestDeliveryRequiresTheRuntimeSetup(t *testing.T) {
 	require.Zero(t, r.rt.cleanups, "withdrawal must not remove the runtime handler")
 }
 
+func TestDeliveryDoesNotPublishSpecsWithoutTheHook(t *testing.T) {
+	r := newSetupRig(t)
+	require.NoError(t, os.Remove(filepath.Join(r.sim.opts.ToolkitSource, "nvidia-cdi-hook")))
+	state := testState()
+
+	require.NoError(t, r.sim.Stage(t.Context(), state))
+	err := r.sim.ApplyDelivery(t.Context(), state)
+
+	require.ErrorContains(t, err, "nvidia-cdi-hook")
+	require.Zero(t, r.rt.setups)
+	require.False(t, r.sim.Ready())
+	require.NoFileExists(t, r.h.RunPath(nvidiaSpecFile))
+	require.NoFileExists(t, r.h.RunPath(nriSpecFile))
+}
+
 func TestApplyWithoutTheBinaries(t *testing.T) {
 	r := newSetupRig(t)
-	require.NoError(t, os.Remove(filepath.Join(r.sim.opts.ToolkitSource, "nvidia-ctk")))
+	require.NoError(t, os.Remove(filepath.Join(r.sim.opts.ToolkitSource, "nvidia-cdi-hook")))
 
 	require.NoError(t, r.apply())
 
-	require.Zero(t, r.rt.setups, "a handler whose runtime is missing is not registered")
+	require.Zero(t, r.rt.setups, "a handler whose toolkit is incomplete is not registered")
 	require.FileExists(t, r.h.RunPath(nvidiaSpecFile))
+	require.FileExists(t, r.h.RunPath(nriSpecFile))
 	require.False(t, r.sim.Ready())
-	require.True(t, r.logged(zapcore.ErrorLevel, "nvidia-ctk"), "the log names the missing binary")
+	require.True(t, r.logged(zapcore.ErrorLevel, "nvidia-cdi-hook"), "the log names the missing binary")
 }
 
 func TestRevokeRevertsTheRuntime(t *testing.T) {
