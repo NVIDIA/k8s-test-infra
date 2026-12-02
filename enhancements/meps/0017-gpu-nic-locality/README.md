@@ -212,7 +212,9 @@ There, `ib` touches the renderer's files only through `nicsysfs.WriteRuntime`,
 works on the shared root instead of its own, derives the port GUID from GID 0
 instead of a `port_guid` file (which the kernel doesn't have), and the shims
 read the shared root. The shims need no change. A node on the new path shows
-its RDMA devices to direct readers even with `MOCK_IB=off`. A node on the
+its RDMA devices to direct readers of Mokka's tree even with `MOCK_IB=off`;
+what hostPath `/sys` consumers see is set by
+[D12](#d12-merging-simulated-entries-into-a-hostpath-sys). A node on the
 legacy path runs today's `ib` code unchanged.
 
 #### D2. Legacy `infiniband` block during the transition
@@ -434,6 +436,14 @@ the node's own entries must stay live.
 | Per-entry bind mounts (earlier PoC) | Works without overlayfs | 2 + 21 mounts on a small VM; a refresh loop; new ports unseen until restaged |
 | Overmount the node's own `/sys` (harness) | No NRI work | Changes every pod on the node; static copy misses new links |
 
+In this mode `class/net` and `class/infiniband` stay the kernel's. A hostPath
+consumer reaches a simulated port through the `device` link that its per-port
+overlay adds, and a simulated RDMA device through its PF,
+`bus/pci/devices/<bdf>/infiniband/<name>`. That is the path Topograph and
+`rdma_topo` read; Topograph looks in `class/infiniband` only as a fallback
+when no name matches. A merged `class/infiniband` is not part of M1 (Open
+Questions).
+
 Agent rules: probe that the kernel accepts sysfs as an overlay lower layer
 before emitting any overlay; list a port only while its veth exists; change
 layer files in place, not by rename; on teardown, empty the layer but keep its
@@ -614,6 +624,9 @@ such as hiding `bonding_masters` from consumers.
 - What to ask MEP-0005 ([PR #916](https://github.com/NVIDIA/k8s-test-infra/pull/916)): update its motivation for GPU Operator v26.7.3, treat node-wide procfs as a later widening of the same hook, and say hostPath `/sys` delivery belongs to MEP-0014 (D13).
 - CRI-O and crun for the procfs hook (D13).
 - Whether the values selector in D11 stays once Topograph renders `podLabels`.
+- Whether the merged `/sys` also needs a `class/infiniband` view that keeps the
+  host's entries, for hostPath consumers that look RDMA devices up by class
+  rather than through their PCI function (D12). No M1 consumer does.
 - Gaps to raise with Topograph, none posted yet: `bonding_masters` (D14); an
   Ethernet PF without RDMA maps to `none`; an empty `lldpcli` reply passes
   silently (D9); one unreadable VPD fails the node; the docs say Pod Security
