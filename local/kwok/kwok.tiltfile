@@ -30,9 +30,10 @@ def install(nvmlmock_image):
     local_resource('kwok-controller',
         cmd=' && '.join([
             _FIXTURE + '/install-manifests.sh',
+            kubectl + 'apply -f deployments/mokka-kwok/stages/pod-admission.yaml',
             kubectl + 'rollout status -n kube-system deployment/kwok-controller --timeout=3m',
         ]),
-        deps=[_FIXTURE + '/install-manifests.sh'], env=env, labels=['kwok'])
+        deps=[_FIXTURE + '/install-manifests.sh', 'deployments/mokka-kwok/stages/pod-admission.yaml'], env=env, labels=['kwok'])
 
     rack_commands = [
         kubectl + 'apply -f ' + _FIXTURE + '/resources.yaml',
