@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  node-agent: reject ambiguous configuration responses so a conflicting snapshot cannot withdraw an active assignment.
+time: 2026-12-02T16:13:42Z

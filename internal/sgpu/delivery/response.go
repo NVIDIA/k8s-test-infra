@@ -4,10 +4,14 @@
 package delivery
 
 import (
+	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 )
 
 // DecodeResponse decodes one complete snapshot, permitting additive informational
@@ -18,10 +22,77 @@ func DecodeResponse(data []byte, request Request) (Response, error) {
 	if err := json.Unmarshal(data, &response); err != nil {
 		return Response{}, fmt.Errorf("decode node configuration: %w", err)
 	}
+	if err := validateResponseEnvelope(data, response.State); err != nil {
+		return Response{}, fmt.Errorf("decode node configuration envelope: %w", err)
+	}
 	if err := response.Validate(request); err != nil {
 		return Response{}, err
 	}
 	return response, nil
+}
+
+func validateResponseEnvelope(data []byte, state State) error {
+	// Keep the payload and informational fields under the existing JSON rules.
+	dec := jsontext.NewDecoder(bytes.NewReader(data), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	fields, err := readEnvelopeFields(dec, "apiVersion", "node", "assignmentRevision", "rackDeliveryGeneration", "state", "rack", "configuration")
+	if err != nil {
+		return err
+	}
+	if state == Unassigned && (fields["rack"] || fields["configuration"]) {
+		return errors.New("unassigned configuration must omit rack and configuration")
+	}
+	return nil
+}
+
+// Inspect member names in the original JSON, since struct decoding loses duplicates and presence.
+func readEnvelopeFields(dec *jsontext.Decoder, known ...string) (map[string]bool, error) {
+	opening, err := dec.ReadToken()
+	if err != nil {
+		return nil, err
+	}
+	if opening.Kind() != jsontext.KindBeginObject {
+		return nil, errors.New("expected a JSON object")
+	}
+	seen := make(map[string]bool, len(known))
+	for dec.PeekKind() != jsontext.KindEndObject {
+		key, err := dec.ReadToken()
+		if err != nil {
+			return nil, err
+		}
+		name := key.String()
+		if !slices.Contains(known, name) {
+			if slices.ContainsFunc(known, func(canonical string) bool { return strings.EqualFold(name, canonical) }) {
+				return nil, fmt.Errorf("noncanonical field name %q", name)
+			}
+			if err := dec.SkipValue(); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if seen[name] {
+			return nil, fmt.Errorf("duplicate field %q", name)
+		}
+		seen[name] = true
+		if err := readEnvelopeValue(dec, name); err != nil {
+			return nil, fmt.Errorf("field %q: %w", name, err)
+		}
+	}
+	_, err = dec.ReadToken()
+	return seen, err
+}
+
+func readEnvelopeValue(dec *jsontext.Decoder, name string) error {
+	if dec.PeekKind() == jsontext.KindBeginObject {
+		switch name {
+		case "node":
+			_, err := readEnvelopeFields(dec, "nodeName", "nodeUID")
+			return err
+		case "rack":
+			_, err := readEnvelopeFields(dec, "name", "uid", "nodeIndex")
+			return err
+		}
+	}
+	return dec.SkipValue()
 }
 
 // Validate checks the wire invariants and the request's identity and lower bound.
