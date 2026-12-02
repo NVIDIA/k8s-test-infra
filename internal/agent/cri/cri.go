@@ -28,6 +28,7 @@ const (
 	// Paths are relative to host.Run (/run on the host; /var/run is a symlink to /run).
 	nvidiaSpecFile = "cdi/nvidia.yaml"
 	nriSpecFile    = "cdi/nvml-mock-nri.yaml"
+	noneSpecFile   = "cdi/nvidia-none.yaml"
 )
 
 var (
@@ -36,9 +37,9 @@ var (
 )
 
 // Simulator owns what the container runtime needs to inject mock GPUs: the
-// CDI specs nvidia.yaml (nvidia-container-runtime path) and nvml-mock-nri.yaml
-// (NRI CDI path), and, with a Runtime, the NVIDIA runtime and its hook and the
-// nvidia handler that runs them.
+// CDI specs nvidia.yaml and nvidia-none.yaml (nvidia-container-runtime path)
+// and nvml-mock-nri.yaml (NRI CDI path), and, with a Runtime, the NVIDIA
+// runtime and its hook and the nvidia handler that runs them.
 type Simulator struct {
 	host  *host.Host
 	opts  Options
@@ -92,9 +93,9 @@ func (s *Simulator) Stage(_ context.Context, _ *agent.State) error {
 // The specs are published artifacts visible to containerd and are cleaned up in Revoke.
 func (s *Simulator) Discard(_ context.Context) error { return nil }
 
-// Apply writes /run/cdi/nvidia.yaml and /run/cdi/nvml-mock-nri.yaml and, with
-// a Runtime, sets the container runtime up to use them: it installs the
-// toolkit binaries before the specs that call the hook, then registers the
+// Apply writes the CDI specs under /run/cdi and, with a Runtime, sets the
+// container runtime up to use them: it installs the toolkit binaries before
+// the specs that call the hook, then registers the
 // handler. A failed setup is logged and reported through readiness, and does
 // not fail the Apply wave: the mock GPUs still reach containers through the
 // other paths.
@@ -197,7 +198,7 @@ func (s *Simulator) setUp(ctx context.Context) bool {
 	}
 }
 
-// Revoke removes both CDI specs and, with a Runtime, reverts the runtime
+// Revoke removes the CDI specs and, with a Runtime, reverts the runtime
 // setup as the toolkit's installer does when it stops, unless another
 // installer owns the toolkit on this node.
 func (s *Simulator) Revoke(ctx context.Context) error {
@@ -207,6 +208,7 @@ func (s *Simulator) Revoke(ctx context.Context) error {
 	err := errors.Join(
 		fsutil.Remove(s.host.RunPath(nvidiaSpecFile)),
 		fsutil.Remove(s.host.RunPath(nriSpecFile)),
+		fsutil.Remove(s.host.RunPath(noneSpecFile)),
 	)
 
 	if s.opts.Runtime != nil {
@@ -233,11 +235,15 @@ func (s *Simulator) revert(ctx context.Context) error {
 	return nil
 }
 
-// publishSpecs writes both CDI specs. The IMEX simulator stages in the same
+// publishSpecs writes the CDI specs. The IMEX simulator stages in the same
 // Stage wave, so by Apply its node software is on disk or it is not.
 func (s *Simulator) publishSpecs(state *agent.State) error {
 	if err := writeSpec(s.host.RunPath(nvidiaSpecFile), buildNvidiaSpec(state, imex.Staged(s.host.Root), s.opts.PCIDrivers)); err != nil {
 		return fmt.Errorf("nvidia.yaml: %w", err)
+	}
+
+	if err := writeSpec(s.host.RunPath(noneSpecFile), buildNoneSpec()); err != nil {
+		return fmt.Errorf("nvidia-none.yaml: %w", err)
 	}
 
 	if err := writeSpec(s.host.RunPath(nriSpecFile), buildNRISpec(state)); err != nil {
