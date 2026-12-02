@@ -104,16 +104,23 @@ func sameKind(path string, kind fs.FileMode) (bool, error) {
 }
 
 // writeInPlace changes path's content through its existing inode with a
-// single write, and does nothing when the content is already right.
+// single write, and does nothing when the content is already right. The
+// write goes over the old bytes, and only then is a longer old file cut to
+// the new length, so a reader never finds the file empty: a value of the same
+// length, such as a PCI attribute, changes in one step.
 func writeInPlace(path string, data []byte, perm os.FileMode) error {
-	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, data) {
+	old, err := os.ReadFile(path)
+	if err == nil && bytes.Equal(old, data) {
 		return chmod(path, perm)
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, perm)
 	if err != nil {
 		return err
 	}
 	_, werr := f.Write(data)
+	if werr == nil && len(old) > len(data) {
+		werr = f.Truncate(int64(len(data)))
+	}
 	if err := errors.Join(werr, f.Close()); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}

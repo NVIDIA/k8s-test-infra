@@ -29,6 +29,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -60,7 +61,19 @@ type Options struct {
 	// Probe checks that the kernel accepts node, a sysfs directory, as an
 	// overlay lower layer below layer. Nil probes with a real mount.
 	Probe func(layer, node string) error
+	// ProbeRetry is how long after a refused probe the agent reconciles
+	// again to retry it; each further refusal doubles it, up to
+	// maxProbeRetry. Zero uses defaultProbeRetry.
+	ProbeRetry time.Duration
 }
+
+// Retry delays for a refused probe. A kernel that refuses the overlay will
+// keep refusing it, so the retries slow down to a few an hour; one that
+// failed for a passing reason, such as the probe's timeout, is served soon.
+const (
+	defaultProbeRetry = 10 * time.Second
+	maxProbeRetry     = 15 * time.Minute
+)
 
 // Simulator keeps the sysfs layer.
 type Simulator struct {
@@ -75,11 +88,18 @@ type Simulator struct {
 	accepted bool
 	// unlinked lists the live ports whose PCI function the rendered tree lacks.
 	unlinked []string
+	// requeue asks the agent to reconcile again, to retry a refused probe
+	// after retry; retrying says one is scheduled.
+	requeue  chan struct{}
+	retry    time.Duration
+	retrying bool
+	timer    *time.Timer
 }
 
 var (
 	_ agent.Simulator = (*Simulator)(nil)
 	_ agent.Applier   = (*Simulator)(nil)
+	_ agent.Requeuer  = (*Simulator)(nil)
 )
 
 // New returns the simulator for h.
@@ -93,8 +113,15 @@ func New(h *host.Host, opts Options) *Simulator {
 	if opts.Probe == nil {
 		opts.Probe = probeOverlay
 	}
-	return &Simulator{host: h, opts: opts, off: "not staged yet"}
+	if opts.ProbeRetry <= 0 {
+		opts.ProbeRetry = defaultProbeRetry
+	}
+	return &Simulator{host: h, opts: opts, off: "not staged yet", requeue: make(chan struct{}, 1), retry: opts.ProbeRetry}
 }
+
+// Requeue implements agent.Requeuer: it fires when a refused probe is due
+// for a retry.
+func (s *Simulator) Requeue() <-chan struct{} { return s.requeue }
 
 // Name implements agent.Simulator.
 func (s *Simulator) Name() string { return name }
@@ -178,12 +205,38 @@ func (s *Simulator) probed(layer string) bool {
 		if rerr := os.Remove(syslayer.ReadyPath(s.host.Root)); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
 			zap.L().Warn("removing the sysfs layer marker", zap.Error(rerr))
 		}
+		s.scheduleRetry()
 		return false
 	}
 	s.mu.Lock()
 	s.accepted = true
+	s.retry = s.opts.ProbeRetry
 	s.mu.Unlock()
 	return true
+}
+
+// scheduleRetry has the agent reconcile again after the current delay, which
+// then doubles. Nothing else would: the agent reconciles on a profile change
+// or a restart.
+func (s *Simulator) scheduleRetry() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.retrying {
+		return
+	}
+	s.retrying = true
+	delay := s.retry
+	s.retry = min(2*s.retry, maxProbeRetry)
+	zap.L().Info("retrying the sysfs overlay probe", zap.Duration("after", delay))
+	s.timer = time.AfterFunc(delay, func() {
+		s.mu.Lock()
+		s.retrying = false
+		s.mu.Unlock()
+		select {
+		case s.requeue <- struct{}{}:
+		default:
+		}
+	})
 }
 
 // render copies the rendered PCI root complexes and lookup links into the
@@ -295,6 +348,11 @@ func (s *Simulator) Revoke(context.Context) error { return nil }
 // updates it in place.
 func (s *Simulator) Discard(_ context.Context) error {
 	zap.L().Info("discarding simulator", zap.String("simulator", name))
+	s.mu.Lock()
+	if s.timer != nil {
+		s.timer.Stop()
+	}
+	s.mu.Unlock()
 	return prune(filepath.Join(syslayer.Dir(s.host.Root), syslayer.NetRelPath), func(string) bool { return false })
 }
 
