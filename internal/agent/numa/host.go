@@ -88,13 +88,16 @@ func copyIfPresent(src, dst string) (bool, error) {
 func (s *hostSetup) restore(ctx context.Context) error {
 	zap.L().Info("restoring original node NUMA setup")
 	backup := s.host.RunPath("mokka/numa/original")
-	if err := s.restoreKubeletState(ctx, backup); err != nil {
+	if err := s.restoreAndStartKubelet(ctx, backup); err != nil {
 		return err
 	}
-	if err := s.unmountTree(ctx); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := s.finishRestore(ctx); err != nil {
+	if err := s.waitHealthy(ctx); err != nil {
+		return err
+	}
+	if err := kubelet.RemoveBootReset(ctx, s.host, s.systemctl); err != nil {
 		return err
 	}
 	// Keep recovery copies until restoration and the health check succeeded.
@@ -104,11 +107,32 @@ func (s *hostSetup) restore(ctx context.Context) error {
 	return os.RemoveAll(backup)
 }
 
-func (s *hostSetup) restoreKubeletState(ctx context.Context, backup string) error {
+func (s *hostSetup) restoreAndStartKubelet(ctx context.Context, backup string) error {
 	saved, err := fileExists(filepath.Join(backup, "kubelet-config.yaml"))
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	// A stopped kubelet cannot schedule our replacement, so don't let caller
+	// cancellation interrupt the transition. Reserve time to start even if
+	// restore times out or stop reports an error after taking effect.
+	recovery := context.WithoutCancel(ctx)
+	restoreCtx, cancelRestore := context.WithTimeout(recovery, 90*time.Second)
+	defer cancelRestore()
+	restoreErr := s.restoreKubeletState(restoreCtx, backup, saved)
+
+	startCtx, cancelStart := context.WithTimeout(recovery, 30*time.Second)
+	defer cancelStart()
+	if err := s.systemctl(startCtx, "start", "kubelet"); err != nil {
+		return errors.Join(restoreErr, fmt.Errorf("start kubelet after NUMA restore: %w", err))
+	}
+	return restoreErr
+}
+
+func (s *hostSetup) restoreKubeletState(ctx context.Context, backup string, saved bool) error {
 	if err := s.systemctl(ctx, "stop", "kubelet"); err != nil {
 		return err
 	}
@@ -116,19 +140,11 @@ func (s *hostSetup) restoreKubeletState(ctx context.Context, backup string) erro
 		return err
 	}
 	if saved {
-		return s.restoreCheckpoints(backup)
+		if err := s.restoreCheckpoints(backup); err != nil {
+			return err
+		}
 	}
-	return nil
-}
-
-func (s *hostSetup) finishRestore(ctx context.Context) error {
-	if err := s.systemctl(ctx, "start", "kubelet"); err != nil {
-		return err
-	}
-	if err := s.waitHealthy(ctx); err != nil {
-		return err
-	}
-	return kubelet.RemoveBootReset(ctx, s.host, s.systemctl)
+	return s.unmountTree(ctx)
 }
 
 func (s *hostSetup) restoreCheckpoint(backup, state string) error {
