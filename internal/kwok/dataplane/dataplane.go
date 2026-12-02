@@ -44,6 +44,7 @@ type Replica struct {
 	pods       *shardPods
 	podClient  coreclient.PodInterface
 	podWatch   *cache.Reflector
+	discovery  *labelPublisher
 	fetcher    *rackFetcher
 }
 
@@ -107,7 +108,9 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, nodes me
 	}); err != nil {
 		return nil, err
 	}
-	views := newRackViews(pods, nodeWatch.GetStore())
+	discovery := newLabelPublisher(kube, nodes, racks)
+	views := newRackViews(pods, nodeWatch.GetStore(), discovery.queue.Add)
+	discovery.views = views
 	_, err := nodeWatch.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		UpdateFunc: func(previous, current any) {
 			if previous.(*metav1.PartialObjectMetadata).UID != current.(*metav1.PartialObjectMetadata).UID {
@@ -138,6 +141,7 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, nodes me
 		pods:      pods,
 		podClient: client,
 		podWatch:  podWatch,
+		discovery: discovery,
 	}, nil
 }
 
@@ -145,6 +149,7 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, nodes me
 func (r *Replica) Run(ctx context.Context) error {
 	group, ctx := errgroup.WithContext(ctx)
 
+	group.Go(func() error { return r.discovery.run(ctx) })
 	group.Go(func() error { r.nodes.RunWithContext(ctx); return nil })
 	group.Go(func() error {
 		if !cache.WaitForCacheSync(ctx.Done(), r.nodes.HasSynced) {

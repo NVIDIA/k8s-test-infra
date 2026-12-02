@@ -50,11 +50,12 @@ type rackViews struct {
 	nodes     map[types.UID]nodeState
 	floors    map[types.UID]nodeVersion
 	liveNodes cache.Store
+	notify    func(string)
 	pods      *shardPods
 }
 
-func newRackViews(pods *shardPods, liveNodes cache.Store) *rackViews {
-	return &rackViews{owned: make(map[string]*trackedRack), nodes: make(map[types.UID]nodeState), floors: make(map[types.UID]nodeVersion), pods: pods, liveNodes: liveNodes}
+func newRackViews(pods *shardPods, liveNodes cache.Store, notify func(string)) *rackViews {
+	return &rackViews{owned: make(map[string]*trackedRack), nodes: make(map[types.UID]nodeState), floors: make(map[types.UID]nodeVersion), pods: pods, liveNodes: liveNodes, notify: notify}
 }
 
 func (f *rackFetcher) observe(obj any) {
@@ -107,9 +108,10 @@ func (v *rackViews) drop(item *trackedRack) {
 }
 
 func (v *rackViews) clearNodes(item *trackedRack) {
-	for uid := range item.members {
+	for uid, name := range item.members {
 		if n, ok := v.nodes[uid]; ok && rackKey(n.rack) == item.ref {
 			delete(v.nodes, uid)
+			v.notify(name)
 		}
 	}
 }
@@ -228,6 +230,7 @@ func (v *rackViews) apply(item *trackedRack, r *state.RackState) bool {
 		v.floors[slot.NodeRef.UID] = ver
 		members[slot.NodeRef.UID] = slot.NodeRef.Name
 		names.Insert(slot.NodeRef.Name)
+		v.notify(slot.NodeRef.Name)
 	}
 	item.members = members
 	item.applied = r.Rack.PublishedGeneration
@@ -288,4 +291,11 @@ func (v *rackViews) detachNode(old nodeState) {
 	item := v.owned[old.rack.Rack.Name]
 	delete(item.members, old.NodeRef.UID)
 	v.pods.removeRackNode(item.ref.Name, old.NodeRef.Name)
+}
+
+func (v *rackViews) forgetNode(uid types.UID) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.floors, uid)
+	delete(v.nodes, uid)
 }

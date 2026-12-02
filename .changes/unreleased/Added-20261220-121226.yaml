@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  mokka-kwok: Bound KWOK Nodes now advertise GPU discovery labels from their rack hardware.
+time: 2026-12-20T10:12:26Z
+custom:
+  Issue: "1309"
