@@ -34,7 +34,7 @@ outlive a reconcile.
 | `fabricmanager` | A stand-in for `nv-fabricmanager`, which on a real NVSwitch platform must register GPUs before they are usable                                           |
 | `ib` | The RDMA device classes (`/sys/class/infiniband`, `infiniband_mad`, `infiniband_verbs`, `/dev/infiniband`), the IB shims and CLI tools, and the `mock-ib` daemon serving UMAD and verbs. On a node whose RDMA devices come from its NIC slots, the devices sit on their NICs' PCI functions; see [RDMA devices on their NICs](#rdma-devices-on-their-nics) |
 | `kernellog` | Announces injected Xids on the node's kernel log, the way a driver's printk does                                                                         |
-| `netdev` | On a profile with NIC slots, a [network interface per Ethernet port](#network-ports) in the node's network namespace, and the live-ports file that lists them |
+| `netdev` | On a profile with NIC slots, a [network interface per Ethernet port](#network-ports) in the node's network namespace, the live-ports file that lists them, and an `lldpd` that lists each scale-out port's [LLDP neighbor](#lldp-neighbors) |
 
 ### Which nvidia-smi a node runs
 
@@ -119,6 +119,51 @@ Warning Event on the daemon's pod says why. While the file can't be written,
 no port is deleted and the file stays as it was, and the component says so
 too. The
 `NodeNetworkSurfaces` [feature gate](../feature-gates.md) turns all of it off.
+
+### LLDP neighbors
+
+Each port with a switch, a scale-out port, hears that switch over LLDP, as a
+cabled port would. The daemon writes the switch's LLDP frames on the port's
+far end itself, through an `AF_PACKET` socket in the far ends' namespace: every
+30 seconds with a TTL of 120 seconds, again as soon as the far end comes up,
+and a shutdown frame (TTL 0) for every port when the daemon stops cleanly, so
+listeners drop the neighbors at once. A frame carries the switch's chassis ID
+(a locally administered MAC derived from the switch's name, the same on every
+port of the switch), the switch port as port ID and port description, the TTL,
+the switch's name as system name, `Mokka stand-in switch` as system
+description, and bridge and router capabilities. Front-end ports get no
+frames.
+
+`netdev` also runs one `lldpd` in the node's network namespace, limited with
+`-I` to the simulated ports, so a node daemon asks it which switch each port
+is on:
+
+```shell
+lldpcli -u /run/nvml-mock/lldpd/lldpd.socket show neighbors
+```
+
+The socket lives in a directory of Mokka's own, so it never meets a node's own
+`lldpd` at `/run/lldpd.socket`; a node that runs its own keeps it, and that one
+hears the stand-in switches too. The chart mounts the host's
+`/run/nvml-mock/lldpd` into the daemon at the same path. The socket has mode
+0660 and the group `nodeAgent.lldp.socketGroup` (root by default), so a
+non-root reader adds that group to its `supplementalGroups`. `lldpd` stops with
+the daemon, `SIGKILL` included, and a stale socket goes when it starts again.
+`netdev` starts `lldpd` again when it exits, and when the ports change.
+
+The daemon's image ships `lldpd` 1.0.18, built from Debian trixie's source
+package without SNMP or XML. Its `lldpcli` protocol is part of Mokka's
+contract: a reader needs an `lldpcli` that speaks 1.0.18's. `lldpcli` 1.0.18
+against an `lldpd` 1.0.23 prints an empty neighbor list and exits 0, and
+against 1.0.16, Debian bookworm's, it fails to decode. Ubuntu 24.04 ships
+1.0.18; use the daemon's own, `/usr/sbin/lldpcli` in its image, when in doubt.
+
+The `lldp` component of `/readyz` is `ok` once `lldpd` lists a neighbor from
+its switch on every scale-out port, and on nodes without one. Until then it
+says what is missing: `lldpd` not running, or the ports without a neighbor,
+which the daemon announces again every second. It never fails the probe, and
+a degradation that lasts a minute is recorded as an `LLDPNeighborsMissing`
+Warning Event on the daemon's pod, with `LLDPNeighborsReady` on recovery.
 
 ## The reconcile lifecycle
 

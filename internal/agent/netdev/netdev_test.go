@@ -34,12 +34,20 @@ type fakeLinks struct {
 	ops     []string
 	tries   int
 	closed  bool
+	// heard is the neighbor each node end last got an LLDPDU from; muted
+	// ports drop what is sent on them.
+	heard map[string]neighbor
+	muted map[string]bool
+	sent  int
 	// onDelete, when set, runs before a link is deleted.
 	onDelete func(name string)
 }
 
 func newFakeLinks() *fakeLinks {
-	return &fakeLinks{links: map[string]link{}, foreign: map[string]bool{}, failing: map[string]error{}}
+	return &fakeLinks{
+		links: map[string]link{}, foreign: map[string]bool{}, failing: map[string]error{},
+		heard: map[string]neighbor{}, muted: map[string]bool{},
+	}
 }
 
 func (f *fakeLinks) List() (map[string]link, error) {
@@ -72,6 +80,41 @@ func (f *fakeLinks) Delete(name string) error {
 	delete(f.links, name)
 	f.ops = append(f.ops, "delete "+name)
 	return nil
+}
+
+func (f *fakeLinks) SendLLDP(name string, pdu []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.links[name]; !ok {
+		return errors.New("no such port")
+	}
+	f.sent++
+	if f.muted[name] {
+		return nil
+	}
+	n, ttl, err := decodeLLDPDU(pdu)
+	if err != nil {
+		return err
+	}
+	if ttl == 0 {
+		delete(f.heard, name)
+	} else {
+		f.heard[name] = n
+	}
+	return nil
+}
+
+func (f *fakeLinks) heardOn(name string) (neighbor, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n, ok := f.heard[name]
+	return n, ok
+}
+
+func (f *fakeLinks) sentCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sent
 }
 
 func (f *fakeLinks) Close() error {
@@ -115,6 +158,11 @@ func newSim(t *testing.T, enabled bool) (*Simulator, *fakeLinks, *recordedEvents
 	s, err := New(host.New(t.TempDir()), Options{Enabled: enabled, Events: ev, Board: health.NewBoard()})
 	require.NoError(t, err)
 	s.open = func(chan<- linkEvent) (links, error) { return fake, nil }
+	s.lldpd = &fakeLLDPD{links: fake}
+	s.timing = lldpTiming{
+		interval: time.Hour, checkPending: time.Millisecond, checkReady: 5 * time.Millisecond,
+		grace: time.Hour, restartMin: time.Millisecond, restartMax: 5 * time.Millisecond,
+	}
 	return s, fake, ev
 }
 

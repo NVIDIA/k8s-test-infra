@@ -808,6 +808,8 @@ should match snapshot with default values:
                 - --resync-interval=1m
                 - --staging-lock-path=/run/nvml-mock/nri-staging.lock
                 - --imex-download-timeout=1m
+                - --lldpd-socket=/run/nvml-mock/lldpd/lldpd.socket
+                - --lldpd-socket-group=0
                 - --container-runtime=containerd
                 - --container-runtime-restart=systemd
                 - --container-runtime-config=/etc/containerd/config.toml
@@ -922,6 +924,8 @@ should match snapshot with default values:
                   name: nfd-features
                 - mountPath: /run/nvml-mock
                   name: staging-gate
+                - mountPath: /run/nvml-mock/lldpd
+                  name: lldpd-socket
                 - mountPath: /etc/nvml-mock/mig
                   name: mig-profiles
                   readOnly: true
@@ -989,6 +993,10 @@ should match snapshot with default values:
                 medium: Memory
                 sizeLimit: 1Mi
               name: staging-gate
+            - hostPath:
+                path: /run/nvml-mock/lldpd
+                type: DirectoryOrCreate
+              name: lldpd-socket
             - hostPath:
                 path: /run/nvidia
                 type: DirectoryOrCreate
