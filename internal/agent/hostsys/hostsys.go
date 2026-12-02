@@ -338,13 +338,7 @@ func (s *Simulator) linkPorts(layer string) error {
 		}
 		keep[p.Name] = true
 	}
-	sort.Strings(unlinked)
-	s.mu.Lock()
-	if len(unlinked) > 0 && !slices.Equal(unlinked, s.unlinked) {
-		s.opts.Events.Warning(ReasonUnlinked, "selected containers see these ports without a device link: "+unlinkedReason(unlinked))
-	}
-	s.unlinked = unlinked
-	s.mu.Unlock()
+	s.setUnlinked(unlinked)
 	errs = append(errs, prune(netDir, func(name string) bool { return keep[name] }))
 	return errors.Join(errs...)
 }
@@ -406,6 +400,18 @@ func (s *Simulator) Discard(_ context.Context) error {
 	s.work.Lock()
 	defer s.work.Unlock()
 	return prune(filepath.Join(syslayer.Dir(s.host.Root), syslayer.NetRelPath), func(string) bool { return false })
+}
+
+// setUnlinked records the live ports left without a device link, with an
+// Event when they change.
+func (s *Simulator) setUnlinked(ports []string) {
+	sort.Strings(ports)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(ports) > 0 && !slices.Equal(ports, s.unlinked) {
+		s.opts.Events.Warning(ReasonUnlinked, "selected containers see these ports without a device link: "+unlinkedReason(ports))
+	}
+	s.unlinked = ports
 }
 
 func unlinkedReason(ports []string) string {
