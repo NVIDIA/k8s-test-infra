@@ -24,6 +24,9 @@ const (
 	// inside `sh -c`, against the pod's env rather than the host runner's.
 	ibLIDPath  = `${MOCK_IB_ROOT:-/var/lib/nvml-mock/ib}/sys/class/infiniband/mlx5_0/ports/1/lid`
 	ibGUIDPath = `${MOCK_IB_ROOT:-/var/lib/nvml-mock/ib}/sys/class/infiniband/mlx5_0/ports/1/port_guid`
+	// ibGIDPath is GID 0, whose interface ID is the port GUID: a kernel, and
+	// a node on its NIC slots, has no port_guid file.
+	ibGIDPath = `${MOCK_IB_ROOT:-/var/lib/nvml-mock/ib}/sys/class/infiniband/mlx5_0/ports/1/gids/0`
 	// mockIBSockExpr resolves the mock-ib socket path pod-side. The chart sets
 	// MOCK_IB_PING_SOCKET under the overlay tree
 	// (/var/lib/nvml-mock/run/mock-ib.sock) so the NRI plugin
@@ -84,6 +87,11 @@ func IBPing(ctx context.Context, k *kube.Client, server, client kube.PodRef, mod
 
 	lidRaw := readSysfs(ctx, k, server, ibLIDPath)
 	guidRaw := readSysfs(ctx, k, server, ibGUIDPath)
+	if guidRaw == "" {
+		if gid := strings.Split(readSysfs(ctx, k, server, ibGIDPath), ":"); len(gid) == 8 {
+			guidRaw = strings.Join(gid[4:], ":")
+		}
+	}
 	gomega.Expect(lidRaw).NotTo(gomega.BeEmpty(), "empty LID from server sysfs")
 	gomega.Expect(guidRaw).NotTo(gomega.BeEmpty(), "empty port_guid from server sysfs")
 

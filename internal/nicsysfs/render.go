@@ -1,0 +1,278 @@
+// Copyright 2026 NVIDIA CORPORATION
+// SPDX-License-Identifier: Apache-2.0
+
+package nicsysfs
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/fsutil"
+	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+)
+
+// Options is one rendering pass.
+type Options struct {
+	// Root is the overlay root; entries go below Root/sys.
+	Root string
+	// NICs is the resolved NIC state; nil or empty renders no entries.
+	NICs *nicstate.NICs
+	// Dirs is every PCI function's directory relative to Root, by lowercase
+	// address, from pcisysfs.DeviceDirs; nil when the NIC tree failed open.
+	Dirs map[string]string
+}
+
+// Render converges the NIC entries below Root on the state: each RDMA device
+// and netdev in its function with its boot attributes, and its class link.
+// What the state no longer holds leaves first, class link and directory
+// together. A runtime file keeps its value unless its boot value changed
+// (see mergeRuntime). An entry that can't be placed is left out and named in
+// the error; the others render.
+//
+// Render owns sys/class/infiniband and sys/class/net of the overlay root
+// outright: anything there that isn't one of its links is removed. The legacy
+// ib tree never writes there; it has a directory of its own.
+func Render(o Options) error {
+	plan, planErr := Plan(o.NICs, o.Dirs)
+	errs := make([]error, 0, len(plan)+3)
+	errs = append(errs, planErr, Retract(o.Root, plan, o.Dirs))
+
+	base := loadSeeds(o.Root)
+	next := seeds{}
+	for _, e := range plan {
+		errs = append(errs, renderEntry(o.Root, e, base, next))
+	}
+	errs = append(errs, saveSeeds(o.Root, next))
+	return errors.Join(errs...)
+}
+
+// Retract removes every entry plan doesn't hold: its class link, then its
+// directory, so a consumer that enumerates the class never follows a link to
+// nothing. Call it before the PCI functions are pruned, so a function that
+// goes takes no linked entry with it. dirs are the functions whose entry
+// directories are checked for ones without a class link.
+func Retract(root string, plan []Entry, dirs map[string]string) error {
+	want := make(map[string]Entry, len(plan))
+	byDir := make(map[string]bool, len(plan))
+	for _, e := range plan {
+		want[e.Class] = e
+		byDir[e.Dir] = true
+	}
+	return errors.Join(
+		retractLinks(root, RDMA, want, byDir),
+		retractLinks(root, Netdev, want, byDir),
+		retractOrphans(root, dirs, byDir),
+	)
+}
+
+// retractLinks removes each class link of kind k that want doesn't hold, or
+// holds with another target, then the entry directory it named.
+func retractLinks(root string, k Kind, want map[string]Entry, byDir map[string]bool) error {
+	class := filepath.Join(root, k.classDir())
+	entries, err := os.ReadDir(class)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	errs := []error{os.MkdirAll(class, 0o755)}
+	for _, de := range entries {
+		errs = append(errs, retractLink(root, k, de, want, byDir))
+	}
+	return errors.Join(errs...)
+}
+
+// retractLink is retractLinks for one entry of a class directory.
+func retractLink(root string, k Kind, de fs.DirEntry, want map[string]Entry, byDir map[string]bool) error {
+	rel := filepath.Join(k.classDir(), de.Name())
+	full := filepath.Join(root, rel)
+	if de.Type()&fs.ModeSymlink == 0 {
+		// Not a class link, so not an entry.
+		return os.RemoveAll(full)
+	}
+	target, err := os.Readlink(full)
+	if err != nil {
+		return err
+	}
+	if e, ok := want[rel]; ok && target == e.ClassTarget() {
+		return nil
+	}
+	if err := os.Remove(full); err != nil {
+		return err
+	}
+	// The directory the link named, if it is an entry directory.
+	dir := filepath.Clean(filepath.Join(filepath.Dir(rel), target))
+	if strings.HasPrefix(dir, "sys/devices/") && filepath.Base(filepath.Dir(dir)) == k.subdir() && !byDir[dir] {
+		return os.RemoveAll(filepath.Join(root, dir))
+	}
+	return nil
+}
+
+// retractOrphans removes the entry directories in dirs' functions that have
+// no class link.
+func retractOrphans(root string, dirs map[string]string, byDir map[string]bool) error {
+	var errs []error
+	for _, fn := range dirs {
+		for _, k := range []Kind{RDMA, Netdev} {
+			sub := filepath.Join(fn, k.subdir())
+			entries, err := os.ReadDir(filepath.Join(root, sub))
+			if err != nil {
+				continue
+			}
+			for _, de := range entries {
+				if !byDir[filepath.Join(sub, de.Name())] {
+					errs = append(errs, os.RemoveAll(filepath.Join(root, sub, de.Name())))
+				}
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// renderEntry writes one entry: attributes, links back to its function, and
+// its class link last, so the class never shows a half-written entry. Files
+// in its directory that the entry no longer has are removed.
+func renderEntry(root string, e Entry, base, next seeds) error {
+	var files []file
+	if e.Kind == RDMA {
+		files = rdmaFiles(e.rdma)
+	} else {
+		files = netdevFiles(e.netdev)
+	}
+	keep := map[string]bool{}
+	var errs []error
+	for _, f := range files {
+		rel := filepath.Join(e.Dir, f.rel)
+		keep[f.rel] = true
+		full := filepath.Join(root, rel)
+		if RuntimeOwned(e.Kind, f.rel) {
+			// The record pairs the seed with the device's identity, so a
+			// device that is a different one under the same name and path
+			// (an InfiniBand port turned RoCE) starts again from boot even
+			// where the seed itself didn't change.
+			last, known := base[rel]
+			next[rel] = identity(e) + "\x1f" + f.value
+			errs = append(errs, mergeRuntime(full, last, known, next[rel], f.value))
+			continue
+		}
+		errs = append(errs, writeIfChanged(full, f.value+"\n"))
+	}
+	fn := "../../../" + filepath.Base(filepath.Dir(filepath.Dir(e.Dir)))
+	keep["device"] = true
+	errs = append(errs, linkIfChanged(filepath.Join(root, e.Dir, "device"), fn))
+	if e.Kind == Netdev {
+		up := strings.Repeat("../", strings.Count(strings.TrimPrefix(e.Dir, "sys/"), "/")+1)
+		keep["subsystem"] = true
+		errs = append(errs, linkIfChanged(filepath.Join(root, e.Dir, "subsystem"), up+"class/net"))
+	}
+	errs = append(errs, pruneFiles(filepath.Join(root, e.Dir), keep))
+	errs = append(errs, linkIfChanged(filepath.Join(root, e.Class), e.ClassTarget()))
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("%s: %w", e.Name, err)
+	}
+	return nil
+}
+
+// pruneFiles removes what keep doesn't name below dir, and directories left
+// empty.
+func pruneFiles(dir string, keep map[string]bool) error {
+	var doomed []string
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || p == dir {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		if d.IsDir() {
+			for k := range keep {
+				if strings.HasPrefix(k, rel+"/") {
+					return nil
+				}
+			}
+			doomed = append(doomed, p)
+			return filepath.SkipDir
+		}
+		if !keep[rel] {
+			doomed = append(doomed, p)
+		}
+		return nil
+	})
+	errs := make([]error, 0, len(doomed)+1)
+	errs = append(errs, err)
+	for _, p := range doomed {
+		errs = append(errs, os.RemoveAll(p))
+	}
+	return errors.Join(errs...)
+}
+
+// writeIfChanged leaves a file that already holds contents alone: a re-render
+// that changes nothing disturbs no reader.
+func writeIfChanged(full, contents string) error {
+	if cur, err := os.ReadFile(full); err == nil && string(cur) == contents {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		return err
+	}
+	return writeInPlace(full, contents)
+}
+
+func linkIfChanged(full, target string) error {
+	if cur, err := os.Readlink(full); err == nil && cur == target {
+		return nil
+	}
+	return fsutil.Symlink(target, full)
+}
+
+// identity is what makes an entry the same device across renders: its GUID
+// and port link layers, or a netdev's address and link layer. Anything else
+// can change under a running device; these can't.
+func identity(e Entry) string {
+	if e.Kind == Netdev {
+		return e.netdev.Address + ";" + e.netdev.LinkLayer
+	}
+	var id strings.Builder
+	id.WriteString(e.rdma.NodeGUID)
+	for _, p := range e.rdma.Ports {
+		id.WriteString(";" + string(p.Technology))
+	}
+	return id.String()
+}
+
+// Clear removes every entry: the class links, the directories they name, and
+// the record of seeded values, on a node whose RDMA devices no longer come
+// from its NIC slots. The functions the entries were on are pcisysfs's.
+func Clear(root string) error {
+	var errs []error
+	if rendered(root) {
+		errs = append(errs, Retract(root, nil, nil))
+	}
+	for _, k := range []Kind{RDMA, Netdev} {
+		// Retract keeps the class directories for a render to fill; nothing
+		// will now.
+		if err := os.Remove(filepath.Join(root, k.classDir())); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, err)
+		}
+	}
+	// sys/class goes too once nothing else renders into it.
+	if err := os.Remove(filepath.Join(root, filepath.Dir(ClassNet))); err != nil &&
+		!os.IsNotExist(err) && !errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, syscall.EEXIST) {
+		errs = append(errs, err)
+	}
+	if err := os.Remove(filepath.Join(root, SeedsRelPath)); err != nil && !os.IsNotExist(err) {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// rendered reports whether either class directory exists under root.
+func rendered(root string) bool {
+	for _, k := range []Kind{RDMA, Netdev} {
+		if _, err := os.Lstat(filepath.Join(root, k.classDir())); err == nil {
+			return true
+		}
+	}
+	return false
+}

@@ -52,7 +52,11 @@ func IBLinkInfo(ctx context.Context, k *kube.Client, local, peer kube.PodRef, p 
 }
 
 func readLocalGUIDs(ctx context.Context, k *kube.Client, pod kube.PodRef) map[string]struct{} {
-	res, _ := k.ExecSh(ctx, pod, `for f in /var/lib/nvml-mock/ib/sys/class/infiniband/*/ports/1/port_guid; do [ -r "$f" ] && cat "$f"; done 2>/dev/null`)
+	// A node on its NIC slots has no port_guid, as a kernel has none: its
+	// port GUID is GID 0's interface ID.
+	res, _ := k.ExecSh(ctx, pod, `for p in /var/lib/nvml-mock/ib/sys/class/infiniband/*/ports/1; do
+  if [ -r "$p/port_guid" ]; then cat "$p/port_guid"; elif [ -r "$p/gids/0" ]; then cut -d: -f5-8 "$p/gids/0"; fi
+done 2>/dev/null`)
 	set := map[string]struct{}{}
 	for line := range strings.SplitSeq(res.Combined(), "\n") {
 		g := normGUID(line)

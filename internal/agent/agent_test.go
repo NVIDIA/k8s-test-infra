@@ -763,6 +763,42 @@ func TestReadinessReportsPCIDomains(t *testing.T) {
 	require.NoError(t, <-done)
 }
 
+// The rdma-source component names the node's source and never fails
+// readiness; an Event and a log line mark each change, the first included.
+func TestReadinessReportsRDMASource(t *testing.T) {
+	t.Parallel()
+
+	ib := State{RDMASource: RDMASourceNICSlots}
+	ib.NodeShape.Network.IBEnabled = true
+	updates := make(chan Update, 4)
+	updates <- Update{State: &State{RDMASource: RDMASourceLegacy}, At: time.Now()}
+	events := &recordedEvents{}
+	a := New(Config{
+		Simulators: []Simulator{readySim{"gpudriver", true}}, Source: &chanSource{ch: updates},
+		Log: zap.NewNop(), Events: events,
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+
+	component := func() health.Probe { return a.Readiness().Components[RDMASourceComponent] }
+	require.Eventually(t, func() bool { return len(events.list()) == 1 }, time.Second, time.Millisecond)
+	require.Equal(t, health.Probe{OK: true, Reason: RDMASourceLegacy}, component())
+
+	updates <- Update{State: &State{RDMASource: RDMASourceLegacy, Generation: 1}, At: time.Now()}
+	updates <- Update{State: &ib, At: time.Now()}
+	require.Eventually(t, func() bool { return component().Reason == RDMASourceNICSlots }, time.Second, time.Millisecond)
+	require.True(t, a.Readiness().OK)
+	require.Eventually(t, func() bool { return len(events.list()) == 2 }, time.Second, time.Millisecond)
+	require.Equal(t, []string{
+		"Normal " + ReasonRDMASourceSelected + ": RDMA devices come from the profile's infiniband block (legacy)",
+		"Normal " + ReasonRDMASourceSelected + ": RDMA devices come from the profile's NIC slots; its infiniband block is ignored",
+	}, events.list())
+
+	cancel()
+	require.NoError(t, <-done)
+}
+
 // recordedEvents keeps the Events an agent records.
 type recordedEvents struct {
 	mu     sync.Mutex

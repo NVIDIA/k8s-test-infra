@@ -1,0 +1,62 @@
+// Copyright 2026 NVIDIA CORPORATION
+// SPDX-License-Identifier: Apache-2.0
+
+package rdmasource
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/agent"
+)
+
+func TestEnrich(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+		states  []agent.State
+		want    []string
+	}{
+		{
+			name: "NIC slots with the gate on", enabled: true,
+			states: []agent.State{{NICsDeclared: true}},
+			want:   []string{agent.RDMASourceNICSlots},
+		},
+		{
+			name: "NIC slots with the gate off", enabled: false,
+			states: []agent.State{{NICsDeclared: true}},
+			want:   []string{agent.RDMASourceLegacy},
+		},
+		{
+			name: "no NIC slots", enabled: true,
+			states: []agent.State{{}},
+			want:   []string{agent.RDMASourceLegacy},
+		},
+		{
+			// A declaration that no longer decodes as slots, on a node that
+			// ran on them, keeps the node there.
+			name: "rejected declaration on a slotted node", enabled: true,
+			states: []agent.State{{NICsDeclared: true}, {NICError: "nics.slots: not a list"}, {NICsKept: true, NICError: "x"}},
+			want:   []string{agent.RDMASourceNICSlots, agent.RDMASourceNICSlots, agent.RDMASourceNICSlots},
+		},
+		{
+			name: "rejected declaration on a node that never had slots", enabled: true,
+			states: []agent.State{{NICError: "nics.slots: not a list"}},
+			want:   []string{agent.RDMASourceLegacy},
+		},
+		{
+			name: "slots dropped from the profile", enabled: true,
+			states: []agent.State{{NICsDeclared: true}, {}},
+			want:   []string{agent.RDMASourceNICSlots, agent.RDMASourceLegacy},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := NewEnricher(tc.enabled)
+			for i := range tc.states {
+				require.NoError(t, e.Enrich(t.Context(), &tc.states[i]))
+				require.Equal(t, tc.want[i], tc.states[i].RDMASource, "state %d", i)
+			}
+		})
+	}
+}

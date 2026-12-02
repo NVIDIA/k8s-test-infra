@@ -834,3 +834,18 @@ func TestTLimit(t *testing.T) {
 	_, ok = a100.TLimitReferenceC()
 	require.False(t, ok, "a100 predates the T.Limit view")
 }
+
+// A node on its NIC slots expects what its declaration resolves, whatever
+// the infiniband block says.
+func TestWithNICsReplacesTheInfinibandBlock(t *testing.T) {
+	p, err := Load(profilesDir, "gb300")
+	require.NoError(t, err)
+	n := p.WithNICs(NICs{HCAs: []string{"mlx5_0", "mlx5_1"}, Ports: 2, IBPorts: 1, Netdevs: 2})
+	require.Equal(t, 2, n.ExpectedHCAs())
+	require.Equal(t, 2, n.ExpectedActivePorts())
+	require.Equal(t, 2, n.ExpectedNetdevs())
+	require.True(t, n.IBEnabled())
+	require.Equal(t, []string{"mlx5_0", "mlx5_1"}, n.HCANames())
+	require.Nil(t, p.HCANames(), "the profile itself is unchanged")
+	require.False(t, p.WithNICs(NICs{HCAs: []string{"mlx5_0"}, Ports: 1}).IBEnabled(), "RoCE only")
+}

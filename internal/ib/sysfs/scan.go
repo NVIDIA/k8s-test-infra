@@ -28,7 +28,12 @@ func Scan(root string) ([]protocol.PortAdvert, error) {
 		caName := filepath.Base(caDir)
 		guidBytes, err := os.ReadFile(filepath.Join(portDir, "port_guid"))
 		if err != nil {
-			return nil, fmt.Errorf("read %s port_guid: %w", caName, err)
+			// The kernel has no port_guid file; only the legacy tree writes
+			// one. The port GUID is then GID 0's interface ID, which on
+			// InfiniBand is the port GUID itself.
+			if guidBytes, err = portGUIDFromGID(portDir); err != nil {
+				return nil, fmt.Errorf("read %s port GUID: %w", caName, err)
+			}
 		}
 		lidBytes, err := os.ReadFile(filepath.Join(portDir, "lid"))
 		if err != nil {
@@ -80,4 +85,17 @@ func parseLID(s string) (uint16, error) {
 		return 0, err
 	}
 	return uint16(v), nil
+}
+
+// portGUIDFromGID is the lower 64 bits of a port's GID 0, as a GUID.
+func portGUIDFromGID(portDir string) ([]byte, error) {
+	raw, err := os.ReadFile(filepath.Join(portDir, "gids/0"))
+	if err != nil {
+		return nil, err
+	}
+	parts := strings.Split(strings.TrimSpace(string(raw)), ":")
+	if len(parts) != 8 {
+		return nil, fmt.Errorf("gids/0 %q is not a GID", strings.TrimSpace(string(raw)))
+	}
+	return []byte(strings.Join(parts[4:], ":")), nil
 }

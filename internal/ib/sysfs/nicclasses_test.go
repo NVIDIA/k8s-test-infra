@@ -1,0 +1,62 @@
+// Copyright 2026 NVIDIA CORPORATION
+// SPDX-License-Identifier: Apache-2.0
+
+package sysfs
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// One uverbs per device, one umad per port and one issm per InfiniBand
+// port; fewer devices take theirs away, and none clears the classes.
+func TestRenderNICClasses(t *testing.T) {
+	root := t.TempDir()
+	devices := []ClassDevice{
+		{Name: "mlx5_0", Ports: []ClassPort{{Number: 1, InfiniBand: true}}},
+		{Name: "mlx5_1", Ports: []ClassPort{{Number: 1}}},
+	}
+	require.NoError(t, RenderNICClasses(root, devices))
+	names := func(dir string) []string {
+		entries, _ := os.ReadDir(filepath.Join(root, dir))
+		out := make([]string, 0, len(entries))
+		for _, e := range entries {
+			out = append(out, e.Name())
+		}
+		return out
+	}
+	require.ElementsMatch(t, []string{"abi_version", "uverbs0", "uverbs1"}, names("sys/class/infiniband_verbs"))
+	require.ElementsMatch(t, []string{"abi_version", "umad0", "umad1", "issm0"}, names("sys/class/infiniband_mad"))
+	require.ElementsMatch(t, []string{"uverbs0", "uverbs1", "umad0", "umad1", "issm0"}, names("dev/infiniband"))
+	b, err := os.ReadFile(filepath.Join(root, "sys/class/infiniband_mad/issm0/ibdev"))
+	require.NoError(t, err)
+	require.Equal(t, "mlx5_0\n", string(b))
+
+	require.NoError(t, RenderNICClasses(root, devices[1:]))
+	require.ElementsMatch(t, []string{"abi_version", "uverbs0"}, names("sys/class/infiniband_verbs"))
+	require.ElementsMatch(t, []string{"abi_version", "umad0"}, names("sys/class/infiniband_mad"))
+	require.ElementsMatch(t, []string{"uverbs0", "umad0"}, names("dev/infiniband"))
+
+	require.NoError(t, RenderNICClasses(root, nil))
+	for _, dir := range NICClassDirs {
+		require.NoDirExists(t, filepath.Join(root, dir))
+	}
+}
+
+// A port without a port_guid file, as the kernel has it, takes its GUID from
+// GID 0.
+func TestScanTakesThePortGUIDFromGID0(t *testing.T) {
+	root := t.TempDir()
+	port := filepath.Join(root, "sys/class/infiniband/mlx5_0/ports/1")
+	require.NoError(t, os.MkdirAll(filepath.Join(port, "gids"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(port, "lid"), []byte("0x12\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(port, "gids/0"), []byte("fe80:0000:0000:0000:0002:c903:0000:0001\n"), 0o644))
+	ports, err := Scan(root)
+	require.NoError(t, err)
+	require.Len(t, ports, 1)
+	require.Equal(t, uint16(0x12), ports[0].LID)
+	require.Contains(t, ports[0].PortGUID, "0001")
+}
