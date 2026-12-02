@@ -49,7 +49,7 @@ func observedAllocation(t *testing.T) (*allocationFixture, *rackFetcher, func())
 	allocator := rackAllocator{
 		records: mokka.MokkaV1alpha1().SGPURackAllocations(),
 		rackAPI: mokka.MokkaV1alpha1().SGPURacks(),
-		pods:    kube.CoreV1(), racks: racks, views: publisher.views,
+		core:    kube.CoreV1(), racks: racks, views: publisher.views,
 	}
 	confirm := func() {
 		t.Helper()
