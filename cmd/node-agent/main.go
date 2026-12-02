@@ -228,17 +228,23 @@ func validateDeliveryRuntime(cmd *cli.Command) error {
 	return nil
 }
 
-func runStart(ctx context.Context, cmd *cli.Command) error {
+func startLogger(cmd *cli.Command) (*zap.Logger, error) {
 	level, err := logging.ParseLevel(cmd.String("log-level"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	format, err := logging.ParseFormat(cmd.String("log-format"))
 	if err != nil {
+		return nil, err
+	}
+	return logging.NewLogger(logging.Config{Level: level, Format: format}), nil
+}
+
+func runStart(ctx context.Context, cmd *cli.Command) error {
+	log, err := startLogger(cmd)
+	if err != nil {
 		return err
 	}
-
-	log := logging.NewLogger(logging.Config{Level: level, Format: format})
 	restoreLogger := zap.ReplaceGlobals(log)
 	defer restoreLogger()
 	defer func() { _ = log.Sync() }()

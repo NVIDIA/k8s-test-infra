@@ -146,6 +146,10 @@ func (s *ControlPlaneSource) poll(ctx context.Context, p *deliveryProgress, reco
 	if p.fenced || ctx.Err() != nil || uncommittedWithdrawal {
 		return applyErr
 	}
+	return s.fetchAndApply(ctx, p, reconcile, applyErr)
+}
+
+func (s *ControlPlaneSource) fetchAndApply(ctx context.Context, p *deliveryProgress, reconcile agent.DeliveryReconcile, applyErr error) error {
 	snapshot, err := s.fetch(ctx, p, reconcile)
 	if err != nil {
 		return errors.Join(applyErr, err)
@@ -189,15 +193,9 @@ func (s *ControlPlaneSource) verifyNode(ctx context.Context, p *deliveryProgress
 		p.fenced = true
 	}
 	if p.fenced {
-		if p.owned {
-			if err := withdrawStale(ctx, reconcile); err != nil {
-				return err
-			}
-			if err := s.store.clear(); err != nil {
-				return err
-			}
+		if err := s.resetFencedNode(ctx, p, reconcile); err != nil {
+			return err
 		}
-		*p = deliveryProgress{}
 	}
 	if p.node.NodeUID == "" {
 		if err := s.restoreCheckpoint(ctx, p, delivery.NodeIdentity{NodeName: s.name, NodeUID: uid}, reconcile); err != nil {
@@ -205,6 +203,19 @@ func (s *ControlPlaneSource) verifyNode(ctx context.Context, p *deliveryProgress
 		}
 	}
 	p.verifiedAt = time.Now()
+	return nil
+}
+
+func (s *ControlPlaneSource) resetFencedNode(ctx context.Context, p *deliveryProgress, reconcile agent.DeliveryReconcile) error {
+	if p.owned {
+		if err := withdrawStale(ctx, reconcile); err != nil {
+			return err
+		}
+		if err := s.store.clear(); err != nil {
+			return err
+		}
+	}
+	*p = deliveryProgress{}
 	return nil
 }
 
@@ -223,23 +234,24 @@ func (s *ControlPlaneSource) restoreCheckpoint(ctx context.Context, p *deliveryP
 	} else if cached.owned && (cached.snapshot == nil || cached.snapshot.State == delivery.Unassigned) {
 		// An interrupted assignment with no assigned baseline cannot be
 		// replayed. Clean it up without forgetting the floor for fresh offers.
-		if err := withdrawStale(ctx, reconcile); err != nil {
+		if err := s.cleanupInterruptedAssignment(ctx, cached, reconcile); err != nil {
 			return err
-		}
-		var cleanupErr error
-		if cached.snapshot == nil && cached.intent == nil {
-			cleanupErr = s.store.clear()
-		} else {
-			cleanupErr = s.store.record(nil, cached.snapshot, cached.intent)
-		}
-		if cleanupErr != nil {
-			return cleanupErr
 		}
 		cached.owned = false
 	}
 	p.node, p.owned = node, cached.owned
 	p.committed, p.intent, p.pending = cached.snapshot, cached.intent, pending
 	return nil
+}
+
+func (s *ControlPlaneSource) cleanupInterruptedAssignment(ctx context.Context, cached checkpointContents, reconcile agent.DeliveryReconcile) error {
+	if err := withdrawStale(ctx, reconcile); err != nil {
+		return err
+	}
+	if cached.snapshot == nil && cached.intent == nil {
+		return s.store.clear()
+	}
+	return s.store.record(nil, cached.snapshot, cached.intent)
 }
 
 func withdrawStale(ctx context.Context, reconcile agent.DeliveryReconcile) error {
@@ -291,16 +303,9 @@ func (s *ControlPlaneSource) materialize(ctx context.Context, p *deliveryProgres
 	// baseline replay must not replace a newer intent or advance the receipt.
 	authorized := false
 	if err := reconcile(ctx, state, func() error {
-		if err := ctx.Err(); err != nil {
+		if err := s.authorizeCandidate(ctx, p, candidate); err != nil {
 			return err
 		}
-		if candidate != p.committed && candidate != p.intent {
-			if err := s.store.record(&p.node, p.committed, candidate); err != nil {
-				return err
-			}
-			p.intent = candidate
-		}
-		p.pending, p.materialized, p.owned = candidate, false, true
 		authorized = true
 		return nil
 	}); err != nil {
@@ -309,6 +314,20 @@ func (s *ControlPlaneSource) materialize(ctx context.Context, p *deliveryProgres
 	if !authorized {
 		return errors.New("delivery reconcile completed without mutation authorization")
 	}
+	return nil
+}
+
+func (s *ControlPlaneSource) authorizeCandidate(ctx context.Context, p *deliveryProgress, candidate *delivery.Response) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if candidate != p.committed && candidate != p.intent {
+		if err := s.store.record(&p.node, p.committed, candidate); err != nil {
+			return err
+		}
+		p.intent = candidate
+	}
+	p.pending, p.materialized, p.owned = candidate, false, true
 	return nil
 }
 

@@ -104,49 +104,68 @@ func (doc checkpointDocument) forNode(node delivery.NodeIdentity, authority stri
 		// responses are unusable. Ownerless records must be consistent first.
 		contents.ownershipKnown, contents.owned = true, true
 	}
-	var snapshot, intent *delivery.Response
-	if len(doc.Snapshot) != 0 {
-		decoded, err := decodeCheckpointResponse(doc.Snapshot, doc.Owner)
-		if err != nil {
-			return contents, err
-		}
-		if decoded.State == delivery.Assigned && !contents.owned {
-			return contents, errors.New("assigned checkpoint has no delivery owner")
-		}
-		snapshot = &decoded
-	}
-	if len(doc.Intent) != 0 {
-		decoded, err := decodeCheckpointResponse(doc.Intent, doc.Owner)
-		if err != nil {
-			return contents, fmt.Errorf("decode delivery mutation intent: %w", err)
-		}
-		// Cold cleanup can keep an assignment intent as a floor without
-		// ownership. An incomplete withdrawal cannot release ownership.
-		if decoded.State == delivery.Unassigned && !contents.owned {
-			return contents, errors.New("withdrawal intent has no delivery owner")
-		}
-		if snapshot != nil {
-			if err := decoded.ValidateSuccessor(*snapshot); err != nil {
-				return contents, fmt.Errorf("validate delivery mutation intent: %w", err)
-			}
-		}
-		intent = &decoded
+	snapshot, intent, err := doc.decodeResponses()
+	if err != nil {
+		return contents, err
 	}
 	if !contents.owned && snapshot == nil && intent == nil {
 		return contents, errors.New("empty checkpoint lacks an explicit no-owner receipt")
 	}
 	contents.ownershipKnown = true
-	if doc.Authority != authority {
-		return contents, errors.New("checkpoint control-plane authority does not match")
-	}
-	if doc.Owner != nil && *doc.Owner != node {
-		return contents, errors.New("checkpoint owner does not match the verified Node")
-	}
-	if (snapshot != nil && snapshot.Node != node) || (intent != nil && intent.Node != node) {
-		return contents, errors.New("checkpoint response does not match the verified Node")
+	if err := doc.validateBinding(node, authority, snapshot, intent); err != nil {
+		return contents, err
 	}
 	contents.snapshot, contents.intent = snapshot, intent
 	return contents, nil
+}
+
+func (doc checkpointDocument) decodeResponses() (snapshot, intent *delivery.Response, err error) {
+	if len(doc.Snapshot) != 0 {
+		decoded, err := decodeCheckpointResponse(doc.Snapshot, doc.Owner)
+		if err != nil {
+			return nil, nil, err
+		}
+		if decoded.State == delivery.Assigned && doc.Owner == nil {
+			return nil, nil, errors.New("assigned checkpoint has no delivery owner")
+		}
+		snapshot = &decoded
+	}
+	intent, err = doc.decodeIntent(snapshot)
+	return snapshot, intent, err
+}
+
+func (doc checkpointDocument) decodeIntent(snapshot *delivery.Response) (*delivery.Response, error) {
+	if len(doc.Intent) == 0 {
+		return nil, nil
+	}
+	decoded, err := decodeCheckpointResponse(doc.Intent, doc.Owner)
+	if err != nil {
+		return nil, fmt.Errorf("decode delivery mutation intent: %w", err)
+	}
+	// Cold cleanup can keep an assignment intent as a floor without
+	// ownership. An incomplete withdrawal cannot release ownership.
+	if decoded.State == delivery.Unassigned && doc.Owner == nil {
+		return nil, errors.New("withdrawal intent has no delivery owner")
+	}
+	if snapshot != nil {
+		if err := decoded.ValidateSuccessor(*snapshot); err != nil {
+			return nil, fmt.Errorf("validate delivery mutation intent: %w", err)
+		}
+	}
+	return &decoded, nil
+}
+
+func (doc checkpointDocument) validateBinding(node delivery.NodeIdentity, authority string, snapshot, intent *delivery.Response) error {
+	if doc.Authority != authority {
+		return errors.New("checkpoint control-plane authority does not match")
+	}
+	if doc.Owner != nil && *doc.Owner != node {
+		return errors.New("checkpoint owner does not match the verified Node")
+	}
+	if (snapshot != nil && snapshot.Node != node) || (intent != nil && intent.Node != node) {
+		return errors.New("checkpoint response does not match the verified Node")
+	}
+	return nil
 }
 
 func decodeCheckpointResponse(data json.RawMessage, owner *delivery.NodeIdentity) (delivery.Response, error) {
@@ -168,15 +187,7 @@ func readCheckpoint(dir *os.File) (_ []byte, err error) {
 	dfd := int(dir.Fd())
 	fd, err := unix.Openat(dfd, checkpointName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
-		var marker unix.Stat_t
-		switch err := unix.Fstatat(dfd, hostAssetReservation, &marker, unix.AT_SYMLINK_NOFOLLOW); {
-		case err == nil:
-			return nil, errors.New("reserved delivery checkpoint is missing; resolve host state offline before starting delivery")
-		case errors.Is(err, unix.ENOENT):
-			return nil, errCheckpointAbsent
-		default:
-			return nil, fmt.Errorf("inspect host asset reservation: %w", err)
-		}
+		return nil, missingCheckpointError(dfd)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("open delivery checkpoint: %w", err)
@@ -198,6 +209,18 @@ func readCheckpoint(dir *os.File) (_ []byte, err error) {
 		return nil, errors.New("delivery checkpoint exceeds size limit")
 	}
 	return data, nil
+}
+
+func missingCheckpointError(dfd int) error {
+	var marker unix.Stat_t
+	switch err := unix.Fstatat(dfd, hostAssetReservation, &marker, unix.AT_SYMLINK_NOFOLLOW); {
+	case err == nil:
+		return errors.New("reserved delivery checkpoint is missing; resolve host state offline before starting delivery")
+	case errors.Is(err, unix.ENOENT):
+		return errCheckpointAbsent
+	default:
+		return fmt.Errorf("inspect host asset reservation: %w", err)
+	}
 }
 
 // save promotes a reconciled snapshot and releases ownership on a tombstone.
