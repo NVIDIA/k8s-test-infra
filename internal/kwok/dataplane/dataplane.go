@@ -18,8 +18,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/scheme"
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/tools/record"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/inventory"
@@ -37,12 +39,14 @@ const rackUIDIndex = "rackUID"
 type Replica struct {
 	shard         string
 	rackEvents    cache.ResourceEventHandlerRegistration
+	events        coreclient.EventInterface
 	racks         cache.SharedIndexInformer
 	pods          *shardPods
 	podClient     coreclient.PodInterface
 	podWatch      *cache.Reflector
 	nodeResources *nodeResourcePublisher
 	fetcher       *rackFetcher
+	allocator     *rackAllocator
 }
 
 // New validates cfg and builds the replica's clients and caches.
@@ -96,6 +100,14 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 	nodeResources := newNodeResourcePublisher(kube, racks)
 	views := newRackViews(pods, nodeResources.queue.Add)
 	nodeResources.views = views
+	allocator := &rackAllocator{
+		records: mokka.MokkaV1alpha1().SGPURackAllocations(),
+		rackAPI: mokka.MokkaV1alpha1().SGPURacks(),
+		pods:    kube.CoreV1(),
+		racks:   racks.GetStore(),
+		nodes:   nodeResources.nodeWatch.GetStore(),
+		views:   views,
+	}
 	fetcher := newRackFetcher(c, views)
 	rackEvents, err := racks.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc:    fetcher.observe,
@@ -107,6 +119,8 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 	}
 	return &Replica{
 		shard: c.Shard, rackEvents: rackEvents, fetcher: fetcher,
+		events:        kube.CoreV1().Events(metav1.NamespaceAll),
+		allocator:     allocator,
 		racks:         racks,
 		pods:          pods,
 		podClient:     client,
@@ -119,6 +133,12 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 func (r *Replica) Run(ctx context.Context) error {
 	group, ctx := errgroup.WithContext(ctx)
 
+	b := record.NewBroadcaster(record.WithContext(ctx))
+	defer b.Shutdown()
+	b.StartRecordingToSink(&coreclient.EventSinkImpl{Interface: r.events})
+	recorder := b.NewRecorder(scheme.Scheme, corev1.EventSource{Component: FieldManager})
+	r.nodeResources.recorder = recorder
+	r.allocator.recorder = recorder
 	group.Go(func() error { return r.nodeResources.run(ctx) })
 	group.Go(func() error { return r.fetcher.run(ctx) })
 	group.Go(func() error { r.racks.RunWithContext(ctx); return nil })
@@ -133,12 +153,14 @@ func (r *Replica) Run(ctx context.Context) error {
 	group.Go(func() error {
 		<-ctx.Done()
 		r.pods.backfills.ShutDown()
+		r.pods.allocations.ShutDown()
 		return nil
 	})
 	group.Go(func() error {
-		if cache.WaitForCacheSync(ctx.Done(), r.pods.hasSynced) {
+		if cache.WaitForCacheSync(ctx.Done(), r.pods.hasSynced, r.nodeResources.nodeWatch.HasSynced) {
 			zap.L().Info("Rack and Pod caches synced", zap.String("shard", r.shard), zap.Int("racks", len(r.racks.GetStore().ListKeys())),
 				zap.Int("boundPods", r.pods.podCount()))
+			r.allocator.run(ctx)
 		}
 		return nil
 	})
