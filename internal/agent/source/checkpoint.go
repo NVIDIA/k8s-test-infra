@@ -22,6 +22,10 @@ const (
 	checkpointLimit   = 8 << 20
 )
 
+// Only a missing record in an opened checkpoint directory is absence; ENOENT
+// opening the directory itself does not establish that there was no owner.
+var errCheckpointAbsent = fmt.Errorf("open delivery checkpoint: %w", os.ErrNotExist)
+
 // The caller owns a private, persistent directory and serializes commits.
 // A checkpoint stores ownership and the last successful input to reconciliation,
 // not the staged host files. Ownership can precede the first successful apply.
@@ -38,8 +42,9 @@ type checkpointDocument struct {
 }
 
 type checkpointContents struct {
-	owned    bool
-	snapshot *delivery.Response // only set if the snapshot is usable for the verified Node and authority
+	ownershipKnown bool
+	owned          bool
+	snapshot       *delivery.Response // only set if the snapshot is usable for the verified Node and authority
 }
 
 func (s deliveryCheckpoint) openDir() (*os.File, error) {
@@ -77,9 +82,17 @@ func (s deliveryCheckpoint) load(node delivery.NodeIdentity) (_ checkpointConten
 }
 
 func (doc checkpointDocument) forNode(node delivery.NodeIdentity, authority string) (checkpointContents, error) {
-	contents := checkpointContents{owned: doc.Owner != nil}
-	if doc.Version != checkpointVersion || doc.Authority != authority {
-		return contents, errors.New("checkpoint version or control-plane authority does not match")
+	if doc.Version != checkpointVersion || doc.Authority == "" {
+		return checkpointContents{}, errors.New("unsupported checkpoint version or missing control-plane authority")
+	}
+	if doc.Owner != nil {
+		if err := (delivery.Request{Node: *doc.Owner}).Validate(); err != nil {
+			return checkpointContents{}, fmt.Errorf("invalid checkpoint owner: %w", err)
+		}
+	}
+	contents := checkpointContents{ownershipKnown: true, owned: doc.Owner != nil}
+	if doc.Authority != authority {
+		return contents, errors.New("checkpoint control-plane authority does not match")
 	}
 	if doc.Owner != nil && *doc.Owner != node {
 		return contents, errors.New("checkpoint owner does not match the verified Node")
@@ -92,7 +105,7 @@ func (doc checkpointDocument) forNode(node delivery.NodeIdentity, authority stri
 		return contents, err
 	}
 	if snapshot.State == delivery.Assigned && !contents.owned {
-		return contents, errors.New("assigned checkpoint has no delivery owner")
+		return checkpointContents{}, errors.New("assigned checkpoint has no delivery owner")
 	}
 	contents.snapshot = &snapshot
 	return contents, nil
@@ -100,6 +113,9 @@ func (doc checkpointDocument) forNode(node delivery.NodeIdentity, authority stri
 
 func readCheckpoint(dir *os.File) (_ []byte, err error) {
 	fd, err := unix.Openat(int(dir.Fd()), checkpointName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errCheckpointAbsent
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open delivery checkpoint: %w", err)
 	}

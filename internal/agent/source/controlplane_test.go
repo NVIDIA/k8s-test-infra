@@ -5,8 +5,10 @@ package source
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -28,7 +30,7 @@ type memoryCheckpoint struct {
 }
 
 func (m *memoryCheckpoint) load(node delivery.NodeIdentity) (checkpointContents, error) {
-	cached := checkpointContents{owned: m.owner.NodeUID != ""}
+	cached := checkpointContents{ownershipKnown: true, owned: m.owner.NodeUID != ""}
 	if m.stored.Node == node {
 		cached.snapshot = &m.stored
 	}
@@ -202,7 +204,7 @@ func TestColdPollFencesInitialPartialApply(t *testing.T) {
 		require.NoError(t, claim())
 		cached, err := store.load(snapshot.Node)
 		require.NoError(t, err)
-		require.Equal(t, checkpointContents{owned: true}, cached, "persist ownership, not a cursor, before publication")
+		require.Equal(t, checkpointContents{ownershipKnown: true, owned: true}, cached, "persist ownership, not a cursor, before publication")
 		return partialErr
 	})
 	require.ErrorIs(t, err, partialErr)
@@ -316,4 +318,113 @@ func TestPollRestoresOnlyVerifiedNodeAndFencesReplacement(t *testing.T) {
 	require.ErrorIs(t, s.poll(ctx, &p, apply), outage)
 	require.Equal(t, uid, request.Node.NodeUID)
 	require.Nil(t, request.LastApplied)
+}
+
+func TestColdPollBlocksUnknownCheckpointOwnership(t *testing.T) {
+	t.Parallel()
+	const authority = "https://control-plane.example"
+	node := delivery.NodeIdentity{NodeName: "worker-01", NodeUID: "node-instance-a"}
+	tombstone := delivery.Response{APIVersion: delivery.APIVersion, Node: node, Cursor: delivery.Cursor{AssignmentRevision: 8}, State: delivery.Unassigned}
+	for _, tc := range []struct {
+		name string
+		data string
+		mode os.FileMode
+	}{
+		{name: "truncated record", data: `{"version":1,"authority":"https://control-plane.example","owner":{"nodeName":"worker-01","nodeUID":"node-instance-a"},"snapshot":`, mode: 0o600},
+		{name: "unusable file mode", data: `{"version":1,"authority":"https://control-plane.example"}`, mode: 0o644},
+		{name: "unknown format with apparent owner", data: `{"version":2,"authority":"https://control-plane.example","owner":{"nodeName":"worker-01","nodeUID":"node-instance-a"}}`, mode: 0o600},
+		{name: "incomplete owner", data: `{"version":1,"authority":"https://control-plane.example","owner":{"nodeName":"worker-01"}}`, mode: 0o600},
+		{name: "missing checkpoint directory"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := filepath.Join(t.TempDir(), "checkpoints")
+			path := filepath.Join(dir, checkpointName)
+			if tc.mode != 0 {
+				require.NoError(t, os.Mkdir(dir, 0o700))
+				require.NoError(t, os.WriteFile(path, []byte(tc.data), tc.mode))
+			}
+			store := deliveryCheckpoint{dir: dir, authority: authority}
+			canFetch := false
+			s := ControlPlaneSource{
+				name: node.NodeName, store: store,
+				lookup: func(context.Context, string) (string, error) { return node.NodeUID, nil },
+				client: fetchSnapshot(func(_ context.Context, req delivery.Request) (delivery.Response, error) {
+					require.True(t, canFetch, "do not fetch until ownership can be determined")
+					require.Nil(t, req.LastApplied)
+					return tombstone, nil
+				}),
+			}
+			reconcile := func(context.Context, *agent.State, func() error) error {
+				t.Fatal("neither unknown ownership nor true absence authorizes host mutation")
+				return nil
+			}
+			var p deliveryProgress
+			for range 2 {
+				require.ErrorContains(t, s.poll(t.Context(), &p, reconcile), "verify delivery checkpoint ownership")
+				require.Equal(t, deliveryProgress{}, p)
+			}
+			if tc.mode != 0 {
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				require.Equal(t, tc.data, string(data), "leave the existing record intact")
+				require.NoError(t, os.Remove(path))
+			} else {
+				require.NoError(t, os.Mkdir(dir, 0o700))
+			}
+			canFetch = true
+			require.NoError(t, s.poll(t.Context(), &p, reconcile), "an absent receipt in a usable directory is legitimate")
+			require.Equal(t, &tombstone, p.committed)
+			cached, err := store.load(node)
+			require.NoError(t, err)
+			require.False(t, cached.owned)
+			require.Equal(t, &tombstone, cached.snapshot)
+		})
+	}
+}
+
+func TestColdPollWithdrawsKnownOwnerWithUnusableSnapshot(t *testing.T) {
+	t.Parallel()
+	const authority = "https://control-plane.example"
+	node := delivery.NodeIdentity{NodeName: "worker-01", NodeUID: "node-instance-a"}
+	foreign := delivery.Response{
+		APIVersion: delivery.APIVersion,
+		Node:       delivery.NodeIdentity{NodeName: node.NodeName, NodeUID: "foreign-uid"},
+		Cursor:     delivery.Cursor{AssignmentRevision: 8},
+		State:      delivery.Unassigned,
+	}
+	foreignJSON, err := json.Marshal(foreign)
+	require.NoError(t, err)
+	for name, snapshot := range map[string]json.RawMessage{"invalid": json.RawMessage(`{}`), "foreign": foreignJSON} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			require.NoError(t, os.Chmod(dir, 0o700))
+			store := deliveryCheckpoint{dir: dir, authority: authority}
+			data, err := json.Marshal(checkpointDocument{Version: checkpointVersion, Authority: authority, Owner: &node, Snapshot: snapshot})
+			require.NoError(t, err)
+			path := filepath.Join(dir, checkpointName)
+			require.NoError(t, os.WriteFile(path, data, 0o600))
+			withdrawn := false
+			outage := errors.New("delivery endpoint unavailable")
+			s := ControlPlaneSource{
+				name: node.NodeName, store: store,
+				lookup: func(context.Context, string) (string, error) { return node.NodeUID, nil },
+				client: fetchSnapshot(func(_ context.Context, req delivery.Request) (delivery.Response, error) {
+					require.True(t, withdrawn, "withdraw known ownership before fetching")
+					require.Nil(t, req.LastApplied, "do not acknowledge an unusable snapshot")
+					return delivery.Response{}, outage
+				}),
+			}
+			var p deliveryProgress
+			err = s.poll(t.Context(), &p, func(_ context.Context, state *agent.State, claim func() error) error {
+				require.Nil(t, state)
+				require.Nil(t, claim)
+				withdrawn = true
+				return nil
+			})
+			require.ErrorIs(t, err, outage)
+			require.NoFileExists(t, path)
+		})
+	}
 }
