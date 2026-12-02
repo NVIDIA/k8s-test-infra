@@ -12,6 +12,11 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/delivery"
 )
 
+func TestStateRoute(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "/v1alpha1/nodes/{nodeName}/state", delivery.RoutePattern)
+}
+
 func TestParseRequest(t *testing.T) {
 	t.Parallel()
 

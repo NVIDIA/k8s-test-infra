@@ -16,7 +16,7 @@ import (
 // The API version is independent of the embedded NVML consumer schema version.
 const (
 	APIVersion   = "v1alpha1"
-	RoutePattern = "/v1alpha1/nodes/{nodeName}/configuration"
+	RoutePattern = "/v1alpha1/nodes/{nodeName}/state"
 )
 
 // NodeIdentity distinguishes replacement Nodes that reuse a name. NodeUID is

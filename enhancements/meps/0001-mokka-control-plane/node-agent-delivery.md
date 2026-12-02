@@ -22,7 +22,7 @@ representation is a consumer format, not a replacement declaration schema.
 ## Request
 
 ```http
-GET /v1alpha1/nodes/worker-01/configuration?nodeUID=node-instance-a&lastAppliedAssignmentRevision=7&lastAppliedRackDeliveryGeneration=12
+GET /v1alpha1/nodes/worker-01/state?nodeUID=node-instance-a&lastAppliedAssignmentRevision=7&lastAppliedRackDeliveryGeneration=12
 Accept: application/json
 ```
 
