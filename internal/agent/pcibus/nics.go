@@ -101,6 +101,7 @@ func functionIdentity(f *nicstate.Function) (pcisysfs.PCI, error) {
 		Revision:    uint8(revision),
 		Driver:      f.Driver,
 		NUMANode:    &numa,
+		Declared:    true,
 	}, nil
 }
 

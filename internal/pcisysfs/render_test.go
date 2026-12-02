@@ -674,6 +674,46 @@ func TestRender_FunctionIdentityAndDriverBinding(t *testing.T) {
 	require.FileExists(t, filepath.Join(dir, PCIDevicesRelPath, sw, "modalias"))
 }
 
+// A declared identity renders as given: a NIC function with no subsystem
+// shows 0000:0000, as real hardware does, not a GPU's defaults.
+func TestRender_DeclaredIdentityKeepsItsZeros(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	topo := &PCIeTopology{RootComplexes: []RootComplex{{ID: "pci0000:00", Devices: []string{"0000:03:00.0"}}}}
+	ids := map[string]PCI{"0000:03:00.0": {
+		BusID: "0000:03:00.0", DeviceID: 0x1023<<16 | 0x15b3, Class: 0x020000, Driver: "mlx5_core", Declared: true,
+	}}
+	require.NoError(t, Render(Options{Topology: topo, Identities: ids, OverlayRoot: dir}))
+
+	read := func(name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(dir, PCIDevicesRelPath, "0000:03:00.0", name))
+		require.NoError(t, err, name)
+		return string(b)
+	}
+	require.Equal(t, "0x0000\n", read("subsystem_vendor"))
+	require.Equal(t, "0x0000\n", read("subsystem_device"))
+	require.Contains(t, read("uevent"), "PCI_SUBSYS_ID=0000:0000\n")
+	require.Equal(t, "pci:v000015B3d00001023sv00000000sd00000000bc02sc00i00\n", read("modalias"))
+}
+
+// Render creates the drivers directory even when nothing is bound, since the
+// CDI spec serves it beside the devices and a missing mount source fails the
+// pod.
+func TestRender_CreatesTheDriversDirectory(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	topo := &PCIeTopology{RootComplexes: []RootComplex{{ID: "pci0000:00", Devices: []string{"0000:05:00.0"}}}}
+	ids := map[string]PCI{"0000:05:00.0": {BusID: "0000:05:00.0", Class: PCIClassBridge}}
+	require.NoError(t, Render(Options{Topology: topo, Identities: ids, OverlayRoot: dir}))
+	require.DirExists(t, filepath.Join(dir, PCIDriversRelPath))
+
+	require.NoError(t, Clear(dir))
+	require.DirExists(t, filepath.Join(dir, PCIDriversRelPath), "emptied, not removed, like the directories it is served beside")
+}
+
 // A function whose driver changes, or that leaves the tree, is unbound from
 // the driver it had, and the driver link follows.
 func TestRender_RebindsAFunctionThatChangesDriver(t *testing.T) {

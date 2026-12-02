@@ -94,6 +94,10 @@ func Render(o Options) error {
 	if err := mkdirAll(root, SysDevicesRelPath); err != nil {
 		return err
 	}
+	// Served whole beside the devices, so it exists even with nothing bound.
+	if err := mkdirAll(root, PCIDriversRelPath); err != nil {
+		return err
+	}
 
 	for _, rc := range o.Topology.RootComplexes {
 		if err := renderRootComplex(root, rc, o.Identities); err != nil {
@@ -347,20 +351,23 @@ var pciResource = strings.Repeat(
 // (subdevice<<16)|subvendor. When no identity is known the vendor defaults
 // to NVIDIA and the class to a GPU's, so the mandatory `vendor`/`device`/
 // `class` files still exist for a BDF the topology names and nothing claims.
+// A Declared identity renders as given.
 func renderDeviceAttrs(root, devDir, bdf string, pci PCI) error {
 	vendor := pci.DeviceID & 0xffff
 	device := (pci.DeviceID >> 16) & 0xffff
 	subVendor := pci.SubsystemID & 0xffff
 	subDevice := (pci.SubsystemID >> 16) & 0xffff
 	class := pci.Class
-	if vendor == 0 {
-		vendor = nvidiaVendorID
-	}
-	if subVendor == 0 {
-		subVendor = vendor
-	}
-	if class == 0 {
-		class = PCIClass3DController
+	if !pci.Declared {
+		if vendor == 0 {
+			vendor = nvidiaVendorID
+		}
+		if subVendor == 0 {
+			subVendor = vendor
+		}
+		if class == 0 {
+			class = PCIClass3DController
+		}
 	}
 	modalias := fmt.Sprintf("pci:v%08Xd%08Xsv%08Xsd%08Xbc%02Xsc%02Xi%02X",
 		vendor, device, subVendor, subDevice, class>>16, (class>>8)&0xff, class&0xff)

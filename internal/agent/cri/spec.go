@@ -255,6 +255,10 @@ func migDevices(state *agent.State, devRoot string) []cdiDevice {
 // ../../../devices/pciDDDD:BB, so serving it alone yields entries whose every
 // attribute read returns ENOENT.
 //
+// /sys/bus/pci/drivers goes with them: each function's driver link points
+// there, and a consumer lists a driver's directory to find what it binds. It
+// hides the host's PCI drivers, as the lookup directory hides its devices.
+//
 // /sys/devices goes whole, hiding the host's other device classes from served
 // containers (#689): narrowing it needs mountpoints the runtime cannot create
 // on a read-only sysfs, and profiles declare root complexes the node lacks.
@@ -266,9 +270,10 @@ func pciSysfsMounts(state *agent.State) []cdiMount {
 		return nil
 	}
 
-	mounts := make([]cdiMount, 0, 2)
+	relPaths := []string{pcisysfs.SysDevicesRelPath, pcisysfs.PCIDevicesRelPath, pcisysfs.PCIDriversRelPath}
+	mounts := make([]cdiMount, 0, len(relPaths))
 	// The renderer's rel-paths are the kernel paths minus the leading slash.
-	for _, relPath := range []string{pcisysfs.SysDevicesRelPath, pcisysfs.PCIDevicesRelPath} {
+	for _, relPath := range relPaths {
 		mounts = append(mounts, cdiMount{
 			HostPath:      filepath.Join(overlayHostRoot, relPath),
 			ContainerPath: "/" + relPath,

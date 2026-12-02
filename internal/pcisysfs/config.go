@@ -35,6 +35,11 @@ type PCI struct {
 	// NUMANode, when set, replaces the root complex's NUMA node: a NIC can
 	// share a root complex with functions on another node.
 	NUMANode *int `json:"-" yaml:"-"`
+	// Declared renders the IDs and class as given, zeros included. Without
+	// it a zero takes a GPU's default (NVIDIA, the vendor as subsystem
+	// vendor, a 3D controller); a NIC function declares all of them, and an
+	// undeclared subsystem is 0000:0000 on real hardware too.
+	Declared bool `json:"-" yaml:"-"`
 }
 
 // VGPUHostDriver is the host driver a vGPU guest's config space advertises.

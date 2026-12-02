@@ -246,6 +246,11 @@ func TestNvidiaSpecServesPCISysfsAtKernelPaths(t *testing.T) {
 	require.True(t, ok, "/sys/devices must be served")
 	require.Equal(t, overlayHostRoot+"/"+pcisysfs.SysDevicesRelPath, sysDevices.HostPath)
 	require.Contains(t, sysDevices.Options, "ro")
+
+	drivers, ok := mountByContainerPath(spec, "/sys/bus/pci/drivers")
+	require.True(t, ok, "/sys/bus/pci/drivers must be served: each function's driver link points there")
+	require.Equal(t, overlayHostRoot+"/"+pcisysfs.PCIDriversRelPath, drivers.HostPath)
+	require.Contains(t, drivers.Options, "ro")
 }
 
 // The two mounts are one feature: the entries are relative symlinks into
@@ -270,6 +275,9 @@ func TestNvidiaSpecPCISysfsMountsAreEmittedAsAPair(t *testing.T) {
 
 			_, servesHierarchy := mountByContainerPath(spec, "/sys/devices")
 			require.Equal(t, tc.served, servesHierarchy, "the hierarchy those symlinks point into")
+
+			_, servesDrivers := mountByContainerPath(spec, "/sys/bus/pci/drivers")
+			require.Equal(t, tc.served, servesDrivers, "the drivers the driver links point into")
 		})
 	}
 }
