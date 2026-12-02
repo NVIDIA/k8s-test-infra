@@ -31,13 +31,14 @@ type Agent struct {
 	log             *zap.Logger
 	shutdownTimeout time.Duration
 	stagingLockPath string
+	board           *health.Board
 	// enrichRetryFirst is the first delay before a failed enrichment is retried.
 	enrichRetryFirst time.Duration
 	live             atomic.Pointer[health.Probe]   // last Stage wave outcome, served on /healthz
 	staged           atomic.Bool                    // latest Stage wave completed; false while restaging and during teardown
 	applied          atomic.Bool                    // an Apply wave has returned, successfully or not
 	nicStatus        atomic.Pointer[string]         // what the node does about an ignored NIC declaration, if one was
-	pciDomains       atomic.Pointer[PCIDomainState] // what the node did about declared PCI domains its host uses, once reconciled
+	pciDomains       atomic.Pointer[PCIDomainState] // what the node did about declared PCI domains its host uses, last reconcile
 	events           Events
 
 	// Daemons launch into this group from reconcile but bind to supervisorCtx,
@@ -60,6 +61,10 @@ type Config struct {
 	// Events records what an operator should see on the node agent's pod.
 	// Nil records nothing.
 	Events Events
+	// Board holds the components of fail-open surfaces, which Readiness
+	// shows without failing; the parts that set them get it at
+	// construction. Nil gives the agent a board of its own.
+	Board *health.Board
 }
 
 // Events records Kubernetes Events on the node agent's pod.
@@ -103,7 +108,11 @@ func New(cfg Config) *Agent {
 		stagingLockPath:  cfg.StagingLockPath,
 		enrichRetryFirst: enrichRetryFirst,
 		events:           cfg.Events,
+		board:            cfg.Board,
 		started:          make(map[string]bool),
+	}
+	if a.board == nil {
+		a.board = health.NewBoard()
 	}
 	if a.events == nil {
 		a.events = noEvents{}
@@ -161,13 +170,13 @@ func (a *Agent) Readiness() health.Probe {
 	if status := a.nicStatus.Load(); status != nil && *status != "" {
 		probe.Components["nics"] = health.Probe{OK: true, Reason: *status}
 	}
-	// A PCI domain clash degrades the component, never the probe: the node
-	// renders anyway (fail open).
-	if p := a.pciDomains.Load(); p != nil {
-		probe.Components[PCIDomainsComponent] = p.Status()
-	}
+	// Fail-open surfaces say whether they are whole, never failing the probe.
+	a.board.Merge(&probe)
 	return probe
 }
+
+// Board returns the board whose components Readiness shows.
+func (a *Agent) Board() *health.Board { return a.board }
 
 // Run starts the agent and blocks until ctx is cancelled or a required component
 // fails. On return it executes a best-effort Revoke → Discard teardown.
@@ -493,10 +502,12 @@ func (a *Agent) reportNICs(state *State) {
 const PCIDomainsComponent = "pci-domains"
 
 // reportPCIDomains publishes what the node did about declared PCI domains its
-// host uses on /readyz, and logs and records an Event for each remap or
+// host uses on /readyz, where a clash degrades the component, never the probe
+// (fail open), and logs and records an Event for each remap or
 // problem the previous State didn't have, so each is reported once.
 func (a *Agent) reportPCIDomains(state *State) {
 	cur := state.PCIDomains
+	a.board.Set(PCIDomainsComponent, cur.Status())
 	prev := a.pciDomains.Swap(&cur)
 	if prev == nil {
 		prev = &PCIDomainState{}
