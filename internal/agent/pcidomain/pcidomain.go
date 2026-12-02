@@ -121,12 +121,19 @@ func Choose(in Input) (Map, agent.PCIDomainState) {
 		c.taken[d] = true
 	}
 	running := c.running()
+	var moving []uint16
 	for _, d := range slices.Sorted(maps.Keys(c.declared)) {
 		if to, ok := running[d]; ok {
 			c.keep(d, to)
 		} else if len(in.Host[d]) > 0 {
-			c.move(d)
+			moving = append(moving, d)
 		}
+	}
+	// Recorded moves first, so a new move never takes the domain a recorded
+	// one still holds.
+	moving = slices.DeleteFunc(moving, c.moveRecorded)
+	for _, d := range moving {
+		c.move(d)
 	}
 	c.reportRemaps()
 	c.reportHostNICs()
@@ -166,16 +173,25 @@ func (c *chooser) keep(d, to uint16) {
 	}
 }
 
-// move renders d, which the host uses, as the recorded domain if that still
-// holds, else as the lowest free one, else as declared with a clash.
-func (c *chooser) move(d uint16) {
-	free := func(to uint16) bool { return !c.taken[to] && c.in.Fits(d, to) }
-	if to, ok := c.in.Recorded[d]; ok && free(to) {
-		c.m[d], c.taken[to] = to, true
-		return
+// free reports whether d can render as to.
+func (c *chooser) free(d, to uint16) bool { return !c.taken[to] && c.in.Fits(d, to) }
+
+// moveRecorded renders d, which the host uses, as the domain the node
+// recorded for it, and reports whether that still holds.
+func (c *chooser) moveRecorded(d uint16) bool {
+	to, ok := c.in.Recorded[d]
+	if !ok || !c.free(d, to) {
+		return false
 	}
+	c.m[d], c.taken[to] = to, true
+	return true
+}
+
+// move renders d, which the host uses, as the lowest free domain, else as
+// declared with a clash.
+func (c *chooser) move(d uint16) {
 	for n := 0; n <= 0xffff; n++ {
-		if to := uint16(n); free(to) {
+		if to := uint16(n); c.free(d, to) {
 			c.m[d], c.taken[to] = to, true
 			return
 		}
@@ -295,17 +311,17 @@ func Declared(s *agent.State) []uint16 {
 			seen[d] = true
 		}
 	}
-	for _, d := range s.Devices {
-		add(d.PCIBusID)
-	}
-	for _, sw := range s.Switches {
-		add(sw.PCIBusID)
+	for _, b := range activeBDFs(s, nil) {
+		add(b)
 	}
 	for _, rc := range s.NodeShape.Topology.RootComplexes {
 		add(rc.ID)
 		for _, b := range rc.DeviceBDFs {
 			add(b)
 		}
+	}
+	if defaultRoot(s) {
+		add(agent.DefaultRootComplexID)
 	}
 	n := &s.NICs
 	for _, rp := range n.RootPorts {
@@ -366,9 +382,35 @@ func Apply(s *agent.State, m Map) error {
 		rcs[i].ID = m.Addr(rcs[i].ID)
 		rcs[i].DeviceBDFs = mapAll(m, rcs[i].DeviceBDFs)
 	}
+	if defaultRoot(s) {
+		// PCITopology hangs every device off the default root when the
+		// profile declares none; the root has to move with them.
+		if root := m.Addr(agent.DefaultRootComplexID); root != agent.DefaultRootComplexID {
+			rcs = []agent.RootComplex{{ID: root, DeviceBDFs: activeBDFs(s, m)}}
+		}
+	}
 	s.NodeShape.Topology.RootComplexes = rcs
 	applyNICs(&s.NICs, m)
 	return nil
+}
+
+// defaultRoot reports whether s's PCI tree hangs off agent.DefaultRootComplexID:
+// it has devices and declares no root complex.
+func defaultRoot(s *agent.State) bool {
+	return len(s.NodeShape.Topology.RootComplexes) == 0 && len(s.Devices) > 0
+}
+
+// activeBDFs is every GPU and NVSwitch address of s, moved by m, as the
+// default root holds them.
+func activeBDFs(s *agent.State, m Map) []string {
+	out := make([]string, 0, len(s.Devices)+len(s.Switches))
+	for _, d := range s.Devices {
+		out = append(out, strings.ToLower(m.Addr(d.PCIBusID)))
+	}
+	for _, sw := range s.Switches {
+		out = append(out, strings.ToLower(m.Addr(sw.PCIBusID)))
+	}
+	return slices.Compact(out)
 }
 
 // applyNICs rewrites the NIC tree's addresses and the interface names derived

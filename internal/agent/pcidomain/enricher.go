@@ -54,12 +54,8 @@ func (e *Enricher) Enrich(ctx context.Context, state *agent.State) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	switch {
-	case !e.enabled:
-		state.PCIDomains, e.running = agent.PCIDomainState{Off: OffGate}, nil
-		return nil
-	case !state.NICsDeclared:
-		state.PCIDomains, e.running = agent.PCIDomainState{Off: OffNoSlots}, nil
+	if off := e.off(state); off != "" {
+		state.PCIDomains, e.running = agent.PCIDomainState{Off: off}, nil
 		return nil
 	}
 
@@ -94,6 +90,21 @@ func (e *Enricher) Enrich(ctx context.Context, state *agent.State) error {
 		e.running[d] = to
 	}
 	return nil
+}
+
+// off is why the move doesn't apply to state; empty when it does.
+func (e *Enricher) off(state *agent.State) string {
+	switch {
+	case !e.enabled:
+		return OffGate
+	case state.NICsDeclared, state.NICsKept:
+		return ""
+	// A declaration the node rejected keeps the move on a running node: the
+	// node keeps rendering what it did.
+	case state.NICError != "" && e.running != nil:
+		return ""
+	}
+	return OffNoSlots
 }
 
 // Recorded is the map recorded at path; empty when there is none.

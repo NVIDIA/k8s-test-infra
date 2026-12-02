@@ -71,6 +71,11 @@ func TestChoose(t *testing.T) {
 		},
 		// A restart keeps the recorded choice while it still avoids the host...
 		{name: "restart keeps the record", host: hostWith(0), recorded: Map{0: 5}, want: map[string]string{"0000": "0005"}},
+		// ...even when a lower domain moves for the first time...
+		{
+			name: "restart keeps the record ahead of a new move", host: hostWith(0, 2), recorded: Map{2: 1},
+			want: map[string]string{"0000": "0003", "0002": "0001"},
+		},
 		// ...chooses again once the host took it...
 		{name: "restart after the host took it", host: hostWith(0, 5), recorded: Map{0: 5}, want: map[string]string{"0000": "0001"}},
 		// ...and moves nothing the host no longer uses.
@@ -252,4 +257,19 @@ func dig(v any, path ...any) any {
 		}
 	}
 	return v
+}
+
+// A profile that declares no root complex hangs its devices off the default
+// root, pci0000:00; when 0000 moves, the root moves with them.
+func TestApplyMovesTheDefaultRoot(t *testing.T) {
+	s := &agent.State{
+		Devices:  []agent.DeviceSpec{{PCIBusID: "0000:03:00.0"}, {PCIBusID: "0000:04:00.0"}},
+		Switches: []agent.SwitchSpec{{PCIBusID: "0000:05:00.0"}},
+	}
+	require.Contains(t, Declared(s), uint16(0))
+	require.NoError(t, Apply(s, Map{0: 1}))
+	require.Equal(t, []agent.RootComplex{{
+		ID: "pci0001:00", DeviceBDFs: []string{"0001:03:00.0", "0001:04:00.0", "0001:05:00.0"},
+	}}, s.NodeShape.Topology.RootComplexes)
+	require.Equal(t, "pci0001:00", s.PCITopology()[0].ID)
 }

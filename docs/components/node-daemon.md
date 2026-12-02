@@ -133,8 +133,10 @@ declared addresses whatever the host uses.
 
 `pcibus` records the moves in `/var/lib/nvml-mock/pci-domains.yaml`, and a
 restarted agent keeps them while the host still avoids the domain it moved to.
-A running agent never renumbers its node. When a new state shows that the host
-now uses a domain the node renders, it keeps it and reports the clash. The
+A running agent never renumbers its node, not even when it rejects a new NIC
+declaration. When a new state shows that the host now uses a domain the node
+renders, it keeps it and reports the clash. A profile that declares no root
+complex hangs its devices off `pci0000:00`, and that root moves with them. The
 agent reports what it did under the `pci-domains` component of `/readyz`,
 which is `off` with the reason on a node the move doesn't apply to, and never
 fails the probe. It also records Events on its pod once per change:
