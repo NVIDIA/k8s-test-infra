@@ -51,6 +51,49 @@
         "node": {
          "type": "object",
          "properties": {
+          "source": {
+           "type": "string"
+          },
+          "template": {
+           "type": "object",
+           "properties": {
+            "capacity": {
+             "type": "object",
+             "additionalProperties": {}
+            },
+            "labels": {
+             "type": "object",
+             "additionalProperties": {
+              "type": "string"
+             }
+            },
+            "taints": {
+             "type": "array",
+             "items": {
+              "type": "object",
+              "properties": {
+               "effect": {
+                "type": "string"
+               },
+               "key": {
+                "type": "string"
+               },
+               "timeAdded": {
+                "type": "string"
+               },
+               "value": {
+                "type": "string"
+               }
+              },
+              "required": [
+               "effect",
+               "key"
+              ]
+             },
+             "x-kubernetes-list-type": "atomic"
+            }
+           }
+          },
           "type": {
            "type": "string"
           }
