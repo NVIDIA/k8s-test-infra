@@ -1056,7 +1056,7 @@ func validateDeviceUUIDs(config *YAMLConfig) error {
 		}
 		byUUID[dev.UUID] = this
 
-		stem := migDeviceUUID(dev.UUID, 0, 0)
+		stem := MIGDeviceUUIDStem(dev.UUID)
 		if other, dup := byMIGStem[stem]; dup {
 			return fmt.Errorf(
 				"device uuids %q and %q differ only where MIG instance ids are spliced in: "+

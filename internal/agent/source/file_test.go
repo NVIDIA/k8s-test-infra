@@ -5,6 +5,7 @@ package source
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1343,6 +1344,59 @@ devices:
 	require.Equal(t, uint64(4096), state.Devices[1].MemoryTotalBytes)
 	for i, device := range state.Devices {
 		require.Equal(t, engine.BaseDevicePCIBusID(i), device.PCIBusID, "device_defaults.pci.bus_id is not an NVML device address")
+		require.Equal(t, device.PCIBusID, state.NVML.GetDevicePCIBusID(i))
+		require.Equal(t, uint32(0x20B010DE), device.PCIDeviceID)
+		require.Equal(t, uint32(0x134F10DE), device.PCISubsystemID)
+	}
+}
+
+func TestCompileState_SparseUUIDAvoidsDeclaredIdentities(t *testing.T) {
+	preferred := engine.DefaultDeviceUUID(0)
+	for _, tc := range []struct{ name, uuid string }{
+		{"exact UUID", preferred},
+		{"same MIG stem", strings.Replace(preferred, "-0000-000000000000", "-abcd-000000000000", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GPU_COUNT", "")
+			data := fmt.Appendf(nil, `
+version: "1.0"
+system: {driver_version: "550.163.01", num_devices: 3}
+devices:
+  - {index: 1, uuid: %q}
+`, tc.uuid)
+			state, err := compileState(data, "")
+			require.NoError(t, err)
+			require.Len(t, state.Devices, 3)
+			uuid := state.Devices[0].UUID
+			require.NotEqual(t, preferred, uuid)
+			require.Equal(t, uuid, state.NVML.GetDeviceUUID(0))
+			require.Equal(t, tc.uuid, state.Devices[1].UUID)
+			require.Equal(t, engine.DefaultDeviceUUID(2), state.Devices[2].UUID)
+
+			t.Setenv("GPU_COUNT", "1")
+			capped, err := compileState(data, "")
+			require.NoError(t, err)
+			require.Len(t, capped.Devices, 1)
+			require.Equal(t, uuid, capped.Devices[0].UUID, "capping must not change the remaining GPU's identity")
+		})
+	}
+}
+
+func TestCompileState_RejectsCollidingSparseBDF(t *testing.T) {
+	t.Setenv("GPU_COUNT", "")
+	bdf := strings.ToUpper(engine.BaseDevicePCIBusID(0))
+	require.True(t, agent.ValidBDF(strings.ToLower(bdf)))
+	for _, tc := range []struct{ name, declaration string }{
+		{"GPU", fmt.Sprintf("devices: [{index: 1, pci: {bus_id: %q}}]", bdf)},
+		{"NVML alias", fmt.Sprintf("devices: [{index: 1, pci: {bus_id: %q}}]", "0000"+bdf)},
+		{"PCIe switch", fmt.Sprintf("nvlink: {switches: [{bdf: %q, device_id: 0x22a310de}]}", bdf)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte("version: '1.0'\nsystem: {driver_version: '550.163.01', num_devices: 2}\n" + tc.declaration)
+			state, err := compileState(data, "")
+			require.ErrorContains(t, err, "duplicate pci bus id")
+			require.Nil(t, state, "a colliding fallback must not reach host staging")
+		})
 	}
 }
 

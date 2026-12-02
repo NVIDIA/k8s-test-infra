@@ -155,7 +155,7 @@ func checkUniqueAddresses(cfg *nvmlconfig.YAMLConfig, nics *nicstate.NICs) error
 	owners := map[string]string{}
 	var errs []error
 	claim := func(addr, owner string) {
-		addr = strings.ToLower(strings.TrimSpace(addr))
+		addr = fileBDFKey(strings.TrimSpace(addr))
 		if addr == "" {
 			return
 		}
@@ -166,7 +166,7 @@ func checkUniqueAddresses(cfg *nvmlconfig.YAMLConfig, nics *nicstate.NICs) error
 		owners[addr] = owner
 	}
 	for i := range declaredDeviceCount(*cfg) {
-		claim(declaredGPUBDF(cfg, i), fmt.Sprintf("GPU %d", i))
+		claim(cfg.GetDevicePCIBusID(i), fmt.Sprintf("GPU %d", i))
 	}
 	if cfg.NVLink != nil {
 		for i, sw := range cfg.NVLink.Switches {
@@ -197,10 +197,8 @@ func nodeName(state *agent.State) string {
 	return state.Node.Hostname
 }
 
-// nicGPUSlots places the profile's GPUs as NIC slots refer to them: by index,
-// at the address and under the root complex the profile declares. Every GPU
-// the profile declares counts, so trimming GPUs with GPU_COUNT never makes a
-// NIC slot that serves one invalid.
+// nicGPUSlots places GPUs at their effective addresses, including explicitly
+// addressed GPUs beyond GPU_COUNT so NICs can still refer to those slots.
 func nicGPUSlots(cfg *nvmlconfig.YAMLConfig) []v1alpha1.GPUSlot {
 	roots := map[string]nvmlconfig.RootComplexConfig{}
 	if cfg.PCIeTopology != nil {
@@ -212,7 +210,7 @@ func nicGPUSlots(cfg *nvmlconfig.YAMLConfig) []v1alpha1.GPUSlot {
 	}
 	var slots []v1alpha1.GPUSlot
 	for i := range declaredDeviceCount(*cfg) {
-		bdf := strings.ToLower(declaredGPUBDF(cfg, i))
+		bdf := strings.ToLower(cfg.GetDevicePCIBusID(i))
 		if !agent.ValidBDF(bdf) {
 			continue
 		}
@@ -223,13 +221,4 @@ func nicGPUSlots(cfg *nvmlconfig.YAMLConfig) []v1alpha1.GPUSlot {
 		slots = append(slots, slot)
 	}
 	return slots
-}
-
-// NIC topology is validated against the declared addresses, not extra PCI
-// functions synthesized by the library for an underspecified profile.
-func declaredGPUBDF(cfg *nvmlconfig.YAMLConfig, i int) string {
-	if pci := cfg.GetDeviceConfig(i).PCI; pci != nil {
-		return pci.BusID
-	}
-	return ""
 }
