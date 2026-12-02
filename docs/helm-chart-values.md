@@ -98,6 +98,10 @@ Kubernetes: `>= 1.28.0-0`
 | integrations.fakeGpuOperator.enabled | bool | `false` | Enable fake-gpu-operator profile integration. |
 | integrations.fakeGpuOperator.profileLabels."run.ai/gpu-profile" | string | `"true"` | Additional label applied to generated fake-gpu-operator profiles. |
 | integrations.fakeGpuOperator.targetNamespace | string | `""` | Namespace where fake-gpu-operator reads profile ConfigMaps. |
+| kwok.dataPlane.batch.maxInFlight | int | `2` | Maximum simultaneous rack-state requests per replica. |
+| kwok.dataPlane.batch.size | int | `100` | Maximum racks per request, from 1 to 100. |
+| kwok.dataPlane.batch.window | string | `"1s"` | Maximum time to collect a partial batch. |
+| kwok.dataPlane.controlPlaneURL | string | `""` | Override when the control-plane Service belongs to another release. |
 | nics.configurations | list | `[]` | The configuration NIC slots run, as an SGPUInventory's `nicConfigurations` select it: each entry names `slots` and one `configuration` of their profile, and a slot appears in one entry at most. A slot no entry names runs its profile's default. For example `[{slots: [nic0, nic1, nic2, nic3], configuration: eth-multiplane}]` runs GB300's ConnectX-8 NICs on Ethernet. |
 | nics.customProfiles | list | `[]` | SNICProfiles for NIC models the chart doesn't ship, in the schema of the files in profiles/nics/, `apiVersion` included. A name must not repeat a shipped profile's. |
 | nics.gpuParents | object | `{}` | Where each GPU sits for `nics.slots`, by GPU index: a root port or a NIC switch port, for example `{0: "0008:05:00.0"}`. A GPU left out has no parent. |

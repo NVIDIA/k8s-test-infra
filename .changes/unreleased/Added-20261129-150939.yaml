@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  mokka-kwok: The data plane fetches rack updates in batches. Use kwok.dataPlane.batch to set the batch size, collection time, and number of concurrent requests.
+time: 2026-11-29T13:09:39Z
+custom:
+  Issue: "1253"

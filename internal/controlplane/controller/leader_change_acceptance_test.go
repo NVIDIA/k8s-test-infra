@@ -298,6 +298,9 @@ func (p *leaderChange) rack(group string) string {
 // fail.
 func failRackUpdates(client *mokkafake.Clientset, subresource string) *atomic.Bool {
 	var stopping atomic.Bool
+	// Informer workers can invoke the fake while this test installs its reactor.
+	client.Lock()
+	defer client.Unlock()
 	client.PrependReactor("update", "sgpuracks", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		if action.GetSubresource() != subresource || !stopping.Load() {
 			return false, nil, nil
