@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
+	"time"
 
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/rest"
@@ -17,8 +19,17 @@ import (
 type Config struct {
 	// Shard is the replica's name. The control plane writes it to the
 	// mokka.nvidia.com/kwok-shard label of each rack it assigns to the replica.
-	Shard      string
-	Kubernetes KubernetesConfig
+	Shard           string
+	Kubernetes      KubernetesConfig
+	ControlPlaneURL string
+	Batch           BatchConfig
+}
+
+// BatchConfig bounds the size, wait time, and concurrency of rack-state requests.
+type BatchConfig struct {
+	Size        int
+	Window      time.Duration
+	MaxInFlight int
 }
 
 // KubernetesConfig controls Kubernetes client construction.
@@ -31,7 +42,11 @@ type KubernetesConfig struct {
 
 // DefaultConfig returns the values used when no flag overrides them.
 func DefaultConfig() Config {
-	return Config{Kubernetes: KubernetesConfig{QPS: 50, Burst: 100}}
+	return Config{
+		Kubernetes:      KubernetesConfig{QPS: 50, Burst: 100},
+		ControlPlaneURL: "http://nvml-mock-control-plane:8080",
+		Batch:           BatchConfig{Size: 100, Window: time.Second, MaxInFlight: 2},
+	}
 }
 
 func (c Config) validate() error {
@@ -44,6 +59,23 @@ func (c Config) validate() error {
 		return errors.New("invalid Kubernetes API limits: QPS and burst must be positive and representable")
 	}
 
+	return c.validateRackClient()
+}
+
+func (c Config) validateRackClient() error {
+	u, err := url.Parse(c.ControlPlaneURL)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return errors.New("expected an http(s) --control-plane-url")
+	}
+	if c.Batch.Size < 1 || c.Batch.Size > 100 {
+		return fmt.Errorf("--batch-size must be between 1 and 100, got %d", c.Batch.Size)
+	}
+	if c.Batch.Window <= 0 {
+		return fmt.Errorf("--batch-window must be greater than zero, got %s", c.Batch.Window)
+	}
+	if c.Batch.MaxInFlight < 1 {
+		return fmt.Errorf("--max-in-flight must be at least 1, got %d", c.Batch.MaxInFlight)
+	}
 	return nil
 }
 

@@ -36,11 +36,12 @@ const rackUIDIndex = "rackUID"
 // Replica serves the racks the control plane assigns to one shard.
 type Replica struct {
 	shard      string
-	racks      cache.SharedIndexInformer
 	rackEvents cache.ResourceEventHandlerRegistration
+	racks      cache.SharedIndexInformer
 	pods       *shardPods
 	podClient  coreclient.PodInterface
 	podWatch   *cache.Reflector
+	fetcher    *rackFetcher
 }
 
 // New validates cfg and builds the replica's clients and caches.
@@ -64,10 +65,10 @@ func New(cfg Config) (*Replica, error) {
 		return nil, fmt.Errorf("create Kubernetes client: %w", err)
 	}
 
-	return newReplica(mokka, kube, cfg.Shard)
+	return newReplica(mokka, kube, cfg)
 }
 
-func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, shard string) (*Replica, error) {
+func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config) (*Replica, error) {
 	racks := mokkainformers.NewFilteredSGPURackInformer(mokka, 0, cache.Indexers{
 		rackUIDIndex: func(obj any) ([]string, error) {
 			rack, err := meta.Accessor(obj)
@@ -76,18 +77,7 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, shard st
 			}
 			return []string{string(rack.GetUID())}, nil
 		},
-	}, func(o *metav1.ListOptions) { o.LabelSelector = labels.Set{inventory.KWOKShardLabel: shard}.String() })
-
-	pods := newShardPods()
-	rackEvents, err := racks.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc:    pods.observeRack,
-		UpdateFunc: func(_, current any) { pods.observeRack(current) },
-		DeleteFunc: pods.removeRack,
-	})
-	if err != nil {
-		return nil, err
-	}
-
+	}, func(o *metav1.ListOptions) { o.LabelSelector = labels.Set{inventory.KWOKShardLabel: c.Shard}.String() })
 	client := kube.CoreV1().Pods(metav1.NamespaceAll)
 	bound := fields.OneTermNotEqualSelector("spec.nodeName", "").String()
 	lw := &cache.ListWatch{
@@ -100,15 +90,24 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, shard st
 			return client.Watch(ctx, opts)
 		},
 	}
+	pods := newShardPods()
 	podWatch := cache.NewReflectorWithOptions(cache.ToListWatcherWithWatchListSemantics(lw, kube), &corev1.Pod{}, pods, cache.ReflectorOptions{Name: "bound Pods"})
-
+	views := newRackViews(pods)
+	fetcher := newRackFetcher(c, views)
+	rackEvents, err := racks.AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc:    fetcher.observe,
+		UpdateFunc: func(_, current any) { fetcher.observe(current) },
+		DeleteFunc: fetcher.remove,
+	})
+	if err != nil {
+		return nil, err
+	}
 	return &Replica{
-		shard:      shard,
-		racks:      racks,
-		rackEvents: rackEvents,
-		pods:       pods,
-		podClient:  client,
-		podWatch:   podWatch,
+		shard: c.Shard, rackEvents: rackEvents, fetcher: fetcher,
+		racks:     racks,
+		pods:      pods,
+		podClient: client,
+		podWatch:  podWatch,
 	}, nil
 }
 
@@ -116,10 +115,11 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, shard st
 func (r *Replica) Run(ctx context.Context) error {
 	group, ctx := errgroup.WithContext(ctx)
 
+	group.Go(func() error { return r.fetcher.run(ctx) })
 	group.Go(func() error { r.racks.RunWithContext(ctx); return nil })
 	group.Go(func() error {
 		// Populate initial rack membership before the first cluster-wide Pod list.
-		if cache.WaitForCacheSync(ctx.Done(), r.rackEvents.HasSynced) {
+		if cache.WaitForCacheSync(ctx.Done(), r.rackEvents.HasSynced) && r.fetcher.waitInitialReads(ctx) {
 			r.podWatch.RunWithContext(ctx)
 		}
 		return nil
@@ -132,23 +132,18 @@ func (r *Replica) Run(ctx context.Context) error {
 	})
 	group.Go(func() error {
 		if cache.WaitForCacheSync(ctx.Done(), r.pods.hasSynced) {
-			zap.L().Info("Rack and Pod caches synced",
-				zap.String("shard", r.shard),
-				zap.Int("racks", len(r.racks.GetStore().ListKeys())),
-				zap.Int("boundPods", r.pods.podCount()),
-			)
+			zap.L().Info("Rack and Pod caches synced", zap.String("shard", r.shard), zap.Int("racks", len(r.racks.GetStore().ListKeys())),
+				zap.Int("boundPods", r.pods.podCount()))
 		}
 		return nil
 	})
-
 	return group.Wait()
 }
 
-// Readiness reports whether the rack and Pod caches have synced.
+// Readiness reports whether the replica has synced the required caches.
 func (r *Replica) Readiness() health.Probe {
 	if !r.rackEvents.HasSynced() || !r.pods.hasSynced() {
 		return health.Unhealthy("waiting for rack and pod caches")
 	}
-
 	return health.OK()
 }

@@ -20,11 +20,17 @@ func TestConfigValidate(t *testing.T) {
 	require.NoError(t, valid.validate())
 
 	for name, mutate := range map[string]func(*Config){
-		"empty shard":   func(c *Config) { c.Shard = "" },
-		"invalid shard": func(c *Config) { c.Shard = "bad/name" },
-		"zero QPS":      func(c *Config) { c.Kubernetes.QPS = 0 },
-		"NaN QPS":       func(c *Config) { c.Kubernetes.QPS = math.NaN() },
-		"zero burst":    func(c *Config) { c.Kubernetes.Burst = 0 },
+		"no endpoint":        func(c *Config) { c.ControlPlaneURL = "" },
+		"invalid endpoint":   func(c *Config) { c.ControlPlaneURL = "file:///rack" },
+		"empty batch":        func(c *Config) { c.Batch.Size = 0 },
+		"oversized batch":    func(c *Config) { c.Batch.Size = 101 },
+		"empty batch window": func(c *Config) { c.Batch.Window = 0 },
+		"no workers":         func(c *Config) { c.Batch.MaxInFlight = 0 },
+		"empty shard":        func(c *Config) { c.Shard = "" },
+		"invalid shard":      func(c *Config) { c.Shard = "bad/name" },
+		"zero QPS":           func(c *Config) { c.Kubernetes.QPS = 0 },
+		"NaN QPS":            func(c *Config) { c.Kubernetes.QPS = math.NaN() },
+		"zero burst":         func(c *Config) { c.Kubernetes.Burst = 0 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
