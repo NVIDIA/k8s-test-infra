@@ -79,7 +79,7 @@ func testFetcher(t *testing.T, opts BatchConfig) (*rackFetcher, <-chan batchCall
 	t.Cleanup(pods.backfills.ShutDown)
 	nodes := cache.NewStore(cache.MetaNamespaceKeyFunc)
 	require.NoError(t, nodes.Add(&metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "worker-uid"}}))
-	f, err := newRackFetcher(Config{ControlPlaneURL: server.URL + "/mokka/", Batch: opts}, newRackViews(pods, nodes))
+	f, err := newRackFetcher(Config{ControlPlaneURL: server.URL + "/mokka/", Batch: opts}, newRackViews(pods, nodes, func(string) {}))
 	require.NoError(t, err)
 	f.retries = workqueue.NewTypedItemExponentialFailureRateLimiter[*trackedRack](20*time.Millisecond, 100*time.Millisecond)
 	ctx, cancel := context.WithCancel(t.Context())
