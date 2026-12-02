@@ -21,6 +21,10 @@ type Port struct {
 	NodeGUID string
 	LID      uint16
 	CAName   string
+	// Num is the port's number on its device, from 1, and NumPorts how many
+	// ports the graph holds of that device (same NodeGUID).
+	Num      int
+	NumPorts int
 	NodeName string
 	PodIP    string
 	Local    bool
@@ -42,6 +46,7 @@ func Build(local []protocol.PortAdvert, peers map[string]registry.Peer) *Graph {
 			NodeGUID: coalesceGUID(p.NodeGUID, p.PortGUID),
 			LID:      p.LID,
 			CAName:   p.CAName,
+			Num:      max(p.Port, 1),
 			Local:    true,
 		})
 	}
@@ -51,10 +56,18 @@ func Build(local []protocol.PortAdvert, peers map[string]registry.Peer) *Graph {
 			NodeGUID: nodeGUIDFromPortGUID(guid),
 			LID:      peer.LID,
 			CAName:   peer.CAName,
+			Num:      max(peer.Port, 1),
 			NodeName: peer.NodeName,
 			PodIP:    peer.PodIP,
 			Local:    false,
 		})
+	}
+	perNode := map[string]int{}
+	for _, p := range ports {
+		perNode[p.NodeGUID]++
+	}
+	for i := range ports {
+		ports[i].NumPorts = perNode[ports[i].NodeGUID]
 	}
 	slices.SortFunc(ports, func(a, b Port) int {
 		return cmp.Compare(a.PortGUID, b.PortGUID)
@@ -98,7 +111,17 @@ func (g *Graph) MasterSM() (Port, bool) {
 	return g.ports[0], true
 }
 
-// ByCAName returns the local port for an HCA name (e.g. mlx5_0).
+// ByCAPort returns the local port num of an HCA, such as mlx5_0's port 1.
+func (g *Graph) ByCAPort(caName string, num int) (Port, bool) {
+	for _, p := range g.ports {
+		if p.CAName == caName && p.Num == num && p.Local {
+			return p, true
+		}
+	}
+	return Port{}, false
+}
+
+// ByCAName returns the first local port for an HCA name (e.g. mlx5_0).
 func (g *Graph) ByCAName(caName string) (Port, bool) {
 	for _, p := range g.ports {
 		if p.CAName == caName && p.Local {

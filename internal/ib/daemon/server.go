@@ -337,7 +337,7 @@ func (s *Server) handleSend(c net.Conn, req protocol.SendReq) error {
 	s.graphMu.RLock()
 	g := s.graph
 	s.graphMu.RUnlock()
-	if resp, ok := subnet.TrySynthesize(req.MAD, g, h.caName); ok {
+	if resp, ok := subnet.TrySynthesize(req.MAD, g, h.caName, h.port); ok {
 		h.mu.Lock()
 		h.recvQ = append(h.recvQ, resp)
 		h.mu.Unlock()

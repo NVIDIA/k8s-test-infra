@@ -29,7 +29,7 @@ func IsSMPSend(umad []byte) bool {
 }
 
 //nolint:cyclop // existing complexity; refactor deferred
-func resolveTarget(g *fabric.Graph, mad []byte, lid uint16, localCA string) (fabric.Port, bool) {
+func resolveTarget(g *fabric.Graph, mad []byte, lid uint16, localCA string, localPort int) (fabric.Port, bool) {
 	if g == nil {
 		return fabric.Port{}, false
 	}
@@ -44,10 +44,10 @@ func resolveTarget(g *fabric.Graph, mad []byte, lid uint16, localCA string) (fab
 	// ib_resolve_self uses DLID 0/0xffff with hopCnt=0; everything with hopCnt>0
 	// is a genuine outbound DR walk (path[0] is reserved per IB spec 14.2.1.2).
 	if (lid == 0 || lid == 0xffff) && hopCnt <= 0 {
-		return g.ByCAName(localCA)
+		return g.ByCAPort(localCA, localPort)
 	}
 
-	current, ok := g.ByCAName(localCA)
+	current, ok := g.ByCAPort(localCA, localPort)
 	if !ok {
 		return fabric.Port{}, false
 	}

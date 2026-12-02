@@ -91,7 +91,7 @@ func TestResolveTarget_DROneHopPeerNotLocal(t *testing.T) {
 	// path[0] is reserved per IB spec 14.2.1.2; first outbound port is path[1].
 	mad[ibDRPathByteOff+1] = 1
 
-	p, ok := resolveTarget(g, mad, 0xffff, "mlx5_0")
+	p, ok := resolveTarget(g, mad, 0xffff, "mlx5_0", 1)
 	require.True(t, ok, "expected peer resolve")
 	require.NotEqual(t, "a088:c203:00ab:5601", p.PortGUID, "DR hop 1 should target peer, got local port GUID %s", p.PortGUID)
 	require.Equal(t, "a088:c203:00ab:2001", p.PortGUID, "peer GUID: got %s", p.PortGUID)
@@ -113,7 +113,7 @@ func TestResolveTarget_TwoHopDifferentPeer(t *testing.T) {
 	mad[ibDRPathByteOff+1] = 1
 	mad[ibDRPathByteOff+2] = 1
 
-	p, ok := resolveTarget(g, mad, 0xffff, "mlx5_0")
+	p, ok := resolveTarget(g, mad, 0xffff, "mlx5_0", 1)
 	require.True(t, ok, "expected two-hop resolve")
 	require.NotEqual(t, "a088:c203:00ab:5601", p.PortGUID, "two-hop must not resolve to local port")
 	// second hop should land on the other peer pod when two remotes exist
