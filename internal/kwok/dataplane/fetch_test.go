@@ -68,7 +68,7 @@ func testFetcher(t *testing.T, opts BatchConfig) (*rackFetcher, <-chan batchCall
 	t.Cleanup(server.Close)
 	pods := newShardPods()
 	t.Cleanup(pods.backfills.ShutDown)
-	f := newRackFetcher(Config{ControlPlaneURL: server.URL, Batch: opts}, newRackViews(pods))
+	f := newRackFetcher(Config{ControlPlaneURL: server.URL, Batch: opts}, newRackViews(pods, func(string) {}))
 	f.retries = workqueue.NewTypedItemExponentialFailureRateLimiter[*trackedRack](20*time.Millisecond, 100*time.Millisecond)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
