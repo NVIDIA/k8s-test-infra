@@ -45,8 +45,9 @@ VPD, RDMA devices and network interfaces from the resolved NIC state
 (`State.NICs`), creates a real link per Ethernet port, answers LLDP on each
 link, and serves the result to selected node daemons that read the host's
 `/sys` and `/proc`. Each choice below lists its options with pros and cons and
-tags the recommended one. Every recommended option was run in a prototype
-(Appendix A).
+tags the recommended one. Prototypes ran the recommended options for
+D1–D13 and D17 ([Appendix A](#appendix-a-validation)); D14, D15 and D16 are
+policy and test-harness choices that weren't prototyped.
 
 ## Motivation
 
@@ -68,7 +69,11 @@ and a static Go reader can't see the GPU UUIDs in `/proc/driver/nvidia`.
   they are.
 - Every surface that degrades says so: a `/readyz` component and a Warning
   Event, never only a log line.
-- Nothing is left on a node after a restart, a SIGKILL or an uninstall.
+- No links, network namespaces or processes are left on a node after a
+  restart, a SIGKILL or an uninstall. Mokka's files under `/var/lib/nvml-mock`
+  and `/run/nvml-mock` stay after an uninstall, as today; these include the
+  simulated `/sys` layer ([D12](#d12-merging-simulated-entries-into-a-hostpath-sys))
+  and `lldpd`'s generated config.
 - No failure in the NIC surfaces blocks GPUs or fails a container (fail open).
 
 ### Non-Goals
@@ -349,8 +354,13 @@ the veth does.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **Ports die with the agent: the kernel removes them with the agent-held namespace, and the agent re-creates them on start. A clean stop sends TTL 0; `lldpd` and the frame sender restart with the agent** (recommended, decided) | Nothing is ever left behind, SIGKILL included; no RBAC change; no restart-vs-uninstall logic | A running consumer loses all 18 `device` links when the agent restarts, until the consumer restarts; a consumer created while the agent is down isn't served. Acceptable for short-lived test clusters; the e2e installs Topograph after Mokka is ready |
+| **Ports die with the agent: the kernel removes them with the agent-held namespace, and the agent re-creates them on start. A clean stop sends TTL 0; `lldpd` and the frame sender restart with the agent** (recommended, decided) | No links or processes are ever left behind, SIGKILL included; no RBAC change; no restart-vs-uninstall logic | A running consumer loses all 18 `device` links when the agent restarts, until the consumer restarts; a consumer created while the agent is down isn't served. Acceptable for short-lived test clusters; the e2e installs Topograph after Mokka is ready |
 | Ports persist: far ends in a pinned namespace, node ends tagged with Mokka's alias; on start the agent adopts what matches, re-creates what doesn't and deletes aliased links it no longer declares; the sys layer and `/proc/driver` mirror persist; a restart sends no TTL 0 | Validated: container restart, SIGKILL and rollout restart kept the same interface indexes, all 18 `device` links and 16 NICs in Topograph | The agent must tell a restart from an uninstall: on SIGTERM it reads its own DaemonSet and keeps state only on a 200 without `deletionTimestamp`, which needs RBAC `get daemonsets`; after a SIGKILL during an uninstall, links stay until the next install |
+
+This goes against the sys-delivery and integration prototypes, which
+recommended persistence ([Appendix A](#appendix-a-validation)). The simpler
+lifecycle was chosen because Mokka runs in short-lived test clusters, and the
+cost above is recorded.
 
 A two-way door: moving to persistence later changes only the agent's port
 code (pin the namespace, adopt by alias, the DaemonSet check and its RBAC).
@@ -444,10 +454,21 @@ overlay adds, and a simulated RDMA device through its PF,
 when no name matches. A merged `class/infiniband` is not part of M1 (Open
 Questions).
 
-Agent rules: probe that the kernel accepts sysfs as an overlay lower layer
-before emitting any overlay; list a port only while its veth exists; change
-layer files in place, not by rename; on teardown, empty the layer but keep its
-top-level directories.
+Agent rules:
+
+- Probe that the kernel accepts sysfs as an overlay lower layer before
+  emitting any overlay.
+- List a port only while its veth exists.
+- Change layer files in place, not by rename.
+- Keep the layer when the agent stops, and bring it up to date in place on the
+  next start. An overlay over sysfs keeps serving the old content of a lower
+  entry that was deleted and re-created. Measured on Kind: a refilled layer
+  shows old contents and empty listings, and a re-linked symlink keeps its old
+  target.
+- Empty the layer, keeping its top-level directories, only when the node stops
+  serving it: the gate is off, or the profile has no NIC slots.
+- `helm uninstall` leaves the layer in `/var/lib/nvml-mock`, like the agent's
+  other files there.
 
 #### D13. GPU procfs for static Go readers
 
@@ -491,7 +512,7 @@ Topograph's enumeration fails every refresh with `ENOTDIR`.
 | Option | Pros | Cons |
 |---|---|---|
 | **On for every profile with NIC slots: the NIC tree, veths, `lldpd`, hostPath delivery, the procfs hook and the domain remap. One beta gate, `NodeNetworkSurfaces`, on by default, turns all of it off** (recommended, decided) | The Topograph team needs no configuration; GPU-only profiles get no links or daemons; one kill switch, as `IMEXDownload` has | GPU domains move on hosts that use them (D5); one more gate to graduate |
-| An alpha gate, off by default | Nothing new runs unless asked | The Topograph team must know to turn it on; no measured cost justifies it (about 15 MB and 5 millicores per node) |
+| An alpha gate, off by default | Nothing new runs unless asked | The Topograph team must know to turn it on; no measured cost justifies it (about 15 MB and 0.5 millicores per node) |
 | A chart value per profile | Fine-grained | Several switches for one behaviour; not how Mokka stages features |
 
 Health reporting: every M1 surface that can degrade reports it the same way, so
@@ -676,8 +697,9 @@ Backs [D6](#d6-ethernet-port-mechanism), [D7](#d7-who-sends-the-switch-side-of-l
 - Two switch sides were compared. One `lldpd` per stand-in switch, each in its
   own namespace, took 17 processes per node (12 `lldpd` and 5 namespace
   holders). The agent writing each port's frame over `AF_PACKET` took 2 `lldpd`
-  processes and the sender, about 15 MB RSS in all. Both passed the same
-  checks.
+  processes and the sender, about 15 MB RSS in all. Idle CPU was the same
+  for both, about 0.5 millicores, almost all of it the node's `lldpd`. Both
+  passed the same checks.
 - Far ends in the node's own namespace failed next to a node's own `lldpd`
   (Debian's 1.0.16 on all interfaces): Mokka's socket listed the node itself as
   a second neighbor on every port, and Topograph rejected every port. After a
