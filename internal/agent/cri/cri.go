@@ -115,8 +115,10 @@ func (s *Simulator) apply(ctx context.Context, state *agent.State, strict bool) 
 		proceed, setupErr = s.prepare()
 	}
 
-	if err := s.publishSpecs(state); err != nil {
-		return err
+	if !strict || setupErr == nil {
+		if err := s.publishSpecs(state); err != nil {
+			return err
+		}
 	}
 
 	switch {
