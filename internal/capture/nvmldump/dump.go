@@ -68,14 +68,16 @@ func runDump(stdout, stderr io.Writer) int {
 		return out.end(nil, 1, stderr)
 	}
 
-	devs := make([]any, count)
+	devs := make([]any, 0, count)
+	exitCode := 0
 	for i := 0; i < count; i++ {
 		dev, ret := nvml.DeviceGetHandleByIndex(i)
 		if ret != nvml.SUCCESS {
 			_, _ = fmt.Fprintf(stderr, "DeviceGetHandleByIndex(%d): %s\n", i, retName(ret))
-			return out.end(nil, 1, stderr)
+			exitCode = 1
+			break
 		}
-		devs[i] = dev
+		devs = append(devs, dev)
 	}
 
 	skipped := map[string]bool{}
@@ -93,7 +95,7 @@ func runDump(stdout, stderr io.Writer) int {
 		list = append(list, name)
 	}
 	sort.Strings(list)
-	return out.end(list, 0, stderr)
+	return out.end(list, exitCode, stderr)
 }
 
 // emitter writes a dump as one JSON document, a piece at a time, redacting

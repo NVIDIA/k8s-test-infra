@@ -190,7 +190,8 @@ func isP2PStatusGetter(t reflect.Type, peers []any) bool {
 	return true
 }
 
-// callP2PStatus records GetP2PStatus for every (peer, capability) pair.
+// Self-pairs and P2P_CAPS_INDEX_UNKNOWN are probed alongside cross-GPU pairs
+// so the dump captures self-status and out-of-range error behavior.
 func callP2PStatus(m reflect.Value, peers []any, calls map[string]call, inv func(reflect.Value, []reflect.Value) call) {
 	for idx, peer := range peers {
 		pv := reflect.ValueOf(peer)
