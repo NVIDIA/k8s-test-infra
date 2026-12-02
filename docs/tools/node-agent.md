@@ -199,7 +199,11 @@ matches, the agent can re-apply the last saved assignment locally.
   replaying the old assignment, even if delivery is unreachable. Do not fetch
   another snapshot until the withdrawal completes and its cursor is saved.
 - **Matching completed withdrawal (tombstone):** Stay idle without repeating
-  cleanup. Poll delivery with the saved withdrawal cursor.
+  cleanup unless the agent recorded ownership for a newer assignment but was
+  interrupted before saving it as applied. In that case, clean up any partial
+  publication before polling. In either case, report the tombstone cursor as
+  `LastApplied` when polling. Any recorded newer assignment intent still sets
+  the minimum cursor the agent will accept.
 - **Stale known ownership:** If the API confirms that the Node is absent,
   being deleted, or replaced, or if the delivery origin changed, withdraw
   assets covered by the trusted ownership record instead of replaying the
