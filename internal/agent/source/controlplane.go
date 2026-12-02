@@ -30,7 +30,7 @@ type snapshotClient interface {
 
 type checkpointStore interface {
 	load(delivery.NodeIdentity) (checkpointContents, error)
-	claim(delivery.NodeIdentity, *delivery.Response) error
+	record(owner *delivery.NodeIdentity, snapshot, intent *delivery.Response) error
 	save(delivery.Response) error
 	clear() error
 }
@@ -117,8 +117,9 @@ type deliveryProgress struct {
 	node         delivery.NodeIdentity
 	verifiedAt   time.Time
 	committed    *delivery.Response
-	pending      *delivery.Response // accepted high-water mark, including a failed application
-	materialized bool
+	intent       *delivery.Response // durable floor for fresh offers
+	pending      *delivery.Response // local replay or authorized retry
+	materialized bool               // pending has completed host reconciliation
 	owned        bool
 	fenced       bool
 }
@@ -137,20 +138,29 @@ func (s *ControlPlaneSource) poll(ctx context.Context, p *deliveryProgress, reco
 		return errors.New("cannot verify identity: Node is absent")
 	}
 
-	// Restore a matching cache even without a reachable control plane. If a
-	// newer candidate failed previously, retry it even during the outage.
+	// Recover locally even without a reachable control plane. An interrupted
+	// withdrawal must complete before any assignment can reopen publication.
 	applyErr := s.apply(ctx, p, p.pending, reconcile)
-	if p.fenced || ctx.Err() != nil {
+	if p.fenced || ctx.Err() != nil || (p.intent != nil && p.intent.State == delivery.Unassigned) {
 		return applyErr
 	}
 	snapshot, err := s.fetch(ctx, p, reconcile)
 	if err != nil {
 		return errors.Join(applyErr, err)
 	}
+	floor := p.intent
+	if floor == nil {
+		floor = p.committed
+	}
+	if floor != nil {
+		if err := snapshot.ValidateSuccessor(*floor); err != nil {
+			return errors.Join(applyErr, err)
+		}
+	}
 	if p.pending != nil && snapshot.Cursor == p.pending.Cursor {
 		return errors.Join(applyErr, snapshot.ValidateSuccessor(*p.pending))
 	}
-	return s.offer(ctx, p, snapshot, reconcile)
+	return s.apply(ctx, p, &snapshot, reconcile)
 }
 
 func (s *ControlPlaneSource) fetch(ctx context.Context, p *deliveryProgress, reconcile agent.DeliveryReconcile) (delivery.Response, error) {
@@ -166,15 +176,6 @@ func (s *ControlPlaneSource) fetch(ctx context.Context, p *deliveryProgress, rec
 	return snapshot, err
 }
 
-func (s *ControlPlaneSource) offer(ctx context.Context, p *deliveryProgress, snapshot delivery.Response, reconcile agent.DeliveryReconcile) error {
-	if p.pending != nil {
-		if err := snapshot.ValidateSuccessor(*p.pending); err != nil {
-			return err
-		}
-	}
-	return s.apply(ctx, p, &snapshot, reconcile)
-}
-
 func (s *ControlPlaneSource) verifyNode(ctx context.Context, p *deliveryProgress, reconcile agent.DeliveryReconcile) error {
 	lookupCtx, cancel := context.WithTimeout(ctx, identityTimeout)
 	defer cancel()
@@ -187,7 +188,10 @@ func (s *ControlPlaneSource) verifyNode(ctx context.Context, p *deliveryProgress
 	}
 	if p.fenced {
 		if p.owned {
-			if err := s.fence(ctx, reconcile, nil); err != nil {
+			if err := withdrawStale(ctx, reconcile); err != nil {
+				return err
+			}
+			if err := s.store.clear(); err != nil {
 				return err
 			}
 		}
@@ -210,27 +214,37 @@ func (s *ControlPlaneSource) restoreCheckpoint(ctx context.Context, p *deliveryP
 		}
 		zap.L().Warn("ignoring unusable control-plane checkpoint snapshot", zap.Error(err))
 	}
-	if cached.owned && (cached.snapshot == nil || cached.snapshot.State == delivery.Unassigned) {
-		// There may be host state from an interrupted apply, even when
-		// there is no verified assignment to replay.
-		if err := s.fence(ctx, reconcile, cached.snapshot); err != nil {
+	pending := cached.snapshot
+	if cached.intent != nil && cached.intent.State == delivery.Unassigned {
+		// Never replay the old assignment once withdrawal has been authorized.
+		pending = cached.intent
+	} else if cached.owned && (cached.snapshot == nil || cached.snapshot.State == delivery.Unassigned) {
+		// An interrupted assignment with no assigned baseline cannot be
+		// replayed. Clean it up without forgetting the floor for fresh offers.
+		if err := withdrawStale(ctx, reconcile); err != nil {
 			return err
+		}
+		var cleanupErr error
+		if cached.snapshot == nil && cached.intent == nil {
+			cleanupErr = s.store.clear()
+		} else {
+			cleanupErr = s.store.record(nil, cached.snapshot, cached.intent)
+		}
+		if cleanupErr != nil {
+			return cleanupErr
 		}
 		cached.owned = false
 	}
 	p.node, p.owned = node, cached.owned
-	p.committed, p.pending = cached.snapshot, cached.snapshot
+	p.committed, p.intent, p.pending = cached.snapshot, cached.intent, pending
 	return nil
 }
 
-func (s *ControlPlaneSource) fence(ctx context.Context, reconcile agent.DeliveryReconcile, tombstone *delivery.Response) error {
+func withdrawStale(ctx context.Context, reconcile agent.DeliveryReconcile) error {
 	if err := reconcile(ctx, nil, nil); err != nil {
 		return fmt.Errorf("withdraw stale delivery ownership: %w", err)
 	}
-	if tombstone != nil {
-		return s.store.save(*tombstone)
-	}
-	return s.store.clear()
+	return nil
 }
 
 func (s *ControlPlaneSource) apply(ctx context.Context, p *deliveryProgress, candidate *delivery.Response, reconcile agent.DeliveryReconcile) error {
@@ -252,7 +266,7 @@ func (s *ControlPlaneSource) apply(ctx context.Context, p *deliveryProgress, can
 	if err := s.store.save(*candidate); err != nil {
 		return err
 	}
-	p.committed = candidate
+	p.committed, p.intent = candidate, nil
 	p.owned = candidate.State == delivery.Assigned
 	return nil
 }
@@ -267,29 +281,32 @@ func (s *ControlPlaneSource) materialize(ctx context.Context, p *deliveryProgres
 	if err != nil {
 		return fmt.Errorf("project control-plane snapshot: %w", err)
 	}
-	// Keep the fence once reconciliation can mutate the host, even on error.
-	p.pending, p.materialized = candidate, false
 	if candidate.State == delivery.Unassigned && !p.owned {
+		p.pending = candidate
 		return nil
 	}
-	var claim func() error
-	if candidate.State == delivery.Assigned {
-		claim = func() error { return s.claim(p) }
-	}
-	if err := reconcile(ctx, state, claim); err != nil {
+	// The callback runs after enrichment and before host mutation. A local
+	// baseline replay must not replace a newer intent or advance the receipt.
+	authorized := false
+	if err := reconcile(ctx, state, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if candidate != p.committed && candidate != p.intent {
+			if err := s.store.record(&p.node, p.committed, candidate); err != nil {
+				return err
+			}
+			p.intent = candidate
+		}
+		p.pending, p.materialized, p.owned = candidate, false, true
+		authorized = true
+		return nil
+	}); err != nil {
 		return fmt.Errorf("apply control-plane snapshot: %w", err)
 	}
-	return nil
-}
-
-func (s *ControlPlaneSource) claim(p *deliveryProgress) error {
-	if p.owned {
-		return nil
+	if !authorized {
+		return errors.New("delivery reconcile completed without mutation authorization")
 	}
-	if err := s.store.claim(p.node, p.committed); err != nil {
-		return err
-	}
-	p.owned = true
 	return nil
 }
 

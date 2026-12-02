@@ -280,8 +280,17 @@ func (a *Agent) requeues(ctx context.Context) <-chan struct{} {
 // Stage holds the staging lock while replacing the tree NRI injects,
 // while the daemons and Apply publish nothing NRI reads when it decides.
 func (a *Agent) reconcile(ctx context.Context, state *State) error {
+	return a.reconcileBeforeStage(ctx, state, nil)
+}
+
+func (a *Agent) reconcileBeforeStage(ctx context.Context, state *State, beforeStage func() error) error {
 	a.reportNICs(state)
 	if err := a.withStagingLock(ctx, func() error {
+		if beforeStage != nil {
+			if err := beforeStage(); err != nil {
+				return err
+			}
+		}
 		return a.stage(ctx, state)
 	}); err != nil {
 		return err
