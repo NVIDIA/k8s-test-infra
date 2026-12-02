@@ -190,9 +190,10 @@ func TestHostDriverRunsTheDriverCommandsInTheNodesRoot(t *testing.T) {
 	exec := "-n default exec " + pod + " -c c -- chroot /host "
 	for file, want := range map[string]string{
 		"smi-q.xml":              "nvidia-smi -q -x",
-		"proc-nvidia-params.txt": "cat /proc/driver/nvidia/params",
-		"proc-capabilities.txt":  "sh -c for f in $(find /proc/driver/nvidia/capabilities",
-		"proc-mig-minors.txt":    "cat /proc/driver/nvidia-caps/mig-minors",
+		"proc-nvidia-params.txt":     "cat /proc/driver/nvidia/params",
+		"proc-capabilities.txt":      "sh -c for f in $(find /proc/driver/nvidia/capabilities",
+		"proc-nvswitch-devices.txt":  "sh -c for f in $(find /proc/driver/nvidia-nvswitch/devices",
+		"proc-mig-minors.txt":        "cat /proc/driver/nvidia-caps/mig-minors",
 	} {
 		got, err := os.ReadFile(filepath.Join(out, "node-a", file))
 		require.NoError(t, err)
