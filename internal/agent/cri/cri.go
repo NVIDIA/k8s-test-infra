@@ -114,18 +114,19 @@ func (s *Simulator) apply(ctx context.Context, state *agent.State, strict bool) 
 		proceed, setupErr = s.prepare()
 	}
 
-	if !strict || setupErr == nil {
-		if err := s.publishSpecs(state); err != nil {
-			return err
-		}
+	if strict && setupErr != nil {
+		return setupErr
 	}
+	if err := s.publishSpecs(state); err != nil {
+		return err
+	}
+	return s.finishSetup(ctx, proceed, setupErr, strict)
+}
 
+func (s *Simulator) finishSetup(ctx context.Context, proceed bool, setupErr error, strict bool) error {
 	switch {
 	case setupErr != nil:
 		zap.L().Error("container runtime setup failed", zap.String("simulator", name), zap.Error(setupErr))
-		if strict {
-			return setupErr
-		}
 	case proceed:
 		err := s.setUp(ctx)
 		if strict && err != nil {
