@@ -77,6 +77,7 @@ func testFetcher(t *testing.T, opts BatchConfig) (*rackFetcher, <-chan batchCall
 	t.Cleanup(server.Close)
 	pods := newShardPods()
 	t.Cleanup(pods.backfills.ShutDown)
+	t.Cleanup(pods.allocations.ShutDown)
 	f, err := newRackFetcher(Config{ControlPlaneURL: server.URL + "/mokka/", Batch: opts}, newRackViews(pods, func(labelTarget) {}))
 	require.NoError(t, err)
 	f.retries = workqueue.NewTypedItemExponentialFailureRateLimiter[*trackedRack](20*time.Millisecond, 100*time.Millisecond)
@@ -396,6 +397,7 @@ func TestRackWatchQueuesEachReleaseOnce(t *testing.T) {
 	var notified []labelTarget
 	views := newRackViews(newShardPods(), func(target labelTarget) { notified = append(notified, target) })
 	t.Cleanup(views.pods.backfills.ShutDown)
+	t.Cleanup(views.pods.allocations.ShutDown)
 	f := &rackFetcher{rackViews: views, queue: workqueue.NewTypedDelayingQueue[*trackedRack]()}
 	t.Cleanup(f.queue.ShutDown)
 	rack := watchedRack("rack", 1)
@@ -425,6 +427,7 @@ func TestRackUpdateQueuesOnlyAffectedNodes(t *testing.T) {
 	var notified []string
 	views := newRackViews(newShardPods(), func(target labelTarget) { notified = append(notified, string(target.uid)) })
 	t.Cleanup(views.pods.backfills.ShutDown)
+	t.Cleanup(views.pods.allocations.ShutDown)
 	item := &trackedRack{ref: state.RackKey{Name: "rack", UID: "rack-uid"}, bindings: map[types.UID]rackBinding{"a-uid": {name: "a", generation: 1}, "b-uid": {name: "b", generation: 1, index: 1}}}
 	publish := func(generation int64, slots []state.Slot, software *api.SGPUSoftware, want ...string) {
 		t.Helper()

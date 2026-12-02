@@ -73,6 +73,7 @@ func publicationFixture(t *testing.T) (*nodeResourcePublisher, *kubefake.Clients
 	t.Cleanup(p.queue.ShutDown)
 	views := newRackViews(newShardPods(), p.queue.Add)
 	t.Cleanup(views.pods.backfills.ShutDown)
+	t.Cleanup(views.pods.allocations.ShutDown)
 	p.views = views
 	target := labelTarget{rack: state.RackKey{Name: rack.Name, UID: rack.UID}, uid: node.UID}
 	nodeState := nodeState{rack: &state.RackState{Rack: state.Rack{Name: rack.Name, UID: rack.UID, PublishedGeneration: 4, Identity: rack.Spec.Identity}, Node: mokkav1.SGPUNode{GPUs: mokkav1.SGPUGPUs{Model: mokkav1.GPUModel{ProductName: "NVIDIA A100"}, Memory: mokkav1.GPUMemory{Capacity: resource.MustParse("40Gi")}}}}, Slot: state.Slot{NodeRef: rack.Spec.Nodes[0].NodeRef, GPUs: make([]state.GPU, 8)}}
