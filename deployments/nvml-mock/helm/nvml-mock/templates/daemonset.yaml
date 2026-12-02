@@ -655,12 +655,6 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 1Mi
-        {{- if $nicSlots }}
-        - name: lldpd-socket
-          hostPath:
-            path: {{ $lldpdSocketDir }}
-            type: DirectoryOrCreate
-        {{- end }}
         {{- if ne .Values.nri.overlay.hostPath "/var/lib/nvml-mock" }}
         - name: nri-overlay
           hostPath:
@@ -673,6 +667,12 @@ spec:
             path: {{ .Values.nri.cdiSpecDir }}
             type: DirectoryOrCreate
         {{- end }}
+        {{- end }}
+        {{- if $nicSlots }}
+        - name: lldpd-socket
+          hostPath:
+            path: {{ $lldpdSocketDir }}
+            type: DirectoryOrCreate
         {{- end }}
         - name: driver-root-link
           hostPath:

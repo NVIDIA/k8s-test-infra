@@ -1559,3 +1559,24 @@ tests:
             hostPath:
               path: /run/nvml-mock/lldpd
               type: DirectoryOrCreate
+
+  - it: should mount the lldpd socket directory with NRI off
+    set:
+      gpu:
+        profile: gb300
+      nri:
+        enabled: false
+    asserts:
+      # Without NRI the node agent is a regular container.
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: lldpd-socket
+            mountPath: /run/nvml-mock/lldpd
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: lldpd-socket
+            hostPath:
+              path: /run/nvml-mock/lldpd
+              type: DirectoryOrCreate

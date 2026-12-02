@@ -180,7 +180,9 @@ func (l *lldpLoop) shutdown() {
 // neighbor, later once every one has.
 func (l *lldpLoop) check(ctx context.Context) time.Duration {
 	if l.exited == nil {
+		l.s.mu.Lock()
 		l.s.reportLLDP()
+		l.s.mu.Unlock()
 		return l.s.timing.checkPending
 	}
 	got, err := l.s.lldpd.Neighbors(ctx)
