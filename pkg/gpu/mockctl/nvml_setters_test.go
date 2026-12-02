@@ -450,6 +450,29 @@ func TestPowerPolicySetters_FailWithoutADocumentPath(t *testing.T) {
 	require.Error(t, SetPowerSmoothingState("", 0, true))
 	require.Error(t, SetPowerSmoothingActiveProfile("", 0, 1))
 	require.Error(t, SetPowerSmoothingProfileParam("", 0, 1, engine.PowerSmoothingParamPercentTMPFloor, 50))
+	require.Error(t, SetAdaptiveTGPRequest("", 0, true))
+}
+
+// The in-band request lands beside the administrator policy the profile
+// declares, without replacing it.
+func TestSetAdaptiveTGPRequest_KeepsTheProfilePolicy(t *testing.T) {
+	t.Parallel()
+	path := overridePath(t)
+
+	require.NoError(t, SetAdaptiveTGPRequest(path, 0, true))
+
+	doc, err := Load(path)
+	require.NoError(t, err)
+	overrides := &engine.ConfigOverrideDoc{All: doc.All, Devices: doc.Devices}
+	allowed := false
+	profile := &engine.DeviceConfig{Power: &engine.PowerConfig{
+		AdaptiveTGP: &engine.AdaptiveTGPConfig{Supported: true, AllowedByAdmin: &allowed, AdjustedLimitMW: 1_900_000},
+	}}
+	merged, err := engine.MergeDeviceConfig(profile, overrides.DeviceConfigOverride(0))
+	require.NoError(t, err)
+	require.Equal(t, &engine.AdaptiveTGPConfig{
+		Supported: true, Requested: "enabled", AllowedByAdmin: &allowed, AdjustedLimitMW: 1_900_000,
+	}, merged.Power.AdaptiveTGP)
 }
 
 func TestClockSetters_FailWithoutADocumentPath(t *testing.T) {

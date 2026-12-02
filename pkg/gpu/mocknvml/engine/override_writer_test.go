@@ -229,6 +229,12 @@ func (w *fileOverrideWriter) SetPowerSmoothingActiveProfile(index int, profileID
 	})
 }
 
+func (w *fileOverrideWriter) SetAdaptiveTGPRequest(index int, enabled bool) error {
+	return w.patch(index, map[string]any{
+		"power": map[string]any{"adaptive_tgp": map[string]any{"requested": enableStateString(enabled)}},
+	})
+}
+
 func (w *fileOverrideWriter) SetPowerSmoothingProfileParam(
 	index int, profileID uint32, param PowerSmoothingParam, value float64,
 ) error {

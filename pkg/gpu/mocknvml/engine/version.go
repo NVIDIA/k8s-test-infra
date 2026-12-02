@@ -178,6 +178,11 @@ var functionRegistry = map[string]FunctionVersion{
 	// field ids that read the same state are gated with it.
 	"nvmlDeviceGetBankRemapperStatus_v1": {Added: "615.0"},
 
+	// Adaptive TGP Mode first appears in the CUDA 13.4 header, and 615 is
+	// the earliest driver seen exporting the pair.
+	"nvmlDeviceGetAdaptiveTgpModeInfo_v1": {Added: "615.0"},
+	"nvmlDeviceSetAdaptiveTgpMode_v1":     {Added: "615.0"},
+
 	// The per-GPU hostname pair landed mid-branch: absent from
 	// libnvidia-ml.so.580.65.06, present from 580.95.05. The minor component
 	// matters here, which is why this entry is not rounded to 580.0.

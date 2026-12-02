@@ -23,7 +23,7 @@ package main
 */
 import "C"
 
-// 96 stub functions for unimplemented NVML functions.
+// 94 stub functions for unimplemented NVML functions.
 // These return NVML_ERROR_NOT_SUPPORTED (3).
 
 //export nvmlComputeInstanceGetInfo_v1
@@ -39,11 +39,6 @@ func nvmlDeviceClearCpuAffinity(device C.nvmlDevice_t) C.nvmlReturn_t {
 //export nvmlDeviceGetAPIRestriction
 func nvmlDeviceGetAPIRestriction(device C.nvmlDevice_t, apiType C.nvmlRestrictedAPI_t, isRestricted *C.nvmlEnableState_t) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceGetAPIRestriction")
-}
-
-//export nvmlDeviceGetAdaptiveTgpModeInfo_v1
-func nvmlDeviceGetAdaptiveTgpModeInfo_v1(device C.nvmlDevice_t, info *C.nvmlAdaptiveTgpModeInfo_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetAdaptiveTgpModeInfo_v1")
 }
 
 //export nvmlDeviceGetAttributes_v1
@@ -194,11 +189,6 @@ func nvmlDeviceRemoveGpu_v1(pciInfo *C.nvmlPciInfo_t) C.nvmlReturn_t {
 //export nvmlDeviceSetAPIRestriction
 func nvmlDeviceSetAPIRestriction(device C.nvmlDevice_t, apiType C.nvmlRestrictedAPI_t, isRestricted C.nvmlEnableState_t) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceSetAPIRestriction")
-}
-
-//export nvmlDeviceSetAdaptiveTgpMode_v1
-func nvmlDeviceSetAdaptiveTgpMode_v1(device C.nvmlDevice_t, mode C.nvmlEnableState_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceSetAdaptiveTgpMode_v1")
 }
 
 //export nvmlDeviceSetComputeMode

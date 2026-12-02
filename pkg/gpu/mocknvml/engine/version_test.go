@@ -157,6 +157,11 @@ func TestFunctionAvailable(t *testing.T) {
 		{"nvmlSystemSetConfComputeKeyRotationThresholdInfo available on 550", "550.0", "nvmlSystemSetConfComputeKeyRotationThresholdInfo", true},
 		{"bank remapper not available on 580", "580.95.05", "nvmlDeviceGetBankRemapperStatus_v1", false},
 		{"bank remapper available on 615", "615.71.09", "nvmlDeviceGetBankRemapperStatus_v1", true},
+
+		{"adaptive tgp not available on 580", "580.95.05", "nvmlDeviceGetAdaptiveTgpModeInfo_v1", false},
+		{"adaptive tgp setter not available on 580", "580.95.05", "nvmlDeviceSetAdaptiveTgpMode_v1", false},
+		{"adaptive tgp available on 615", "615.71.09", "nvmlDeviceGetAdaptiveTgpModeInfo_v1", true},
+		{"adaptive tgp setter available on 615", "615.71.09", "nvmlDeviceSetAdaptiveTgpMode_v1", true},
 	}
 
 	for _, tt := range tests {

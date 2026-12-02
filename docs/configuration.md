@@ -1782,6 +1782,41 @@ not show this mode, so only an NVML consumer observes it.
 
 `nvmlDeviceGetPowerSource` reports AC power on every device.
 
+### Adaptive TGP Mode
+
+Adaptive TGP (total graphics power) Mode gives the two binned GPUs in one module
+tailored base power budgets. NVML documents it for Rubin and newer, but the
+captured VR NVL72 tray declines it, so a device has it only when it is Rubin or
+newer and its profile sets `power.adaptive_tgp.supported`. Without both,
+`nvmlDeviceGetAdaptiveTgpModeInfo_v1` and `nvmlDeviceSetAdaptiveTgpMode_v1`
+answer `NVML_ERROR_NOT_SUPPORTED`. Both also need `system.driver_version` 615 or
+later; an older driver does not export them.
+
+```yaml
+power:
+  default_limit_mw: 2100000
+  adaptive_tgp:
+    supported: true
+    requested: "disabled"        # in-band request; the setter writes it
+    allowed_by_admin: true       # out-of-band policy; default true
+    admin_override: false        # out-of-band override; default false
+    adjusted_limit_mw: 1900000   # default: power.default_limit_mw
+```
+
+| Field | Reported as | Source |
+| --- | --- | --- |
+| `requested` | `inBandEnableRequest` | profile, then `nvmlDeviceSetAdaptiveTgpMode_v1` |
+| `allowed_by_admin` | `featureAllowedByAdmin` | profile only |
+| `admin_override` | `adminOverrideEnabled` | profile only |
+| — | `enablementStatus` | enabled when allowed, and either requested or overridden |
+| `adjusted_limit_mw` | `adjustedLimitMw` | profile; 0 unless `enablementStatus` is enabled |
+
+The setter accepts `NVML_FEATURE_ENABLED` or `NVML_FEATURE_DISABLED` and refuses
+any other value with `NVML_ERROR_INVALID_ARGUMENT`. Like the power limit, it
+writes the request to the runtime override document, so other processes read it
+back. Only the reported state is simulated: the feature does not change the
+enforced power limit.
+
 ### Deliberately fixed
 
 **Profiling metrics (`DCGM_FI_PROF_*`).** DCGM reads these on Hopper+ through the
