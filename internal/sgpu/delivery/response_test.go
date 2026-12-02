@@ -81,9 +81,53 @@ func TestDecodeResponseValidatesWireFields(t *testing.T) {
 	}
 }
 
+func TestDecodeResponseRejectsAmbiguousTombstone(t *testing.T) {
+	t.Parallel()
+	req := request()
+	req.LastApplied = &delivery.Cursor{AssignmentRevision: 7, RackDeliveryGeneration: 12}
+	// Append conflicting members to an otherwise valid assigned snapshot.
+	data := strings.TrimSuffix(strings.TrimSpace(string(fixture(t, "assigned-a100"))), "}") + `,
+		"assignmentRevision": 9,
+		"State": "unassigned",
+		"rackDeliveryGeneration": 0,
+		"rack": null,
+		"configuration": null
+	}`
+	_, err := delivery.DecodeResponse([]byte(data), req)
+	require.Error(t, err, "a contradictory response must not withdraw the last-applied assignment")
+}
+
+func TestDecodeResponseRejectsAmbiguousEnvelopeFields(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, fixture, old, replacement string }{
+		{"duplicate state", "unassigned", `"state":`, `"state": "assigned", "state":`},
+		{"folded state", "unassigned", `"state":`, `"ſtate":`},
+		{"duplicate node", "unassigned", `"node":`, `"node": {"nodeUID": "other"}, "node":`},
+		{"duplicate node UID", "unassigned", `"nodeUID":`, `"node\u0055ID": "other", "nodeUID":`},
+		{"folded node name", "unassigned", `"nodeName":`, `"NodeName":`},
+		{"duplicate rack UID", "assigned-a100", `"uid":`, `"uid": "other", "uid":`},
+		{"folded rack node index", "assigned-a100", `"nodeIndex":`, `"nodeindex":`},
+		{"null rack on tombstone", "unassigned", `"state":`, `"rack": null, "state":`},
+		{"null configuration on tombstone", "unassigned", `"state":`, `"configuration": null, "state":`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			data := string(fixture(t, tc.fixture))
+			require.Contains(t, data, tc.old)
+			data = strings.Replace(data, tc.old, tc.replacement, 1)
+			_, err := delivery.DecodeResponse([]byte(data), request())
+			require.Error(t, err)
+		})
+	}
+}
+
 func TestResponseAllowsInformationalFields(t *testing.T) {
 	t.Parallel()
-	data := strings.Replace(string(fixture(t, "assigned-a100")), `"apiVersion":`, `"diagnostic": "extra", "apiVersion":`, 1)
+	data := strings.NewReplacer(
+		`"apiVersion":`, `"diagnostic": {"state": "other"}, "diagnostic": null, "apiVersion":`,
+		`"nodeName":`, `"zone": "east", "nodeName":`,
+		`"nodeIndex":`, `"slotName": "slot-0", "nodeIndex":`,
+	).Replace(string(fixture(t, "assigned-a100")))
 	decoded, err := delivery.DecodeResponse([]byte(data), request())
 	require.NoError(t, err)
 	require.Equal(t, response(t, "assigned-a100"), decoded)
