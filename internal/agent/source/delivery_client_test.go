@@ -6,6 +6,7 @@ package source
 import (
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/delivery"
 )
 
@@ -72,6 +74,36 @@ func TestDeliveryClientFetch(t *testing.T) {
 		require.Equal(t, request{http.MethodGet, "/v1alpha1/nodes/worker-01/state", "application/json", "Bearer " + token, query}, <-requests)
 		token = "after-rotation"
 	}
+}
+
+func TestPollRejectsReservedShimSuffixBeforeStaging(t *testing.T) {
+	t.Parallel()
+	snapshot := testAssignedSnapshot(t)
+	snapshot.Configuration.NVML.System.DriverVersion = "1"
+	payload, err := json.Marshal(snapshot)
+	require.NoError(t, err)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+	client, err := NewDeliveryClient(srv.URL, srv.Client(), nil)
+	require.NoError(t, err)
+
+	store := &memoryCheckpoint{}
+	s := ControlPlaneSource{
+		name: snapshot.Node.NodeName, store: store, client: client,
+		lookup: func(context.Context, string) (string, error) { return snapshot.Node.NodeUID, nil },
+	}
+	var p deliveryProgress
+	err = s.poll(t.Context(), &p, func(context.Context, *agent.State, func() error) error {
+		t.Fatal("an aliasing driver version must not reach host reconciliation")
+		return nil
+	})
+	require.ErrorContains(t, err, "invalid delivery snapshot")
+	require.Nil(t, p.pending)
+	require.Empty(t, store.owner)
+	require.Empty(t, store.stored)
 }
 
 func TestDeliveryClientRejectsBadConfiguration(t *testing.T) {

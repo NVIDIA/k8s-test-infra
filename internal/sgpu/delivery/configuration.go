@@ -59,6 +59,10 @@ func validateSystem(config *nvmlconfig.YAMLConfig) error {
 	if !safeDriverVersion(system.DriverVersion) {
 		return errors.New("nvml.system.driver_version must be a safe filename component")
 	}
+	// The NVML and CUDA compatibility symlinks already use the .so.1 name.
+	if system.DriverVersion == "1" {
+		return errors.New(`nvml.system.driver_version "1" is reserved for shim compatibility links`)
+	}
 	if system.NumDevices <= 0 || system.NumDevices > nvmlconfig.MaxDevices || system.NumDevices != len(config.Devices) {
 		return fmt.Errorf("nvml.system.num_devices must be between 1 and %d and match the explicit device list", nvmlconfig.MaxDevices)
 	}
