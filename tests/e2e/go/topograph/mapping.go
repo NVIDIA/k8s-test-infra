@@ -96,10 +96,9 @@ type NIC struct {
 	BestGPUs    []GPU  `json:"bestGpus"`
 }
 
-// GPU is matched by both UUID and address: a UUID alone would pass a NIC
-// paired through the wrong PCI path to a GPU of the right name.
+// GPU is matched by its address alone: the node's resolved NIC state, which
+// gives each GPU the index the pairing table names, has no UUIDs.
 type GPU struct {
-	UUID       string `json:"uuid"`
 	PCIAddress string `json:"pciAddress"`
 }
 
@@ -113,8 +112,9 @@ type Node struct {
 	// Slots maps a port's MAC to its NIC slot, from Mokka's resolved NIC
 	// state. MACs don't change when the node agent moves a PCI domain.
 	Slots map[string]string
-	// GPUs are the node's GPUs by index, as nvidia-smi lists them.
-	GPUs map[int]GPU
+	// GPUs maps each GPU's normalized PCI address to its index in the node's
+	// resolved NIC state.
+	GPUs map[string]int
 }
 
 // Problems lists every way t differs from what the node should publish:
@@ -211,20 +211,32 @@ func (n Node) portProblems(p Port, got NIC, pairs map[string]int) []string {
 		add("mapping mode %q, want %q", got.MappingMode, MappingDataDirect)
 	}
 	index, paired := pairs[slot]
-	want, has := n.GPUs[index]
-	switch {
-	case !paired:
+	if !paired {
 		add("slot %s has no GPU in the pairing table", slot)
-	case !has:
-		add("slot %s pairs with GPU %d, which the node doesn't have", slot, index)
-	case len(got.BestGPUs) != 1 || !sameGPU(got.BestGPUs[0], want):
-		add("slot %s: best GPUs %v, want GPU %d %v", slot, got.BestGPUs, index, want)
+		return out
+	}
+	if len(got.BestGPUs) != 1 {
+		add("slot %s: best GPUs %v, want GPU %d alone", slot, got.BestGPUs, index)
+		return out
+	}
+	if p := n.GPUProblem(slot, got.BestGPUs[0].PCIAddress, index); p != "" {
+		add("%s", p)
 	}
 	return out
 }
 
-func sameGPU(a, b GPU) bool {
-	return strings.EqualFold(a.UUID, b.UUID) && NormalizeBusID(a.PCIAddress) == NormalizeBusID(b.PCIAddress)
+// GPUProblem says how the GPU at addr differs from GPU want, the one the
+// pairing table gives slot, if it does. The GPU's index comes from the node's
+// resolved NIC state, never from the consumer under test.
+func (n Node) GPUProblem(slot, addr string, want int) string {
+	got, ok := n.GPUs[NormalizeBusID(addr)]
+	switch {
+	case !ok:
+		return fmt.Sprintf("slot %s: GPU at %s is not a GPU of the node's resolved NIC state", slot, addr)
+	case got != want:
+		return fmt.Sprintf("slot %s: GPU %d at %s, want GPU %d", slot, got, NormalizeBusID(addr), want)
+	}
+	return ""
 }
 
 // NormalizeBusID turns a PCI address into the DDDD:BB:DD.F form, lowercase:

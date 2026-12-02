@@ -84,10 +84,7 @@ func node() (Node, map[string]int) {
 			{Interface: "enP22p1s0f0np0", MAC: "02:00:00:00:00:03", Function: "0016:01:00.0", Switch: "-", SwitchPort: "-"},
 		},
 		Slots: map[string]string{"02:00:00:00:00:01": "nic0", "02:00:00:00:00:02": "nic1", "02:00:00:00:00:03": "nic4"},
-		GPUs: map[int]GPU{
-			0: {UUID: "GPU-00000000-0000-4000-8000-000000000000", PCIAddress: "00000008:06:00.0"},
-			1: {UUID: "GPU-00000000-0000-4000-8000-000000000001", PCIAddress: "00000009:06:00.0"},
-		},
+		GPUs:  map[string]int{"0008:06:00.0": 0, "0009:06:00.0": 1},
 	}, map[string]int{"nic0": 1, "nic1": 0}
 }
 
@@ -98,9 +95,9 @@ func published(n Node) NodeNICTopology {
 	t.Spec.NodeRef.Name, t.Spec.NodeRef.UID = n.Name, n.UID
 	t.Status.NICs = map[string]NIC{
 		"0001:03:00.0": {Interface: "enp3s0f0np0", SwitchName: "leaf-plane0", MappingMode: MappingDataDirect,
-			BestGPUs: []GPU{{UUID: "GPU-00000000-0000-4000-8000-000000000001", PCIAddress: "0009:06:00.0"}}},
+			BestGPUs: []GPU{{PCIAddress: "0009:06:00.0"}}},
 		"0002:03:00.0": {Interface: "enP2p3s0f0np0", SwitchName: "leaf-plane0", MappingMode: MappingDataDirect,
-			BestGPUs: []GPU{{UUID: "GPU-00000000-0000-4000-8000-000000000000", PCIAddress: "0008:06:00.0"}}},
+			BestGPUs: []GPU{{PCIAddress: "0008:06:00.0"}}},
 	}
 	return t
 }
@@ -118,7 +115,17 @@ func TestProblems(t *testing.T) {
 			a, b := p.Status.NICs["0001:03:00.0"], p.Status.NICs["0002:03:00.0"]
 			a.BestGPUs, b.BestGPUs = b.BestGPUs, a.BestGPUs
 			p.Status.NICs["0001:03:00.0"], p.Status.NICs["0002:03:00.0"] = a, b
-		}, "want GPU 1"},
+		}, "GPU 0 at 0008:06:00.0, want GPU 1"},
+		"GPU outside the resolved state": {func(p *NodeNICTopology) {
+			nic := p.Status.NICs["0001:03:00.0"]
+			nic.BestGPUs = []GPU{{PCIAddress: "0019:06:00.0"}}
+			p.Status.NICs["0001:03:00.0"] = nic
+		}, "GPU at 0019:06:00.0 is not a GPU of the node's resolved NIC state"},
+		"two best GPUs": {func(p *NodeNICTopology) {
+			nic := p.Status.NICs["0001:03:00.0"]
+			nic.BestGPUs = append(nic.BestGPUs, GPU{PCIAddress: "0008:06:00.0"})
+			p.Status.NICs["0001:03:00.0"] = nic
+		}, "want GPU 1 alone"},
 		"PCI locality instead of Data Direct": {func(p *NodeNICTopology) {
 			nic := p.Status.NICs["0001:03:00.0"]
 			nic.MappingMode = "nic"
@@ -169,4 +176,11 @@ func TestProblemsSlotOutsideTable(t *testing.T) {
 	got := strings.Join(n.Problems(published(n), map[string]int{"nic0": 1, "nic2": 3}, nil), "\n")
 	require.Contains(t, got, "slot nic1 has no GPU in the pairing table")
 	require.Contains(t, got, "no published port of slot nic2")
+}
+
+func TestGPUProblemMatchesAnyDomainWidth(t *testing.T) {
+	t.Parallel()
+	n, _ := node()
+	require.Empty(t, n.GPUProblem("nic0", "00000009:06:00.0", 1))
+	require.Equal(t, "slot nic0: GPU 1 at 0009:06:00.0, want GPU 0", n.GPUProblem("nic0", "0009:06:00.0", 0))
 }

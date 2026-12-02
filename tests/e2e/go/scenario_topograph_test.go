@@ -203,6 +203,10 @@ func nicSurfacesUp(ctx context.Context, h *harness.Harness, pod kube.PodRef) err
 		switch {
 		case !c.OK:
 			problems = append(problems, fmt.Sprintf("%s: degraded: %s", name, c.Reason))
+		case strings.HasPrefix(c.Reason, "off:"):
+			// Off is healthy on a node without NIC slots, but Topograph
+			// needs every surface on this one.
+			problems = append(problems, fmt.Sprintf("%s: %s", name, c.Reason))
 		case name == "rdma-source" && c.Reason != rdmaSourceNICSlots:
 			problems = append(problems, fmt.Sprintf("%s: %q, want %q", name, c.Reason, rdmaSourceNICSlots))
 		}
@@ -278,7 +282,7 @@ metadata:
 
 // expectedNode is what node n should publish, from Mokka's state rather than
 // from Topograph: its live ports, the NIC slot of each, from the NIC state
-// the node agent resolves, and its GPUs as nvidia-smi lists them.
+// the node agent resolves, and its GPUs by the index that state gives them.
 func expectedNode(ctx context.Context, h *harness.Harness, n topographNode) topograph.Node {
 	GinkgoHelper()
 	uid, err := h.Kube.KubectlCombined(ctx, "get", "node", n.name, "-o", "jsonpath={.metadata.uid}")
@@ -304,31 +308,19 @@ func expectedNode(ctx context.Context, h *harness.Harness, n topographNode) topo
 	for _, d := range nics.Netdevs {
 		slots[strings.ToLower(d.Address)] = d.Slot
 	}
+	gpus := make(map[string]int, len(nics.GPUs))
+	for _, g := range nics.GPUs {
+		gpus[topograph.NormalizeBusID(g.Address)] = int(g.Index)
+	}
+	Expect(gpus).NotTo(BeEmpty(), "the resolved NIC state of %s has no GPU", n.name)
 
 	return topograph.Node{
 		Name:  n.name,
 		UID:   strings.TrimSpace(uid),
 		Ports: ports,
 		Slots: slots,
-		GPUs:  gpusByIndex(ctx, h, n.name),
+		GPUs:  gpus,
 	}
-}
-
-// gpusByIndex keys GPUs by nvidia-smi's index because that index is what the
-// pairing table and the GB300 capture share; addresses and UUIDs differ.
-func gpusByIndex(ctx context.Context, h *harness.Harness, node string) map[int]topograph.GPU {
-	GinkgoHelper()
-	out := nvidiaSMIOnNode(ctx, h, node, "--query-gpu=index,uuid,pci.bus_id", "--format=csv,noheader")
-	gpus := map[int]topograph.GPU{}
-	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
-		f := strings.Split(line, ",")
-		Expect(f).To(HaveLen(3), "nvidia-smi line %q", line)
-		i, err := strconv.Atoi(strings.TrimSpace(f[0]))
-		Expect(err).NotTo(HaveOccurred(), "nvidia-smi line %q", line)
-		gpus[i] = topograph.GPU{UUID: strings.TrimSpace(f[1]), PCIAddress: topograph.NormalizeBusID(f[2])}
-	}
-	Expect(gpus).NotTo(BeEmpty(), "nvidia-smi lists no GPU on %s", node)
-	return gpus
 }
 
 // publishedProblems compares the NodeNICTopology published for n with what
