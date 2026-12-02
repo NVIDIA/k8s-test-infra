@@ -27,12 +27,18 @@ type ProjectionOptions struct {
 	MIGCapsMajor     int
 }
 
+// LocalFabricStateDir returns the node-local directory used for projection
+// and delivery host asset management. An empty value disables the marker.
+func LocalFabricStateDir() string {
+	return strings.TrimSpace(os.Getenv(engine.EnvFabricStateDir))
+}
+
 // LocalProjectionOptions reads the node's local simulator settings. Neither
 // GPU_COUNT nor DRIVER_VERSION is a local option for a delivered baseline.
 func LocalProjectionOptions(node agent.NodeMeta) ProjectionOptions {
 	return ProjectionOptions{
 		Node:             node,
-		FabricStateDir:   strings.TrimSpace(os.Getenv(engine.EnvFabricStateDir)),
+		FabricStateDir:   LocalFabricStateDir(),
 		IMEXChannelMajor: envIntOrDefault("IMEX_CHANNEL_MAJOR", 235),
 		IMEXCapsMajor:    envIntOrDefault("IMEX_CAPS_MAJOR", 236),
 		MIGCapsMajor:     envIntOrDefault("MIG_CAPS_MAJOR", 236),

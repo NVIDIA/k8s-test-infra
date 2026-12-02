@@ -314,7 +314,9 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
+	fabricOpts := fabricmanager.Options{InitDelay: cmd.Duration("fabricmanager-init-delay")}
 	if deliveredSource != nil {
+		fabricOpts.DeliveryStateDir = source.LocalFabricStateDir()
 		// Check exclusivity before any poll or cold withdrawal, and hold the
 		// checkpoint lock through the agent's shutdown cleanup.
 		reservation, err := source.ReserveDeliveryHostAssets(cmd.String("control-plane-checkpoint-dir"), func() error {
@@ -384,7 +386,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		Fabric:  cmd.Bool("ib-fabric"),
 	})
 	simulators, err := buildSimulators(cmd, h, board, simulatorDeps{
-		events: events, pluginLock: pluginLock, ib: ibSim, cri: criOpts, netdev: netdevSim,
+		events: events, pluginLock: pluginLock, ib: ibSim, cri: criOpts, netdev: netdevSim, fabric: fabricOpts,
 	})
 	if err != nil {
 		return err
@@ -463,6 +465,7 @@ type simulatorDeps struct {
 	ib         *ib.Simulator
 	cri        crisim.Options
 	netdev     agent.Simulator
+	fabric     fabricmanager.Options
 }
 
 func fileModeNUMA(cmd *cli.Command, h *host.Host) ([]agent.Simulator, error) {
@@ -514,9 +517,7 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 		migcaps.New(h),
 		nvlink.New(h),
 		kernellog.New(h, kernellog.Options{Path: cmd.String("kernel-log")}),
-		fabricmanager.New(h, fabricmanager.Options{
-			InitDelay: cmd.Duration("fabricmanager-init-delay"),
-		}),
+		fabricmanager.New(h, deps.fabric),
 		deps.ib,
 	)
 	return append(sims, surfaces...), nil

@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/urfave/cli/v3"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/source"
 	"github.com/NVIDIA/k8s-test-infra/internal/cri/containerd"
 	"github.com/NVIDIA/k8s-test-infra/internal/fabricmanager"
 	"github.com/NVIDIA/k8s-test-infra/internal/nfd"
@@ -41,8 +41,8 @@ func checkDeliveryHostAssets(h *host.Host, cmd *cli.Command) error {
 		h.RunPath("nvidia/driver"),
 		h.EtcPath(nfd.FeaturesDir, "nvml-mock.features"),
 	}
-	if dir := strings.TrimSpace(os.Getenv(fabricmanager.EnvStateDir)); dir != "" {
-		paths = append(paths, h.HostPath(fabricmanager.MarkerPath(dir)))
+	if dir := source.LocalFabricStateDir(); dir != "" {
+		paths = append(paths, fabricmanager.MarkerPath(h.HostPath(dir)))
 	}
 	if cmd.String("container-runtime") != "" {
 		dir := cmd.String("container-runtime-config-dir")
