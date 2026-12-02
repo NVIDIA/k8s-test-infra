@@ -1,0 +1,149 @@
+// Copyright 2026 NVIDIA CORPORATION
+// SPDX-License-Identifier: Apache-2.0
+
+package source
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/delivery"
+)
+
+const (
+	checkpointName    = "last-applied.json"
+	checkpointVersion = 1
+	checkpointLimit   = 8 << 20
+)
+
+// The caller owns a private, persistent directory and serializes commits.
+// A checkpoint stores the input to reconciliation, not the staged host files.
+type deliveryCheckpoint struct {
+	dir       string
+	authority string
+}
+
+type checkpointDocument struct {
+	Version   int             `json:"version"`
+	Authority string          `json:"authority"`
+	Snapshot  json.RawMessage `json:"snapshot"`
+}
+
+func (s deliveryCheckpoint) openDir() (*os.File, error) {
+	fd, err := unix.Open(s.dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open checkpoint directory: %w", err)
+	}
+	dir := os.NewFile(uintptr(fd), s.dir)
+	info, err := dir.Stat()
+	if err == nil && info.Mode().Perm() != 0o700 {
+		err = errors.New("checkpoint directory permissions must be 0700")
+	}
+	if err != nil {
+		return nil, errors.Join(err, dir.Close())
+	}
+	return dir, nil
+}
+
+func (s deliveryCheckpoint) load(node delivery.NodeIdentity) (_ delivery.Response, err error) {
+	dir, err := s.openDir()
+	if err != nil {
+		return delivery.Response{}, err
+	}
+	defer func() { err = errors.Join(err, dir.Close()) }()
+
+	data, err := readCheckpoint(dir)
+	if err != nil {
+		return delivery.Response{}, err
+	}
+	var doc checkpointDocument
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return delivery.Response{}, fmt.Errorf("decode delivery checkpoint: %w", err)
+	}
+	if doc.Version != checkpointVersion || doc.Authority != s.authority {
+		return delivery.Response{}, errors.New("checkpoint version or control-plane authority does not match")
+	}
+	return delivery.DecodeResponse(doc.Snapshot, delivery.Request{Node: node})
+}
+
+func readCheckpoint(dir *os.File) (_ []byte, err error) {
+	fd, err := unix.Openat(int(dir.Fd()), checkpointName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open delivery checkpoint: %w", err)
+	}
+	f := os.NewFile(uintptr(fd), checkpointName)
+	defer func() { err = errors.Join(err, f.Close()) }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat delivery checkpoint: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		return nil, errors.New("checkpoint must be a regular 0600 file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, checkpointLimit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read delivery checkpoint: %w", err)
+	}
+	if len(data) > checkpointLimit {
+		return nil, errors.New("delivery checkpoint exceeds size limit")
+	}
+	return data, nil
+}
+
+// save is called only after reconciliation succeeds. Following a directory
+// sync failure the caller must keep the previous cursor, even if a valid new
+// record is already visible to a process that subsequently starts.
+func (s deliveryCheckpoint) save(snapshot delivery.Response) (err error) {
+	raw, err := json.Marshal(snapshot)
+	if err != nil {
+		return fmt.Errorf("encode delivery snapshot: %w", err)
+	}
+	data, err := json.Marshal(checkpointDocument{Version: checkpointVersion, Authority: s.authority, Snapshot: raw})
+	if err != nil {
+		return fmt.Errorf("encode delivery checkpoint: %w", err)
+	}
+	if len(data) > checkpointLimit {
+		return errors.New("delivery checkpoint exceeds size limit")
+	}
+	dir, err := s.openDir()
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, dir.Close()) }()
+	return promoteCheckpoint(dir, data)
+}
+
+func promoteCheckpoint(dir *os.File, data []byte) (err error) {
+	dfd := int(dir.Fd())
+	tmp := ".checkpoint-" + rand.Text()
+	fd, err := unix.Openat(dfd, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return fmt.Errorf("create temporary checkpoint: %w", err)
+	}
+	defer func() {
+		if removeErr := unix.Unlinkat(dfd, tmp, 0); removeErr != nil && !errors.Is(removeErr, unix.ENOENT) {
+			err = errors.Join(err, fmt.Errorf("remove temporary checkpoint: %w", removeErr))
+		}
+	}()
+	f := os.NewFile(uintptr(fd), tmp)
+	_, writeErr := f.Write(data)
+	if writeErr == nil {
+		writeErr = f.Sync()
+	}
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		return fmt.Errorf("write temporary checkpoint: %w", err)
+	}
+	if err := unix.Renameat(dfd, tmp, dfd, checkpointName); err != nil {
+		return fmt.Errorf("promote delivery checkpoint: %w", err)
+	}
+	if err := dir.Sync(); err != nil {
+		return fmt.Errorf("sync checkpoint directory: %w", err)
+	}
+	return nil
+}
