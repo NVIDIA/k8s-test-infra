@@ -167,6 +167,9 @@ func TestColdPollFencesPublishedAssignmentBeforeFetch(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
 			require.NoError(t, os.Chmod(dir, 0o700))
+			lock, err := ReserveDeliveryHostAssets(dir, func() error { return nil })
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, lock.Close()) })
 			require.NoError(t, (deliveryCheckpoint{dir: dir, authority: authority}).save(saved))
 
 			// Simulate a crash: the publication survives, but no process state does.
@@ -182,7 +185,7 @@ func TestColdPollFencesPublishedAssignmentBeforeFetch(t *testing.T) {
 				}),
 			}
 			var p deliveryProgress
-			err := s.poll(t.Context(), &p, func(_ context.Context, state *agent.State, _ func() error) error {
+			err = s.poll(t.Context(), &p, func(_ context.Context, state *agent.State, _ func() error) error {
 				require.Nil(t, state, "the rejected snapshot must not be replayed")
 				published = false
 				return nil
@@ -193,8 +196,9 @@ func TestColdPollFencesPublishedAssignmentBeforeFetch(t *testing.T) {
 				require.ErrorIs(t, err, outage)
 			}
 			require.False(t, published)
-			_, err = (deliveryCheckpoint{dir: dir, authority: authority}).load(node)
-			require.ErrorIs(t, err, os.ErrNotExist, "a fenced snapshot must not be replayed later")
+			cached, err := (deliveryCheckpoint{dir: dir, authority: authority}).load(node)
+			require.NoError(t, err)
+			require.Equal(t, checkpointContents{ownershipKnown: true}, cached, "clearing a fenced snapshot must leave a durable no-owner receipt")
 		})
 	}
 }
@@ -503,7 +507,9 @@ func TestColdPollWithdrawsKnownOwnerWithUnusableSnapshot(t *testing.T) {
 				return nil
 			})
 			require.ErrorIs(t, err, outage)
-			require.NoFileExists(t, path)
+			cached, err := store.load(node)
+			require.NoError(t, err)
+			require.Equal(t, checkpointContents{ownershipKnown: true}, cached)
 		})
 	}
 }

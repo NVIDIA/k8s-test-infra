@@ -4,6 +4,7 @@
 package source
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -44,7 +45,7 @@ func ReserveDeliveryHostAssets(path string, checkVacant func() error) (_ *os.Fil
 	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		return nil, fmt.Errorf("lock delivery checkpoint directory (only one agent may use it): %w", err)
 	}
-	if err := ensureHostAssetReservation(fd, checkVacant); err != nil {
+	if err := ensureHostAssetReservation(dir, checkVacant); err != nil {
 		return nil, fmt.Errorf("reserve exclusive delivery host assets: %w", err)
 	}
 	if err := dir.Sync(); err != nil {
@@ -53,7 +54,8 @@ func ReserveDeliveryHostAssets(path string, checkVacant func() error) (_ *os.Fil
 	return dir, nil
 }
 
-func ensureHostAssetReservation(fd int, checkVacant func() error) error {
+func ensureHostAssetReservation(dir *os.File, checkVacant func() error) error {
+	fd := int(dir.Fd())
 	var info unix.Stat_t
 	err := unix.Fstatat(fd, hostAssetReservation, &info, unix.AT_SYMLINK_NOFOLLOW)
 	switch {
@@ -61,26 +63,31 @@ func ensureHostAssetReservation(fd int, checkVacant func() error) error {
 		if !validHostAssetReservation(info) {
 			return errors.New("invalid host asset reservation")
 		}
-		return nil
+		_, err := readCheckpoint(dir)
+		return err
 	case !errors.Is(err, unix.ENOENT):
 		return fmt.Errorf("inspect host asset reservation: %w", err)
 	}
 
-	// A receipt produced before this check existed does not establish that
-	// the deployment ever had an exclusive claim. Never adopt it in place.
-	err = unix.Fstatat(fd, checkpointName, &info, unix.AT_SYMLINK_NOFOLLOW)
-	if err == nil {
+	// An interrupted bootstrap can leave only the empty no-owner receipt.
+	// Never adopt other receipts without a reservation, and repeat the host
+	// vacancy check even when that empty receipt already exists.
+	data, err := readCheckpoint(dir)
+	if err == nil && !bytes.Equal(data, []byte(noOwnerCheckpoint)) {
 		return errors.New("existing delivery checkpoint has no host asset reservation; resolve host state offline before starting delivery")
 	}
-	if !errors.Is(err, unix.ENOENT) {
-		return fmt.Errorf("inspect existing delivery checkpoint: %w", err)
+	if err != nil && !errors.Is(err, errCheckpointAbsent) {
+		return err
 	}
 	if err := checkVacant(); err != nil {
 		return err
 	}
 
-	// An empty regular file makes the reservation atomic: there is no contents
-	// write to interrupt before or during a first claim. Sync it before use.
+	// Make the receipt durable before publishing the reservation. A visible
+	// reservation without a receipt can never be a normal bootstrap state.
+	if err := promoteCheckpoint(dir, []byte(noOwnerCheckpoint)); err != nil {
+		return err
+	}
 	markerFD, err := unix.Openat(fd, hostAssetReservation, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		return fmt.Errorf("create host asset reservation: %w", err)
