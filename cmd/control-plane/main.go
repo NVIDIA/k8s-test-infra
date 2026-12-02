@@ -59,6 +59,18 @@ func newCLI() *cli.Command {
 				Sources: cli.EnvVars("MOKKA_CP_SHUTDOWN_TIMEOUT"),
 				Usage:   "maximum time to wait for in-flight requests to drain on SIGINT/SIGTERM",
 			},
+			&cli.IntFlag{
+				Name:    "rack-api-max-concurrent-batches",
+				Value:   defaults.Server.RackAPI.MaxConcurrentBatches,
+				Sources: cli.EnvVars("MOKKA_CP_RACK_API_MAX_CONCURRENT_BATCHES"),
+				Usage:   "rack state batches one replica serves at once; beyond it, requests get 429",
+			},
+			&cli.IntFlag{
+				Name:    "rack-api-max-racks-per-batch",
+				Value:   defaults.Server.RackAPI.MaxRacksPerBatch,
+				Sources: cli.EnvVars("MOKKA_CP_RACK_API_MAX_RACKS_PER_BATCH"),
+				Usage:   "racks one rack state request may name; a request with more gets 400",
+			},
 			&cli.StringFlag{
 				Name: "kubeconfig", Value: defaults.Kubernetes.Kubeconfig,
 				Sources: cli.EnvVars("MOKKA_CP_KUBECONFIG"),
@@ -112,6 +124,10 @@ func configFrom(cmd *cli.Command) controlplane.Config {
 		Server: controlplane.ServerConfig{
 			ListenAddr:      cmd.String("listen-addr"),
 			ShutdownTimeout: cmd.Duration("shutdown-timeout"),
+			RackAPI: controlplane.RackAPIConfig{
+				MaxConcurrentBatches: cmd.Int("rack-api-max-concurrent-batches"),
+				MaxRacksPerBatch:     cmd.Int("rack-api-max-racks-per-batch"),
+			},
 		},
 		Kubernetes: controlplane.KubernetesConfig{
 			Kubeconfig: cmd.String("kubeconfig"),
@@ -164,7 +180,7 @@ func run(ctx context.Context, cmd *cli.Command) error {
 
 	// Group ctx fires on SIGTERM upstream OR when either process returns.
 	g, gctx := errgroup.WithContext(signalCtx)
-	server := controlplane.NewServerWithReadiness(cfg, logger, manager.Ready)
+	server := controlplane.NewServer(cfg.Server, controlplane.NewRouter(cfg.Server, manager))
 
 	g.Go(func() error { return server.Run(gctx) })
 	g.Go(func() error { return manager.Run(gctx) })
