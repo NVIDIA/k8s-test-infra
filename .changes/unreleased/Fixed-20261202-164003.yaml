@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  node-agent: Reject control-plane assignments with driver version `1` before they can break GPU library loading.
+time: 2026-12-02T16:40:03Z
+custom:
+  Issue: "1086"
