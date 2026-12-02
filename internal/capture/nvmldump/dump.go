@@ -68,14 +68,19 @@ func runDump(stdout, stderr io.Writer) int {
 		return out.end(nil, 1, stderr)
 	}
 
-	skipped := map[string]bool{}
+	devs := make([]any, count)
 	for i := 0; i < count; i++ {
 		dev, ret := nvml.DeviceGetHandleByIndex(i)
 		if ret != nvml.SUCCESS {
 			_, _ = fmt.Fprintf(stderr, "DeviceGetHandleByIndex(%d): %s\n", i, retName(ret))
 			return out.end(nil, 1, stderr)
 		}
-		calls, skip := callGetters(dev, librarySymbol)
+		devs[i] = dev
+	}
+
+	skipped := map[string]bool{}
+	for i, dev := range devs {
+		calls, skip := callGetters(dev, librarySymbol, devs...)
 		// Each device is written as soon as it is done, so a crash in the driver
 		// on a later device keeps the earlier ones.
 		out.device(deviceDump{Index: i, Calls: calls})
@@ -189,7 +194,7 @@ func deviceSymbol(method string) string { return "nvmlDevice" + method }
 // export, as exists reports, is not called. It is recorded under the same keys
 // as ERROR_FUNCTION_NOT_FOUND, which is what that driver answers an
 // application that looks the function up.
-func callGetters(obj any, exists func(symbol string) bool) (map[string]call, []string) {
+func callGetters(obj any, exists func(symbol string) bool, peers ...any) (map[string]call, []string) {
 	v := reflect.ValueOf(obj)
 	t := v.Type()
 	calls := map[string]call{}
@@ -200,20 +205,27 @@ func callGetters(obj any, exists func(symbol string) bool) (map[string]call, []s
 		if !strings.HasPrefix(name, "Get") && !strings.HasPrefix(name, "Is") {
 			continue
 		}
-		m := v.Method(i)
-		inv, missing := invoker(name, exists)
-
-		switch {
-		case name == "GetFieldValues" && isFieldValuesGetter(m.Type()):
-			callFieldValues(m, calls, missing)
-		case m.Type().NumIn() == 0 && !m.Type().IsVariadic():
-			calls[name] = inv(m, nil)
-		case callWithArgs(name, m, calls, inv):
-		default:
+		if !callGetter(name, v.Method(i), exists, peers, calls) {
 			skipped = append(skipped, name)
 		}
 	}
 	return calls, skipped
+}
+
+func callGetter(name string, m reflect.Value, exists func(string) bool, peers []any, calls map[string]call) bool {
+	inv, missing := invoker(name, exists)
+	switch {
+	case name == "GetFieldValues" && isFieldValuesGetter(m.Type()):
+		callFieldValues(m, calls, missing)
+	case name == "GetP2PStatus" && isP2PStatusGetter(m.Type(), peers):
+		callP2PStatus(m, peers, calls, inv)
+	case m.Type().NumIn() == 0 && !m.Type().IsVariadic():
+		calls[name] = inv(m, nil)
+	case callWithArgs(name, m, calls, inv):
+	default:
+		return false
+	}
+	return true
 }
 
 // invoker is how the getter name is called: invoke, or notFound, with missing

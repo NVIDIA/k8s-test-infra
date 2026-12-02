@@ -65,6 +65,7 @@ var enumValues = map[string][]int64{
 	"Pstates":               span(0, 15),
 	"AffinityScope":         span(0, 1),
 	"GpuTopologyLevel":      {0, 10, 20, 30, 40, 50},
+	"GpuP2PCapsIndex":      span(0, int64(nvml.P2P_CAPS_INDEX_UNKNOWN)),
 	"DeviceVgpuCapability":  span(0, 6),
 }
 
@@ -165,6 +166,39 @@ func callWithArgs(name string, m reflect.Value, calls map[string]call, inv func(
 	}
 	walk(0)
 	return true
+}
+
+// p2pCapsLimit is one past nvml.P2P_CAPS_INDEX_UNKNOWN, covering every
+// capability in nvmlGpuP2PCapsIndex_t.
+const p2pCapsLimit = int64(nvml.P2P_CAPS_INDEX_UNKNOWN) + 1
+
+// isP2PStatusGetter reports whether t has the shape of
+// func(Device, nvml.GpuP2PCapsIndex) (nvml.GpuP2PStatus, nvml.Return)
+// and every peer in peers is assignable to the first parameter.
+func isP2PStatusGetter(t reflect.Type, peers []any) bool {
+	if len(peers) == 0 || t.NumIn() != 2 || t.NumOut() != 2 {
+		return false
+	}
+	if t.In(1) != reflect.TypeOf(nvml.GpuP2PCapsIndex(0)) || t.Out(1) != returnType {
+		return false
+	}
+	for _, p := range peers {
+		if p == nil || !reflect.TypeOf(p).AssignableTo(t.In(0)) {
+			return false
+		}
+	}
+	return true
+}
+
+// callP2PStatus records GetP2PStatus for every (peer, capability) pair.
+func callP2PStatus(m reflect.Value, peers []any, calls map[string]call, inv func(reflect.Value, []reflect.Value) call) {
+	for idx, peer := range peers {
+		pv := reflect.ValueOf(peer)
+		for capIdx := int64(0); capIdx < p2pCapsLimit; capIdx++ {
+			key := fmt.Sprintf("GetP2PStatus(peer=%d,cap=%d)", idx, capIdx)
+			calls[key] = inv(m, []reflect.Value{pv, reflect.ValueOf(nvml.GpuP2PCapsIndex(capIdx))})
+		}
+	}
 }
 
 // callFieldValues probes every field ID one at a time. The IDs a driver defines
