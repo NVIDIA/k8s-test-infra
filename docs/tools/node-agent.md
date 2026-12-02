@@ -190,13 +190,27 @@ injection.
 #### Apply and withdrawal
 
 A successful reconcile persists the snapshot and its cursor together. On
-restart, the agent normally re-applies that snapshot if the Kubernetes API
-still confirms the same Node UID and the delivery origin matches. If the
-matching checkpoint records an interrupted withdrawal, the agent resumes
-that withdrawal locally instead of re-applying the previous snapshot, even
-if the delivery endpoint is unreachable. It does not fetch another snapshot
-until the withdrawal completes and its cursor is saved. The agent does not
-fall back to the chart during an outage.
+restart, an error looking up the Node in the Kubernetes API blocks checkpoint
+recovery and delivery polling for that attempt. A delivery endpoint outage is
+different: if the API confirms the same Node UID and the delivery origin
+matches, the agent can re-apply the last saved assignment locally.
+
+- **Matching pending withdrawal:** Resume the withdrawal locally instead of
+  replaying the old assignment, even if delivery is unreachable. Do not fetch
+  another snapshot until the withdrawal completes and its cursor is saved.
+- **Matching completed withdrawal (tombstone):** Stay idle without repeating
+  cleanup. Poll delivery with the saved withdrawal cursor.
+- **Stale known ownership:** If the API confirms that the Node is absent,
+  being deleted, or replaced, or if the delivery origin changed, withdraw
+  assets covered by the trusted ownership record instead of replaying the
+  checkpoint. This cleanup does not require the delivery endpoint or a live
+  Node. Do not fetch while the Node is absent or being deleted.
+- **Unknown ownership:** If the agent cannot establish ownership, for example
+  because an existing reservation has lost its receipt, it neither replays
+  nor cleans up host state and does not poll delivery. Resolve ownership
+  offline before proceeding.
+
+The agent does not fall back to the chart during an outage.
 
 A published withdrawal closes the staging gate and removes assignment-owned
 publication; it does not evict workloads or revoke devices already injected
