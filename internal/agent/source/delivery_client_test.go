@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -288,22 +289,45 @@ func TestDeliveryClientBoundsPlainAndDecompressedBodies(t *testing.T) {
 	}
 }
 
+type stalledDeliveryResponse struct {
+	ctx         context.Context
+	readStarted bool
+}
+
+func (s *stalledDeliveryResponse) RoundTrip(req *http.Request) (*http.Response, error) {
+	s.ctx = req.Context()
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(s),
+	}, nil
+}
+
+func (s *stalledDeliveryResponse) Read([]byte) (int, error) {
+	s.readStarted = true
+	<-s.ctx.Done()
+	return 0, s.ctx.Err()
+}
+
 func TestDeliveryClientTimeoutIncludesResponseBody(t *testing.T) {
 	t.Parallel()
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		w.(http.Flusher).Flush()
-		<-r.Context().Done()
-	}))
-	defer srv.Close()
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = 200 * time.Millisecond
+		client, err := NewDeliveryClient("https://example.org", &http.Client{Timeout: timeout}, nil)
+		require.NoError(t, err)
 
-	underlying := *srv.Client()
-	underlying.Timeout = 200 * time.Millisecond
-	client, err := NewDeliveryClient(srv.URL, &underlying, nil)
-	require.NoError(t, err)
-	_, err = client.Fetch(t.Context(), delivery.Request{Node: deliveryTestNode})
-	require.ErrorIs(t, err, context.DeadlineExceeded)
+		// Return headers before virtual time can advance and stall only in
+		// Body.Read, without a handler that could race the timeout with EOF.
+		stalled := &stalledDeliveryResponse{}
+		client.http.Transport = stalled
+
+		start := time.Now()
+		got, err := client.Fetch(t.Context(), delivery.Request{Node: deliveryTestNode})
+		require.True(t, stalled.readStarted, "Fetch must enter Body.Read")
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, timeout, time.Since(start), "the HTTP client timeout must win over the delivery request timeout")
+		require.Zero(t, got)
+	})
 }
 
 func TestDeliveryClientRedactsTokenCallbackError(t *testing.T) {
