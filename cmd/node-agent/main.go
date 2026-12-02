@@ -178,7 +178,7 @@ func startCommand() *cli.Command {
 				Name:    "container-runtime-restart",
 				Value:   string(cri.RestartSystemd),
 				Sources: cli.EnvVars("MOKKA_AGENT_CONTAINER_RUNTIME_RESTART"),
-				Usage:   "how the container runtime picks up a configuration change: systemd, or none to leave the restart to the operator",
+				Usage:   "how the container runtime picks up a configuration change: systemd, or none to leave the restart to the operator (none is unsupported with --config-source=control-plane and --container-runtime=containerd)",
 			},
 			// The runtime's own defaults apply when these are empty, so the
 			// same flags serve every runtime.

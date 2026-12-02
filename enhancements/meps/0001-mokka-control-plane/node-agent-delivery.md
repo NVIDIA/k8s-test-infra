@@ -65,6 +65,17 @@ The envelope contains:
 | `rack` | Exact `name`, `uid`, and nonnegative `nodeIndex` | Omitted |
 | `configuration` | Required typed `nvml` and `infiniband` objects | Omitted |
 
+Known member names must use the exact spelling and case, and each may appear
+at most once in its object. This applies to `apiVersion`, `node`,
+`assignmentRevision`, `rackDeliveryGeneration`, `state`, `rack` and
+`configuration` at the top level, `nodeName` and `nodeUID` in `node`, and `name`,
+`uid` and `nodeIndex` in `rack`. Names are compared after JSON unescaping;
+case-folded aliases such as `NodeUID` are rejected, even if the canonical name
+is absent. Unknown additive informational fields are allowed. These key checks
+do not extend into the typed `configuration` payload. An unassigned envelope
+must omit `rack` and `configuration` entirely, even if their values would be
+`null`, and must supply `rackDeliveryGeneration` as a JSON integer equal to `0`.
+
 `rack.nodeIndex` is the logical slot, not a chassis slot or physical tray index.
 The body carries `apiVersion` so a persisted envelope can be validated without
 its original HTTP URL. It is not a Kubernetes resource and has no `kind`, `spec`
@@ -104,7 +115,11 @@ lists.
 
 The initial static assigned payload requires:
 
-- explicit driver, NVML and CUDA versions;
+- explicit driver, NVML and CUDA versions. `nvml.system.driver_version` must
+  match `^[A-Za-z0-9._+-]+$` (one or more ASCII letters, digits, dots,
+  underscores, plus signs or hyphens), excluding the exact values `.`, `..`
+  and `1`. The version is used in shim filenames; `1` would collide with
+  the `.so.1` compatibility symlinks;
 - `system.num_devices` between 1 and the current engine limit of 8, matching the
   complete device list;
 - exactly one device for each index from zero to count minus one;

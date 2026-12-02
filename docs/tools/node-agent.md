@@ -39,7 +39,7 @@ listed, the flag wins when both are set.
 | `--fabricmanager-init-delay` | `MOCK_FABRICMANAGER_INIT_DELAY` | `0` | Withhold fabric readiness for this long, simulating NVSwitch registration latency |
 | `--kernel-log` | `MOCK_NVML_KMSG` | `/dev/kmsg` | Kernel log to announce injected Xids on, the way a driver's printk does. Empty announces nowhere, which is what the chart sets unless `nodeAgent.kernelLog.enabled` grants the device. Not rooted at `--host-root` |
 | `--container-runtime` | `MOKKA_AGENT_CONTAINER_RUNTIME` | empty | The container runtime to set up: install the NVIDIA container runtime and make it the default `nvidia` handler, reverted when the agent stops. `containerd` is the only one so far; empty leaves the node's container runtime alone. See [Container runtime setup](../components/node-daemon.md#container-runtime-setup). The chart sets it |
-| `--container-runtime-restart` | `MOKKA_AGENT_CONTAINER_RUNTIME_RESTART` | `systemd` | How the container runtime picks up a configuration change: `systemd`, or `none` to leave the restart to the operator. `systemd` needs the agent in the host's PID namespace, because the host's `systemctl` refuses to talk to a systemd it cannot see; the chart sets `hostPID` for it |
+| `--container-runtime-restart` | `MOKKA_AGENT_CONTAINER_RUNTIME_RESTART` | `systemd` | How the container runtime picks up a configuration change: `systemd`, or `none` to leave the restart to the operator. Control-plane delivery with agent-managed containerd requires `systemd`. `systemd` needs `hostPID: true` so the host's `systemctl` can see systemd |
 | `--container-runtime-config` | `MOKKA_AGENT_CONTAINER_RUNTIME_CONFIG` | empty | The runtime's main configuration file on the host; empty takes the runtime's default, `/etc/containerd/config.toml`. `nvidia-ctk` edits it at the same path in the agent's container, so the host's directory must be mounted there, as the chart does |
 | `--container-runtime-config-dir` | `MOKKA_AGENT_CONTAINER_RUNTIME_CONFIG_DIR` | empty | The runtime's config dir on the host, which its configuration file imports and where Mokka's config file goes; must be under the configuration file's directory. Empty takes `/etc/containerd/conf.d` |
 | `--container-runtime-systemd-unit` | `MOKKA_AGENT_CONTAINER_RUNTIME_SYSTEMD_UNIT` | empty | The systemd unit restarted on a change; empty takes `containerd` |
@@ -111,10 +111,57 @@ probe instead. This does not signal readiness or replace the `/stagedz` gate
 for device injection. If dependent containers rely on the `/startedz` startup
 barrier, require an assignment within the startup probe budget.
 
-Strict delivery cannot use `--container-runtime=containerd` with
-`--container-runtime-restart=none`: the agent cannot verify a manual restart
-and commit the snapshot. Use `systemd` for managed containerd, or leave runtime
-setup disabled if it is managed separately.
+#### Host mounts and publication
+
+Run one privileged agent per dedicated node. Reserve the staging tree, driver
+bind mount, CDI files and NFD feature file below for this agent. Do not run a
+file-mode agent (including the nvml-mock chart's agent) on the same node, or
+allow a real driver, toolkit or other component to write those assets or
+publish the same CDI identities. Before switching modes, drain the node, stop
+the old publisher and clean up its artifacts; do not point delivery at a live
+installation. Managed host NUMA simulation is not supported in delivery mode;
+leave `--numa-simulation` off (`MOKKA_NUMA_SIMULATION` unset or `false`).
+
+Use host-backed volumes, not Pod-local volumes, for staging and publication.
+With the default `--host-root=/host`, mount these host paths read-write:
+
+| Node path | Agent mount path | Purpose |
+| --- | --- | --- |
+| `/var/lib/nvml-mock` | `/host/var/lib/nvml-mock` | Staged driver, device nodes, simulator state and sockets. Also mount the same volume at `/var/lib/nvml-mock` in containers in the agent Pod that use host-absolute staging paths. |
+| `/run/nvidia` | `/host/run/nvidia` | The agent bind-mounts the staged tree at `driver` here. Set `mountPropagation: Bidirectional` so the bind and unmount reach the host. Kubernetes requires a privileged container for this propagation; staging also creates character devices. Consumers that mount this directory before publication and must see the later bind need `HostToContainer` propagation. |
+| `/run/cdi` (often `/var/run/cdi`) | `/host/run/cdi` | The agent publishes `nvidia.yaml` and `nvml-mock-nri.yaml` here. The runtime must read the same host directory. |
+| `/etc/kubernetes/node-feature-discovery/features.d` | `/host/etc/kubernetes/node-feature-discovery/features.d` | The agent writes `nvml-mock.features` for NFD's local source. |
+
+If using the NRI plugin, enable NRI in the runtime and make the socket and the
+host staging and CDI directories visible to the plugin. Point its
+`--agent-staged-url` at `/stagedz` and set `--staging-lock-path` on both the
+agent and plugin to a shared file outside the injected tree to gate device
+injection.
+
+#### Runtime prerequisites
+
+- **Agent-managed containerd:** Use containerd 1.7 or later on the host's
+  `PATH` and configure `--container-runtime=containerd`,
+  `--container-runtime-restart=systemd` and `hostPID: true`. Mount the host root
+  at `--host-fs` (normally `/host`, read-only with `HostToContainer`
+  propagation) so the agent can chroot to run the host's `systemctl`. Provide
+  writable host mounts for `/usr/bin`, `/usr/local/nvml-mock` and
+  `/etc/nvidia-container-runtime` under `--host-root`. Mount the host directory
+  holding the main containerd config file (normally `/etc/containerd`)
+  read-write **at the same absolute path** in the agent container, not under
+  `/host`; `nvidia-ctk` updates the main config and writes the drop-in there.
+  `--container-runtime-restart=none` is rejected with managed containerd in
+  delivery mode: the agent cannot verify a manual restart before committing
+  the snapshot.
+- **Operator-managed runtime:** Set `--container-runtime=` to leave runtime
+  setup to the operator. The agent still writes CDI specs. Configure the
+  runtime to consume them from the host CDI directory and make the hook used
+  by the NVIDIA spec (`/usr/bin/nvidia-cdi-hook`) available on the host before
+  enabling delivery. If another installer owns the toolkit, the agent can
+  stand aside from runtime setup, so do not treat successful publication as
+  proof that the runtime is configured to inject devices.
+
+#### Apply and withdrawal
 
 A successful reconcile persists the snapshot and its cursor together. On
 restart, the agent re-applies that snapshot if the Kubernetes API still
