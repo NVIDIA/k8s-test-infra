@@ -61,6 +61,10 @@ type State struct {
 	// rdmasource enricher decided: RDMASourceNICSlots or RDMASourceLegacy.
 	// pcibus and ib branch on it alone.
 	RDMASource string
+	// RDMAOff is set when the InfiniBand mock tier is off: the node renders
+	// no RDMA devices from either source. On the NIC slots its netdevs and
+	// PCI functions still render.
+	RDMAOff bool
 	// ConfigRaw holds the raw YAML profile bytes so gpudriver can write the
 	// engine config without re-deriving it from the narrower State fields.
 	// TODO(https://github.com/NVIDIA/k8s-test-infra/issues/717): replace with Profile/Runtime *config.YAMLConfig split — Profile carries

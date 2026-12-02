@@ -6,6 +6,7 @@ package sysfs
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -59,4 +60,23 @@ func TestScanTakesThePortGUIDFromGID0(t *testing.T) {
 	require.Len(t, ports, 1)
 	require.Equal(t, uint16(0x12), ports[0].LID)
 	require.Contains(t, ports[0].PortGUID, "0001")
+}
+
+// Every port of a device is advertised with its own number, so the daemon
+// opens each one.
+func TestScanAdvertisesEveryPort(t *testing.T) {
+	root := t.TempDir()
+	for i, n := range []string{"1", "2"} {
+		port := filepath.Join(root, "sys/class/infiniband/mlx5_0/ports", n)
+		require.NoError(t, os.MkdirAll(filepath.Join(port, "gids"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(port, "lid"), []byte("0x0\n"), 0o644))
+		gid := "fe80:0000:0000:0000:0002:c903:0000:000" + strconv.Itoa(i+1) + "\n"
+		require.NoError(t, os.WriteFile(filepath.Join(port, "gids/0"), []byte(gid), 0o644))
+	}
+	ports, err := Scan(root)
+	require.NoError(t, err)
+	require.Len(t, ports, 2)
+	got := []int{ports[0].Port, ports[1].Port}
+	require.ElementsMatch(t, []int{1, 2}, got)
+	require.NotEqual(t, ports[0].PortGUID, ports[1].PortGUID)
 }

@@ -14,21 +14,31 @@ import (
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 )
 
-// fixture renders one InfiniBand device and its IPoIB netdev on a function.
-func fixture(t *testing.T) string {
-	t.Helper()
-	root := t.TempDir()
-	fn := "sys/devices/pci0000:00/0000:00:01.0/0000:01:00.0"
-	require.NoError(t, os.MkdirAll(filepath.Join(root, fn), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(root, fn, "vendor"), []byte("0x15b3\n"), 0o644))
-	nics := &nicstate.NICs{
+const fixtureFn = "sys/devices/pci0000:00/0000:00:01.0/0000:01:00.0"
+
+// fixtureNICs is one InfiniBand device, with nodeGUID, and its IPoIB netdev.
+func fixtureNICs(nodeGUID string) *nicstate.NICs {
+	return &nicstate.NICs{
 		Devices: []nicstate.RDMADevice{{
-			Name: "mlx5_0", Function: "0000:01:00.0", NodeType: "1: CA", NodeGUID: "0000:0000:0000:0001",
+			Name: "mlx5_0", Function: "0000:01:00.0", NodeType: "1: CA", NodeGUID: nodeGUID,
 			Ports: []nicstate.Port{{Number: 1, Technology: v1alpha1.NICTechnologyIB, Width: 4, LaneSpeed: "NDR", CapMask: "0x0"}},
 		}},
 		Netdevs: []nicstate.Netdev{{Name: "ibp1s0", Function: "0000:01:00.0", LinkLayer: nicstate.LinkLayerInfiniBand}},
 	}
-	require.NoError(t, Render(Options{Root: root, NICs: nics, Dirs: map[string]string{"0000:01:00.0": fn}}))
+}
+
+func renderFixture(t *testing.T, root string, nics *nicstate.NICs) {
+	t.Helper()
+	require.NoError(t, Render(Options{Root: root, NICs: nics, Dirs: map[string]string{"0000:01:00.0": fixtureFn}}))
+}
+
+// fixture renders fixtureNICs on a function.
+func fixture(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, fixtureFn), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, fixtureFn, "vendor"), []byte("0x15b3\n"), 0o644))
+	renderFixture(t, root, fixtureNICs("0000:0000:0000:0001"))
 	return root
 }
 
@@ -48,21 +58,59 @@ func TestWriteRuntimeInPlace(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "0x12", v)
 
+	require.NoError(t, WriteRuntime(root, RDMA, "mlx5_0", "ports/1/lid", "0x1234"))
+	require.NoError(t, WriteRuntime(root, RDMA, "mlx5_0", "ports/1/lid", "0x1"))
+	b, err := os.ReadFile(lid)
+	require.NoError(t, err)
+	require.Equal(t, "0x1\n", string(b), "a shorter value leaves nothing of the longer one")
+
 	require.ErrorContains(t, WriteRuntime(root, RDMA, "mlx5_0", "node_guid", "x"), "not a run-time value")
 	require.ErrorIs(t, WriteRuntime(root, RDMA, "mlx5_1", "ports/1/lid", "0x1"), ErrNotRendered)
 	require.NoError(t, WriteRuntime(root, Netdev, "ibp1s0", "statistics/rx_bytes", "7"))
 }
 
-// Clear takes every entry, its class link and the seed record, and leaves
-// the functions.
+// Clear takes every entry and its class link, and leaves the functions and
+// the seed record.
 func TestClear(t *testing.T) {
 	root := fixture(t)
 	require.FileExists(t, filepath.Join(root, SeedsRelPath))
 	require.NoError(t, Clear(root))
 	require.NoDirExists(t, filepath.Join(root, ClassInfiniband))
 	require.NoDirExists(t, filepath.Join(root, ClassNet))
-	require.NoFileExists(t, filepath.Join(root, SeedsRelPath))
+	require.FileExists(t, filepath.Join(root, SeedsRelPath))
+	require.NoFileExists(t, filepath.Join(root, KeptRelPath), "no writer changed a value")
 	require.NoDirExists(t, filepath.Join(root, "sys/devices/pci0000:00/0000:00:01.0/0000:01:00.0/infiniband/mlx5_0"))
 	require.FileExists(t, filepath.Join(root, "sys/devices/pci0000:00/0000:00:01.0/0000:01:00.0/vendor"))
 	require.NoError(t, Clear(t.TempDir()), "nothing rendered, nothing to clear")
+}
+
+// An agent restart clears the entries and renders them again: a runtime value
+// a writer set comes back while the device is the same one, and resets when
+// it isn't.
+func TestRestartKeepsRuntimeValues(t *testing.T) {
+	root := fixture(t)
+	boot, err := ReadRuntime(root, RDMA, "mlx5_0", "ports/1/lid")
+	require.NoError(t, err)
+	require.NoError(t, WriteRuntime(root, RDMA, "mlx5_0", "ports/1/lid", "0x12"))
+	require.NoError(t, WriteRuntime(root, Netdev, "ibp1s0", "statistics/rx_bytes", "7"))
+
+	require.NoError(t, Clear(root))
+	require.FileExists(t, filepath.Join(root, KeptRelPath))
+	renderFixture(t, root, fixtureNICs("0000:0000:0000:0001"))
+	for _, c := range []struct {
+		k         Kind
+		name, rel string
+		want      string
+	}{{RDMA, "mlx5_0", "ports/1/lid", "0x12"}, {Netdev, "ibp1s0", "statistics/rx_bytes", "7"}} {
+		v, err := ReadRuntime(root, c.k, c.name, c.rel)
+		require.NoError(t, err)
+		require.Equal(t, c.want, v, "%s/%s", c.name, c.rel)
+	}
+	require.NoFileExists(t, filepath.Join(root, KeptRelPath), "rendering consumes the kept values")
+
+	require.NoError(t, Clear(root))
+	renderFixture(t, root, fixtureNICs("0000:0000:0000:0002"))
+	v, err := ReadRuntime(root, RDMA, "mlx5_0", "ports/1/lid")
+	require.NoError(t, err)
+	require.Equal(t, boot, v, "another device under the same name starts from boot")
 }

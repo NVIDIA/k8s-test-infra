@@ -48,6 +48,13 @@ func RuntimeOwned(k Kind, rel string) bool {
 // mount, so it outlives the agent.
 const SeedsRelPath = "state/nicsysfs-seeds.json"
 
+// KeptRelPath holds, by path relative to the overlay root, each runtime
+// file's value when Clear took the entries, where a writer had changed it from
+// its seed: the next Render gives it back to a device that is still the same,
+// so an agent restart keeps runtime values as a re-render does. Render removes
+// it once it has rendered.
+const KeptRelPath = "state/nicsysfs-kept.json"
+
 // seeds is the boot value last seeded into each runtime file.
 type seeds map[string]string
 
@@ -65,6 +72,40 @@ func loadSeeds(root string) seeds {
 	return s
 }
 
+// keep records in KeptRelPath every runtime file of base whose value differs
+// from its seed, before Clear takes the entries.
+func keep(root string, base seeds) error {
+	kept := seeds{}
+	for rel, record := range base {
+		_, seed, _ := strings.Cut(record, "\x1f")
+		cur, err := os.ReadFile(filepath.Join(root, rel))
+		if err == nil && string(cur) != seed+"\n" {
+			kept[rel] = string(cur)
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(kept)
+	if err != nil {
+		return err
+	}
+	return fsutil.Write(filepath.Join(root, KeptRelPath), b, 0o644)
+}
+
+// loadKept is the record keep wrote; empty when there is none.
+func loadKept(root string) seeds {
+	b, err := os.ReadFile(filepath.Join(root, KeptRelPath))
+	if err != nil {
+		return seeds{}
+	}
+	var k seeds
+	if json.Unmarshal(b, &k) != nil || k == nil {
+		return seeds{}
+	}
+	return k
+}
+
 func saveSeeds(root string, s seeds) error {
 	b, err := json.Marshal(s)
 	if err != nil {
@@ -78,17 +119,22 @@ func saveSeeds(root string, s seeds) error {
 // value it holds, and the file holds whatever a run-time writer made of it. An
 // unchanged record keeps the file; a changed one, or a file that doesn't exist
 // yet, takes the new boot value, because the declaration changed what the
-// device boots with.
-func mergeRuntime(full, base string, known bool, record, seed string) error {
+// device boots with. A file Clear took comes back with its kept value, if it
+// has one, while the record is unchanged.
+func mergeRuntime(full, base string, known bool, record, seed, kept string) error {
+	same := known && base == record
 	cur, err := os.ReadFile(full)
 	switch {
-	case err == nil && known && base == record:
+	case err == nil && same:
 		return nil
 	case err == nil && string(cur) == seed+"\n":
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		return err
+	}
+	if err != nil && same && kept != "" {
+		return writeInPlace(full, kept)
 	}
 	return writeInPlace(full, seed+"\n")
 }
@@ -131,12 +177,16 @@ func ReadRuntime(root string, k Kind, name, rel string) (string, error) {
 }
 
 // writeInPlace replaces full's contents with one write to the existing
-// inode, creating it when it doesn't exist.
+// inode, creating it when it doesn't exist. It writes before it shortens the
+// file, so a reader never finds it empty.
 func writeInPlace(full, contents string) error {
-	f, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	f, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE, 0o644)
 	if err != nil {
 		return err
 	}
-	_, err = f.WriteString(contents)
+	_, err = f.WriteAt([]byte(contents), 0)
+	if err == nil {
+		err = f.Truncate(int64(len(contents)))
+	}
 	return errors.Join(err, f.Close())
 }

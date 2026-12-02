@@ -47,7 +47,7 @@ func remapNode(t *testing.T, h *host.Host, enricher *pcidomain.Enricher, profile
 		enricher = pcidomain.NewEnricher(h, gate)
 	}
 	require.NoError(t, enricher.Enrich(t.Context(), state))
-	require.NoError(t, rdmasource.NewEnricher(gate).Enrich(t.Context(), state))
+	require.NoError(t, rdmasource.NewEnricher(gate, true).Enrich(t.Context(), state))
 	require.NoError(t, pcibus.New(h, pcibus.Options{}).Stage(t.Context(), state))
 	return state, enricher
 }

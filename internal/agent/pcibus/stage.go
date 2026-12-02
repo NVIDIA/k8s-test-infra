@@ -114,9 +114,10 @@ func stageSysfs(h *host.Host, state *agent.State, kernel bool, log *nicLog) erro
 	// its class link come from one plan, and entries the state dropped leave
 	// before their functions do.
 	var dirs map[string]string
+	entries := entriesOf(nics, state.RDMAOff)
 	if slotted {
 		dirs = entryDirs(topo, ids, nics)
-		plan, _ := nicsysfs.Plan(nics, dirs)
+		plan, _ := nicsysfs.Plan(entries, dirs)
 		if err := nicsysfs.Retract(h.Root, plan, dirs); err != nil {
 			zap.L().Error("NIC entries the state dropped not all removed", zap.Error(err))
 		}
@@ -138,7 +139,7 @@ func stageSysfs(h *host.Host, state *agent.State, kernel bool, log *nicLog) erro
 	if slotted {
 		// Fail open: an entry that can't be placed is left out, and the
 		// others render.
-		if err := nicsysfs.Render(nicsysfs.Options{Root: h.Root, NICs: nics, Dirs: dirs}); err != nil {
+		if err := nicsysfs.Render(nicsysfs.Options{Root: h.Root, NICs: entries, Dirs: dirs}); err != nil {
 			zap.L().Error("NIC RDMA devices and netdevs not all rendered", zap.Error(err))
 		}
 	}
@@ -148,6 +149,16 @@ func stageSysfs(h *host.Host, state *agent.State, kernel bool, log *nicLog) erro
 	}
 
 	return stageDMI(h)
+}
+
+// entriesOf is what nicsysfs renders of nics: with the InfiniBand mock tier
+// off (rdmaOff), the netdevs stay and the RDMA devices go, as on the legacy
+// path.
+func entriesOf(nics *nicstate.NICs, rdmaOff bool) *nicstate.NICs {
+	if nics == nil || !rdmaOff {
+		return nics
+	}
+	return &nicstate.NICs{Netdevs: nics.Netdevs}
 }
 
 // entryDirs is the directory of every PCI function the tree renders; nil
