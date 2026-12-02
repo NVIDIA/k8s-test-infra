@@ -93,10 +93,13 @@ type Simulator struct {
 	// unlinked lists the live ports whose PCI function the rendered tree lacks.
 	unlinked []string
 	// retry is the delay before the next retry of a refused probe; retrying
-	// says one is scheduled, and stopped that the agent stopped.
+	// says one is scheduled, and stopped that the agent stopped. staged says
+	// the latest Stage wave succeeded: the agent applies only after one, and
+	// a failed one can leave the rendered tree half written.
 	retry    time.Duration
 	retrying bool
 	stopped  bool
+	staged   bool
 	timer    *time.Timer
 
 	// work serializes the passes that change the layer: Apply and a retry.
@@ -153,7 +156,13 @@ func (s *Simulator) publish() {
 
 // Stage implements agent.Simulator. The layer copies what other simulators
 // stage, in parallel with this one, so Apply keeps it, after the barrier.
-func (s *Simulator) Stage(context.Context, *agent.State) error { return nil }
+// Until then, a retry leaves the layer alone.
+func (s *Simulator) Stage(context.Context, *agent.State) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.staged = false
+	return nil
+}
 
 // Apply keeps the layer on a node that serves the merged /sys, and empties
 // it on one that doesn't. It never fails: a node without the layer still
@@ -164,6 +173,7 @@ func (s *Simulator) Apply(_ context.Context, state *agent.State) error {
 	defer s.work.Unlock()
 	s.mu.Lock()
 	s.stopped = false
+	s.staged = true
 	s.mu.Unlock()
 	switch {
 	case !s.opts.Enabled:
@@ -242,7 +252,8 @@ func (s *Simulator) scheduleRetry() {
 
 // retryProbe serves the layer if the node still should, holding the shared
 // side of the staging lock, so it never copies the rendered tree while the
-// agent restages it. While the agent stages, it tries again later.
+// agent restages it. While the agent stages, it tries again later; after a
+// Stage wave that failed, it leaves the probe to the next Apply.
 func (s *Simulator) retryProbe() {
 	s.mu.Lock()
 	s.retrying = false
@@ -261,7 +272,7 @@ func (s *Simulator) retryProbe() {
 	s.work.Lock()
 	defer s.work.Unlock()
 	s.mu.Lock()
-	skip := s.stopped || s.off != "" || s.accepted
+	skip := s.stopped || !s.staged || s.off != "" || s.accepted
 	s.mu.Unlock()
 	if skip {
 		return

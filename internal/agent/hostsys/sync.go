@@ -154,7 +154,6 @@ func ensureSymlink(target, path string) error {
 	return os.Symlink(target, path)
 }
 
-// prune removes every entry of dir that keep rejects.
 func prune(dir string, keep func(name string) bool) error {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
