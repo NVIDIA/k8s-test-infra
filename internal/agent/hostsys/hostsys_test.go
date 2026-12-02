@@ -230,6 +230,25 @@ func TestRetryWaitsForStaging(t *testing.T) {
 	require.FileExists(t, syslayer.ReadyPath(f.host.Root))
 }
 
+// A Stage wave that fails can leave the rendered tree half written, and the
+// agent then applies nothing, so a retry leaves the layer alone.
+func TestNoRetryAfterAFailedStage(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.setRefuse(errors.New("refused"))
+	sim := f.simulator(true)
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	require.NoError(t, sim.Stage(t.Context(), nicNode()), "a wave the agent never applies")
+
+	f.setRefuse(nil)
+	time.Sleep(50 * time.Millisecond)
+	require.NoFileExists(t, syslayer.ReadyPath(f.host.Root))
+	require.NoDirExists(t, f.layer("devices/"+gpuRC))
+
+	require.NoError(t, sim.Apply(t.Context(), nicNode()), "the next successful wave")
+	require.FileExists(t, syslayer.ReadyPath(f.host.Root))
+}
+
 // After the agent stops, a pending retry changes nothing.
 func TestNoRetryAfterTheAgentStops(t *testing.T) {
 	t.Parallel()
