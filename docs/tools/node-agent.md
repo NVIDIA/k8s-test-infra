@@ -190,14 +190,19 @@ injection.
 #### Apply and withdrawal
 
 A successful reconcile persists the snapshot and its cursor together. On
-restart, the agent re-applies that snapshot if the Kubernetes API still
-confirms the same Node UID and the delivery origin matches. It does not fall
-back to the chart during an outage. A published withdrawal closes the staging
-gate and removes assignment-owned publication; it does not evict workloads
-or revoke devices already injected into running containers. Drain the Node
-before changing or withdrawing an in-use assignment. Long-running NVML
-processes retain their loaded baseline; do not assume rewriting the config
-updates those processes in place.
+restart, the agent normally re-applies that snapshot if the Kubernetes API
+still confirms the same Node UID and the delivery origin matches. If the
+matching checkpoint records an interrupted withdrawal, the agent resumes
+that withdrawal locally instead of re-applying the previous snapshot, even
+if the delivery endpoint is unreachable. It does not fetch another snapshot
+until the withdrawal completes and its cursor is saved. The agent does not
+fall back to the chart during an outage.
+
+A published withdrawal closes the staging gate and removes assignment-owned
+publication; it does not evict workloads or revoke devices already injected
+into running containers. Drain the Node before changing or withdrawing an
+in-use assignment. Long-running NVML processes retain their loaded baseline;
+do not assume rewriting the config updates those processes in place.
 
 ## Usage
 

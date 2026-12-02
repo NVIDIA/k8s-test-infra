@@ -103,10 +103,14 @@ func TestPollRestartResumesWithdrawalWithoutReopeningAssignment(t *testing.T) {
 	}), interrupted)
 
 	outage := errors.New("delivery endpoint unavailable")
-	fetches := 0
+	fetches, withdrawals := 0, 0
 	s = restartSource(baseline.Node, store, func(_ context.Context, req delivery.Request) (delivery.Response, error) {
 		fetches++
+		require.Equal(t, 2, withdrawals)
 		require.Equal(t, &tombstone.Cursor, req.LastApplied)
+		cached, err := store.load(baseline.Node)
+		require.NoError(t, err)
+		require.Equal(t, checkpointContents{ownershipKnown: true, snapshot: &tombstone}, cached, "persist the completed withdrawal before fetching")
 		return delivery.Response{}, outage
 	})
 	var p deliveryProgress
@@ -115,19 +119,19 @@ func TestPollRestartResumesWithdrawalWithoutReopeningAssignment(t *testing.T) {
 		require.Nil(t, state, "an authorized withdrawal must suppress the baseline replay")
 		require.NoError(t, authorize())
 		require.False(t, published)
+		withdrawals++
 		return cleanupErr
 	}
 	require.ErrorIs(t, s.poll(t.Context(), &p, apply), interrupted)
-	require.Zero(t, fetches, "finish withdrawing before accepting fresh offers")
+	require.Equal(t, 1, withdrawals, "resume withdrawal on the first poll after restart")
+	require.Zero(t, fetches, "finish withdrawing before contacting delivery")
 	cached, err := store.load(baseline.Node)
 	require.NoError(t, err)
 	require.Equal(t, checkpointContents{ownershipKnown: true, owned: true, snapshot: &baseline, intent: &tombstone}, cached)
 
 	cleanupErr = nil
 	require.ErrorIs(t, s.poll(t.Context(), &p, apply), outage)
-	cached, err = store.load(baseline.Node)
-	require.NoError(t, err)
-	require.Equal(t, checkpointContents{ownershipKnown: true, snapshot: &tombstone}, cached)
+	require.Equal(t, 1, fetches)
 
 	// Even a newer rack generation from the old assignment cannot reopen it.
 	intermediate := baseline
