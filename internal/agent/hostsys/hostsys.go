@@ -50,7 +50,8 @@ const (
 	ReasonAvailable   = "SysOverlayAvailable"
 )
 
-// Options configure the simulator.
+// Options are the node agent's settings for the simulator; the probe is an
+// option so tests can stand in for a kernel that refuses the overlay.
 type Options struct {
 	// Enabled is the NodeNetworkSurfaces gate.
 	Enabled bool
@@ -79,7 +80,8 @@ const (
 	maxProbeRetry     = 15 * time.Minute
 )
 
-// Simulator keeps the sysfs layer.
+// Simulator owns the layer between agent restarts as well: the layer
+// outlives it, because running consumers keep it as a lower layer.
 type Simulator struct {
 	host *host.Host
 	opts Options
