@@ -446,6 +446,13 @@ func canonicalPCIBusID(busID string) string {
 	return formatPCIBusID(domain, bus, device, function)
 }
 
+// BasePCIDeviceID and BasePCISubsystemID are the IDs used when a profile
+// declares no PCI block (as captured on a DGX A100).
+const (
+	BasePCIDeviceID    = 0x20B010DE
+	BasePCISubsystemID = 0x134F10DE
+)
+
 func (d *ConfigurableDevice) initPciInfo(config *DeviceConfig) {
 	var domain, bus, device, function uint32
 	// An unparseable bus ID is reported back verbatim: rendering the zeroed
@@ -488,8 +495,8 @@ func (d *ConfigurableDevice) initPciInfo(config *DeviceConfig) {
 		// Default A100 IDs, as the captured board reports them (see
 		// tests/e2e/go/assertions/nvidiasmi/testdata/hardware/qx-a100.xml and
 		// TestDefaultPCIIdentityMatchesA100Capture).
-		d.pciInfo.PciDeviceId = 0x20B010DE
-		d.pciInfo.PciSubSystemId = 0x134F10DE
+		d.pciInfo.PciDeviceId = BasePCIDeviceID
+		d.pciInfo.PciSubSystemId = BasePCISubsystemID
 	}
 
 	// Populate both the modern busId ([32]) and the legacy busIdLegacy ([16])

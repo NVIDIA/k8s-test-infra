@@ -27,10 +27,13 @@ func testState(t *testing.T) *agent.State {
 	cfgPath := filepath.Join("..", "..", "..", "pkg", "gpu", "mocknvml", "configs", "mock-nvml-config-a100.yaml")
 	data, err := os.ReadFile(cfgPath)
 	require.NoError(t, err)
+	var cfg engine.YAMLConfig
+	require.NoError(t, yaml.Unmarshal(data, &cfg))
+	cfg.System.NumDevices = 1
 	return &agent.State{
-		Software:  agent.SoftwareVersions{DriverVersion: "550.163.01"},
-		Devices:   []agent.DeviceSpec{{Index: 0, MinorNumber: 0}},
-		ConfigRaw: data,
+		Software: agent.SoftwareVersions{DriverVersion: "550.163.01"},
+		Devices:  []agent.DeviceSpec{{Index: 0, MinorNumber: 0}},
+		NVML:     &cfg,
 	}
 }
 
@@ -219,10 +222,16 @@ func TestWriteEngineConfig_LimitsCPUAffinityToTheHostsCPUs(t *testing.T) {
 		}
 		data, err := os.ReadFile(filepath.Join("..", "..", "..", "pkg", "gpu", "mocknvml", "configs", "mock-nvml-config-gb300.yaml"))
 		require.NoError(t, err)
-		state := &agent.State{Devices: []agent.DeviceSpec{{Index: 0}}, ConfigRaw: data}
+		var baseline engine.YAMLConfig
+		require.NoError(t, yaml.Unmarshal(data, &baseline))
+		state := &agent.State{NVML: &baseline}
 		state.NodeShape.NUMA = layout
 
 		require.NoError(t, writeEngineConfig(t.Context(), h, state))
+
+		for _, rc := range baseline.PCIeTopology.RootComplexes {
+			require.Empty(t, rc.CPUAffinity, "staging must not mutate the baseline")
+		}
 
 		staged, err := os.ReadFile(h.RootPath("config/config.yaml"))
 		require.NoError(t, err)
@@ -245,7 +254,7 @@ func TestWriteEngineConfig_LimitsCPUAffinityToTheHostsCPUs(t *testing.T) {
 		"the NUMA layout decides, so NVML agrees with the zones kubelet sees")
 }
 
-func TestWriteEngineConfig_EmptyConfigRawErrors(t *testing.T) {
+func TestWriteEngineConfig_NoNVMLConfigErrors(t *testing.T) {
 	h := testHost(t)
 	state := &agent.State{}
 

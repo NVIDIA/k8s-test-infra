@@ -94,9 +94,9 @@ func LoadConfig() *Config {
 
 	// Check for YAML config file first
 	if configPath != "" {
-		yamlConfig, err := LoadYAMLConfig(configPath)
+		doc, err := loadConfigDocument(configPath)
 		if err == nil {
-			applyYAMLConfig(config, yamlConfig, configPath)
+			applyYAMLConfig(config, doc.YAMLConfig, configPath, doc.IgnoreProfileOverlays)
 			return config
 		}
 		// Log visible warning since user explicitly requested this config file
@@ -126,7 +126,7 @@ func LoadConfig() *Config {
 // primes the LoadConfig cache. Callers only reach this once LoadYAMLConfig
 // returned nil error, so the YAML values are trusted here — the fall-back /
 // env-var branches stay in LoadConfig itself.
-func applyYAMLConfig(config *Config, yamlConfig *YAMLConfig, configPath string) {
+func applyYAMLConfig(config *Config, yamlConfig *YAMLConfig, configPath string, ignoreProfileOverlays bool) {
 	config.YAMLConfig = yamlConfig
 	// Apply system-level config from YAML
 	config.DriverVersion = yamlConfig.System.DriverVersion
@@ -139,7 +139,9 @@ func applyYAMLConfig(config *Config, yamlConfig *YAMLConfig, configPath string) 
 	// the correct ComputeDomain identity. Nodes not present in the
 	// topology fall through to the YAML-default fabric config (or
 	// to NOT_SUPPORTED when none is set, matching non-GB200 GPUs).
-	applyTopologyOverlay(yamlConfig, configPath)
+	if !ignoreProfileOverlays {
+		applyTopologyOverlay(yamlConfig, configPath)
+	}
 
 	debugLog("[CONFIG] Loaded YAML config: %d devices, driver %s\n", config.NumDevices, config.DriverVersion)
 
@@ -271,30 +273,55 @@ func discoverConfigPath() string {
 	return ""
 }
 
-// LoadYAMLConfig loads and parses a YAML configuration file
+// ConfigDocument is the on-disk engine configuration. Local loader policy
+// belongs here, not in the shared NVML schema used for delivery.
+type ConfigDocument struct {
+	*YAMLConfig           `json:",inline"`
+	IgnoreProfileOverlays bool `json:"ignore_profile_overlays,omitempty"`
+}
+
+// LoadYAMLConfig loads and validates the NVML baseline, with its MIG table if
+// the document allows profile overlays.
 func LoadYAMLConfig(path string) (*YAMLConfig, error) {
+	doc, err := loadConfigDocument(path)
+	if err != nil {
+		return nil, err
+	}
+	return doc.YAMLConfig, nil
+}
+
+func loadConfigDocument(path string) (*ConfigDocument, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading config file: %w", err)
 	}
 
-	var config YAMLConfig
-	if err := yaml.Unmarshal(data, &config); err != nil {
+	doc := &ConfigDocument{YAMLConfig: &YAMLConfig{}}
+	if err := yaml.Unmarshal(data, doc.YAMLConfig); err != nil {
 		return nil, fmt.Errorf("parsing YAML config: %w", err)
 	}
-
-	// Before validation, so a table that arrived from its own file is checked
-	// by the same rules as one declared inline.
-	if err := ApplyMIGProfilesOverlay(&config, path); err != nil {
-		return nil, fmt.Errorf("resolving MIG profile table: %w", err)
+	// The YAML decoder must see the concrete baseline type to preserve its
+	// legacy scalar coercion rules. Read engine-only metadata independently.
+	var metadata struct {
+		IgnoreProfileOverlays bool `json:"ignore_profile_overlays"`
 	}
+	if err := yaml.Unmarshal(data, &metadata); err != nil {
+		return nil, fmt.Errorf("parsing YAML config metadata: %w", err)
+	}
+	doc.IgnoreProfileOverlays = metadata.IgnoreProfileOverlays
 
-	// Validate config
-	if err := validateYAMLConfig(&config); err != nil {
+	// Before validation, so an external table is checked by the same rules as
+	// one declared inline. Runtime override files are read independently.
+	if !doc.IgnoreProfileOverlays {
+		if err := ApplyMIGProfilesOverlay(doc.YAMLConfig, path); err != nil {
+			return nil, fmt.Errorf("resolving MIG profile table: %w", err)
+		}
+	}
+	if err := validateYAMLConfig(doc.YAMLConfig); err != nil {
 		return nil, fmt.Errorf("validating config: %w", err)
 	}
 
-	return &config, nil
+	return doc, nil
 }
 
 // ValidateConfig checks a profile by the rules LoadYAMLConfig applies, for
@@ -1249,23 +1276,32 @@ func ApplyMIGProfilesOverlay(yamlConfig *YAMLConfig, configPath string) error {
 	if migPath == "" {
 		return nil
 	}
-	// Only "it is not there" means the board has no table. Any other failure
-	// is a table we cannot read — a mount part-way up, a permission fault —
-	// and reporting those as absence is destructive rather than merely wrong:
-	// the node agent stages the table beside every config it writes and
-	// withdraws it again when it compiles a board without one, so a transient
-	// error would take the partitions off a board that has them.
-	if _, err := os.Stat(migPath); err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("looking for MIG profiles %s: %w", migPath, err)
-		}
-		debugLog("[CONFIG] MIG profiles: no table at %s, board is not MIG-capable\n", migPath)
-		return nil
+	data, err := ReadMIGProfiles(migPath)
+	if err != nil || data == nil {
+		return err
 	}
-	data, err := os.ReadFile(migPath)
+	return AttachMIGProfiles(yamlConfig, data, migPath)
+}
+
+// ReadMIGProfiles distinguishes an absent table from a read failure. Callers
+// that hash and stage a table can use the same bytes they attach and validate.
+func ReadMIGProfiles(path string) ([]byte, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return fmt.Errorf("reading MIG profiles %s: %w", migPath, err)
+		return nil, fmt.Errorf("reading MIG profiles %s: %w", path, err)
 	}
+	// An existing empty file must still be parsed and rejected.
+	return data, nil
+}
+
+// AttachMIGProfiles applies the table bytes from path to a decoded profile.
+func AttachMIGProfiles(yamlConfig *YAMLConfig, data []byte, migPath string) error {
 	var doc MIGProfilesDocument
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return fmt.Errorf("parsing MIG profiles %s: %w", migPath, err)

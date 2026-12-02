@@ -8,8 +8,10 @@ import (
 	"strings"
 	"time"
 
+	ibconfig "github.com/NVIDIA/k8s-test-infra/internal/ib/config"
 	"github.com/NVIDIA/k8s-test-infra/internal/migcaps"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+	nvmlconfig "github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/config"
 )
 
 // State is the compiled desired simulation state the agent reconciles toward.
@@ -37,12 +39,13 @@ type State struct {
 	// NICsKept is set when NICs is the state last resolved, kept in place of
 	// the declaration NICError names.
 	NICsKept bool
-	// ConfigRaw holds the raw YAML profile bytes so gpudriver can write the
-	// engine config without re-deriving it from the narrower State fields.
-	// TODO(https://github.com/NVIDIA/k8s-test-infra/issues/717): replace with Profile/Runtime *config.YAMLConfig split — Profile carries
-	// the static hardware model, Runtime carries operational overrides (GPU_COUNT,
-	// faults, fabric) written by GPU_COUNT env, MEP-0001 CP, and nvml-mock-ctl.
-	ConfigRaw []byte
+	// NVML and Infiniband are the typed baselines. Simulators treat them as
+	// read-only; host-specific rendering must not change the source snapshot.
+	NVML       *nvmlconfig.YAMLConfig
+	Infiniband *ibconfig.Infiniband
+	// IgnoreProfileOverlays prevents the engine from layering chart topology
+	// or MIG tables onto an already resolved delivery. Runtime overrides still apply.
+	IgnoreProfileOverlays bool
 	// TopologyRaw holds the cluster ComputeDomain topology document verbatim.
 	// It stays raw because the document describes every node and the mock NVML
 	// engine picks this node's entry by NODE_NAME at load time, so there is no
