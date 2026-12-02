@@ -4,6 +4,7 @@
 package source
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -22,9 +23,13 @@ const (
 	checkpointLimit   = 8 << 20
 )
 
-// Only a missing record in an opened checkpoint directory is absence; ENOENT
-// opening the directory itself does not establish that there was no owner.
+// Only a missing record in an unreserved, opened directory is absence.
+// A missing receipt after reservation means ownership is unknown.
 var errCheckpointAbsent = fmt.Errorf("open delivery checkpoint: %w", os.ErrNotExist)
+
+// With no applied cursor or intent, a no-owner receipt is independent of
+// Node and authority. The same receipt is used for bootstrap and stale clear.
+const noOwnerCheckpoint = `{"version":1,"owner":null}`
 
 // The caller owns a private, persistent directory and serializes commits.
 // A checkpoint stores ownership, the last completed input, and any newer
@@ -37,7 +42,7 @@ type deliveryCheckpoint struct {
 type checkpointDocument struct {
 	Version   int                    `json:"version"`
 	Authority string                 `json:"authority"`
-	Owner     *delivery.NodeIdentity `json:"owner,omitempty"`
+	Owner     *delivery.NodeIdentity `json:"owner"`
 	Snapshot  json.RawMessage        `json:"snapshot,omitempty"`
 	Intent    json.RawMessage        `json:"intent,omitempty"`
 }
@@ -76,6 +81,9 @@ func (s deliveryCheckpoint) load(node delivery.NodeIdentity) (_ checkpointConten
 	if err != nil {
 		return checkpointContents{}, err
 	}
+	if bytes.Equal(data, []byte(noOwnerCheckpoint)) {
+		return checkpointContents{ownershipKnown: true}, nil
+	}
 	var doc checkpointDocument
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return checkpointContents{}, fmt.Errorf("decode delivery checkpoint: %w", err)
@@ -87,22 +95,18 @@ func (doc checkpointDocument) forNode(node delivery.NodeIdentity, authority stri
 	if doc.Version != checkpointVersion || doc.Authority == "" {
 		return checkpointContents{}, errors.New("unsupported checkpoint version or missing control-plane authority")
 	}
+	var contents checkpointContents
 	if doc.Owner != nil {
 		if err := (delivery.Request{Node: *doc.Owner}).Validate(); err != nil {
-			return checkpointContents{}, fmt.Errorf("invalid checkpoint owner: %w", err)
+			return contents, fmt.Errorf("invalid checkpoint owner: %w", err)
 		}
+		// A trustworthy owner still authorizes cold cleanup when its cached
+		// responses are unusable. Ownerless records must be consistent first.
+		contents.ownershipKnown, contents.owned = true, true
 	}
-	contents := checkpointContents{ownershipKnown: true, owned: doc.Owner != nil}
-	if doc.Authority != authority {
-		return contents, errors.New("checkpoint control-plane authority does not match")
-	}
-	if doc.Owner != nil && *doc.Owner != node {
-		return contents, errors.New("checkpoint owner does not match the verified Node")
-	}
-	request := delivery.Request{Node: node}
 	var snapshot, intent *delivery.Response
 	if len(doc.Snapshot) != 0 {
-		decoded, err := delivery.DecodeResponse(doc.Snapshot, request)
+		decoded, err := decodeCheckpointResponse(doc.Snapshot, doc.Owner)
 		if err != nil {
 			return contents, err
 		}
@@ -112,9 +116,14 @@ func (doc checkpointDocument) forNode(node delivery.NodeIdentity, authority stri
 		snapshot = &decoded
 	}
 	if len(doc.Intent) != 0 {
-		decoded, err := delivery.DecodeResponse(doc.Intent, request)
+		decoded, err := decodeCheckpointResponse(doc.Intent, doc.Owner)
 		if err != nil {
 			return contents, fmt.Errorf("decode delivery mutation intent: %w", err)
+		}
+		// Cold cleanup can keep an assignment intent as a floor without
+		// ownership. An incomplete withdrawal cannot release ownership.
+		if decoded.State == delivery.Unassigned && !contents.owned {
+			return contents, errors.New("withdrawal intent has no delivery owner")
 		}
 		if snapshot != nil {
 			if err := decoded.ValidateSuccessor(*snapshot); err != nil {
@@ -123,14 +132,51 @@ func (doc checkpointDocument) forNode(node delivery.NodeIdentity, authority stri
 		}
 		intent = &decoded
 	}
+	if !contents.owned && snapshot == nil && intent == nil {
+		return contents, errors.New("empty checkpoint lacks an explicit no-owner receipt")
+	}
+	contents.ownershipKnown = true
+	if doc.Authority != authority {
+		return contents, errors.New("checkpoint control-plane authority does not match")
+	}
+	if doc.Owner != nil && *doc.Owner != node {
+		return contents, errors.New("checkpoint owner does not match the verified Node")
+	}
+	if (snapshot != nil && snapshot.Node != node) || (intent != nil && intent.Node != node) {
+		return contents, errors.New("checkpoint response does not match the verified Node")
+	}
 	contents.snapshot, contents.intent = snapshot, intent
 	return contents, nil
 }
 
+func decodeCheckpointResponse(data json.RawMessage, owner *delivery.NodeIdentity) (delivery.Response, error) {
+	if owner != nil {
+		return delivery.DecodeResponse(data, delivery.Request{Node: *owner})
+	}
+	// Validate the record against its own identity before deciding whether
+	// a consistent but stale ownerless receipt can be ignored.
+	var envelope struct {
+		Node delivery.NodeIdentity `json:"node"`
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		return delivery.Response{}, err
+	}
+	return delivery.DecodeResponse(data, delivery.Request{Node: envelope.Node})
+}
+
 func readCheckpoint(dir *os.File) (_ []byte, err error) {
-	fd, err := unix.Openat(int(dir.Fd()), checkpointName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, errCheckpointAbsent
+	dfd := int(dir.Fd())
+	fd, err := unix.Openat(dfd, checkpointName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
+		var marker unix.Stat_t
+		switch err := unix.Fstatat(dfd, hostAssetReservation, &marker, unix.AT_SYMLINK_NOFOLLOW); {
+		case err == nil:
+			return nil, errors.New("reserved delivery checkpoint is missing; resolve host state offline before starting delivery")
+		case errors.Is(err, unix.ENOENT):
+			return nil, errCheckpointAbsent
+		default:
+			return nil, fmt.Errorf("inspect host asset reservation: %w", err)
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("open delivery checkpoint: %w", err)
@@ -202,13 +248,7 @@ func (s deliveryCheckpoint) clear() (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, dir.Close()) }()
-	if err := unix.Unlinkat(int(dir.Fd()), checkpointName, 0); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("clear delivery checkpoint: %w", err)
-	}
-	if err := dir.Sync(); err != nil {
-		return fmt.Errorf("sync checkpoint directory: %w", err)
-	}
-	return nil
+	return promoteCheckpoint(dir, []byte(noOwnerCheckpoint))
 }
 
 func promoteCheckpoint(dir *os.File, data []byte) (err error) {
