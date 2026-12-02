@@ -1337,6 +1337,9 @@ func mergeDeviceOverride(base *DeviceConfig, override *DeviceOverride) {
 	if override.Processes != nil {
 		base.Processes = override.Processes // nil = not overridden; [] = explicit clear
 	}
+	if override.MemoryLimits != nil {
+		base.MemoryLimits = mergeMemoryLimits(base.MemoryLimits, override.MemoryLimits)
+	}
 	if override.Accounting != nil {
 		base.Accounting = override.Accounting
 	}

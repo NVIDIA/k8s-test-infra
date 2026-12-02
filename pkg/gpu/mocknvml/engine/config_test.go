@@ -342,6 +342,38 @@ devices:
 	require.Equal(t, uint32(1), d2.Processes[0].PID, "device 2 (inherit) PID")
 }
 
+// Per-device memory limits merge per cgroup over the defaults, and a null entry
+// clears a default one. The merge must not write into the defaults' map, or one
+// device's limits would leak into every device resolved after it.
+func TestYAMLConfig_PerDeviceMemoryLimits(t *testing.T) {
+	const y = `
+device_defaults:
+  memory_limits:
+    /sys/fs/cgroup/shared: {soft_limit_bytes: 1, hard_limit_bytes: 2}
+devices:
+  - index: 0
+    memory_limits:
+      /sys/fs/cgroup/own: {soft_limit_bytes: 3}
+  - index: 1
+    memory_limits:
+      /sys/fs/cgroup/shared: null
+`
+	var yc YAMLConfig
+	require.NoError(t, yaml.Unmarshal([]byte(y), &yc), "yaml decode")
+	c := &Config{YAMLConfig: &yc}
+	hard := uint64(2)
+	shared := &MemoryLimitConfig{SoftLimitBytes: 1, HardLimitBytes: &hard}
+
+	require.Equal(t, map[string]*MemoryLimitConfig{
+		"/sys/fs/cgroup/shared": shared,
+		"/sys/fs/cgroup/own":    {SoftLimitBytes: 3},
+	}, c.GetDeviceConfig(0).MemoryLimits, "device 0 adds a cgroup to the defaults")
+	require.Equal(t, map[string]*MemoryLimitConfig{"/sys/fs/cgroup/shared": nil},
+		c.GetDeviceConfig(1).MemoryLimits, "device 1 clears the default")
+	require.Equal(t, map[string]*MemoryLimitConfig{"/sys/fs/cgroup/shared": shared},
+		c.GetDeviceConfig(2).MemoryLimits, "device 2 inherits the defaults untouched")
+}
+
 // A device that does not declare minor_number takes the index, which is what
 // the driver assigns when probe order follows PCI enumeration order. Treating
 // an omitted key as minor 0 would point every such device at /dev/nvidia0.

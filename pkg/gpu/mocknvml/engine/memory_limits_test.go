@@ -131,6 +131,30 @@ func TestSetMemoryLimits_ClearOutranksTheProfile(t *testing.T) {
 	require.Equal(t, nvml.ERROR_NOT_FOUND, ret)
 }
 
+// TestGetMemoryLimits_FindsADeclaredLimitSpelledDifferently covers a profile
+// that names the cgroup with a trailing slash: the setter stores cleaned paths,
+// but a declared key is whatever the author typed.
+func TestGetMemoryLimits_FindsADeclaredLimitSpelledDifferently(t *testing.T) {
+	persistSetterWrites(t)
+	cfg := memoryLimitsConfig()
+	hard := uint64(2 * oneMiB)
+	cfg.MemoryLimits = map[string]*MemoryLimitConfig{testCgroup + "/": {SoftLimitBytes: oneMiB, HardLimitBytes: &hard}}
+	dev := newTestDeviceWithConfig(t, cfg)
+
+	got, ret := dev.GetMemoryLimits_v1(testCgroup)
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, uint64(2*oneMiB), got.HardLimit)
+
+	require.Equal(t, nvml.SUCCESS, dev.SetMemoryLimits_v1(testCgroup, 3*oneMiB, 4*oneMiB))
+	got, ret = dev.GetMemoryLimits_v1(testCgroup)
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, uint64(4*oneMiB), got.HardLimit, "a limit set through NVML outranks the declared one")
+
+	require.Equal(t, nvml.SUCCESS, dev.SetMemoryLimits_v1(testCgroup, 0, MemoryLimitMax))
+	_, ret = dev.GetMemoryLimits_v1(testCgroup)
+	require.Equal(t, nvml.ERROR_NOT_FOUND, ret, "and so does a clear")
+}
+
 func TestMemoryLimits_NamespaceIsComparedAsAPath(t *testing.T) {
 	persistSetterWrites(t)
 	dev := newTestDeviceWithConfig(t, memoryLimitsConfig())
