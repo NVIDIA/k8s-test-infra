@@ -12,6 +12,7 @@ package engine
 // a simulated allocation fail.
 
 import (
+	"maps"
 	"math"
 	"path"
 	"strings"
@@ -69,7 +70,7 @@ func (d *ConfigurableDevice) GetMemoryLimits_v1(namespace string) (nvml.MemoryLi
 
 	c := d.cfg()
 	cgroup := path.Clean(namespace)
-	limit := c.MemoryLimits[cgroup]
+	limit := memoryLimitFor(c.MemoryLimits, cgroup)
 	if limit == nil {
 		debugLog("[NVML] %s(%q) -> NOT_FOUND\n", op, namespace)
 		return nvml.MemoryLimits_v1{}, nvml.ERROR_NOT_FOUND
@@ -86,6 +87,31 @@ func (d *ConfigurableDevice) GetMemoryLimits_v1(namespace string) (nvml.MemoryLi
 	}
 	debugLog("[NVML] %s(%q) -> soft=%d hard=%d used=%d\n", op, namespace, out.SoftLimit, out.HardLimit, out.CurrentUsed)
 	return out, nvml.SUCCESS
+}
+
+// memoryLimitFor finds the limit recorded for a cleaned cgroup path. The setter
+// records cleaned paths, so its entry, a clear included, is the exact key and
+// wins. A profile spells the key however its author typed it, so a miss falls
+// back to an entry naming the same cgroup differently.
+func memoryLimitFor(limits map[string]*MemoryLimitConfig, cgroup string) *MemoryLimitConfig {
+	if limit, ok := limits[cgroup]; ok {
+		return limit
+	}
+	for key, limit := range limits {
+		if path.Clean(key) == cgroup {
+			return limit
+		}
+	}
+	return nil
+}
+
+// mergeMemoryLimits lays a device's declared limits over the defaults', cgroup
+// by cgroup, into a new map: the defaults' map is shared by every device.
+func mergeMemoryLimits(defaults, device map[string]*MemoryLimitConfig) map[string]*MemoryLimitConfig {
+	merged := make(map[string]*MemoryLimitConfig, len(defaults)+len(device))
+	maps.Copy(merged, defaults)
+	maps.Copy(merged, device)
+	return merged
 }
 
 // validMemoryLimits applies the header's rules: the soft limit may not exceed

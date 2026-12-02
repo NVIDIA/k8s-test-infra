@@ -171,6 +171,10 @@ device_defaults:
       hard_limit_bytes: 21474836480   # 20 GiB; omit for no hard limit
 ```
 
+Limits declared under a [per-device override](#per-device-overrides) are added
+to the defaults cgroup by cgroup; a `null` entry removes a default one from that
+device.
+
 ### PCI/PCIe
 
 ```yaml
