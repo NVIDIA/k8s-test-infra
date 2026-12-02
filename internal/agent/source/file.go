@@ -306,10 +306,19 @@ func compileStateWith(data, migTable []byte, migPath string, retained *declarati
 		return nil, err
 	}
 
+	count := resolveDeviceCount(profile)
+	// Keep the declared count and explicitly described capped GPUs for NICs,
+	// but give them the same active GPU addresses as the staged NVML config.
+	profile.System.NumDevices = declaredDeviceCount(profile)
+	devices, err := resolveFileDevices(&profile, count)
+	if err != nil {
+		return nil, err
+	}
+	profile.Devices = devices
 	cfg := profile
-	cfg.System.NumDevices = resolveDeviceCount(profile)
-	cfg.Devices = resolveFileDevices(&profile, cfg.System.NumDevices)
-	ib, err := prepareFileNetwork(data, cfg.System.NumDevices)
+	cfg.System.NumDevices = count
+	cfg.Devices = devices[:count]
+	ib, err := prepareFileNetwork(data, count)
 	if err != nil {
 		return nil, err
 	}
@@ -340,25 +349,91 @@ func resolveFileVersions(sys *nvmlconfig.SystemConfig) {
 	}
 }
 
-func resolveFileDevices(profile *nvmlconfig.YAMLConfig, count int) []nvmlconfig.DeviceOverride {
+// resolveFileDevices puts the active devices first, keeping the remaining
+// declarations available to the file-only NIC resolver.
+func resolveFileDevices(profile *nvmlconfig.YAMLConfig, count int) ([]nvmlconfig.DeviceOverride, error) {
 	devices := make([]nvmlconfig.DeviceOverride, count)
+	stems := make(map[string]bool, len(profile.Devices))
 	for _, device := range profile.Devices {
 		if device.Index >= 0 && device.Index < count {
 			devices[device.Index] = device
+		} else {
+			devices = append(devices, device)
+		}
+		if device.UUID != "" {
+			stems[strings.ToLower(engine.MIGDeviceUUIDStem(device.UUID))] = true
 		}
 	}
-	for i := range devices {
+	bdfs := filePCIClaims(profile, devices[:count])
+	for i := range count {
 		device := &devices[i]
 		device.Index = i
 		minor := profile.GetDeviceMinorNumber(i)
 		device.MinorNumber = &minor
-		// The raw engine generates a process-local random UUID for an omitted
-		// one. Stage a stable UUID so the proc and MIG surfaces can name it.
 		if device.UUID == "" {
-			device.UUID = engine.DefaultDeviceUUID(i)
+			device.UUID = allocateFileUUID(i, stems)
+		}
+		if device.PCI == nil || device.PCI.BusID == "" {
+			bdf := engine.BaseDevicePCIBusID(i)
+			key := fileBDFKey(bdf)
+			if owner := bdfs[key]; owner != "" {
+				return nil, fmt.Errorf("duplicate pci bus id: %s (device %d fallback and %s)", key, i, owner)
+			}
+			bdfs[key] = fmt.Sprintf("device %d fallback", i)
+			device.PCI = filePCIWithBDF(profile, device, bdf)
 		}
 	}
-	return devices
+	return devices, nil
+}
+
+func allocateFileUUID(index int, stems map[string]bool) string {
+	// Keep each index's preferred UUID unless it is reserved. The stride
+	// keeps any alternate out of the other indices' candidate sequences.
+	for candidate := index; ; candidate += nvmlconfig.MaxDevices {
+		uuid := engine.DefaultDeviceUUID(candidate)
+		stem := strings.ToLower(engine.MIGDeviceUUIDStem(uuid))
+		if !stems[stem] {
+			stems[stem] = true
+			return uuid
+		}
+	}
+}
+
+func filePCIClaims(profile *nvmlconfig.YAMLConfig, active []nvmlconfig.DeviceOverride) map[string]string {
+	bdfs := make(map[string]string, len(active))
+	for _, device := range active {
+		if device.PCI != nil && device.PCI.BusID != "" {
+			bdfs[fileBDFKey(device.PCI.BusID)] = fmt.Sprintf("device %d", device.Index)
+		}
+	}
+	if profile.NVLink != nil {
+		for i, sw := range profile.NVLink.Switches {
+			bdfs[fileBDFKey(sw.BDF)] = fmt.Sprintf("nvlink.switches[%d]", i)
+		}
+	}
+	return bdfs
+}
+
+// Compare alternate spellings of a BDF as NVML does, without rewriting the
+// declared address used by the rest of the profile.
+func fileBDFKey(bdf string) string {
+	domain, bus, device, function, err := engine.ParsePCIBusID(bdf)
+	if err != nil {
+		return strings.ToLower(bdf)
+	}
+	return fmt.Sprintf("%04x:%02x:%02x.%x", domain, bus, device, function)
+}
+
+func filePCIWithBDF(profile *nvmlconfig.YAMLConfig, device *nvmlconfig.DeviceOverride, bdf string) *nvmlconfig.PCIConfig {
+	pci := nvmlconfig.PCIConfig{}
+	if device.PCI != nil {
+		pci = *device.PCI
+	} else if profile.DeviceDefaults.PCI == nil {
+		// Materializing the BDF must not suppress the engine's no-PCI-block defaults.
+		pci.DeviceID, pci.SubsystemID = engine.BasePCIDeviceID, engine.BasePCISubsystemID
+	}
+	pci.BusID = bdf
+	return &pci
 }
 
 // resolveDeviceCount returns the active GPU count from the profile, applying
