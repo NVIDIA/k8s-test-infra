@@ -48,7 +48,7 @@ tests:
         template: templates/kwok-data-plane/statefulset.yaml
       - equal:
           path: spec.template.spec.containers[0].args
-          value: [data-plane, "--shard-name=$(POD_NAME)"]
+          value: [data-plane, "--shard-name=$(POD_NAME)", "--control-plane-url=http://RELEASE-NAME-nvml-mock-control-plane:8080", "--batch-size=100", "--batch-window=1s", "--max-in-flight=2"]
         template: templates/kwok-data-plane/statefulset.yaml
       - equal:
           path: rules
