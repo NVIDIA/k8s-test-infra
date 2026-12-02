@@ -23,16 +23,23 @@ const (
 )
 
 // The caller owns a private, persistent directory and serializes commits.
-// A checkpoint stores the input to reconciliation, not the staged host files.
+// A checkpoint stores ownership and the last successful input to reconciliation,
+// not the staged host files. Ownership can precede the first successful apply.
 type deliveryCheckpoint struct {
 	dir       string
 	authority string
 }
 
 type checkpointDocument struct {
-	Version   int             `json:"version"`
-	Authority string          `json:"authority"`
-	Snapshot  json.RawMessage `json:"snapshot"`
+	Version   int                    `json:"version"`
+	Authority string                 `json:"authority"`
+	Owner     *delivery.NodeIdentity `json:"owner,omitempty"`
+	Snapshot  json.RawMessage        `json:"snapshot,omitempty"`
+}
+
+type checkpointContents struct {
+	owned    bool
+	snapshot *delivery.Response // only set if the snapshot is usable for the verified Node and authority
 }
 
 func (s deliveryCheckpoint) openDir() (*os.File, error) {
@@ -51,25 +58,44 @@ func (s deliveryCheckpoint) openDir() (*os.File, error) {
 	return dir, nil
 }
 
-func (s deliveryCheckpoint) load(node delivery.NodeIdentity) (_ delivery.Response, err error) {
+func (s deliveryCheckpoint) load(node delivery.NodeIdentity) (_ checkpointContents, err error) {
 	dir, err := s.openDir()
 	if err != nil {
-		return delivery.Response{}, err
+		return checkpointContents{}, err
 	}
 	defer func() { err = errors.Join(err, dir.Close()) }()
 
 	data, err := readCheckpoint(dir)
 	if err != nil {
-		return delivery.Response{}, err
+		return checkpointContents{}, err
 	}
 	var doc checkpointDocument
 	if err := json.Unmarshal(data, &doc); err != nil {
-		return delivery.Response{}, fmt.Errorf("decode delivery checkpoint: %w", err)
+		return checkpointContents{}, fmt.Errorf("decode delivery checkpoint: %w", err)
 	}
-	if doc.Version != checkpointVersion || doc.Authority != s.authority {
-		return delivery.Response{}, errors.New("checkpoint version or control-plane authority does not match")
+	return doc.forNode(node, s.authority)
+}
+
+func (doc checkpointDocument) forNode(node delivery.NodeIdentity, authority string) (checkpointContents, error) {
+	contents := checkpointContents{owned: doc.Owner != nil}
+	if doc.Version != checkpointVersion || doc.Authority != authority {
+		return contents, errors.New("checkpoint version or control-plane authority does not match")
 	}
-	return delivery.DecodeResponse(doc.Snapshot, delivery.Request{Node: node})
+	if doc.Owner != nil && *doc.Owner != node {
+		return contents, errors.New("checkpoint owner does not match the verified Node")
+	}
+	if len(doc.Snapshot) == 0 {
+		return contents, nil
+	}
+	snapshot, err := delivery.DecodeResponse(doc.Snapshot, delivery.Request{Node: node})
+	if err != nil {
+		return contents, err
+	}
+	if snapshot.State == delivery.Assigned && !contents.owned {
+		return contents, errors.New("assigned checkpoint has no delivery owner")
+	}
+	contents.snapshot = &snapshot
+	return contents, nil
 }
 
 func readCheckpoint(dir *os.File) (_ []byte, err error) {
@@ -96,15 +122,32 @@ func readCheckpoint(dir *os.File) (_ []byte, err error) {
 	return data, nil
 }
 
-// save is called only after reconciliation succeeds. Following a directory
-// sync failure the caller must keep the previous cursor, even if a valid new
+// claim is the write-ahead record for host mutation. It retains any previous
+// cursor without acknowledging the assignment about to be applied.
+func (s deliveryCheckpoint) claim(node delivery.NodeIdentity, committed *delivery.Response) error {
+	return s.write(&node, committed)
+}
+
+// save promotes a reconciled snapshot and releases ownership on a tombstone.
+// A directory sync failure must not advance the caller's cursor even if a new
 // record is already visible to a process that subsequently starts.
-func (s deliveryCheckpoint) save(snapshot delivery.Response) (err error) {
-	raw, err := json.Marshal(snapshot)
-	if err != nil {
-		return fmt.Errorf("encode delivery snapshot: %w", err)
+func (s deliveryCheckpoint) save(snapshot delivery.Response) error {
+	var owner *delivery.NodeIdentity
+	if snapshot.State == delivery.Assigned {
+		owner = &snapshot.Node
 	}
-	data, err := json.Marshal(checkpointDocument{Version: checkpointVersion, Authority: s.authority, Snapshot: raw})
+	return s.write(owner, &snapshot)
+}
+
+func (s deliveryCheckpoint) write(owner *delivery.NodeIdentity, snapshot *delivery.Response) (err error) {
+	doc := checkpointDocument{Version: checkpointVersion, Authority: s.authority, Owner: owner}
+	if snapshot != nil {
+		doc.Snapshot, err = json.Marshal(snapshot)
+		if err != nil {
+			return fmt.Errorf("encode delivery snapshot: %w", err)
+		}
+	}
+	data, err := json.Marshal(doc)
 	if err != nil {
 		return fmt.Errorf("encode delivery checkpoint: %w", err)
 	}
@@ -117,6 +160,21 @@ func (s deliveryCheckpoint) save(snapshot delivery.Response) (err error) {
 	}
 	defer func() { err = errors.Join(err, dir.Close()) }()
 	return promoteCheckpoint(dir, data)
+}
+
+func (s deliveryCheckpoint) clear() (err error) {
+	dir, err := s.openDir()
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, dir.Close()) }()
+	if err := unix.Unlinkat(int(dir.Fd()), checkpointName, 0); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("clear delivery checkpoint: %w", err)
+	}
+	if err := dir.Sync(); err != nil {
+		return fmt.Errorf("sync checkpoint directory: %w", err)
+	}
+	return nil
 }
 
 func promoteCheckpoint(dir *os.File, data []byte) (err error) {

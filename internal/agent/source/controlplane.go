@@ -29,8 +29,10 @@ type snapshotClient interface {
 }
 
 type checkpointStore interface {
-	load(delivery.NodeIdentity) (delivery.Response, error)
+	load(delivery.NodeIdentity) (checkpointContents, error)
+	claim(delivery.NodeIdentity, *delivery.Response) error
 	save(delivery.Response) error
+	clear() error
 }
 
 // ControlPlaneSource polls one Node and owns its last-applied cursor. Polling,
@@ -66,7 +68,7 @@ func NewControlPlaneSource(name string, lookup func(context.Context, string) (st
 
 // Run polls until cancellation. A nil State requests withdrawal rather than
 // staging an empty NVML configuration.
-func (s *ControlPlaneSource) Run(ctx context.Context, requeues <-chan struct{}, reconcile func(context.Context, *agent.State) error) error {
+func (s *ControlPlaneSource) Run(ctx context.Context, requeues <-chan struct{}, reconcile agent.DeliveryReconcile) error {
 	var state deliveryProgress
 	delay := time.Duration(rand.Int64N(int64(s.interval)))
 	timer := time.NewTimer(delay)
@@ -117,6 +119,7 @@ type deliveryProgress struct {
 	committed    *delivery.Response
 	pending      *delivery.Response // accepted high-water mark, including a failed application
 	materialized bool
+	owned        bool
 	fenced       bool
 }
 
@@ -124,7 +127,7 @@ func (p deliveryProgress) needsIdentityCheck() bool {
 	return p.node.NodeUID == "" || p.fenced || time.Since(p.verifiedAt) >= identityInterval
 }
 
-func (s *ControlPlaneSource) poll(ctx context.Context, p *deliveryProgress, reconcile func(context.Context, *agent.State) error) error {
+func (s *ControlPlaneSource) poll(ctx context.Context, p *deliveryProgress, reconcile agent.DeliveryReconcile) error {
 	if p.needsIdentityCheck() {
 		if err := s.verifyNode(ctx, p, reconcile); err != nil {
 			return err
@@ -150,7 +153,7 @@ func (s *ControlPlaneSource) poll(ctx context.Context, p *deliveryProgress, reco
 	return s.offer(ctx, p, snapshot, reconcile)
 }
 
-func (s *ControlPlaneSource) fetch(ctx context.Context, p *deliveryProgress, reconcile func(context.Context, *agent.State) error) (delivery.Response, error) {
+func (s *ControlPlaneSource) fetch(ctx context.Context, p *deliveryProgress, reconcile agent.DeliveryReconcile) (delivery.Response, error) {
 	request := delivery.Request{Node: p.node}
 	if p.committed != nil {
 		request.LastApplied = &p.committed.Cursor
@@ -163,7 +166,7 @@ func (s *ControlPlaneSource) fetch(ctx context.Context, p *deliveryProgress, rec
 	return snapshot, err
 }
 
-func (s *ControlPlaneSource) offer(ctx context.Context, p *deliveryProgress, snapshot delivery.Response, reconcile func(context.Context, *agent.State) error) error {
+func (s *ControlPlaneSource) offer(ctx context.Context, p *deliveryProgress, snapshot delivery.Response, reconcile agent.DeliveryReconcile) error {
 	if p.pending != nil {
 		if err := snapshot.ValidateSuccessor(*p.pending); err != nil {
 			return err
@@ -172,7 +175,7 @@ func (s *ControlPlaneSource) offer(ctx context.Context, p *deliveryProgress, sna
 	return s.apply(ctx, p, &snapshot, reconcile)
 }
 
-func (s *ControlPlaneSource) verifyNode(ctx context.Context, p *deliveryProgress, reconcile func(context.Context, *agent.State) error) error {
+func (s *ControlPlaneSource) verifyNode(ctx context.Context, p *deliveryProgress, reconcile agent.DeliveryReconcile) error {
 	lookupCtx, cancel := context.WithTimeout(ctx, identityTimeout)
 	defer cancel()
 	uid, err := s.lookup(lookupCtx, s.name)
@@ -183,44 +186,57 @@ func (s *ControlPlaneSource) verifyNode(ctx context.Context, p *deliveryProgress
 		p.fenced = true
 	}
 	if p.fenced {
-		if err := reconcile(ctx, nil); err != nil {
-			return fmt.Errorf("withdraw previous Node identity: %w", err)
+		if p.owned {
+			if err := s.fence(ctx, reconcile, nil); err != nil {
+				return err
+			}
 		}
 		*p = deliveryProgress{}
 	}
-	if uid != "" && p.node.NodeUID == "" {
-		p.node = delivery.NodeIdentity{NodeName: s.name, NodeUID: uid}
-		if snapshot, err := s.store.load(p.node); err == nil {
-			p.committed = &snapshot
-			p.pending = &snapshot
-		} else if !errors.Is(err, os.ErrNotExist) {
-			zap.L().Warn("ignoring unusable control-plane checkpoint", zap.Error(err))
+	if p.node.NodeUID == "" {
+		if err := s.restoreCheckpoint(ctx, p, delivery.NodeIdentity{NodeName: s.name, NodeUID: uid}, reconcile); err != nil {
+			return err
 		}
 	}
 	p.verifiedAt = time.Now()
 	return nil
 }
 
-func (s *ControlPlaneSource) apply(ctx context.Context, p *deliveryProgress, candidate *delivery.Response, reconcile func(context.Context, *agent.State) error) error {
+func (s *ControlPlaneSource) restoreCheckpoint(ctx context.Context, p *deliveryProgress, node delivery.NodeIdentity, reconcile agent.DeliveryReconcile) error {
+	cached, err := s.store.load(node)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		zap.L().Warn("ignoring unusable control-plane checkpoint snapshot", zap.Error(err))
+	}
+	if cached.owned && (cached.snapshot == nil || cached.snapshot.State == delivery.Unassigned) {
+		// There may be host state from an interrupted apply, even when
+		// there is no verified assignment to replay.
+		if err := s.fence(ctx, reconcile, cached.snapshot); err != nil {
+			return err
+		}
+		cached.owned = false
+	}
+	p.node, p.owned = node, cached.owned
+	p.committed, p.pending = cached.snapshot, cached.snapshot
+	return nil
+}
+
+func (s *ControlPlaneSource) fence(ctx context.Context, reconcile agent.DeliveryReconcile, tombstone *delivery.Response) error {
+	if err := reconcile(ctx, nil, nil); err != nil {
+		return fmt.Errorf("withdraw stale delivery ownership: %w", err)
+	}
+	if tombstone != nil {
+		return s.store.save(*tombstone)
+	}
+	return s.store.clear()
+}
+
+func (s *ControlPlaneSource) apply(ctx context.Context, p *deliveryProgress, candidate *delivery.Response, reconcile agent.DeliveryReconcile) error {
 	if candidate == nil || p.fenced {
 		return nil
 	}
 	if candidate != p.pending || !p.materialized {
-		if p.committed != candidate {
-			if err := s.confirmCandidate(ctx, p, candidate, reconcile); err != nil {
-				return err
-			}
-		}
-		state, err := projectSnapshot(candidate)
-		if err != nil {
-			return fmt.Errorf("project control-plane snapshot: %w", err)
-		}
-		// An invalid profile cannot change the host. Once reconciliation starts,
-		// keep the fence even on error because changes may already be visible.
-		p.pending = candidate
-		p.materialized = false
-		if err := reconcile(ctx, state); err != nil {
-			return fmt.Errorf("apply control-plane snapshot: %w", err)
+		if err := s.materialize(ctx, p, candidate, reconcile); err != nil {
+			return err
 		}
 		p.materialized = true
 	}
@@ -234,10 +250,47 @@ func (s *ControlPlaneSource) apply(ctx context.Context, p *deliveryProgress, can
 		return err
 	}
 	p.committed = candidate
+	p.owned = candidate.State == delivery.Assigned
 	return nil
 }
 
-func (s *ControlPlaneSource) confirmCandidate(ctx context.Context, p *deliveryProgress, candidate *delivery.Response, reconcile func(context.Context, *agent.State) error) error {
+func (s *ControlPlaneSource) materialize(ctx context.Context, p *deliveryProgress, candidate *delivery.Response, reconcile agent.DeliveryReconcile) error {
+	if p.committed != candidate {
+		if err := s.confirmCandidate(ctx, p, candidate, reconcile); err != nil {
+			return err
+		}
+	}
+	state, err := projectSnapshot(candidate)
+	if err != nil {
+		return fmt.Errorf("project control-plane snapshot: %w", err)
+	}
+	// Keep the fence once reconciliation can mutate the host, even on error.
+	p.pending, p.materialized = candidate, false
+	if candidate.State == delivery.Unassigned && !p.owned {
+		return nil
+	}
+	var claim func() error
+	if candidate.State == delivery.Assigned {
+		claim = func() error { return s.claim(p) }
+	}
+	if err := reconcile(ctx, state, claim); err != nil {
+		return fmt.Errorf("apply control-plane snapshot: %w", err)
+	}
+	return nil
+}
+
+func (s *ControlPlaneSource) claim(p *deliveryProgress) error {
+	if p.owned {
+		return nil
+	}
+	if err := s.store.claim(p.node, p.committed); err != nil {
+		return err
+	}
+	p.owned = true
+	return nil
+}
+
+func (s *ControlPlaneSource) confirmCandidate(ctx context.Context, p *deliveryProgress, candidate *delivery.Response, reconcile agent.DeliveryReconcile) error {
 	if err := s.verifyNode(ctx, p, reconcile); err != nil {
 		return err
 	}

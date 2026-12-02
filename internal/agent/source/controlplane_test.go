@@ -23,14 +23,27 @@ func (f fetchSnapshot) Fetch(ctx context.Context, req delivery.Request) (deliver
 
 type memoryCheckpoint struct {
 	stored delivery.Response
+	owner  delivery.NodeIdentity
 	err    error
 }
 
-func (m *memoryCheckpoint) load(node delivery.NodeIdentity) (delivery.Response, error) {
-	if m.stored.Node != node {
-		return delivery.Response{}, os.ErrNotExist
+func (m *memoryCheckpoint) load(node delivery.NodeIdentity) (checkpointContents, error) {
+	cached := checkpointContents{owned: m.owner.NodeUID != ""}
+	if m.stored.Node == node {
+		cached.snapshot = &m.stored
 	}
-	return m.stored, nil
+	return cached, nil
+}
+
+func (m *memoryCheckpoint) claim(node delivery.NodeIdentity, _ *delivery.Response) error {
+	m.owner = node
+	return nil
+}
+
+func (m *memoryCheckpoint) clear() error {
+	m.owner = delivery.NodeIdentity{}
+	m.stored = delivery.Response{}
+	return nil
 }
 
 func (m *memoryCheckpoint) save(r delivery.Response) error {
@@ -38,6 +51,9 @@ func (m *memoryCheckpoint) save(r delivery.Response) error {
 		return m.err
 	}
 	m.stored = r
+	if r.State == delivery.Unassigned {
+		m.owner = delivery.NodeIdentity{}
+	}
 	return nil
 }
 
@@ -59,13 +75,14 @@ func TestPollOnlyAdvancesAfterApplyAndCheckpoint(t *testing.T) {
 			return offered, offered.Validate(req)
 		}),
 	}
-	apply := func(_ context.Context, state *agent.State) error {
-		require.Nil(t, state, "an unassigned snapshot requests withdrawal")
+	apply := func(_ context.Context, state *agent.State, claim func() error) error {
+		require.NotNil(t, state)
+		require.NoError(t, claim())
 		count++
 		return applyErr
 	}
 	var p deliveryProgress
-	offered = delivery.Response{APIVersion: delivery.APIVersion, Node: node, Cursor: delivery.Cursor{AssignmentRevision: 8}, State: delivery.Unassigned}
+	offered = testAssignedSnapshot(t)
 	require.ErrorIs(t, s.poll(ctx, &p, apply), applyErr)
 	require.Nil(t, p.committed)
 	require.Equal(t, 1, count)
@@ -108,26 +125,152 @@ func TestPollRejectsReplyWhenNodeChangesDuringRequest(t *testing.T) {
 	}
 	var p deliveryProgress
 	var applied []*agent.State
-	err := s.poll(ctx, &p, func(_ context.Context, state *agent.State) error {
+	err := s.poll(ctx, &p, func(_ context.Context, state *agent.State, _ func() error) error {
 		applied = append(applied, state)
 		return nil
 	})
 	require.ErrorContains(t, err, "no longer matches")
-	require.Equal(t, []*agent.State{nil}, applied, "only the identity fence may touch the host")
+	require.Empty(t, applied, "changing identity with no owner must not touch the host")
 	require.Equal(t, uid, p.node.NodeUID)
 	require.Nil(t, p.committed)
 	require.Empty(t, store.stored.Node.NodeUID)
+}
+
+func TestColdPollFencesPublishedAssignmentBeforeFetch(t *testing.T) {
+	t.Parallel()
+	const authority = "https://control-plane.example"
+	node := delivery.NodeIdentity{NodeName: "worker-01", NodeUID: "node-instance-a"}
+	saved := testAssignedSnapshot(t)
+
+	for _, tc := range []struct{ name, uid, authority string }{
+		{"replacement Node", "node-instance-b", authority},
+		{"absent Node", "", authority},
+		{"different authority", node.NodeUID, "https://other.example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			require.NoError(t, os.Chmod(dir, 0o700))
+			require.NoError(t, (deliveryCheckpoint{dir: dir, authority: authority}).save(saved))
+
+			// Simulate a crash: the publication survives, but no process state does.
+			published := true
+			outage := errors.New("delivery endpoint unavailable")
+			s := ControlPlaneSource{
+				name: node.NodeName, store: deliveryCheckpoint{dir: dir, authority: tc.authority},
+				lookup: func(context.Context, string) (string, error) { return tc.uid, nil },
+				client: fetchSnapshot(func(_ context.Context, req delivery.Request) (delivery.Response, error) {
+					require.False(t, published, "withdraw before contacting delivery")
+					require.Nil(t, req.LastApplied)
+					return delivery.Response{}, outage
+				}),
+			}
+			var p deliveryProgress
+			err := s.poll(t.Context(), &p, func(_ context.Context, state *agent.State, _ func() error) error {
+				require.Nil(t, state, "the rejected snapshot must not be replayed")
+				published = false
+				return nil
+			})
+			if tc.uid == "" {
+				require.ErrorContains(t, err, "Node is absent")
+			} else {
+				require.ErrorIs(t, err, outage)
+			}
+			require.False(t, published)
+			_, err = (deliveryCheckpoint{dir: dir, authority: authority}).load(node)
+			require.ErrorIs(t, err, os.ErrNotExist, "a fenced snapshot must not be replayed later")
+		})
+	}
+}
+
+func TestColdPollFencesInitialPartialApply(t *testing.T) {
+	t.Parallel()
+	snapshot := testAssignedSnapshot(t)
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+	store := deliveryCheckpoint{dir: dir, authority: "https://control-plane.example"}
+	s := ControlPlaneSource{
+		name: snapshot.Node.NodeName, store: store,
+		lookup: func(context.Context, string) (string, error) { return snapshot.Node.NodeUID, nil },
+		client: fetchSnapshot(func(context.Context, delivery.Request) (delivery.Response, error) { return snapshot, nil }),
+	}
+	var p deliveryProgress
+	partialErr := errors.New("apply failed after publishing CDI")
+	err := s.poll(t.Context(), &p, func(_ context.Context, state *agent.State, claim func() error) error {
+		require.NotNil(t, state)
+		require.Equal(t, snapshot.AssignmentRevision, state.AssignmentRevision)
+		require.NoError(t, claim())
+		cached, err := store.load(snapshot.Node)
+		require.NoError(t, err)
+		require.Equal(t, checkpointContents{owned: true}, cached, "persist ownership, not a cursor, before publication")
+		return partialErr
+	})
+	require.ErrorIs(t, err, partialErr)
+	require.Nil(t, p.committed)
+
+	// No graceful shutdown: the next process sees only the persisted claim.
+	outage := errors.New("delivery endpoint unavailable")
+	s.client = fetchSnapshot(func(_ context.Context, req delivery.Request) (delivery.Response, error) {
+		require.Nil(t, req.LastApplied)
+		return delivery.Response{}, outage
+	})
+	p = deliveryProgress{}
+	withdrawErr := errors.New("withdraw temporarily failed")
+	apply := func(_ context.Context, state *agent.State, claim func() error) error {
+		require.Nil(t, state, "an incomplete assignment cannot be replayed")
+		require.Nil(t, claim)
+		return withdrawErr
+	}
+	require.ErrorIs(t, s.poll(t.Context(), &p, apply), withdrawErr)
+	cached, err := store.load(snapshot.Node)
+	require.NoError(t, err)
+	require.True(t, cached.owned, "keep ownership while withdrawal is incomplete")
+	withdrawErr = nil
+	require.ErrorIs(t, s.poll(t.Context(), &p, apply), outage)
+	_, err = store.load(snapshot.Node)
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestFirstTombstoneDoesNotWithdrawUnownedHost(t *testing.T) {
+	t.Parallel()
+	node := testAssignedSnapshot(t).Node
+	store := &memoryCheckpoint{}
+	tombstone := delivery.Response{APIVersion: delivery.APIVersion, Node: node, Cursor: delivery.Cursor{AssignmentRevision: 8}, State: delivery.Unassigned}
+	s := ControlPlaneSource{
+		name: node.NodeName, store: store,
+		lookup: func(context.Context, string) (string, error) { return node.NodeUID, nil },
+		client: fetchSnapshot(func(context.Context, delivery.Request) (delivery.Response, error) { return tombstone, nil }),
+	}
+	// Verify both the first tombstone and a replay on cold restart.
+	for range 2 {
+		var p deliveryProgress
+		require.NoError(t, s.poll(t.Context(), &p, func(context.Context, *agent.State, func() error) error {
+			t.Fatal("an unowned tombstone must not call the host reconciler (including CDI or NUMA withdrawal)")
+			return nil
+		}))
+		require.Equal(t, &tombstone, p.committed)
+	}
+}
+
+func testAssignedSnapshot(t *testing.T) delivery.Response {
+	t.Helper()
+	node := delivery.NodeIdentity{NodeName: "worker-01", NodeUID: "node-instance-a"}
+	data, err := os.ReadFile("../../sgpu/delivery/testdata/assigned-a100.json")
+	require.NoError(t, err)
+	snapshot, err := delivery.DecodeResponse(data, delivery.Request{Node: node})
+	require.NoError(t, err)
+	return snapshot
 }
 
 func TestPollRestoresOnlyVerifiedNodeAndFencesReplacement(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	node := delivery.NodeIdentity{NodeName: "worker-01", NodeUID: "node-instance-a"}
-	data, err := os.ReadFile("../../sgpu/delivery/testdata/assigned-a100.json")
-	require.NoError(t, err)
-	saved, err := delivery.DecodeResponse(data, delivery.Request{Node: node})
-	require.NoError(t, err)
-	store := &memoryCheckpoint{stored: saved}
+	saved := testAssignedSnapshot(t)
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+	store := deliveryCheckpoint{dir: dir, authority: "https://control-plane.example"}
+	require.NoError(t, store.save(saved))
 	outage := errors.New("offline")
 	lookupErr := outage
 	uid := node.NodeUID
@@ -142,7 +285,10 @@ func TestPollRestoresOnlyVerifiedNodeAndFencesReplacement(t *testing.T) {
 		}),
 	}
 	var applied []*agent.State
-	apply := func(_ context.Context, state *agent.State) error {
+	apply := func(_ context.Context, state *agent.State, claim func() error) error {
+		if state != nil {
+			require.NoError(t, claim())
+		}
 		applied = append(applied, state)
 		return nil
 	}

@@ -13,8 +13,12 @@ import (
 // withdraws the assignment. The callback must succeed before the source can
 // persist or advance its applied cursor.
 type DeliveredStateSource interface {
-	Run(context.Context, <-chan struct{}, func(context.Context, *State) error) error
+	Run(context.Context, <-chan struct{}, DeliveryReconcile) error
 }
+
+// DeliveryReconcile calls claim before mutating the host for an assignment.
+// A withdrawal has nil state and needs no claim.
+type DeliveryReconcile func(ctx context.Context, state *State, claim func() error) error
 
 type daemonRun struct {
 	cancel context.CancelFunc
@@ -48,7 +52,7 @@ func (a *Agent) applySimulator(ctx context.Context, app Applier, state *State) e
 	return app.Apply(ctx, state)
 }
 
-func (a *Agent) applyDelivery(ctx context.Context, state *State) error {
+func (a *Agent) applyDelivery(ctx context.Context, state *State, claim func() error) error {
 	if state == nil {
 		return a.withdrawDelivery(ctx)
 	}
@@ -56,6 +60,10 @@ func (a *Agent) applyDelivery(ctx context.Context, state *State) error {
 	if err != nil {
 		return err
 	}
+	if err := claim(); err != nil {
+		return fmt.Errorf("record delivery ownership: %w", err)
+	}
+	a.deliveryTouched = true
 	if err := a.reconcile(ctx, enriched); err != nil {
 		return err
 	}
