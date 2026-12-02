@@ -1,0 +1,344 @@
+// Copyright 2026 NVIDIA CORPORATION
+// SPDX-License-Identifier: Apache-2.0
+
+package netdev
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/agent"
+	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+)
+
+// fakeLLDPD lists as neighbors what fakeLinks delivered on the ports it
+// listens on.
+type fakeLLDPD struct {
+	links *fakeLinks
+
+	mu        sync.Mutex
+	ifaces    []string
+	starts    [][]string
+	exit      chan error
+	failStart error
+}
+
+func (l *fakeLLDPD) Start(ifaces []string) (<-chan error, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.starts = append(l.starts, slices.Clone(ifaces))
+	if l.failStart != nil {
+		return nil, l.failStart
+	}
+	l.ifaces, l.exit = slices.Clone(ifaces), make(chan error, 1)
+	return l.exit, nil
+}
+
+func (l *fakeLLDPD) Stop() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.ifaces = nil
+}
+
+func (l *fakeLLDPD) Neighbors(context.Context) (map[string][]neighbor, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.ifaces == nil {
+		return nil, errors.New("connection refused")
+	}
+	got := map[string][]neighbor{}
+	for _, i := range l.ifaces {
+		if n, ok := l.links.heardOn(i); ok {
+			got[i] = append(got[i], n)
+		}
+	}
+	return got, nil
+}
+
+// crash ends the running lldpd as if it exited by itself.
+func (l *fakeLLDPD) crash() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.ifaces = nil
+	l.exit <- errors.New("signal: segmentation fault")
+}
+
+func (l *fakeLLDPD) startList() [][]string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.starts)
+}
+
+func (l *fakeLLDPD) running() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.ifaces != nil
+}
+
+// decodeLLDPDU reads the switch, switch port and TTL out of an LLDPDU, and
+// checks the TLVs every LLDPDU starts with, in their order.
+func decodeLLDPDU(pdu []byte) (neighbor, uint16, error) {
+	var n neighbor
+	var ttl uint16
+	var types []int
+	for len(pdu) >= 2 {
+		h := binary.BigEndian.Uint16(pdu)
+		typ, size := int(h>>9), int(h&0x1ff)
+		if len(pdu) < 2+size {
+			return n, 0, errors.New("short TLV")
+		}
+		v := pdu[2 : 2+size]
+		pdu = pdu[2+size:]
+		types = append(types, typ)
+		switch typ {
+		case tlvPortID:
+			n.Port = string(v[1:])
+		case tlvTTL:
+			ttl = binary.BigEndian.Uint16(v)
+		case tlvSystemName:
+			n.Switch = string(v)
+		case tlvEnd:
+			if len(types) < 4 || !slices.Equal(types[:3], []int{tlvChassisID, tlvPortID, tlvTTL}) {
+				return n, 0, fmt.Errorf("TLVs %v", types)
+			}
+			return n, ttl, nil
+		}
+	}
+	return n, 0, errors.New("no end TLV")
+}
+
+func startRun(t *testing.T, s *Simulator) (cancel func()) {
+	t.Helper()
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	return func() {
+		stop()
+		require.NoError(t, <-done)
+	}
+}
+
+func lldpReason(s *Simulator) string { return component(s, lldpName).Reason }
+
+// The node's lldpd listens on every port, the switch announces itself on
+// the scale-out port only, and the component is ready once lldpd lists it.
+// A clean stop sends the shutdown LLDPDU before lldpd stops.
+func TestLLDPNeighborsMakeTheNodeReady(t *testing.T) {
+	t.Parallel()
+	s, fake, ev := newSim(t, true)
+	fakeD := s.lldpd.(*fakeLLDPD)
+	require.NoError(t, s.Stage(t.Context(), ethernetState()))
+	require.False(t, component(s, lldpName).OK, "not ready before lldpd lists the neighbor")
+
+	stop := startRun(t, s)
+	require.Eventually(t, func() bool { return component(s, lldpName).OK }, time.Second, time.Millisecond)
+	require.Equal(t, "1 scale-out ports have an LLDP neighbor", lldpReason(s))
+	require.Equal(t, [][]string{{"enp3s0f0np0", "enP22p1s0f0np0"}}, fakeD.startList())
+	n, _ := fake.heardOn("enp3s0f0np0")
+	require.Equal(t, neighbor{Switch: "leaf-plane0", Port: "swp1"}, n)
+	_, ok := fake.heardOn("enP22p1s0f0np0")
+	require.False(t, ok, "a front-end port has no switch")
+
+	stop()
+	_, ok = fake.heardOn("enp3s0f0np0")
+	require.False(t, ok, "the switch said goodbye")
+	require.False(t, fakeD.running())
+	require.Empty(t, ev.list(), "no Event while ready within the grace period")
+}
+
+// A port that misses its neighbor past the grace period is reported once,
+// then its recovery.
+func TestMissingNeighborsAreReportedAfterTheGracePeriod(t *testing.T) {
+	t.Parallel()
+	s, fake, ev := newSim(t, true)
+	s.timing.grace = 20 * time.Millisecond
+	fake.muted["enp3s0f0np0"] = true
+	require.NoError(t, s.Stage(t.Context(), ethernetState()))
+	stop := startRun(t, s)
+	defer stop()
+
+	const want = "1 of 1 scale-out ports have no LLDP neighbor: enp3s0f0np0"
+	require.Eventually(t, func() bool { return len(ev.list()) == 1 }, time.Second, time.Millisecond)
+	require.Equal(t, "Warning "+ReasonLLDPNeighborsMissing+": "+want, ev.list()[0])
+	require.Equal(t, want, lldpReason(s))
+	require.True(t, s.Ready(), "LLDP never fails the agent")
+	sent := fake.sentCount()
+	require.Eventually(t, func() bool { return fake.sentCount() > sent }, time.Second, time.Millisecond,
+		"a missing neighbor gets its switch's announcement again")
+
+	fake.mu.Lock()
+	delete(fake.muted, "enp3s0f0np0")
+	fake.mu.Unlock()
+	require.Eventually(t, func() bool { return component(s, lldpName).OK }, time.Second, time.Millisecond)
+	require.Equal(t, []string{
+		"Warning " + ReasonLLDPNeighborsMissing + ": " + want,
+		"Normal " + ReasonLLDPNeighborsReady + ": 1 scale-out ports have an LLDP neighbor",
+	}, ev.list())
+}
+
+// lldpd that exits is reported, started again and read at once; one that
+// can't start is retried.
+func TestLLDPDIsStartedAgain(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newSim(t, true)
+	fakeD := s.lldpd.(*fakeLLDPD)
+	s.timing.restartMin, s.timing.restartMax = 50*time.Millisecond, 50*time.Millisecond
+	// Ready, the node is checked rarely; a restarted lldpd is read at once.
+	s.timing.checkReady = time.Hour
+	require.NoError(t, s.Stage(t.Context(), ethernetState()))
+	stop := startRun(t, s)
+	defer stop()
+	require.Eventually(t, func() bool { return component(s, lldpName).OK }, time.Second, time.Millisecond)
+
+	fakeD.crash()
+	require.Eventually(t, func() bool {
+		return strings.HasPrefix(lldpReason(s), "lldpd isn't running: lldpd exited: signal: segmentation fault")
+	}, time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { return component(s, lldpName).OK }, time.Second, time.Millisecond)
+	require.Len(t, fakeD.startList(), 2)
+}
+
+func TestLLDPDThatCantStartIsReported(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newSim(t, true)
+	fakeD := s.lldpd.(*fakeLLDPD)
+	fakeD.failStart = errors.New("lldpd didn't create its socket within 10s")
+	require.NoError(t, s.Stage(t.Context(), ethernetState()))
+	stop := startRun(t, s)
+	defer stop()
+
+	require.Eventually(t, func() bool { return len(fakeD.startList()) > 2 }, time.Second, time.Millisecond)
+	require.Equal(t, "lldpd isn't running: lldpd didn't create its socket within 10s", lldpReason(s))
+	require.False(t, component(s, lldpName).OK)
+}
+
+// lldpd restarts on the new ports when the ports change.
+func TestLLDPDFollowsThePorts(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newSim(t, true)
+	fakeD := s.lldpd.(*fakeLLDPD)
+	require.NoError(t, s.Stage(t.Context(), ethernetState()))
+	stop := startRun(t, s)
+	defer stop()
+	require.Eventually(t, func() bool { return component(s, lldpName).OK }, time.Second, time.Millisecond)
+
+	st := ethernetState()
+	st.NICs.Netdevs = st.NICs.Netdevs[:2]
+	require.NoError(t, s.Stage(t.Context(), st))
+	require.Eventually(t, func() bool { return len(fakeD.startList()) == 2 }, time.Second, time.Millisecond)
+	require.Equal(t, []string{"enp3s0f0np0"}, fakeD.startList()[1])
+	require.NoError(t, s.Stage(t.Context(), st))
+	require.Never(t, func() bool { return len(fakeD.startList()) > 2 }, 30*time.Millisecond, time.Millisecond,
+		"the same ports keep the same lldpd")
+}
+
+// A far end that comes up gets its switch's announcement at once.
+func TestAFarEndThatComesUpAnnounces(t *testing.T) {
+	t.Parallel()
+	s, fake, _ := newSim(t, true)
+	s.timing.checkPending, s.timing.checkReady = time.Hour, time.Hour
+	require.NoError(t, s.Stage(t.Context(), ethernetState()))
+	stop := startRun(t, s)
+	defer stop()
+	require.Eventually(t, func() bool { return fake.sentCount() == 1 }, time.Second, time.Millisecond)
+
+	s.linkEvents <- linkEvent{Name: "enp3s0f0np0", Far: true, Running: true}
+	require.Eventually(t, func() bool { return fake.sentCount() == 2 }, time.Second, time.Millisecond)
+	s.linkEvents <- linkEvent{Name: "enP22p1s0f0np0", Far: true, Running: true}
+	s.linkEvents <- linkEvent{Name: "enp3s0f0np0", Running: true}
+	require.Never(t, func() bool { return fake.sentCount() > 2 }, 30*time.Millisecond, time.Millisecond)
+}
+
+// Nodes without scale-out ports are LLDP-ready without lldpd.
+func TestLLDPOnNodesWithoutScaleOutPorts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+		state   *agent.State
+		reason  string
+		lldpd   bool
+	}{
+		{"gate off", false, ethernetState(), "off: the NodeNetworkSurfaces feature gate is off", false},
+		{"no NIC slots", true, &agent.State{}, "off: the profile declares no NIC slots", false},
+		{"front-end only", true, &agent.State{NICs: nicstate.NICs{
+			Instances: []nicstate.Instance{{Slot: "frontend0"}},
+			Netdevs: []nicstate.Netdev{{Name: "enP22p1s0f0np0", Function: "0016:01:00.0", Slot: "frontend0",
+				LinkLayer: nicstate.LinkLayerEthernet, Address: "02:00:00:00:00:03"}},
+		}}, "off: no port has a switch", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, _, ev := newSim(t, tc.enabled)
+			fakeD := s.lldpd.(*fakeLLDPD)
+			require.NoError(t, s.Stage(t.Context(), tc.state))
+			stop := startRun(t, s)
+			time.Sleep(30 * time.Millisecond)
+			require.Equal(t, tc.reason, lldpReason(s))
+			require.True(t, component(s, lldpName).OK)
+			require.Equal(t, tc.lldpd, len(fakeD.startList()) > 0)
+			stop()
+			require.Empty(t, ev.list())
+		})
+	}
+}
+
+func TestLLDPDU(t *testing.T) {
+	t.Parallel()
+	pdu := lldpdu("leaf-plane2", "swp4", lldpTTL)
+	n, ttl, err := decodeLLDPDU(pdu)
+	require.NoError(t, err)
+	require.Equal(t, neighbor{Switch: "leaf-plane2", Port: "swp4"}, n)
+	require.EqualValues(t, 120, ttl)
+	require.Equal(t, []byte{0x02, 0x07, chassisIDMAC}, pdu[:3], "chassis ID: a MAC")
+	chassis := pdu[3:9]
+	require.Equal(t, []byte(switchChassis("leaf-plane2")), chassis)
+	require.Equal(t, byte(0x02), chassis[0]&0x03, "locally administered unicast")
+	require.Equal(t, chassis, []byte(switchChassis("leaf-plane2")), "the same chassis on every port of a switch")
+	require.NotEqual(t, chassis, []byte(switchChassis("leaf-plane3")))
+
+	shutdown := lldpdu("leaf-plane2", "swp4", 0)
+	_, ttl, err = decodeLLDPDU(shutdown)
+	require.NoError(t, err)
+	require.Zero(t, ttl)
+	require.Less(t, len(shutdown), len(pdu), "a shutdown LLDPDU carries only the mandatory TLVs")
+
+	frame := lldpFrame([]byte{0x02, 0, 0, 0, 0, 0x09}, shutdown)
+	require.Len(t, frame, minFrame)
+	require.Equal(t, []byte(lldpMulticast), frame[:6])
+	require.Equal(t, []byte{0x88, 0xcc}, frame[12:14])
+}
+
+func TestParseNeighbors(t *testing.T) {
+	t.Parallel()
+	out := `{"lldp": [{"interface": [
+	  {"name": "enp3s0f0np0", "via": "LLDP", "rid": "1", "age": "0 day, 00:00:05",
+	   "chassis": [{"id": [{"type": "mac", "value": "02:11:22:33:44:55"}], "name": [{"value": "leaf-plane0"}],
+	                "descr": [{"value": "Mokka stand-in switch"}]}],
+	   "port": [{"id": [{"type": "ifname", "value": "swp1"}], "descr": [{"value": "swp1"}], "ttl": [{"value": "120"}]}]},
+	  {"name": "enp3s0f1np1", "via": "LLDP", "rid": "2",
+	   "chassis": [{"id": [{"type": "mac", "value": "02:11:22:33:44:66"}]}],
+	   "port": [{"id": [{"type": "ifname", "value": "swp1"}]}]}
+	]}]}`
+	got, err := parseNeighbors([]byte(out))
+	require.NoError(t, err)
+	require.Equal(t, map[string][]neighbor{
+		"enp3s0f0np0": {{Switch: "leaf-plane0", Port: "swp1"}},
+		"enp3s0f1np1": {{Port: "swp1"}},
+	}, got)
+
+	got, err = parseNeighbors([]byte(`{"lldp": [{}]}`))
+	require.NoError(t, err)
+	require.Empty(t, got, "lldpd with no neighbors")
+	_, err = parseNeighbors([]byte("lldpcli: unable to connect"))
+	require.Error(t, err)
+}

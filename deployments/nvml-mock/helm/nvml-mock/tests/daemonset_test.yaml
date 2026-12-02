@@ -1269,6 +1269,7 @@ tests:
         resyncInterval: null
         # Added after the resync interval, so absent too.
         containerRuntime: null
+        lldp: null
       imex:
         binaries:
           download: null
@@ -1279,9 +1280,14 @@ tests:
       - notContains:
           path: spec.template.spec.initContainers[0].command
           content: --imex-download-timeout=
+      # The default gb300 has NIC slots: its two lldpd flags render from
+      # their defaults, never empty.
+      - contains:
+          path: spec.template.spec.initContainers[0].command
+          content: --lldpd-socket-group=0
       - lengthEqual:
           path: spec.template.spec.initContainers[0].command
-          count: 9
+          count: 11
 
   - it: should pass the IMEX download timeout to the node agent
     set:
@@ -1510,3 +1516,46 @@ tests:
             - matchFields: [{key: metadata.name, operator: In, values: [worker]}]
               matchExpressions: [{key: mokka.nvidia.com/node-type, operator: NotIn, values: [KWOK]}]
             - {}
+
+  - it: should mount the lldpd socket directory on a profile with NIC slots
+    set:
+      gpu:
+        profile: gb300
+      nodeAgent:
+        lldp:
+          socketGroup: 2001
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers[0].command
+          content: --lldpd-socket=/run/nvml-mock/lldpd/lldpd.socket
+      - contains:
+          path: spec.template.spec.initContainers[0].command
+          content: --lldpd-socket-group=2001
+      - contains:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          content:
+            name: lldpd-socket
+            mountPath: /run/nvml-mock/lldpd
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: lldpd-socket
+            hostPath:
+              path: /run/nvml-mock/lldpd
+              type: DirectoryOrCreate
+
+  - it: should not mount the lldpd socket directory on a profile without NIC slots
+    set:
+      gpu:
+        profile: h100
+    asserts:
+      - notContains:
+          path: spec.template.spec.initContainers[0].command
+          content: --lldpd-socket=/run/nvml-mock/lldpd/lldpd.socket
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: lldpd-socket
+            hostPath:
+              path: /run/nvml-mock/lldpd
+              type: DirectoryOrCreate
