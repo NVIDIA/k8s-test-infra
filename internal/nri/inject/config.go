@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/labels"
+
 	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
 	"github.com/NVIDIA/k8s-test-infra/internal/imex"
 )
@@ -74,6 +76,14 @@ type Config struct {
 	// brings the fabric along.
 	InfiniBandAnnotation string
 
+	// Host /sys — node daemons that read the node through a hostPath /sys
+	// and opt in get the simulated node there (MEP-0014). NodeNetworkSurfaces
+	// is the feature gate's value; the label and the selectors are the two
+	// ways a pod opts in.
+	NodeNetworkSurfaces bool
+	HostSysLabel        string
+	HostSysSelectors    []labels.Selector
+
 	// ComputeDomain topology — NodeName gives the mock NVML engine's per-node
 	// overlay its lookup key, so every mock GPU reports the node's clique and
 	// cluster UUID. Empty disables topology injection.
@@ -114,6 +124,8 @@ func DefaultConfig() Config {
 		ImexChannelHostPath:   filepath.Join(hostOverlay, imexChannelRelPath),
 
 		InfiniBandAnnotation: "nvml-mock.nvidia.com/infiniband",
+
+		HostSysLabel: "nvml-mock.nvidia.com/host-sys",
 	}
 }
 
@@ -130,6 +142,8 @@ func withDefaults(cfg Config) Config {
 	cfg.CDISpecHostPath = orDefault(cfg.CDISpecHostPath, defaults.CDISpecHostPath)
 	cfg.ImexChannelAnnotation = orDefault(cfg.ImexChannelAnnotation, defaults.ImexChannelAnnotation)
 	cfg.InfiniBandAnnotation = orDefault(cfg.InfiniBandAnnotation, defaults.InfiniBandAnnotation)
+	cfg.HostSysLabel = orDefault(cfg.HostSysLabel, defaults.HostSysLabel)
+	cfg.HostOverlayPath = filepath.Clean(cfg.HostOverlayPath)
 
 	// Derived from the overlay roots, so they resolve against whatever those
 	// ended up being rather than against the packaged defaults.

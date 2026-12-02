@@ -18,6 +18,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/imex"
+	"github.com/NVIDIA/k8s-test-infra/internal/procfshook"
 	"github.com/NVIDIA/k8s-test-infra/internal/staginggate"
 )
 
@@ -161,4 +162,49 @@ func TestComputeDomainDaemonIsAdjustedBehindAClosedGate(t *testing.T) {
 	require.NotNil(t, adjustment, "the daemon gets nvidia-imex.real while the node agent stages")
 	require.Len(t, adjustment.GetMounts(), 1)
 	require.Equal(t, imex.ContainerBinDir+"/"+imex.RealDaemonBinary, adjustment.GetMounts()[0].GetDestination())
+}
+
+// A node daemon selected only for the host /sys view gets the procfs hook
+// even while the agent restages, but only while the plugin holds its
+// lifetime lock: without it the agent may remove the binary the hook names.
+// Not parallel: it swaps the global logger.
+func TestHostSysHookFollowsThePluginLock(t *testing.T) {
+	core, logs := observer.New(zapcore.WarnLevel)
+	t.Cleanup(zap.ReplaceGlobals(zap.New(core)))
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable) // the agent is restaging
+	}))
+	t.Cleanup(server.Close)
+	gateDir := t.TempDir()
+	cfg := DefaultConfig()
+	cfg.AgentStagedURL = server.URL + "/stagedz"
+	cfg.StagingLockPath = filepath.Join(gateDir, staginggate.FileName)
+	cfg.Inject.HostOverlayPath = t.TempDir()
+	cfg.Inject.NodeNetworkSurfaces = true
+	binary := procfshook.BinaryPath(cfg.Inject.HostOverlayPath)
+	require.NoError(t, os.MkdirAll(filepath.Dir(binary), 0o755))
+	require.NoError(t, os.WriteFile(binary, []byte("hook"), 0o755))
+	plugin := NewPlugin(cfg)
+
+	pod := &api.PodSandbox{Name: "broker", Namespace: "topograph",
+		Labels: map[string]string{cfg.Inject.HostSysLabel: "true"}}
+	container := &api.Container{Name: "broker", Mounts: []*api.Mount{{Source: "/sys", Destination: "/host/sys", Type: "bind"}}}
+
+	adjustment, _, err := plugin.CreateContainer(t.Context(), pod, container)
+	require.NoError(t, err)
+	require.Nil(t, adjustment.GetHooks(), "no lock file yet: no hook")
+	require.Equal(t, 1, logs.Len())
+
+	require.NoError(t, staginggate.CreatePluginLock(staginggate.PluginLockPath(cfg.StagingLockPath)))
+	plugin.takePluginLock()
+	t.Cleanup(plugin.releasePluginLock)
+	running, err := staginggate.PluginRunning(staginggate.PluginLockPath(cfg.StagingLockPath))
+	require.NoError(t, err)
+	require.True(t, running, "the agent sees the plugin")
+
+	adjustment, _, err = plugin.CreateContainer(t.Context(), pod, container)
+	require.NoError(t, err)
+	require.Len(t, adjustment.GetHooks().GetCreateContainer(), 1, "served behind a closed staging gate")
+	require.Equal(t, binary, adjustment.GetHooks().GetCreateContainer()[0].GetPath())
 }

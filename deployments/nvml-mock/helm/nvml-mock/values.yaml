@@ -411,6 +411,19 @@ nri:
   imexChannelAnnotation: nvml-mock.nvidia.com/imex-channels
   # -- Namespaces excluded from NRI injection.
   excludedNamespaces: []
+  # Node daemons that read the node itself through a hostPath /sys, such as
+  # Topograph's node-data-broker, NFD or node_exporter, get the simulated node
+  # there when they opt in, on profiles that declare NIC slots and while the
+  # NodeNetworkSurfaces feature gate is on: today the GPUs under /proc/driver.
+  # A container opts in when it mounts the node's /sys through a hostPath AND
+  # its pod carries the label nvml-mock.nvidia.com/host-sys: "true" or matches
+  # one of these selectors. kube-system, the excluded namespaces and Mokka's own
+  # pods never do. See docs/components/nri-plugin.
+  hostSys:
+    # -- Kubernetes label selectors (matchLabels, matchExpressions) for pods
+    # selected as if they carried the host-sys label, for charts that cannot add
+    # one. Empty selects none. Example: `[{matchLabels: {app.kubernetes.io/name: node-data-broker}}]`.
+    podSelectors: []
   # -- NRI plugin resource requests; limits are unset by default.
   # Requests only: the plugin runs on every node by default, and no limit is set
   # until its usage under load has been measured.

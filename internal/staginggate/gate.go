@@ -82,3 +82,62 @@ func (l *Lock) Close() error {
 	}
 	return nil
 }
+
+// PluginFileName is the lock the NRI plugin holds, shared, for as long as it
+// runs, beside FileName. The node agent uses it to tell whether the plugin
+// can still inject a reference to something the agent staged, such as the
+// procfs hook binary: removing that while the plugin runs fails every
+// container the plugin has just pointed at it.
+const PluginFileName = "nri-plugin.lock"
+
+// PluginLockPath returns the plugin lock that sits beside the staging lock at
+// stagingLockPath.
+func PluginLockPath(stagingLockPath string) string {
+	return filepath.Join(filepath.Dir(stagingLockPath), PluginFileName)
+}
+
+// CreatePluginLock creates the plugin lock file, so the plugin, which mounts
+// the gate directory read-only, can open it. The node agent calls it before
+// the plugin starts.
+func CreatePluginLock(path string) error {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("create plugin lock %s: %w", path, err)
+	}
+	return file.Close()
+}
+
+// HoldPlugin takes the plugin's shared lock for the life of the returned
+// Lock. It fails while the file does not exist yet.
+func HoldPlugin(path string) (*Lock, error) {
+	file, err := os.Open(filepath.Clean(path))
+	if err != nil {
+		return nil, fmt.Errorf("open plugin lock %s: %w", path, err)
+	}
+	if err := unix.Flock(int(file.Fd()), unix.LOCK_SH); err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("lock %s: %w", path, err)
+	}
+	return &Lock{file: file}, nil
+}
+
+// PluginRunning reports whether a plugin holds the lock at path. A missing
+// file means no plugin ever ran beside this agent.
+func PluginRunning(path string) (bool, error) {
+	file, err := os.Open(filepath.Clean(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("open plugin lock %s: %w", path, err)
+	}
+	defer func() { _ = file.Close() }() // releases the probe's own lock
+	err = unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+	if errors.Is(err, unix.EWOULDBLOCK) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("probe plugin lock %s: %w", path, err)
+	}
+	return false, nil
+}

@@ -218,7 +218,7 @@ build: ## Build all CLIs
 	    parent=$$(basename $$(dirname $$pkg)); \
 	    if [ "$$parent" != "cmd" ]; then name=$$parent-$$name; fi; \
 	    echo "🔨 $$name"; \
-	    if [ "$$name" = "mokka-kubelet-helper" ]; then \
+	    if [ "$$name" = "mokka-kubelet-helper" ] || [ "$$name" = "mokka-procfs-hook" ]; then \
 	        CGO_ENABLED=0 $(GO_CMD) build -o $(DIST_DIR)/$$name $$pkg || exit 1; \
 	    else \
 	        $(GO_CMD) build -o $(DIST_DIR)/$$name $$pkg || exit 1; \
@@ -497,13 +497,13 @@ license-header-check: addlicense ## Verify tracked source files contain license 
 # Go's module cache takes a lock file even to read from it — which is fine
 # on a CI runner thrown away at the end of the job, less so reused locally.
 .PHONY: test-privileged
-test-privileged: ## Run internal/fsutil, internal/agent/gpudriver, internal/agent/imex and internal/agent/netdev as root in a privileged container, for the tests `test` always skips
+test-privileged: ## Run internal/fsutil, internal/agent/gpudriver, internal/agent/imex, internal/agent/netdev and internal/procfshook as root in a privileged container, for the tests `test` always skips
 	@docker run --rm --privileged \
 		-e GOPROXY=off \
 		-v "$(CURDIR)":/src -w /src \
 		-v "$(shell $(GO_CMD) env GOMODCACHE)":/go/pkg/mod \
 		golang:$(shell ./hack/golang-version.sh) \
-		go test -v ./internal/fsutil/... ./internal/agent/gpudriver/... ./internal/agent/imex/... ./internal/agent/netdev/...
+		go test -v ./internal/fsutil/... ./internal/agent/gpudriver/... ./internal/agent/imex/... ./internal/agent/netdev/... ./internal/procfshook/...
 
 HELM_CHART_DIR      := deployments/nvml-mock/helm/nvml-mock
 CRDS_HELM_CHART_DIR := deployments/mokka-crds/helm/mokka-crds

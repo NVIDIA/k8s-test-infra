@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/containerd/nri/pkg/api"
@@ -32,6 +33,9 @@ type Plugin struct {
 	cfg         Config
 	health      *pluginHealth
 	agentClient *http.Client
+	// pluginLock tells the node agent this plugin runs, so the agent keeps
+	// what the plugin injects references to. Run takes it and releases it.
+	pluginLock atomic.Pointer[staginggate.Lock]
 }
 
 // NewPlugin returns a Plugin that will register as cfg describes.
@@ -104,6 +108,37 @@ func (p *Plugin) agentAccess(ctx context.Context) (lock *staginggate.Lock, reaso
 	return lock, ""
 }
 
+// takePluginLock takes the plugin's lifetime lock once its file exists. The
+// node agent creates it before the plugin starts; until then the plugin
+// injects no hooks.
+func (p *Plugin) takePluginLock() {
+	if p.cfg.StagingLockPath == "" || p.pluginLock.Load() != nil {
+		return
+	}
+	lock, err := staginggate.HoldPlugin(staginggate.PluginLockPath(p.cfg.StagingLockPath))
+	if err != nil {
+		zap.L().Warn("NRI plugin lock unavailable; injecting no hooks until it is", zap.Error(err))
+		return
+	}
+	p.pluginLock.Store(lock)
+}
+
+// holdsPluginLock reports whether the node agent knows this plugin runs. A
+// plugin without the agent's coordination has nothing to tell.
+func (p *Plugin) holdsPluginLock() bool {
+	return p.cfg.StagingLockPath == "" || p.pluginLock.Load() != nil
+}
+
+// releasePluginLock runs once the plugin no longer answers the runtime, so
+// the agent may remove what it injected.
+func (p *Plugin) releasePluginLock() {
+	if lock := p.pluginLock.Swap(nil); lock != nil {
+		if err := lock.Close(); err != nil {
+			zap.L().Warn("release NRI plugin lock", zap.Error(err))
+		}
+	}
+}
+
 func releaseAgentLock(lock *staginggate.Lock) {
 	if err := lock.Close(); err != nil {
 		zap.L().Warn("release staging lock", zap.Error(err))
@@ -112,8 +147,10 @@ func releaseAgentLock(lock *staginggate.Lock) {
 
 // Run registers with the runtime and serves until ctx is cancelled.
 func (p *Plugin) Run(ctx context.Context) error {
+	defer p.releasePluginLock()
 	var warnings throttle
 	for {
+		p.takePluginLock()
 		err := p.register(ctx)
 		if ctx.Err() != nil {
 			return nil
@@ -239,7 +276,7 @@ func (p *Plugin) createContainer(ctx context.Context, pod *api.PodSandbox, conta
 		return nil, nil, nil
 	}
 
-	if inject.Gated(candidate) {
+	if inject.Gated(p.cfg.Inject, candidate) {
 		lock, reason := p.agentAccess(ctx)
 		if reason != "" {
 			// Fail open, as the plugin does everywhere else: blocking creation
@@ -259,6 +296,13 @@ func (p *Plugin) createContainer(ctx context.Context, pod *api.PodSandbox, conta
 	if !ok {
 		zap.L().Debug("container left unmodified", zap.String("pod", pod.GetName()), zap.String("container", container.GetName()))
 		return nil, nil, nil
+	}
+	if len(adjustment.Hooks) > 0 && !p.holdsPluginLock() {
+		// Without the lock the agent may remove a hook binary this plugin
+		// has just pointed the runtime at, which fails the container.
+		zap.L().Warn("not holding the NRI plugin lock; leaving the container's /proc/driver as it is",
+			zap.String("namespace", pod.GetNamespace()), zap.String("pod", pod.GetName()), zap.String("container", container.GetName()))
+		adjustment.Hooks = nil
 	}
 	zap.L().Debug("container adjusted",
 		zap.String("pod", pod.GetName()), zap.String("container", container.GetName()),

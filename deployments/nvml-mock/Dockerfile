@@ -175,6 +175,9 @@ COPY --from=builder /src/dist/nvml-mock-ctl /usr/local/bin/nvml-mock-ctl
 COPY --from=builder /src/dist/check-fabric     /usr/local/bin/check-fabric
 COPY --from=builder /src/dist/node-agent /usr/local/bin/node-agent
 COPY --from=builder /src/dist/mokka-kubelet-helper /usr/local/bin/mokka-kubelet-helper
+# Static: the node agent installs it on the node, and the container runtime
+# runs it there, outside this image.
+COPY --from=builder /src/dist/mokka-procfs-hook /usr/local/bin/mokka-procfs-hook
 COPY --from=builder /src/dist/nvidia-imex-shim /usr/local/bin/nvidia-imex-shim
 COPY --from=lldpd /out/usr/sbin/lldpd /out/usr/sbin/lldpcli /usr/sbin/
 COPY --from=lldpd /out/usr/share/doc/lldpd/copyright /usr/share/doc/lldpd/copyright

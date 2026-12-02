@@ -48,6 +48,8 @@ const (
 	// renders the same with the gate on or off. Off, the PCI tree holds only
 	// GPUs and NVSwitches, without kernel files or driver links, and the agent
 	// creates no network interface.
+	// On nodes whose profile declares NIC slots it also serves the simulated
+	// GPUs at /proc/driver to the node daemons the NRI plugin selects.
 	NodeNetworkSurfaces featuregate.Feature = "NodeNetworkSurfaces"
 )
 
