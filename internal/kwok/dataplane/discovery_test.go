@@ -24,7 +24,7 @@ import (
 
 func TestNodeWatchInitialListCanTransformTwice(t *testing.T) {
 	t.Parallel()
-	node := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "node-uid", ResourceVersion: "42"}}
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "node-uid", ResourceVersion: "42"}}
 	first, err := observeNode(node)
 	require.NoError(t, err)
 	second, err := observeNode(first)
@@ -46,7 +46,7 @@ func TestConflictOnOneLabelPreservesOtherLabels(t *testing.T) {
 		return true, node, json.Unmarshal(action.(clienttesting.PatchAction).GetPatch(), &applied)
 	})
 	recorder := record.NewFakeRecorder(1)
-	p := labelPublisher{nodes: kube.CoreV1().Nodes(), recorder: recorder}
+	p := nodeResourcePublisher{nodes: kube.CoreV1().Nodes(), recorder: recorder}
 	desired := map[string]string{metadata.GPUProductLabel: "NVIDIA-A100", metadata.GPUCountLabel: "8", metadata.GPUMemoryLabel: "40960"}
 	require.NoError(t, p.publish(t.Context(), node, desired))
 	require.Equal(t, map[string]string{metadata.GPUCountLabel: "8", metadata.GPUMemoryLabel: "40960"}, applied.Metadata.Labels)
@@ -72,7 +72,7 @@ func TestPublishRequiresExactKWOKBinding(t *testing.T) {
 	views := newRackViews(newShardPods(), func(string) {})
 	nodeState := nodeState{rack: &state.RackState{Rack: state.Rack{Name: rack.Name, UID: rack.UID, PublishedGeneration: 4, Identity: rack.Spec.Identity}, Node: mokkav1.SGPUNode{GPUs: mokkav1.SGPUGPUs{Model: mokkav1.GPUModel{ProductName: "NVIDIA A100"}, Memory: mokkav1.GPUMemory{Capacity: resource.MustParse("40Gi")}}}}, Slot: state.Slot{NodeRef: rack.Spec.Nodes[0].NodeRef, GPUs: make([]state.GPU, 8)}}
 	views.nodes[node.UID] = nodeState
-	p := labelPublisher{views: views}
+	p := nodeResourcePublisher{views: views}
 	labels, err := p.desiredLabels(node)
 	require.NoError(t, err)
 	require.Equal(t, "8", labels[metadata.GPUCountLabel])
