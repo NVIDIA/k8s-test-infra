@@ -27,6 +27,12 @@ type deliveryApplier interface {
 	ApplyDelivery(context.Context, *State) error
 }
 
+// deliveryWaiter is implemented only by simulators whose asynchronous startup
+// must complete before delivery can acknowledge an assignment.
+type deliveryWaiter interface {
+	WaitForDelivery(context.Context) error
+}
+
 // deliveryRevoker retracts an assignment without uninstalling shared runtime
 // tooling. Ordinary shutdown can still perform the full Revoke operation.
 type deliveryRevoker interface {
@@ -50,7 +56,19 @@ func (a *Agent) applyDelivery(ctx context.Context, state *State) error {
 	if err != nil {
 		return err
 	}
-	return a.reconcile(ctx, enriched)
+	if err := a.reconcile(ctx, enriched); err != nil {
+		return err
+	}
+	for _, sim := range a.simulators {
+		waiter, ok := sim.(deliveryWaiter)
+		if !ok {
+			continue
+		}
+		if err := waiter.WaitForDelivery(ctx); err != nil {
+			return fmt.Errorf("wait for %s: %w", sim.Name(), err)
+		}
+	}
+	return nil
 }
 
 func (a *Agent) withdrawDelivery(ctx context.Context) error {
