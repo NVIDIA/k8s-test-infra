@@ -1322,6 +1322,9 @@ func mergeDeviceOverride(base *DeviceConfig, override *DeviceOverride) {
 	if override.RetiredPages != nil {
 		base.RetiredPages = override.RetiredPages
 	}
+	if override.BankRemapper != nil {
+		base.BankRemapper = override.BankRemapper
+	}
 	if override.SparseOperationMode != nil {
 		base.SparseOperationMode = override.SparseOperationMode
 	}

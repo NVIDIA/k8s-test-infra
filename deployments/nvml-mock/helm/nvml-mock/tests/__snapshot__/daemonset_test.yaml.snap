@@ -1,6 +1,6 @@
 should match config checksum snapshot with vrnvl72 profile:
   1: |
-    1a061fb9a270a3b24cde91c092d65a785eea4a896c1b74c5204eca95d0301661
+    575879e1e337a6cd8996bdac07eda4b3a5145943e7d7bcc695ee7fda7e6a3178
 should match snapshot with all overrides:
   1: |
     apiVersion: apps/v1

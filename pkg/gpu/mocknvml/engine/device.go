@@ -917,23 +917,27 @@ func (d *ConfigurableDevice) GetTemperatureThreshold(thresholdType nvml.Temperat
 		temp = uint32(c.Thermal.SlowdownThreshold_C)
 	case nvml.TEMPERATURE_THRESHOLD_GPU_MAX:
 		temp = uint32(c.Thermal.MaxOperating_C)
-	case nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_CURR:
-		if ret := d.unsupportedWhenAbsent("nvmlDeviceGetTemperatureThreshold", c.Thermal.TargetTemperature_C != nil); ret != nvml.SUCCESS {
-			return 0, ret
-		}
-		if d.absentNotSupported && c.Thermal.TargetTemperature_C != nil {
-			temp = uint32(*c.Thermal.TargetTemperature_C)
-		} else {
-			temp = uint32(c.Thermal.MaxOperating_C)
-		}
 	default:
-		if ret := d.unsupportedWhenAbsent("nvmlDeviceGetTemperatureThreshold", declaresThreshold(c.Thermal, thresholdType)); ret != nvml.SUCCESS {
+		value, ret := d.optionalTemperatureThreshold(c.Thermal, thresholdType)
+		if ret != nvml.SUCCESS {
 			return 0, ret
 		}
-		temp = uint32(c.Thermal.MaxOperating_C)
+		temp = value
 	}
 	debugLog("[NVML] nvmlDeviceGetTemperatureThreshold(type=%d) -> %d\n", thresholdType, temp)
 	return temp, nvml.SUCCESS
+}
+
+// optionalTemperatureThreshold preserves the legacy max-operating fallback and
+// returns an explicitly configured target for strict profiles.
+func (d *ConfigurableDevice) optionalTemperatureThreshold(thermal *ThermalConfig, thresholdType nvml.TemperatureThresholds) (uint32, nvml.Return) {
+	if ret := d.unsupportedWhenAbsent("nvmlDeviceGetTemperatureThreshold", declaresThreshold(thermal, thresholdType)); ret != nvml.SUCCESS {
+		return 0, ret
+	}
+	if thresholdType == nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_CURR && d.absentNotSupported && thermal.TargetTemperature_C != nil {
+		return uint32(*thermal.TargetTemperature_C), nvml.SUCCESS
+	}
+	return uint32(thermal.MaxOperating_C), nvml.SUCCESS
 }
 
 // reportsTLimit is the architecture gate shared by every T.Limit surface: the
