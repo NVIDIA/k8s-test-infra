@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -91,6 +92,50 @@ func TestContainerRuntimeRejects(t *testing.T) {
 			_, _, err := parseStart(t, args...)
 
 			require.Error(t, err)
+		})
+	}
+}
+
+func TestStartContainerRuntimeRestartMode(t *testing.T) {
+	// Verify the combination is checked even before initializing the source.
+	t.Setenv("NODE_NAME", "")
+	const missingNodeName = "control-plane mode requires NODE_NAME"
+
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{
+			name:    "control-plane rejects containerd without a managed restart",
+			args:    []string{"--config-source=control-plane", "--container-runtime=containerd", "--container-runtime-restart=none"},
+			wantErr: "--container-runtime-restart=none is not supported with --config-source=control-plane and --container-runtime=containerd",
+		},
+		{
+			name:    "control-plane accepts containerd with a managed restart",
+			args:    []string{"--config-source=control-plane", "--container-runtime=containerd", "--container-runtime-restart=systemd"},
+			wantErr: missingNodeName,
+		},
+		{
+			name:    "control-plane accepts no runtime setup",
+			args:    []string{"--config-source=control-plane", "--container-runtime=", "--container-runtime-restart=none"},
+			wantErr: missingNodeName,
+		},
+		{
+			name:    "file accepts containerd without a managed restart",
+			args:    []string{"--config-source=file", "--container-runtime=containerd", "--container-runtime-restart=none", "--config="},
+			wantErr: "--config is required in file mode",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			overrides := filepath.Join(root, "config", "overrides.yaml")
+			require.NoError(t, os.Mkdir(filepath.Dir(overrides), 0o700))
+			require.NoError(t, os.WriteFile(overrides, []byte("previous overrides"), 0o600))
+
+			args := append([]string{"node-agent", "start", "--host-root=" + root}, tc.args...)
+			require.ErrorContains(t, newCLI().Run(t.Context(), args), tc.wantErr)
+			require.FileExists(t, overrides, "startup must fail before resetting runtime overrides")
 		})
 	}
 }

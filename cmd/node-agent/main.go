@@ -218,6 +218,13 @@ func startCommand() *cli.Command {
 }
 
 func runStart(ctx context.Context, cmd *cli.Command) error {
+	// Delivery must verify that containerd loaded its configuration before
+	// acknowledging an assignment, which it cannot do after a manual restart.
+	if cmd.String("config-source") == "control-plane" && cmd.String("container-runtime") == "containerd" &&
+		cmd.String("container-runtime-restart") == string(cri.RestartNone) {
+		return errors.New("--container-runtime-restart=none is not supported with --config-source=control-plane and --container-runtime=containerd; use --container-runtime-restart=systemd")
+	}
+
 	level, err := logging.ParseLevel(cmd.String("log-level"))
 	if err != nil {
 		return err
