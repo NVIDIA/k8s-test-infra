@@ -172,7 +172,7 @@ func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 
 	socket := s.opts.SocketPath
 	if socket == "" {
-		socket = s.host.RootPath("run", socketName)
+		socket = stockSocketPath(s.host)
 	}
 	s.socketPath.Store(&socket)
 
@@ -251,7 +251,28 @@ func (s *Simulator) Discard(_ context.Context) error {
 // evidence of ownership.
 func (s *Simulator) DiscardDelivery(_ context.Context) error {
 	s.ready.Store(false)
-	return s.discard()
+	return errors.Join(s.discard(), discardStockSocket(s.host))
+}
+
+func stockSocketPath(h *host.Host) string {
+	return h.RootPath("run", socketName)
+}
+
+func discardStockSocket(h *host.Host) error {
+	// Only the stock path is reserved across restarts. Leave overrides and
+	// non-socket entries, including symlinks, alone.
+	path := stockSocketPath(h)
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect IB socket: %w", err)
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return nil
+	}
+	return fsutil.Remove(path)
 }
 
 func (s *Simulator) discard() error {

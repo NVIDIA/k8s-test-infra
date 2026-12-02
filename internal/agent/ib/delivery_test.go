@@ -16,6 +16,7 @@ import (
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/fabricmanager"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
 	"github.com/NVIDIA/k8s-test-infra/internal/ib/protocol"
 )
 
@@ -127,9 +128,23 @@ func TestDeliveryDoesNotWaitForOptionalIBOrFabricManager(t *testing.T) {
 func TestDeliveryWithdrawsPersistedIBOnColdStart(t *testing.T) {
 	isolateSources(t)
 	seedImageSources(t)
-	h := newTestHost(t)
+	// Use a short host prefix so the stock socket path fits in sockaddr_un.
+	dir, err := os.MkdirTemp("", "ib")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	h := host.New(dir)
 	opts := Options{Mode: ModeSysfs}
 	require.NoError(t, New(h, opts).Stage(t.Context(), testState(testNetwork())))
+
+	// Model a previous full-tier daemon that exited without unlinking its socket.
+	socket := h.RootPath("run", "mock-ib.sock")
+	require.NoError(t, os.MkdirAll(filepath.Dir(socket), 0o755))
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	require.NoError(t, err)
+	ln.SetUnlinkOnClose(false)
+	require.NoError(t, ln.Close())
+	runtimeFile := h.RootPath("run", "other-publication")
+	require.NoError(t, os.WriteFile(runtimeFile, []byte("runtime state"), 0o644))
 
 	hca := h.RootPath("ib/sys/class/infiniband/mlx5_0")
 	files := []string{
@@ -150,10 +165,15 @@ func TestDeliveryWithdrawsPersistedIBOnColdStart(t *testing.T) {
 	require.False(t, cold.Ready())
 	require.NoError(t, cold.Discard(t.Context()))
 	require.DirExists(t, hca, "ordinary discard must still require local staging")
+	info, err := os.Lstat(socket)
+	require.NoError(t, err)
+	require.NotZero(t, info.Mode()&os.ModeSocket)
 
 	// The source requests an authorized withdrawal before this agent stages anything.
 	apply := startTestDelivery(t, cold)
 	require.NoError(t, apply(nil))
+	_, err = os.Lstat(socket)
+	require.ErrorIs(t, err, os.ErrNotExist)
 	require.NoDirExists(t, h.RootPath("ib"))
 	require.NoDirExists(t, h.RootPath("driver/etc/libibverbs.d"))
 	for _, path := range files {
@@ -162,7 +182,16 @@ func TestDeliveryWithdrawsPersistedIBOnColdStart(t *testing.T) {
 	contents, err := os.ReadFile(sibling)
 	require.NoError(t, err)
 	require.Equal(t, "gpudriver", string(contents))
+	contents, err = os.ReadFile(runtimeFile)
+	require.NoError(t, err)
+	require.Equal(t, "runtime state", string(contents))
 	require.NoError(t, apply(nil), "retrying withdrawal must tolerate already removed files")
+
+	require.NoError(t, os.WriteFile(socket, []byte("not a socket"), 0o644))
+	require.NoError(t, apply(nil))
+	contents, err = os.ReadFile(socket)
+	require.NoError(t, err)
+	require.Equal(t, "not a socket", string(contents))
 }
 
 func requireIBPort(t *testing.T, socket, caName string) {
