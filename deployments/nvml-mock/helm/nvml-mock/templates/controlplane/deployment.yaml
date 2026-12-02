@@ -66,6 +66,8 @@ spec:
             - --log-level={{ .Values.controlPlane.logging.level }}
             - --log-format={{ .Values.controlPlane.logging.format }}
             - --shutdown-timeout={{ .Values.controlPlane.shutdownTimeout }}
+            - --rack-api-max-concurrent-batches={{ .Values.controlPlane.rackAPI.maxConcurrentBatches }}
+            - --rack-api-max-racks-per-batch={{ .Values.controlPlane.rackAPI.maxRacksPerBatch }}
             - --leader-election-name={{ .Values.controlPlane.leaderElection.name }}
             - --leader-election-namespace=$(POD_NAMESPACE)
             {{- if (.Values.kwok | default dict).enabled }}

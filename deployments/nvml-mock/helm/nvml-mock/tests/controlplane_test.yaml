@@ -78,6 +78,12 @@ tests:
           content: --shutdown-timeout=5s
       - contains:
           path: spec.template.spec.containers[0].args
+          content: --rack-api-max-concurrent-batches=8
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --rack-api-max-racks-per-batch=100
+      - contains:
+          path: spec.template.spec.containers[0].args
           content: --log-format=json
       - contains:
           path: spec.template.spec.containers[0].args
@@ -190,6 +196,22 @@ tests:
       controlPlane:
         leaderElection:
           name: Invalid_Name
+    asserts:
+      - failedTemplate: {}
+
+  - it: should reject a limit of zero concurrent rack state batches via the values schema
+    set:
+      controlPlane:
+        rackAPI:
+          maxConcurrentBatches: 0
+    asserts:
+      - failedTemplate: {}
+
+  - it: should reject a limit of zero racks per rack state batch via the values schema
+    set:
+      controlPlane:
+        rackAPI:
+          maxRacksPerBatch: 0
     asserts:
       - failedTemplate: {}
 
@@ -500,6 +522,24 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].args
           content: --kube-api-burst=500
+
+  - it: should honour custom rack API limits
+    set:
+      controlPlane:
+        enabled: true
+        image:
+          digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        rackAPI:
+          maxConcurrentBatches: 3
+          maxRacksPerBatch: 250
+    template: templates/controlplane/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --rack-api-max-concurrent-batches=3
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --rack-api-max-racks-per-batch=250
 
   # Moving the port must move the bind flag, the container port, and the
   # Service port together — a mismatch is exactly the silent-Ready failure

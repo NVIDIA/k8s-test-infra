@@ -38,6 +38,8 @@ Kubernetes: `>= 1.28.0-0`
 | controlPlane.podAnnotations | object | `{}` | Additional annotations applied to control-plane pods. |
 | controlPlane.podLabels | object | `{}` | Additional labels applied to control-plane pods. |
 | controlPlane.priorityClassName | string | `""` | Priority class for control-plane pods. |
+| controlPlane.rackAPI.maxConcurrentBatches | int | `8` | Rack state batches one control-plane replica serves at once. |
+| controlPlane.rackAPI.maxRacksPerBatch | int | `100` | Racks one rack state request may name. |
 | controlPlane.replicas | int | `1` | Number of control-plane replicas. |
 | controlPlane.resources.limits.cpu | string | `"500m"` | CPU limit for the control plane. |
 | controlPlane.resources.limits.memory | string | `"1Gi"` | Memory limit for the control plane. |
