@@ -159,7 +159,22 @@ func (r Response) ValidateSuccessor(applied Response) error {
 	if r.State != applied.State || !reflect.DeepEqual(r.Rack, applied.Rack) {
 		return errors.New("assignment changed without advancing assignmentRevision")
 	}
-	if r.RackDeliveryGeneration == applied.RackDeliveryGeneration && !reflect.DeepEqual(r.Configuration, applied.Configuration) {
+	if r.RackDeliveryGeneration != applied.RackDeliveryGeneration || reflect.DeepEqual(r.Configuration, applied.Configuration) {
+		return nil
+	}
+
+	// Compare the receipt representation so omitted empty collections match
+	// nil after reload. JSON preserves list order and the explicit empty
+	// process override, which uses omitzero rather than omitempty.
+	offered, err := json.Marshal(r.Configuration)
+	if err != nil {
+		return fmt.Errorf("encode offered configuration for comparison: %w", err)
+	}
+	previous, err := json.Marshal(applied.Configuration)
+	if err != nil {
+		return fmt.Errorf("encode applied configuration for comparison: %w", err)
+	}
+	if !bytes.Equal(offered, previous) {
 		return errors.New("configuration changed at an equal delivery cursor")
 	}
 	return nil

@@ -175,6 +175,24 @@ func TestPayloadLoadsThroughExistingNVMLConsumer(t *testing.T) {
 	}
 }
 
+func TestPayloadSuccessorAfterReceiptRoundTrip(t *testing.T) {
+	t.Parallel()
+	snapshot := response(t, "assigned-gb200")
+	payload := snapshot.Configuration.NVML
+	payload.System.HIC = []engine.HICConfig{}
+	payload.NVLink.Switches = []engine.NVSwitchConfig{}
+
+	data, err := json.Marshal(snapshot)
+	require.NoError(t, err)
+	receipt, err := delivery.DecodeResponse(data, request())
+	require.NoError(t, err)
+	require.NoError(t, snapshot.ValidateSuccessor(receipt))
+
+	devices := payload.Devices
+	devices[0], devices[1] = devices[1], devices[0]
+	require.ErrorContains(t, snapshot.ValidateSuccessor(receipt), "configuration changed at an equal delivery cursor")
+}
+
 func TestPayloadPreservesEmptyProcessOverride(t *testing.T) {
 	t.Parallel()
 	applied := response(t, "assigned-gb200")
@@ -191,6 +209,9 @@ func TestPayloadPreservesEmptyProcessOverride(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, roundTrip.ValidateSuccessor(applied))
 		require.Equal(t, applied, roundTrip)
+
+		roundTrip.Configuration.NVML.Devices[0].Processes = nil
+		require.ErrorContains(t, roundTrip.ValidateSuccessor(applied), "configuration changed at an equal delivery cursor")
 	})
 
 	t.Run("YAML consumer", func(t *testing.T) {
