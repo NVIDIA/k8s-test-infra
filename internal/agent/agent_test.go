@@ -908,3 +908,22 @@ func TestReadinessShowsReportedComponentsWithoutFailing(t *testing.T) {
 	require.True(t, probe.Components["gpudriver"].OK)
 	require.Equal(t, health.Probe{Reason: "1 of 2 network ports not created"}, probe.Components["netdev"])
 }
+
+// reportingSim is a fail-open simulator with a degraded surface.
+type reportingSim struct{ readySim }
+
+func (reportingSim) Report() map[string]health.Probe {
+	return map[string]health.Probe{"netdev": {Reason: "1 of 2 ports not created"}}
+}
+
+// A degraded fail-open surface names itself on /readyz without failing it.
+func TestReadinessAttributesFailOpenSurfacesWithoutFailing(t *testing.T) {
+	t.Parallel()
+
+	a := New(Config{Simulators: []Simulator{readySim{"gpudriver", true}, reportingSim{readySim{"netdev", true}}}, Log: zap.NewNop()})
+
+	probe := a.Readiness()
+	require.True(t, probe.OK)
+	require.True(t, probe.Components["gpudriver"].OK)
+	require.Equal(t, health.Probe{Reason: "1 of 2 ports not created"}, probe.Components["netdev"])
+}

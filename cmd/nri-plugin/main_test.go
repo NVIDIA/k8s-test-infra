@@ -92,3 +92,25 @@ func TestAgentGateFlagsMustBePaired(t *testing.T) {
 	require.Equal(t, "http://127.0.0.1:9091/stagedz", cfg.AgentStagedURL)
 	require.Equal(t, "/run/nvml-mock/nri-staging.lock", cfg.StagingLockPath)
 }
+
+// The chart renders the values selectors as one JSON flag. An empty selector
+// would select every pod with a hostPath /sys, which is the opposite of
+// opting in, so the plugin refuses to start with one.
+func TestHostSysPodSelectors(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := runCLI(`--host-sys-pod-selectors=[{"matchLabels":{"app.kubernetes.io/name":"node-data-broker"}}]`)
+	require.NoError(t, err)
+	require.Len(t, cfg.Inject.HostSysSelectors, 1)
+	require.Equal(t, "app.kubernetes.io/name=node-data-broker", cfg.Inject.HostSysSelectors[0].String())
+	require.Equal(t, "nvml-mock.nvidia.com/host-sys", cfg.Inject.HostSysLabel)
+
+	cfg, err = runCLI()
+	require.NoError(t, err)
+	require.Empty(t, cfg.Inject.HostSysSelectors, "nothing is selected by default")
+
+	_, err = runCLI(`--host-sys-pod-selectors=[{}]`)
+	require.ErrorContains(t, err, "empty selector")
+	_, err = runCLI(`--host-sys-pod-selectors={"matchLabels":{}}`)
+	require.Error(t, err, "a single object is not a list")
+}

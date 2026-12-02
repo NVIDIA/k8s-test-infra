@@ -11,7 +11,7 @@ effect when the service restarts.
 | Gate | Stage | Default | Since | Read by | Issue |
 |------|-------|---------|-------|---------|-------|
 | `IMEXDownload` | Beta | On | 0.6 | node agent | [#821](https://github.com/NVIDIA/k8s-test-infra/issues/821) |
-| `NodeNetworkSurfaces` | Beta | On | 0.9 | node agent | [#1313](https://github.com/NVIDIA/k8s-test-infra/issues/1313) |
+| `NodeNetworkSurfaces` | Beta | On | 0.9 | node agent, NRI plugin | [#1313](https://github.com/NVIDIA/k8s-test-infra/issues/1313) |
 
 `IMEXDownload` lets the node agent on a multi-node NVLink profile, such as
 gb200, download the IMEX archive it pins from NVIDIA into a node cache under
@@ -60,6 +60,11 @@ Every node reports where its RDMA devices come from under the `rdma-source`
 component of `/readyz`: `nic-slots`, or `legacy` on a node without NIC slots
 and on every node with the gate off. The other network components read
 `off: <why>` there.
+
+On nodes whose profile declares NIC slots, the gate also has the NRI plugin
+serve the simulated GPUs at `/proc/driver/nvidia` to the containers it
+[selects as node daemons](components/nri-plugin.md#node-daemons-that-read-the-node).
+Turning it off returns those containers to the node's own `/proc/driver`.
 
 ## Set gates
 

@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -168,6 +169,12 @@ func (a *Agent) Readiness() health.Probe {
 			component.Reason = r.Reason()
 		}
 		probe.Components[sim.Name()] = component
+	}
+	// Fail-open surfaces attribute themselves without touching the verdict.
+	for _, sim := range a.simulators {
+		if r, ok := sim.(Reporter); ok {
+			maps.Copy(probe.Components, r.Report())
+		}
 	}
 	// A bad NIC declaration degrades the node rather than failing it: its GPUs
 	// still serve, so readiness stays up and says what the node does instead.

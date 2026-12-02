@@ -69,3 +69,27 @@ func TestExclusiveGivesUpWhenContextEnds(t *testing.T) {
 	require.ErrorIs(t, err, context.DeadlineExceeded, "a held shared lock must not hang the agent")
 	require.Nil(t, lock)
 }
+
+func TestPluginRunningFollowsThePluginLock(t *testing.T) {
+	t.Parallel()
+
+	path := PluginLockPath(filepath.Join(t.TempDir(), FileName))
+	running, err := PluginRunning(path)
+	require.NoError(t, err)
+	require.False(t, running, "no plugin ever ran")
+
+	_, err = HoldPlugin(path)
+	require.Error(t, err, "the plugin cannot create the file on its read-only mount")
+
+	require.NoError(t, CreatePluginLock(path))
+	held, err := HoldPlugin(path)
+	require.NoError(t, err)
+	running, err = PluginRunning(path)
+	require.NoError(t, err)
+	require.True(t, running)
+
+	require.NoError(t, held.Close())
+	running, err = PluginRunning(path)
+	require.NoError(t, err)
+	require.False(t, running, "a stopped plugin releases the lock")
+}

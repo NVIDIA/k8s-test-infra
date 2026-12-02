@@ -801,3 +801,28 @@ tests:
       - equal:
           path: spec.template.spec.containers[1].name
           value: nvml-mock-nri
+
+  - it: should pass the host /sys pod selectors as one JSON flag
+    set:
+      nri:
+        hostSys:
+          podSelectors:
+            - matchLabels:
+                app.kubernetes.io/name: node-data-broker
+            - matchExpressions:
+                - key: tier
+                  operator: In
+                  values: [node-daemons]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: '--host-sys-pod-selectors=[{"matchLabels":{"app.kubernetes.io/name":"node-data-broker"}},{"matchExpressions":[{"key":"tier","operator":"In","values":["node-daemons"]}]}]'
+
+  - it: should refuse an empty host /sys pod selector, which would select every pod
+    set:
+      nri:
+        hostSys:
+          podSelectors:
+            - {}
+    asserts:
+      - failedTemplate: {}

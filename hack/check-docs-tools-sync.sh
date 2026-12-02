@@ -33,6 +33,7 @@ reference_pages=(
   mokka-kwok:docs/components/mokka-kwok.md
   nvml-mock-ctl:docs/nvml-mock-ctl.md
   mokka-kubelet-helper:docs/components/mokka-kubelet-helper.md
+  mokka-procfs-hook:docs/components/mokka-procfs-hook.md
 )
 
 # is_component reports whether cmd/<name> builds a binary. Keyed on a main.go

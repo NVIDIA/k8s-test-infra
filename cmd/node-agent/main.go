@@ -23,6 +23,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcibus"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcidomain"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/podevents"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/procdriver"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/rdmasource"
 	"github.com/urfave/cli/v3"
 	"go.uber.org/zap"
@@ -41,6 +42,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/features"
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
 	"github.com/NVIDIA/k8s-test-infra/internal/logging"
+	"github.com/NVIDIA/k8s-test-infra/internal/staginggate"
 	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mockctl"
 )
 
@@ -318,6 +320,8 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	events, stopEvents := podEvents(log)
 	defer stopEvents()
 
+	pluginLock := createPluginLock(cmd.String("staging-lock-path"), log)
+
 	// Fail-open surfaces publish their /readyz components here.
 	board := health.NewBoard()
 	netdevSim, err := netdev.New(h, netdev.Options{
@@ -350,6 +354,11 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 			kernellog.New(h, kernellog.Options{Path: cmd.String("kernel-log")}),
 			fabricmanager.New(h, fabricmanager.Options{
 				InitDelay: cmd.Duration("fabricmanager-init-delay"),
+			}),
+			procdriver.New(h, procdriver.Options{
+				Enabled:        features.Enabled(features.NodeNetworkSurfaces),
+				PluginLockPath: pluginLock,
+				Events:         events,
 			}),
 			ib.New(h, ib.Options{
 				Mode:    ibMode,
@@ -500,4 +509,21 @@ func nodeName() string {
 		zap.L().Warn("no node name for LLDP", zap.Error(err))
 	}
 	return n
+}
+
+// createPluginLock creates the NRI plugin's lifetime lock beside the staging
+// lock and returns its path, or "" when the node runs no plugin. The plugin
+// mounts the gate directory read-only and holds this lock for as long as it
+// runs, so it must exist before the plugin starts. A lock that cannot be
+// created fails open: the plugin, unable to hold it, injects no procfs hook,
+// so the agent may remove the hook whenever it likes.
+func createPluginLock(stagingLock string, log *zap.Logger) string {
+	if stagingLock == "" {
+		return ""
+	}
+	path := staginggate.PluginLockPath(stagingLock)
+	if err := staginggate.CreatePluginLock(path); err != nil {
+		log.Warn("creating the NRI plugin lock failed; the plugin will inject no procfs hook", zap.Error(err))
+	}
+	return path
 }
