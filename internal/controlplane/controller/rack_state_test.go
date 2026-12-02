@@ -4,6 +4,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/rackrender"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/rackstate"
 	mokkafake "github.com/NVIDIA/k8s-test-infra/pkg/generated/clientset/versioned/fake"
+	mokkalisters "github.com/NVIDIA/k8s-test-infra/pkg/generated/listers/api/v1alpha1"
 )
 
 func TestRackStateResolvesARackToItsStateNotReadyOrNotFound(t *testing.T) {
@@ -204,6 +206,91 @@ func TestRackStateRequiresSynchronizedCachesAndAnExactRack(t *testing.T) {
 	}
 }
 
+func TestRackStatesAnswersEachRackInRequestOrder(t *testing.T) {
+	f := newRackStateFixture(t)
+	view := f.view(t)
+	require.NoError(t, view.racks.Add(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "not-a-rack"}}))
+	controller := &Controller{rackStates: view}
+	controller.cacheReady.Store(true)
+	served := RackStateRequest{Name: f.rack.Name, UID: f.rack.UID, MinPublishedGeneration: 5}
+
+	results, err := controller.RackStates(t.Context(), []RackStateRequest{
+		served,
+		{Name: "unknown", UID: "unknown-uid"},
+		{Name: f.rack.Name, UID: f.rack.UID, MinPublishedGeneration: 6},
+		{Name: "not-a-rack", UID: "not-a-rack-uid"},
+		served,
+	})
+
+	require.NoError(t, err)
+	require.Len(t, results, 5)
+	want, err := controller.RackState(served)
+	require.NoError(t, err)
+	require.NoError(t, results[0].Err)
+	require.Equal(t, want, results[0].State)
+	require.ErrorIs(t, results[1].Err, ErrRackNotFound)
+	require.ErrorIs(t, results[2].Err, ErrRackNotReady)
+	require.Error(t, results[3].Err, "a cache that holds another type is a failure of the replica")
+	require.NotErrorIs(t, results[3].Err, ErrRackNotReady)
+	require.NotErrorIs(t, results[3].Err, ErrRackNotFound)
+	require.NoError(t, results[4].Err, "a failing rack doesn't stop the batch's other racks")
+	require.Equal(t, want, results[4].State)
+}
+
+func TestRackStatesLooksUpWhatRacksShareOncePerBatch(t *testing.T) {
+	f := newRackStateFixture(t)
+	view := f.view(t)
+	sibling := f.rack.DeepCopy()
+	sibling.Name, sibling.UID = f.rack.Name+"-sibling", "sibling-uid"
+	require.NoError(t, view.racks.Add(sibling))
+	inventories := &countingInventoryLister{SGPUInventoryLister: view.runtime.inventories}
+	profiles := &countingProfileLister{SGPURackProfileLister: view.runtime.profiles}
+	policies := &countingPolicyIndexer{Indexer: view.runtime.policies}
+	view.runtime.inventories, view.runtime.profiles, view.runtime.policies = inventories, profiles, policies
+	controller := &Controller{rackStates: view}
+	controller.cacheReady.Store(true)
+	requests := []RackStateRequest{{Name: f.rack.Name, UID: f.rack.UID}, {Name: sibling.Name, UID: sibling.UID}}
+
+	for batch := 1; batch <= 2; batch++ {
+		results, err := controller.RackStates(t.Context(), requests)
+
+		require.NoError(t, err)
+		for _, result := range results {
+			require.NoError(t, result.Err)
+		}
+		require.Equal(t, []int{batch, batch, batch}, []int{inventories.gets, profiles.gets, policies.lookups},
+			"both racks share an inventory, a profile and runtime policies, which each batch looks up once")
+	}
+}
+
+func TestRackStatesStopsWhenItsContextEnds(t *testing.T) {
+	f := newRackStateFixture(t)
+	controller := &Controller{rackStates: f.view(t)}
+	controller.cacheReady.Store(true)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	results, err := controller.RackStates(ctx, []RackStateRequest{{Name: f.rack.Name, UID: f.rack.UID}})
+
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, results)
+}
+
+func TestRackStatesRefusesTheWholeBatchBeforeTheCachesSyncOrWithoutExactRacks(t *testing.T) {
+	_, err := (&Controller{}).RackStates(t.Context(), []RackStateRequest{{Name: "rack", UID: "rack-uid"}})
+	require.ErrorIs(t, err, ErrRackNotReady)
+	require.ErrorIs(t, err, ErrCacheNotReady)
+
+	f := newRackStateFixture(t)
+	controller := &Controller{rackStates: f.view(t)}
+	controller.cacheReady.Store(true)
+	results, err := controller.RackStates(t.Context(),
+		[]RackStateRequest{{Name: f.rack.Name, UID: f.rack.UID}, {Name: f.rack.Name}})
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrRackNotReady)
+	require.Nil(t, results)
+}
+
 func TestStandbyServesARackStateAsItsNodeMovesBetweenWatches(t *testing.T) {
 	f := newRackStateFixture(t)
 	mokka := mokkafake.NewSimpleClientset(f.profile, f.inventory, f.rack)
@@ -345,6 +432,36 @@ func (f rackStateFixture) viewWithNodes(t *testing.T, eligible, recorded []*core
 		stores = append(stores, store)
 	}
 	return &rackStateView{racks: racks, runtime: testRuntimePolicyView(t, objects...), nodes: stores}
+}
+
+type countingInventoryLister struct {
+	mokkalisters.SGPUInventoryLister
+	gets int
+}
+
+func (l *countingInventoryLister) Get(name string) (*mokkav1alpha1.SGPUInventory, error) {
+	l.gets++
+	return l.SGPUInventoryLister.Get(name)
+}
+
+type countingProfileLister struct {
+	mokkalisters.SGPURackProfileLister
+	gets int
+}
+
+func (l *countingProfileLister) Get(name string) (*mokkav1alpha1.SGPURackProfile, error) {
+	l.gets++
+	return l.SGPURackProfileLister.Get(name)
+}
+
+type countingPolicyIndexer struct {
+	cache.Indexer
+	lookups int
+}
+
+func (i *countingPolicyIndexer) ByIndex(name, value string) ([]any, error) {
+	i.lookups++
+	return i.Indexer.ByIndex(name, value)
 }
 
 func requireSelector(t *testing.T, selector string) labels.Selector {

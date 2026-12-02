@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  control-plane: every control plane replica serves the compiled state of many racks per request at `POST /v1alpha1/racks/state:batchGet`, for the KWOK data plane. `controlPlane.rackAPI` sets the racks per request (100) and the batches one replica serves at once (8). See the control plane docs.
+time: 2026-12-02T10:09:41Z
+custom:
+  Issue: "1248"
