@@ -616,3 +616,99 @@ func TestRender_NoVGPUCapabilityByDefault(t *testing.T) {
 	_, _, err := gfdVGPUHostDriver(cfg)
 	require.Error(t, err)
 }
+
+// A NIC function carries its own revision, driver and NUMA node, and every
+// function, GPUs included, gets the modalias, uevent and subsystem link the
+// kernel creates: rdma_topo and Topograph skip a function without them.
+func TestRender_FunctionIdentityAndDriverBinding(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	numa := 1
+	topo := &PCIeTopology{RootComplexes: []RootComplex{{
+		ID: "pci0000:00", NUMANode: 0, Devices: []string{"0000:03:00.0", "0000:07:00.0", "0000:05:00.0"},
+	}}}
+	ids := map[string]PCI{
+		"0000:03:00.0": {
+			BusID: "0000:03:00.0", DeviceID: 0x1023<<16 | 0x15b3, SubsystemID: 0x0208<<16 | 0x15b3,
+			Class: 0x020700, Revision: 0x01, Driver: "mlx5_core", NUMANode: &numa,
+		},
+		"0000:07:00.0": {BusID: "0000:07:00.0", DeviceID: 0x2335<<16 | 0x10de, SubsystemID: 0x18be<<16 | 0x10de},
+		"0000:05:00.0": {BusID: "0000:05:00.0", Class: PCIClassBridge},
+	}
+	require.NoError(t, Render(Options{Topology: topo, Identities: ids, OverlayRoot: dir}))
+
+	read := func(bdf, name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(dir, PCIDevicesRelPath, bdf, name))
+		require.NoError(t, err, "%s/%s", bdf, name)
+		return string(b)
+	}
+	link := func(rel string) string {
+		t.Helper()
+		l, err := os.Readlink(filepath.Join(dir, rel))
+		require.NoError(t, err, rel)
+		return l
+	}
+
+	nic := "0000:03:00.0"
+	require.Equal(t, "0x01\n", read(nic, "revision"))
+	require.Equal(t, "1\n", read(nic, "numa_node"), "the function's NUMA node wins over its root complex's")
+	require.Equal(t, "pci:v000015B3d00001023sv000015B3sd00000208bc02sc07i00\n", read(nic, "modalias"))
+	require.Equal(t, "DRIVER=mlx5_core\nPCI_CLASS=20700\nPCI_ID=15B3:1023\nPCI_SUBSYS_ID=15B3:0208\n"+
+		"PCI_SLOT_NAME=0000:03:00.0\nMODALIAS=pci:v000015B3d00001023sv000015B3sd00000208bc02sc07i00\n",
+		read(nic, "uevent"))
+	require.Equal(t, byte(0x01), []byte(read(nic, "config"))[0x08], "config space carries the revision")
+	require.Equal(t, "../../../bus/pci/drivers/mlx5_core", link("sys/devices/pci0000:00/0000:03:00.0/driver"))
+	require.Equal(t, "../../../../devices/pci0000:00/0000:03:00.0", link(PCIDriversRelPath+"/mlx5_core/0000:03:00.0"))
+	require.Equal(t, "../../../bus/pci", link("sys/devices/pci0000:00/0000:03:00.0/subsystem"))
+
+	gpu := "0000:07:00.0"
+	require.Equal(t, "pci:v000010DEd00002335sv000010DEsd000018BEbc03sc02i00\n", read(gpu, "modalias"))
+	require.Contains(t, read(gpu, "uevent"), "DRIVER=nvidia\n")
+	require.Equal(t, "../../../bus/pci/drivers/nvidia", link("sys/devices/pci0000:00/0000:07:00.0/driver"))
+
+	sw := "0000:05:00.0"
+	require.NotContains(t, read(sw, "uevent"), "DRIVER=", "an NVSwitch renders unbound")
+	require.NoFileExists(t, filepath.Join(dir, "sys/devices/pci0000:00", sw, "driver"))
+	require.FileExists(t, filepath.Join(dir, PCIDevicesRelPath, sw, "modalias"))
+}
+
+// A function whose driver changes, or that leaves the tree, is unbound from
+// the driver it had, and the driver link follows.
+func TestRender_RebindsAFunctionThatChangesDriver(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	topo := &PCIeTopology{RootComplexes: []RootComplex{{ID: "pci0000:00", Devices: []string{"0000:03:00.0"}}}}
+	render := func(driver string) {
+		t.Helper()
+		ids := map[string]PCI{"0000:03:00.0": {BusID: "0000:03:00.0", Class: 0x020000, Driver: driver}}
+		require.NoError(t, Render(Options{Topology: topo, Identities: ids, OverlayRoot: dir}))
+	}
+
+	render("mlx5_core")
+	render("mlx5_ib")
+	require.NoFileExists(t, filepath.Join(dir, PCIDriversRelPath, "mlx5_core", "0000:03:00.0"))
+	require.FileExists(t, filepath.Join(dir, PCIDriversRelPath, "mlx5_ib", "0000:03:00.0", "vendor"))
+
+	render("")
+	require.NoFileExists(t, filepath.Join(dir, PCIDriversRelPath, "mlx5_ib", "0000:03:00.0"))
+	_, err := os.Lstat(filepath.Join(dir, "sys/devices/pci0000:00/0000:03:00.0/driver"))
+	require.True(t, os.IsNotExist(err), "an unbound function has no driver link")
+
+	render("mlx5_core")
+	require.NoError(t, Clear(dir))
+	entries, err := os.ReadDir(filepath.Join(dir, PCIDriversRelPath, "mlx5_core"))
+	require.NoError(t, err)
+	require.Empty(t, entries, "Clear unbinds every function")
+}
+
+// A driver name becomes a directory, so one that escapes the tree is refused.
+func TestRender_RejectsADriverThatEscapesTheTree(t *testing.T) {
+	t.Parallel()
+
+	topo := &PCIeTopology{RootComplexes: []RootComplex{{ID: "pci0000:00", Devices: []string{"0000:03:00.0"}}}}
+	ids := map[string]PCI{"0000:03:00.0": {BusID: "0000:03:00.0", Class: 0x020000, Driver: "../x"}}
+	require.Error(t, Render(Options{Topology: topo, Identities: ids, OverlayRoot: t.TempDir()}))
+}

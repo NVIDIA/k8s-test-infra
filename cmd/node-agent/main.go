@@ -310,7 +310,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		Simulators: []agent.Simulator{
 			numaSimulator,
 			gpudriver.New(h),
-			pcibus.New(h),
+			pcibus.New(h, pcibus.Options{NICs: features.Enabled(features.NodeNetworkSurfaces)}),
 			crisim.New(h, criOpts),
 			imex.New(h, imex.Options{
 				ProvidedDir:     cmd.String("imex-provided-dir"),

@@ -22,11 +22,30 @@ const (
 	PCIDevicesRelPath = "sys/bus/pci/devices"
 	// SysDevicesRelPath is the hierarchy those symlinks point into.
 	SysDevicesRelPath = "sys/devices"
+	// PCIDriversRelPath holds a directory per bound driver, with a BDF
+	// symlink for every function the driver binds.
+	PCIDriversRelPath = "sys/bus/pci/drivers"
 	// PCIDriverNvidiaRelPath holds a BDF symlink for every GPU bound to the
 	// nvidia driver. Slurm's gres AutoDetect=nvidia reads each GPU's
 	// local_cpulist through it.
-	PCIDriverNvidiaRelPath = "sys/bus/pci/drivers/nvidia"
+	PCIDriverNvidiaRelPath = PCIDriversRelPath + "/" + gpuDriver
 )
+
+// gpuDriver is the driver a GPU binds to when its identity names none.
+const gpuDriver = "nvidia"
+
+// driverOf is the driver bound to a function: the one its identity names, or
+// nvidia for a GPU. Anything else, such as an NVSwitch, which binds to
+// nvidia-nvswitch on a real node, is rendered unbound.
+func driverOf(pci PCI) string {
+	if pci.Driver != "" {
+		return pci.Driver
+	}
+	if pci.Class == 0 || pci.Class == PCIClass3DController {
+		return gpuDriver
+	}
+	return ""
+}
 
 // Options controls a single rendering pass.
 type Options struct {
@@ -65,7 +84,7 @@ func Render(o Options) error {
 	// profile's: leftovers would go on being served at the kernel paths as if
 	// the node still simulated those GPUs.
 	if empty {
-		return prune(o.OverlayRoot, &PCIeTopology{})
+		return prune(o.OverlayRoot, &PCIeTopology{}, nil)
 	}
 
 	root := o.OverlayRoot
@@ -84,7 +103,7 @@ func Render(o Options) error {
 
 	// Pruning last means a wanted device is never briefly absent: the window
 	// holds the union of the old and new trees rather than a gap.
-	return prune(root, o.Topology)
+	return prune(root, o.Topology, o.Identities)
 }
 
 // Clear tears the tree down for good, emptying the two served directories
@@ -97,7 +116,7 @@ func Render(o Options) error {
 // which is what separates this from rendering an empty topology.
 func Clear(root string) error {
 	return errors.Join(
-		prune(root, &PCIeTopology{}),
+		prune(root, &PCIeTopology{}, nil),
 		// prune spares what the renderer does not own; a teardown owns all of it.
 		fsutil.PruneDir(filepath.Join(root, SysDevicesRelPath), func(string) bool { return false }),
 	)
@@ -116,9 +135,10 @@ func safeName(name string) bool {
 // prune removes entries the topology no longer declares. Rendering alone is
 // additive, so a device set that shrinks or is re-addressed would otherwise
 // leave orphans that lspci keeps enumerating and NVML no longer reports.
-func prune(root string, topo *PCIeTopology) error {
+func prune(root string, topo *PCIeTopology, ids map[string]PCI) error {
 	perRoot := make(map[string]map[string]bool, len(topo.RootComplexes))
 	allBDFs := make(map[string]bool)
+	bound := make(map[string]string)
 
 	for _, rc := range topo.RootComplexes {
 		devs := make(map[string]bool, len(rc.Devices))
@@ -126,6 +146,7 @@ func prune(root string, topo *PCIeTopology) error {
 			bdfLower := strings.ToLower(bdf)
 			devs[bdfLower] = true
 			allBDFs[bdfLower] = true
+			bound[bdfLower] = driverOf(ids[bdfLower])
 		}
 		perRoot[rc.ID] = devs
 	}
@@ -134,10 +155,7 @@ func prune(root string, topo *PCIeTopology) error {
 		// The flat lookup directory holds only BDF symlinks.
 		fsutil.PruneDir(filepath.Join(root, PCIDevicesRelPath),
 			func(name string) bool { return allBDFs[name] }),
-		// Rendering unbinds a BDF that stopped being a GPU; this catches the
-		// ones that stopped existing.
-		fsutil.PruneDir(filepath.Join(root, PCIDriverNvidiaRelPath),
-			func(name string) bool { return allBDFs[name] }),
+		pruneDrivers(root, bound),
 	}
 
 	devicesDir := filepath.Join(root, SysDevicesRelPath)
@@ -169,6 +187,22 @@ func prune(root string, topo *PCIeTopology) error {
 	return errors.Join(errs...)
 }
 
+// pruneDrivers leaves each driver directory with the functions bound says it
+// binds, unbinding those that stopped existing or moved to another driver.
+func pruneDrivers(root string, bound map[string]string) error {
+	driversDir := filepath.Join(root, PCIDriversRelPath)
+	drivers, err := os.ReadDir(driversDir)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read %s: %w", driversDir, err)
+	}
+	var errs []error
+	for _, d := range drivers {
+		errs = append(errs, fsutil.PruneDir(filepath.Join(driversDir, d.Name()),
+			func(name string) bool { return bound[name] == d.Name() }))
+	}
+	return errors.Join(errs...)
+}
+
 func renderRootComplex(root string, rc RootComplex, ids map[string]PCI) error {
 	if !safeName(rc.ID) {
 		return fmt.Errorf("root complex id %q is not a path component", rc.ID)
@@ -193,11 +227,12 @@ func renderRootComplex(root string, rc RootComplex, ids map[string]PCI) error {
 		if err := mkdirAll(root, devDir); err != nil {
 			return err
 		}
-		if err := renderLocality(root, devDir, rc); err != nil {
+		pci := ids[bdfLC]
+		if err := renderLocality(root, devDir, rc, pci); err != nil {
 			return err
 		}
 
-		if err := renderDeviceAttrs(root, devDir, ids[bdfLC]); err != nil {
+		if err := renderDeviceAttrs(root, devDir, bdfLC, pci); err != nil {
 			return fmt.Errorf("attrs for %s: %w", bdfLC, err)
 		}
 
@@ -211,7 +246,7 @@ func renderRootComplex(root string, rc RootComplex, ids map[string]PCI) error {
 				filepath.Join(PCIDevicesRelPath, bdfLC), linkTarget, err)
 		}
 
-		if err := renderDriverBinding(root, rc.ID, bdfLC, ids[bdfLC]); err != nil {
+		if err := renderDriverBinding(root, devDir, bdfLC, driverOf(pci)); err != nil {
 			return err
 		}
 	}
@@ -219,9 +254,14 @@ func renderRootComplex(root string, rc RootComplex, ids map[string]PCI) error {
 }
 
 // renderLocality writes where a device sits relative to the CPUs: the NUMA
-// node of its root complex and, when known, the CPUs local to it.
-func renderLocality(root, devDir string, rc RootComplex) error {
-	if err := writeFile(root, filepath.Join(devDir, "numa_node"), fmt.Sprintf("%d\n", rc.NUMANode)); err != nil {
+// node of its root complex, unless the function names its own, and, when
+// known, the CPUs local to the root complex.
+func renderLocality(root, devDir string, rc RootComplex, pci PCI) error {
+	numa := rc.NUMANode
+	if pci.NUMANode != nil {
+		numa = *pci.NUMANode
+	}
+	if err := writeFile(root, filepath.Join(devDir, "numa_node"), fmt.Sprintf("%d\n", numa)); err != nil {
 		return err
 	}
 	cpuListPath := filepath.Join(devDir, "local_cpulist")
@@ -234,25 +274,40 @@ func renderLocality(root, devDir string, rc RootComplex) error {
 	return writeFile(root, cpuListPath, rc.CPUList+"\n")
 }
 
-// renderDriverBinding links a GPU into the nvidia driver's directory, as the
-// kernel does when the driver binds it, and unlinks anything else: an NVSwitch
-// binds to nvidia-nvswitch, and a BDF re-declared as one must not stay bound.
-func renderDriverBinding(root, rcID, bdf string, pci PCI) error {
-	linkPath := filepath.Join(root, PCIDriverNvidiaRelPath, bdf)
-
-	if pci.Class != 0 && pci.Class != PCIClass3DController {
-		if err := os.Remove(linkPath); err != nil && !os.IsNotExist(err) {
+// renderDriverBinding binds a function to its driver both ways, as the kernel
+// does: the driver's directory links to the function and the function's driver
+// link names the driver. A function without a driver loses its driver link;
+// prune drops it from the driver directory it had.
+func renderDriverBinding(root, devDir, bdf, driver string) error {
+	driverLink := filepath.Join(root, devDir, "driver")
+	if driver == "" {
+		if err := os.Remove(driverLink); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("unbind %s: %w", bdf, err)
 		}
 		return nil
 	}
+	if !safeName(driver) {
+		return fmt.Errorf("driver %q is not a path component", driver)
+	}
 
-	linkTarget := filepath.Join("..", "..", "..", "..", "devices", rcID, bdf)
+	linkPath := filepath.Join(root, PCIDriversRelPath, driver, bdf)
+	linkTarget := filepath.Join("..", "..", "..", "..", strings.TrimPrefix(devDir, "sys/"))
 	if err := replaceSymlink(linkPath, linkTarget); err != nil {
 		return fmt.Errorf("symlink %s -> %s: %w",
-			filepath.Join(PCIDriverNvidiaRelPath, bdf), linkTarget, err)
+			filepath.Join(PCIDriversRelPath, driver, bdf), linkTarget, err)
+	}
+	// Consumers such as Topograph keep only the GPUs whose own driver link
+	// names nvidia, and lspci -k reads it too.
+	if err := replaceSymlink(driverLink, upToSys(devDir)+"bus/pci/drivers/"+driver); err != nil {
+		return fmt.Errorf("driver link of %s: %w", bdf, err)
 	}
 	return nil
+}
+
+// upToSys is the relative path from the directory rel below sys/ back to
+// sys/, such as "../../../" for sys/devices/pci0000:00/0000:07:00.0.
+func upToSys(rel string) string {
+	return strings.Repeat("../", strings.Count(strings.TrimPrefix(filepath.Clean(rel), "sys/"), "/")+1)
 }
 
 // nvidiaVendorID is the PCI vendor ID for NVIDIA Corporation (0x10de). It is
@@ -292,7 +347,7 @@ var pciResource = strings.Repeat(
 // (subdevice<<16)|subvendor. When no identity is known the vendor defaults
 // to NVIDIA and the class to a GPU's, so the mandatory `vendor`/`device`/
 // `class` files still exist for a BDF the topology names and nothing claims.
-func renderDeviceAttrs(root, devDir string, pci PCI) error {
+func renderDeviceAttrs(root, devDir, bdf string, pci PCI) error {
 	vendor := pci.DeviceID & 0xffff
 	device := (pci.DeviceID >> 16) & 0xffff
 	subVendor := pci.SubsystemID & 0xffff
@@ -307,13 +362,21 @@ func renderDeviceAttrs(root, devDir string, pci PCI) error {
 	if class == 0 {
 		class = PCIClass3DController
 	}
+	modalias := fmt.Sprintf("pci:v%08Xd%08Xsv%08Xsd%08Xbc%02Xsc%02Xi%02X",
+		vendor, device, subVendor, subDevice, class>>16, (class>>8)&0xff, class&0xff)
+	uevent := ""
+	if d := driverOf(pci); d != "" {
+		uevent = "DRIVER=" + d + "\n"
+	}
+	uevent += fmt.Sprintf("PCI_CLASS=%X\nPCI_ID=%04X:%04X\nPCI_SUBSYS_ID=%04X:%04X\nPCI_SLOT_NAME=%s\nMODALIAS=%s\n",
+		class, vendor, device, subVendor, subDevice, bdf, modalias)
 
 	// libpci reads these with die-on-error; they must exist.
 	writes := []struct{ name, val string }{
 		{"vendor", fmt.Sprintf("0x%04x\n", vendor)},
 		{"device", fmt.Sprintf("0x%04x\n", device)},
 		{"class", fmt.Sprintf("0x%06x\n", class)},
-		{"revision", "0x00\n"},
+		{"revision", fmt.Sprintf("0x%02x\n", pci.Revision)},
 		{"irq", "0\n"},
 		// Optional but cheap; lets lspci print the subsystem line.
 		{"subsystem_vendor", fmt.Sprintf("0x%04x\n", subVendor)},
@@ -321,11 +384,19 @@ func renderDeviceAttrs(root, devDir string, pci PCI) error {
 		// The kernel emits one "start end flags" line per resource;
 		// all-zero means "no BAR", which is truthful for a mock.
 		{"resource", pciResource},
+		// The kernel creates both for every function. Module loading and
+		// libibverbs match a device by its modalias, and rdma_topo and
+		// Topograph skip a function without one.
+		{"modalias", modalias + "\n"},
+		{"uevent", uevent},
 	}
 	for _, w := range writes {
 		if err := writeFile(root, filepath.Join(devDir, w.name), w.val); err != nil {
 			return err
 		}
+	}
+	if err := replaceSymlink(filepath.Join(root, devDir, "subsystem"), upToSys(devDir)+"bus/pci"); err != nil {
+		return fmt.Errorf("subsystem link: %w", err)
 	}
 
 	// Providing a synthetic config space silences the
@@ -335,6 +406,7 @@ func renderDeviceAttrs(root, devDir string, pci PCI) error {
 		vendor: uint16(vendor), device: uint16(device),
 		subVendor: uint16(subVendor), subDevice: uint16(subDevice),
 		class:    class,
+		revision: pci.Revision,
 		vgpuHost: pci.VGPUHostDriver,
 	})
 }
@@ -344,6 +416,7 @@ type configSpace struct {
 	vendor, device       uint16
 	subVendor, subDevice uint16
 	class                uint32
+	revision             uint8
 	vgpuHost             *VGPUHostDriver
 }
 
@@ -355,6 +428,7 @@ func writeConfigSpace(root, rel string, id configSpace) error {
 	cfg := make([]byte, 256)
 	binary.LittleEndian.PutUint16(cfg[0x00:], id.vendor)
 	binary.LittleEndian.PutUint16(cfg[0x02:], id.device)
+	cfg[0x08] = id.revision
 	// Class code at 0x09-0x0b: prog-if, subclass, base class.
 	cfg[0x09] = byte(id.class & 0xff)
 	cfg[0x0a] = byte((id.class >> 8) & 0xff)

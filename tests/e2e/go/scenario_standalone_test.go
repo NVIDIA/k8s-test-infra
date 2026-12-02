@@ -297,8 +297,9 @@ var _ = Describe("nvml-mock standalone", Ordered, func() {
 			})
 
 			It("renders the PCI sysfs topology", Label("pcisysfs"), func(ctx SpecContext) {
+				nicFunctions, nicRoots := nicPCI(renderedNICs(ctx, h))
 				assertions.PCISysfs(ctx, h.Kube, pod,
-					p.ExpectedGPUs(), p.ExpectedPCIBridges(), p.ExpectedPCIRoots())
+					p.ExpectedGPUs(), p.ExpectedPCIBridges(), nicFunctions, p.ExpectedPCIRoots()+nicRoots)
 			})
 
 			It("renders the kernel-module surface", Label("kmod"), func(ctx SpecContext) {

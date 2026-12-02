@@ -77,12 +77,29 @@ func stageDMI(h *host.Host) error {
 }
 
 // stageSysfs renders the PCI sysfs tree under h.Root, plus the DMI mount
-// targets a container served that tree needs. A state with no PCI topology
+// targets a container served that tree needs. With nics set, the tree holds
+// the node's NIC functions next to its GPUs. A state with no PCI topology
 // empties the tree and stages no DMI, since nothing is served.
-func stageSysfs(h *host.Host, state *agent.State) error {
+func stageSysfs(h *host.Host, state *agent.State, nics bool) error {
+	online := cpulocality.Online(h)
+	topo, ids := buildTopology(state, online), buildIdentities(state)
+	if nics {
+		// Fail open: the source resolved and checked this tree with the GPUs,
+		// so a NIC tree that doesn't fit here is a bug, and the GPUs render
+		// as they would without NICs rather than not at all.
+		t, i, err := withNICs(topo, ids, &state.NICs, func(rc agent.RootComplex) string {
+			return localCPUList(state, rc, online)
+		})
+		if err != nil {
+			zap.L().Error("NIC PCI functions not rendered; the GPUs render without them", zap.Error(err))
+		} else {
+			topo, ids = t, i
+		}
+	}
+
 	if err := pcisysfs.Render(pcisysfs.Options{
-		Topology:    buildTopology(state, cpulocality.Online(h)),
-		Identities:  buildIdentities(state),
+		Topology:    topo,
+		Identities:  ids,
 		OverlayRoot: h.Root,
 	}); err != nil {
 		return err
@@ -135,22 +152,26 @@ func buildTopology(state *agent.State, online []int) *pcisysfs.PCIeTopology {
 		return nil
 	}
 
-	declared := len(state.NodeShape.Topology.RootComplexes) > 0
 	topo := &pcisysfs.PCIeTopology{RootComplexes: make([]pcisysfs.RootComplex, 0, len(rcs))}
 	for _, rc := range rcs {
-		var cpus []int
-		if declared {
-			cpus = cpulocality.Local(rc, state.NodeShape.Topology.CoresPerNUMA, online, state.NodeShape.NUMA)
-		}
 		topo.RootComplexes = append(topo.RootComplexes, pcisysfs.RootComplex{
 			ID:       rc.ID,
 			NUMANode: rc.NUMANode,
 			Devices:  rc.DeviceBDFs,
-			CPUList:  cpulist.Format(cpus),
+			CPUList:  localCPUList(state, rc, online),
 		})
 	}
 
 	return topo
+}
+
+// localCPUList is the CPU list local to rc, or empty when the profile
+// declares no root complexes to place CPUs by.
+func localCPUList(state *agent.State, rc agent.RootComplex, online []int) string {
+	if len(state.NodeShape.Topology.RootComplexes) == 0 {
+		return ""
+	}
+	return cpulist.Format(cpulocality.Local(rc, state.NodeShape.Topology.CoresPerNUMA, online, state.NodeShape.NUMA))
 }
 
 // buildIdentities maps each PCI function's lowercased BDF to its identity for

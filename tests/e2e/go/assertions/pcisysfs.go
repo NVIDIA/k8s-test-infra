@@ -23,22 +23,23 @@ import (
 const PCIDevicesDir = "/var/lib/nvml-mock/sys/bus/pci/devices"
 
 // PCISysfs ports demo.sh step 9. From inside a pod it asserts:
-//   - exactly gpuCount + bridgeCount device symlinks under /sys/bus/pci/devices,
-//     split by class into that many GPUs and that many NVSwitch bridges,
+//   - exactly gpuCount + bridgeCount + nicCount device symlinks under
+//     /sys/bus/pci/devices, split by class into that many GPUs and that many
+//     NVSwitch bridges; nicCount is the NIC functions the node renders,
 //   - the first GPU symlink resolves to a RELATIVE ../../../devices/pci.../<bdf>
 //     target (the contract deviceattribute readlink()s for the PCIe root),
 //   - that device's numa_node is an integer,
 //   - that device carries a non-zero PCI subsystem identity,
 //   - the devices span exactly expectedRoots distinct PCIe root complexes.
 func PCISysfs(
-	ctx context.Context, k *kube.Client, pod kube.PodRef, gpuCount, bridgeCount, expectedRoots int,
+	ctx context.Context, k *kube.Client, pod kube.PodRef, gpuCount, bridgeCount, nicCount, expectedRoots int,
 ) {
 	ginkgo.GinkgoHelper()
 
-	ginkgo.By(fmt.Sprintf("%d PCI device symlinks present", gpuCount+bridgeCount))
+	ginkgo.By(fmt.Sprintf("%d PCI device symlinks present", gpuCount+bridgeCount+nicCount))
 	res, err := k.ExecSh(ctx, pod, "ls "+PCIDevicesDir+" 2>/dev/null | wc -l")
 	gomega.Expect(err).NotTo(gomega.HaveOccurred(), "listing %s: %s", PCIDevicesDir, res.Combined())
-	gomega.Expect(atoiTrim(res.Stdout)).To(gomega.Equal(gpuCount+bridgeCount),
+	gomega.Expect(atoiTrim(res.Stdout)).To(gomega.Equal(gpuCount+bridgeCount+nicCount),
 		"rendered PCI device count\n%s", res.Combined())
 
 	pciClassSplit(ctx, k, pod, PCIDevicesDir, gpuCount, bridgeCount)
@@ -88,7 +89,8 @@ func PCISysfs(
 const KernelPCIDevicesDir = "/sys/bus/pci/devices"
 
 // PCISysfsAtKernelPaths asserts, from inside a container the mock serves, that
-// the rendered tree is readable at the kernel paths.
+// the rendered tree is readable at the kernel paths: gpuCount GPUs,
+// bridgeCount NVSwitches and nicCount NIC functions.
 //
 // The overlay path the standalone scenario checks proves the renderer ran; it
 // says nothing about whether anything reaches a consumer. libmockfs.so covers
@@ -97,18 +99,18 @@ const KernelPCIDevicesDir = "/sys/bus/pci/devices"
 // which is how GPU Feature Discovery came to label a mock node
 // nvidia.com/gpu.mode=unknown (#673).
 func PCISysfsAtKernelPaths(
-	ctx context.Context, k *kube.Client, pod kube.PodRef, gpuCount, bridgeCount int,
+	ctx context.Context, k *kube.Client, pod kube.PodRef, gpuCount, bridgeCount, nicCount int,
 ) {
 	ginkgo.GinkgoHelper()
 
 	ginkgo.By(fmt.Sprintf("%d mock PCI functions visible at %s",
-		gpuCount+bridgeCount, KernelPCIDevicesDir))
+		gpuCount+bridgeCount+nicCount, KernelPCIDevicesDir))
 	// Exact, not "at least": the mount replaces the directory outright, so a
 	// higher count means the host's real devices are showing through or a
 	// previous profile's render was never pruned.
 	res, err := k.ExecSh(ctx, pod, "ls "+KernelPCIDevicesDir+" 2>/dev/null | wc -l")
 	gomega.Expect(err).NotTo(gomega.HaveOccurred(), "listing %s: %s", KernelPCIDevicesDir, res.Combined())
-	gomega.Expect(atoiTrim(res.Stdout)).To(gomega.Equal(gpuCount+bridgeCount),
+	gomega.Expect(atoiTrim(res.Stdout)).To(gomega.Equal(gpuCount+bridgeCount+nicCount),
 		"mock PCI functions served at the kernel path\n%s", res.Combined())
 
 	pciClassSplit(ctx, k, pod, KernelPCIDevicesDir, gpuCount, bridgeCount)

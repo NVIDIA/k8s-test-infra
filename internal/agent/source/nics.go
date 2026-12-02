@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"go.uber.org/zap"
+	"sigs.k8s.io/yaml"
 
 	"github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
@@ -35,6 +36,23 @@ func compileNetworking(data []byte, cfg *engine.YAMLConfig, state *agent.State, 
 	state.NodeShape.Network = network
 	compileNICs(data, cfg, nodeName(state), state, retained)
 	return nil
+}
+
+// ResolveNICs resolves the NIC declaration of a node agent's config document
+// for the node named node, as that node's agent does when it starts: the NIC
+// state it renders, or the error that makes it ignore the declaration. Tests
+// use it to expect what a deployed document renders.
+func ResolveNICs(data []byte, node string) (nicstate.NICs, error) {
+	var cfg engine.YAMLConfig
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return nicstate.NICs{}, fmt.Errorf("parse yaml: %w", err)
+	}
+	var state agent.State
+	compileNICs(data, &cfg, node, &state, nil)
+	if state.NICError != "" {
+		return state.NICs, errors.New(state.NICError)
+	}
+	return state.NICs, nil
 }
 
 // compileNICs resolves the profile document's NIC declaration for this node

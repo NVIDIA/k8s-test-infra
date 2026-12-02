@@ -3,7 +3,8 @@
 
 // Package pcibus implements the PCI bus simulator: it renders a fake
 // /sys/bus/pci/devices tree and stages libmockfs.so so that lspci and
-// topology-aware schedulers see mock GPU BDFs. It also writes the NFD
+// topology-aware schedulers see mock GPU BDFs and, on a node whose profile
+// declares NIC slots, its NIC functions. It also writes the NFD
 // local-source feature file so NFD can label the node with
 // feature.node.kubernetes.io/pci-10de.present=true.
 package pcibus
@@ -36,14 +37,23 @@ var (
 	_ agent.Applier   = (*Simulator)(nil)
 )
 
+// Options configures a pcibus Simulator.
+type Options struct {
+	// NICs renders the NIC functions of the node's resolved NIC state in the
+	// PCI tree, next to the GPUs. The NodeNetworkSurfaces feature gate sets
+	// it.
+	NICs bool
+}
+
 // Simulator implements agent.Simulator and agent.Applier.
 type Simulator struct {
 	host  *host.Host
+	opts  Options
 	ready atomic.Bool
 }
 
 // New returns a pcibus Simulator.
-func New(h *host.Host) *Simulator { return &Simulator{host: h} }
+func New(h *host.Host, opts Options) *Simulator { return &Simulator{host: h, opts: opts} }
 
 // Name returns the simulator's stable identifier.
 func (s *Simulator) Name() string { return name }
@@ -57,7 +67,7 @@ func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 	s.ready.Store(false)
 	zap.L().Info("staging simulator", zap.String("simulator", name))
 
-	if err := stageSysfs(s.host, state); err != nil {
+	if err := stageSysfs(s.host, state, s.opts.NICs); err != nil {
 		return fmt.Errorf("render pci sysfs: %w", err)
 	}
 
