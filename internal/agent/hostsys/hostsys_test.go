@@ -19,6 +19,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/liveports"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
+	"github.com/NVIDIA/k8s-test-infra/internal/staginggate"
 	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
 )
 
@@ -38,9 +39,11 @@ func nicNode() *agent.State {
 type fixture struct {
 	t      *testing.T
 	host   *host.Host
+	mu     sync.Mutex // guards probed and refuse, which a retry reads
 	probed int
 	refuse error
 	events *events
+	lock   string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -58,12 +61,20 @@ func newFixture(t *testing.T) *fixture {
 }
 
 func (f *fixture) simulator(enabled bool) *Simulator {
-	return New(f.host, Options{Enabled: enabled, Events: f.events, ProbeRetry: time.Millisecond, Probe: func(layer, node string) error {
+	return New(f.host, Options{Enabled: enabled, Events: f.events, ProbeRetry: time.Millisecond, StagingLockPath: f.lock, Probe: func(layer, node string) error {
+		f.mu.Lock()
+		defer f.mu.Unlock()
 		f.probed++
 		require.Equal(f.t, filepath.Join(syslayer.Dir(f.host.Root), "devices"), layer)
 		require.Equal(f.t, f.host.SysPath("devices"), node)
 		return f.refuse
 	}})
+}
+
+func (f *fixture) setRefuse(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refuse = err
 }
 
 func (f *fixture) render(rel, content string) {
@@ -156,6 +167,8 @@ func TestChangesTheLayerInPlace(t *testing.T) {
 	require.NoError(t, os.RemoveAll(filepath.Join(f.host.Root, pcisysfs.SysDevicesRelPath, gpuRC, "0008:07:00.0")))
 	require.NoError(t, sim.Apply(t.Context(), nicNode()))
 	require.NoDirExists(t, f.layer("devices/"+gpuRC+"/0008:07:00.0"))
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	require.Equal(t, 1, f.probed, "the kernel is probed until it accepts once")
 }
 
@@ -175,29 +188,60 @@ func TestReportsAPortWithoutItsFunction(t *testing.T) {
 }
 
 // A mount the runtime rejects fails the container, so the plugin gets no
-// marker until the kernel accepts sysfs as an overlay lower layer.
+// marker until the kernel accepts sysfs as an overlay lower layer. The
+// simulator probes again by itself, without the agent restaging anything.
 func TestReportsAKernelThatRefusesTheOverlay(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.refuse = errors.New("the kernel refuses /sys/devices as an overlay lower layer: invalid argument")
+	refused := errors.New("the kernel refuses /sys/devices as an overlay lower layer: invalid argument")
+	f.setRefuse(refused)
 	sim := f.simulator(true)
 
 	require.NoError(t, sim.Apply(t.Context(), nicNode()), "a refused overlay never fails the agent")
 	require.NoFileExists(t, syslayer.ReadyPath(f.host.Root))
 	require.NoDirExists(t, f.layer("devices/"+gpuRC))
-	require.Equal(t, health.Probe{Reason: f.refuse.Error()}, component(sim))
-	require.Equal(t, []string{"Warning " + ReasonUnavailable + ": selected containers get the node's /sys, without the simulated NICs: " + f.refuse.Error()}, f.events.list())
+	require.Equal(t, health.Probe{Reason: refused.Error()}, component(sim))
+	require.Equal(t, []string{"Warning " + ReasonUnavailable + ": selected containers get the node's /sys, without the simulated NICs: " + refused.Error()}, f.events.list())
 
-	select {
-	case <-sim.Requeue():
-	case <-time.After(5 * time.Second):
-		require.FailNow(t, "a refused probe asks for a retry")
-	}
-	f.refuse = nil
-	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	f.setRefuse(nil)
+	require.Eventually(t, func() bool { c := component(sim); return c.OK && c.Reason == "" }, 5*time.Second, time.Millisecond)
 	require.FileExists(t, syslayer.ReadyPath(f.host.Root))
-	require.Equal(t, health.OK(), component(sim))
+	require.DirExists(t, f.layer("devices/"+gpuRC))
 	require.Len(t, f.events.list(), 2, "one Event per change")
+}
+
+// A retry never copies the rendered tree while the agent restages it.
+func TestRetryWaitsForStaging(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.lock = filepath.Join(t.TempDir(), staginggate.FileName)
+	f.setRefuse(errors.New("refused"))
+	sim := f.simulator(true)
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+
+	staging, err := staginggate.Exclusive(t.Context(), f.lock)
+	require.NoError(t, err)
+	f.setRefuse(nil)
+	time.Sleep(50 * time.Millisecond)
+	require.NoFileExists(t, syslayer.ReadyPath(f.host.Root), "no retry while the agent stages")
+
+	require.NoError(t, staging.Close())
+	require.Eventually(t, func() bool { c := component(sim); return c.OK && c.Reason == "" }, 5*time.Second, time.Millisecond)
+	require.FileExists(t, syslayer.ReadyPath(f.host.Root))
+}
+
+// After the agent stops, a pending retry changes nothing.
+func TestNoRetryAfterTheAgentStops(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.setRefuse(errors.New("refused"))
+	sim := f.simulator(true)
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	require.NoError(t, sim.Discard(t.Context()))
+
+	f.setRefuse(nil)
+	time.Sleep(50 * time.Millisecond)
+	require.NoFileExists(t, syslayer.ReadyPath(f.host.Root))
 }
 
 func TestOffWithoutNICSlotsOrWithTheGateOff(t *testing.T) {

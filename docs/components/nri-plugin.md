@@ -293,7 +293,8 @@ adds any overlay, the agent mounts the layer over the node's sysfs once in a
 namespace of its own, to check that the kernel accepts sysfs as an overlay
 lower layer. Until it does, the plugin adds none of these mounts and the
 container reads the node's own `/sys`. The agent retries a refused probe after
-10 seconds, then at doubling intervals up to every 15 minutes.
+10 seconds, then at doubling intervals up to every 15 minutes, without
+restaging anything else.
 
 An overlay keeps serving the old content of a lower entry that was deleted
 and created again, so the agent changes the layer only in place: a file is
