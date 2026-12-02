@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/hostsys"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/imex"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/migcaps"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/netdev"
@@ -446,7 +447,14 @@ func failOpenSurfaces(h *host.Host, board *health.Board, opts surfaceOptions) ([
 	if err != nil {
 		return nil, err
 	}
-	return []agent.Simulator{procDriver}, nil
+	return []agent.Simulator{
+		procDriver,
+		hostsys.New(h, hostsys.Options{
+			Enabled: opts.Enabled,
+			Events:  opts.Events,
+			Board:   board,
+		}),
+	}, nil
 }
 
 // criOptions builds the cri simulator's options: without --container-runtime

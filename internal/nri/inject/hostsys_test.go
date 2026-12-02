@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/procfshook"
+	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
 )
 
 // hostSysConfig serves the host /sys view on a node whose agent installed the
@@ -77,7 +78,7 @@ func TestHostSysGetsTheProcfsHookAndNothingElse(t *testing.T) {
 
 	adjustment, ok := Adjust(cfg, container)
 	require.True(t, ok)
-	require.Empty(t, adjustment.Mounts, "no overlay: a node daemon reads the node, not the mock driver tree")
+	require.Empty(t, adjustment.Mounts, "no driver overlay, and no merged /sys until the agent marks the layer ready")
 	require.Empty(t, adjustment.Env)
 	require.Empty(t, adjustment.Devices)
 	binary := procfshook.BinaryPath(cfg.HostOverlayPath)
@@ -140,4 +141,86 @@ func TestHostSysAloneIsNotGated(t *testing.T) {
 
 	daemon.PodAnnotations = map[string]string{"nvml-mock.nvidia.com/devices": "true"}
 	require.True(t, Gated(cfg, daemon))
+}
+
+// mergedSysConfig is a node whose agent has made the sysfs layer ready, with
+// one live port, enp3s0f0np0, and one, enp3s0f1np1, whose interface is gone.
+func mergedSysConfig(t *testing.T) Config {
+	t.Helper()
+	cfg := hostSysConfig(t)
+	cfg.NodeSysfsPath = t.TempDir()
+	require.NoError(t, os.MkdirAll(syslayer.Dir(cfg.HostOverlayPath), 0o755))
+	require.NoError(t, os.WriteFile(syslayer.ReadyPath(cfg.HostOverlayPath), nil, 0o644))
+	for _, port := range []string{"enp3s0f0np0", "enp3s0f1np1"} {
+		dir := syslayer.PortDir(cfg.HostOverlayPath, port)
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.Symlink("../../../pci0003:00/0003:03:00.0", filepath.Join(dir, syslayer.DeviceLinkName)))
+	}
+	require.NoError(t, os.MkdirAll(filepath.Join(cfg.NodeSysfsPath, syslayer.NetRelPath, "enp3s0f0np0"), 0o755))
+	return cfg
+}
+
+func TestHostSysGetsTheMergedSys(t *testing.T) {
+	t.Parallel()
+	cfg := mergedSysConfig(t)
+	layer := syslayer.Dir(cfg.HostOverlayPath)
+	container := Container{Namespace: "topograph", Mounts: []Mount{hostSys},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+
+	adjustment, ok := Adjust(cfg, container)
+	require.True(t, ok)
+	ro := []string{"ro", "nosuid", "nodev", "noexec"}
+	overlay := func(rel, node, dest string) Mount {
+		return Mount{Source: "overlay", Destination: dest, Type: "overlay",
+			Options: append(append([]string(nil), ro...), "lowerdir="+filepath.Join(layer, rel)+":"+node)}
+	}
+	require.Equal(t, []Mount{
+		overlay("devices", "/sys/devices", "/host/sys/devices"),
+		{Source: "/sys/devices/virtual", Destination: "/host/sys/devices/virtual", Type: "bind",
+			Options: []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"}},
+		overlay("devices/virtual/net/enp3s0f0np0", "/sys/devices/virtual/net/enp3s0f0np0", "/host/sys/devices/virtual/net/enp3s0f0np0"),
+		overlay("bus/pci/devices", "/sys/bus/pci/devices", "/host/sys/bus/pci/devices"),
+	}, adjustment.Mounts, "a port whose interface is gone has no mount point, so it is not served")
+	require.Len(t, adjustment.Hooks, 1, "and /proc/driver, under the same rule")
+}
+
+// Each hostPath /sys of the container gets the view.
+func TestEveryHostSysMountGetsTheMergedSys(t *testing.T) {
+	t.Parallel()
+	cfg := mergedSysConfig(t)
+	second := Mount{Source: "/sys", Destination: "/sys", Type: "bind", Options: []string{"rbind", "ro"}}
+	container := Container{Namespace: "default", Mounts: []Mount{hostSys, second},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+
+	adjustment, ok := Adjust(cfg, container)
+	require.True(t, ok)
+	destinations := make([]string, 0, len(adjustment.Mounts))
+	for _, m := range adjustment.Mounts {
+		destinations = append(destinations, m.Destination)
+	}
+	require.Contains(t, destinations, "/host/sys/bus/pci/devices")
+	require.Contains(t, destinations, "/sys/bus/pci/devices")
+	require.Len(t, destinations, 8)
+}
+
+// The agent writes the marker only once the kernel has accepted sysfs as an
+// overlay lower layer: a mount the runtime rejects fails the container.
+// Without the node's /sys the plugin cannot check a port's interface, so it
+// serves no port.
+func TestMergedSysNeedsTheMarkerAndPortsTheNodesSys(t *testing.T) {
+	t.Parallel()
+	container := Container{Namespace: "default", Mounts: []Mount{hostSys},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+
+	cfg := mergedSysConfig(t)
+	require.NoError(t, os.Remove(syslayer.ReadyPath(cfg.HostOverlayPath)))
+	adjustment, ok := Adjust(cfg, container)
+	require.True(t, ok)
+	require.Empty(t, adjustment.Mounts)
+
+	cfg = mergedSysConfig(t)
+	cfg.NodeSysfsPath = ""
+	adjustment, ok = Adjust(cfg, container)
+	require.True(t, ok)
+	require.Len(t, adjustment.Mounts, 3, "devices, devices/virtual and bus/pci/devices; no port")
 }

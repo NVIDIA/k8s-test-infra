@@ -70,6 +70,7 @@ func build(cfg Config, container Container, sel selection) Adjustment {
 		attachIMEXChannels(cfg, &adjustment)
 	}
 	if sel.hostSys {
+		mergeHostSys(cfg, container, &adjustment)
 		attachProcfsHook(cfg, container, &adjustment)
 	}
 	return adjustment

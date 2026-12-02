@@ -47,6 +47,7 @@ should match snapshot with all overrides:
                 - --imex-channel-host-path=/var/lib/nvml-mock/driver/dev/nvidia-caps-imex-channels
                 - --infiniband-annotation=nvml-mock.nvidia.com/infiniband
                 - --excluded-namespaces=gpu-system,kube-system
+                - --node-sysfs-path=/host/sys
                 - --node-name=$(NODE_NAME)
                 - --health-addr=:8080
                 - --agent-staged-url=http://127.0.0.1:9091/stagedz
@@ -99,6 +100,9 @@ should match snapshot with all overrides:
                   readOnly: true
                 - mountPath: /var/run/cdi
                   name: cdi-specs
+                  readOnly: true
+                - mountPath: /host/sys
+                  name: node-sysfs
                   readOnly: true
           hostPID: true
           initContainers:
@@ -400,6 +404,7 @@ should match snapshot with b200 profile:
                 - --imex-channel-host-path=/var/lib/nvml-mock/driver/dev/nvidia-caps-imex-channels
                 - --infiniband-annotation=nvml-mock.nvidia.com/infiniband
                 - --excluded-namespaces=NAMESPACE,kube-system
+                - --node-sysfs-path=/host/sys
                 - --node-name=$(NODE_NAME)
                 - --health-addr=:8080
                 - --agent-staged-url=http://127.0.0.1:9091/stagedz
@@ -452,6 +457,9 @@ should match snapshot with b200 profile:
                   readOnly: true
                 - mountPath: /var/run/cdi
                   name: cdi-specs
+                  readOnly: true
+                - mountPath: /host/sys
+                  name: node-sysfs
                   readOnly: true
           hostPID: true
           initContainers:
@@ -741,6 +749,7 @@ should match snapshot with default values:
                 - --imex-channel-host-path=/var/lib/nvml-mock/driver/dev/nvidia-caps-imex-channels
                 - --infiniband-annotation=nvml-mock.nvidia.com/infiniband
                 - --excluded-namespaces=NAMESPACE,kube-system
+                - --node-sysfs-path=/host/sys
                 - --node-name=$(NODE_NAME)
                 - --health-addr=:8080
                 - --agent-staged-url=http://127.0.0.1:9091/stagedz
@@ -793,6 +802,9 @@ should match snapshot with default values:
                   readOnly: true
                 - mountPath: /var/run/cdi
                   name: cdi-specs
+                  readOnly: true
+                - mountPath: /host/sys
+                  name: node-sysfs
                   readOnly: true
           hostPID: true
           initContainers:

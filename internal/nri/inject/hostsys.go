@@ -15,6 +15,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/procfshook"
+	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
 )
 
 // nodeSysfs is the node's /sys. A hostPath volume of it reaches the runtime
@@ -25,7 +26,7 @@ const nodeSysfs = "/sys"
 // Node daemons such as Topograph, NFD and node_exporter read the node itself
 // through a hostPath /sys and their own /proc, not through the overlay, so the
 // GPU and InfiniBand selections never reach them. MEP-0014 serves them the
-// simulated node instead, under one rule for every surface:
+// simulated node instead, the merged /sys and /proc/driver, under one rule:
 //
 //	the container mounts the node's /sys through a hostPath
 //	AND its pod carries the host-sys label
@@ -100,6 +101,99 @@ func attachProcfsHook(cfg Config, container Container, adjustment *Adjustment) {
 	})
 	zap.L().Debug("serving /proc/driver to a node daemon",
 		zap.String("namespace", container.Namespace), zap.String("container", container.Name))
+}
+
+// mergeHostSys stacks Mokka's sysfs layer over each hostPath /sys of the
+// container ("ports" mode, MEP-0014), so the node daemon finds the simulated
+// PCI tree beside the node's own devices, and each simulated port's NIC:
+//
+//	<dest>/devices                   Mokka's root complexes over /sys/devices
+//	<dest>/devices/virtual           the kernel's own, bound back as it is
+//	<dest>/devices/virtual/net/<p>   per live port: its device link over the kernel's entry
+//	<dest>/bus/pci/devices           Mokka's lookup links over /sys/bus/pci/devices
+//
+// The kernel's virtual devices are bound back because an overlay caches its
+// lookups: a host interface deleted and created again under the same name,
+// as CNIs do, would read "stale file handle" through it. Mokka's own ports
+// get their small overlay each instead, and a port created after the
+// container started has no device link there until it restarts.
+//
+// The node agent writes the layer's ready marker only once the kernel has
+// accepted sysfs as an overlay lower layer. A mount the runtime rejects fails
+// the container, so without the marker nothing is mounted.
+func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
+	if _, err := os.Stat(syslayer.ReadyPath(cfg.HostOverlayPath)); err != nil {
+		zap.L().Debug("this node serves no merged /sys; the container reads the node's",
+			zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Error(err))
+		return
+	}
+	layer := syslayer.Dir(cfg.HostOverlayPath)
+	ports := livePorts(cfg)
+	for _, dest := range hostSysMounts(cfg, container) {
+		adjustment.Mounts = append(adjustment.Mounts,
+			sysOverlay(filepath.Join(layer, syslayer.DevicesRelPath), filepath.Join(nodeSysfs, "devices"), filepath.Join(dest, "devices")),
+			sysBind(filepath.Join(nodeSysfs, syslayer.VirtualRelPath), filepath.Join(dest, syslayer.VirtualRelPath)))
+		for _, port := range ports {
+			rel := filepath.Join(syslayer.NetRelPath, port)
+			adjustment.Mounts = append(adjustment.Mounts,
+				sysOverlay(filepath.Join(layer, rel), filepath.Join(nodeSysfs, rel), filepath.Join(dest, rel)))
+		}
+		adjustment.Mounts = append(adjustment.Mounts,
+			sysOverlay(filepath.Join(layer, syslayer.PCIDevicesRelPath), filepath.Join(nodeSysfs, "bus/pci/devices"), filepath.Join(dest, "bus/pci/devices")))
+	}
+	zap.L().Debug("serving the merged /sys to a node daemon",
+		zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Int("ports", len(ports)))
+}
+
+// livePorts lists the ports the agent gave a device link whose interface
+// still exists on the node. The agent lists a port only while it exists, but
+// the agent can stop at any time, and its ports go with it: a port mounted
+// over a kernel entry that is gone has no mount point, and the runtime fails
+// the container.
+func livePorts(cfg Config) []string {
+	if cfg.NodeSysfsPath == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.NetRelPath))
+	if err != nil {
+		return nil
+	}
+	var ports []string
+	for _, e := range entries {
+		port := e.Name()
+		if !e.IsDir() || !syslayer.ValidPortName(port) {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(syslayer.PortDir(cfg.HostOverlayPath, port), syslayer.DeviceLinkName)); err != nil {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(cfg.NodeSysfsPath, syslayer.NetRelPath, port)); err != nil {
+			zap.L().Debug("simulated port has no interface on the node; not serving it", zap.String("port", port), zap.Error(err))
+			continue
+		}
+		ports = append(ports, port)
+	}
+	return ports
+}
+
+// sysOverlay stacks Mokka's layer over the node's sysfs directory. Two lower
+// layers and no upper make it read-only.
+func sysOverlay(layer, node, destination string) Mount {
+	return Mount{
+		Source:      "overlay",
+		Destination: destination,
+		Type:        "overlay",
+		Options:     []string{"ro", "nosuid", "nodev", "noexec", "lowerdir=" + layer + ":" + node},
+	}
+}
+
+func sysBind(source, destination string) Mount {
+	return Mount{
+		Source:      source,
+		Destination: destination,
+		Type:        "bind",
+		Options:     []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"},
+	}
 }
 
 // Hook is an OCI createContainer hook: a node binary the runtime runs in the

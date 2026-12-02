@@ -801,3 +801,15 @@ tests:
       - equal:
           path: spec.template.spec.containers[1].name
           value: nvml-mock-nri
+
+  - it: should give the plugin the node's /sys read-only, to check simulated ports
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --node-sysfs-path=/host/sys
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: node-sysfs
+            mountPath: /host/sys
+            readOnly: true
