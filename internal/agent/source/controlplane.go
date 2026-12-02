@@ -141,7 +141,9 @@ func (s *ControlPlaneSource) poll(ctx context.Context, p *deliveryProgress, reco
 	// Recover locally even without a reachable control plane. An interrupted
 	// withdrawal must complete before any assignment can reopen publication.
 	applyErr := s.apply(ctx, p, p.pending, reconcile)
-	if p.fenced || ctx.Err() != nil || (p.intent != nil && p.intent.State == delivery.Unassigned) {
+	// An ownerless withdrawal has no durable intent but still needs to be saved.
+	uncommittedWithdrawal := p.pending != nil && p.pending != p.committed && p.pending.State == delivery.Unassigned
+	if p.fenced || ctx.Err() != nil || uncommittedWithdrawal {
 		return applyErr
 	}
 	snapshot, err := s.fetch(ctx, p, reconcile)
