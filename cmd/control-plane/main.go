@@ -11,14 +11,15 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/urfave/cli/v3"
+	"go.uber.org/zap"
+	"golang.org/x/sync/errgroup"
+
 	"github.com/NVIDIA/k8s-test-infra/internal/controlplane"
 	"github.com/NVIDIA/k8s-test-infra/internal/controlplane/controller"
 	"github.com/NVIDIA/k8s-test-infra/internal/features"
 	"github.com/NVIDIA/k8s-test-infra/internal/logging"
 	"github.com/NVIDIA/k8s-test-infra/internal/version"
-	"github.com/urfave/cli/v3"
-	"go.uber.org/zap"
-	"golang.org/x/sync/errgroup"
 )
 
 func main() {
@@ -95,6 +96,7 @@ func newCLI() *cli.Command {
 			&cli.DurationFlag{
 				Name: "leader-election-retry-period", Value: defaults.LeaderElection.RetryPeriod,
 			},
+			&cli.BoolFlag{Name: "kwok-wait-for-cleanup", Usage: "hold KWOK rack slots until the data plane finishes release"},
 			&cli.StringFlag{Name: "kwok-shard-name", Value: defaults.Controller.KWOKShardName, Usage: "data-plane replica assigned to KWOK racks"},
 			&cli.IntFlag{
 				Name: "workers", Value: defaults.Controller.Workers, Usage: "workers per controller queue",
@@ -143,6 +145,7 @@ func configFrom(cmd *cli.Command) controlplane.Config {
 		},
 		Controller: controller.Options{
 			Workers:                cmd.Int("workers"),
+			KWOKWaitForCleanup:     cmd.Bool("kwok-wait-for-cleanup"),
 			KWOKShardName:          cmd.String("kwok-shard-name"),
 			StatusDebounce:         cmd.Duration("status-debounce"),
 			StatusProgressInterval: cmd.Duration("status-progress-interval"),

@@ -51,8 +51,9 @@ var errProjectionCleanupRevisionChanged = errors.New("allocation revision change
 
 // Options controls worker concurrency and aggregate-status coalescing.
 type Options struct {
-	KWOKShardName string
-	Workers       int
+	KWOKWaitForCleanup bool
+	KWOKShardName      string
+	Workers            int
 	// StatusDebounce is the quiet period before a final status update.
 	StatusDebounce time.Duration
 	// StatusProgressInterval bounds status staleness while changes continue.
@@ -289,6 +290,12 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 		options,
 	)
 	projection := sgpuprojection.NewController(snapshot, nodes)
+	if options.KWOKWaitForCleanup {
+		records := mokkaClient.MokkaV1alpha1().SGPURackAllocations()
+		projection.WaitForKWOKCleanup = func(ctx context.Context, rack *mokkav1alpha1.SGPURack, needed sgpurelease.Cleanup) error {
+			return checkKWOKCleanup(ctx, records, rack, needed)
+		}
+	}
 	allocation := sgpuinventory.NewAllocationCache(snapshot)
 	rackReconciler := sgpuinventory.NewReconcilerWithAllocationCache(
 		snapshot,
@@ -494,6 +501,10 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 				return retryErr
 			})
 			resumeSupersededAssignment(outcome)
+			if errors.Is(err, sgpurelease.ErrCleanupPending) {
+				controller.queues.projections.AddAfter(key, 2*time.Second)
+				return nil
+			}
 			if err == nil && outcome.State == sgpuprojection.StateCleaned {
 				// Retiring or shrinking racks resumes in the inventory reconcile; a
 				// released binding only needs its group reallocated.
