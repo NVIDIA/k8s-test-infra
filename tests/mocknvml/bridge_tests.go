@@ -555,12 +555,15 @@ func testMIGRuntimeLifecycle() []testResult {
 		return []testResult{{name, false, fmt.Sprintf("GetHandleByIndex: %v", nvml.ErrorString(ret))}}
 	}
 
-	// The fixture leaves MIG off here, so creating an instance must be refused
-	// until the mode is turned on.
+	// Profiles are discoverable with MIG off; creation still requires enabled MIG.
 	giInfo, ret := device.GetGpuInstanceProfileInfo(nvml.GPU_INSTANCE_PROFILE_1_SLICE)
-	if ret != nvml.ERROR_NOT_SUPPORTED {
+	if ret != nvml.SUCCESS {
 		return []testResult{{name, false, fmt.Sprintf(
-			"GetGpuInstanceProfileInfo with MIG off -> %v; want ERROR_NOT_SUPPORTED", nvml.ErrorString(ret))}}
+			"GetGpuInstanceProfileInfo with MIG off -> %v; want SUCCESS", nvml.ErrorString(ret))}}
+	}
+	if _, ret := device.CreateGpuInstance(&giInfo); ret != nvml.ERROR_NOT_SUPPORTED {
+		return []testResult{{name, false, fmt.Sprintf(
+			"CreateGpuInstance with MIG off -> %v; want ERROR_NOT_SUPPORTED", nvml.ErrorString(ret))}}
 	}
 
 	if ret, _ := device.SetMigMode(nvml.DEVICE_MIG_ENABLE); ret != nvml.SUCCESS {
