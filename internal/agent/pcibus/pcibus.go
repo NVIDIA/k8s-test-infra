@@ -22,6 +22,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
 	"github.com/NVIDIA/k8s-test-infra/internal/nfd"
+	"github.com/NVIDIA/k8s-test-infra/internal/nicsysfs"
 	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
 )
 
@@ -71,7 +72,7 @@ func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 	s.ready.Store(false)
 	zap.L().Info("staging simulator", zap.String("simulator", name))
 
-	if err := stageSysfs(s.host, state, state.NetworkSurfaces, state.NetworkSurfaces, &s.nicLog); err != nil {
+	if err := stageSysfs(s.host, state, state.NetworkSurfaces, &s.nicLog); err != nil {
 		return fmt.Errorf("render pci sysfs: %w", err)
 	}
 
@@ -96,6 +97,11 @@ func (s *Simulator) Discard(_ context.Context) error {
 
 	// Emptied rather than removed: the CDI spec mounts these directories, and a
 	// container holding one keeps the inode it started with.
+	// The RDMA devices and netdevs first, so no class link outlives its
+	// function.
+	if err := nicsysfs.Clear(s.host.Root); err != nil {
+		errs = append(errs, fmt.Errorf("clear NIC entries: %w", err))
+	}
 	for _, root := range []string{s.host.Root, s.host.RootPath(driverRootRelPath)} {
 		if err := pcisysfs.Clear(root); err != nil {
 			errs = append(errs, fmt.Errorf("clear pci sysfs under %s: %w", root, err))

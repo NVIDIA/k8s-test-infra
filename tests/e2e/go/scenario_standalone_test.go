@@ -60,6 +60,7 @@ var _ = Describe("nvml-mock standalone", Ordered, func() {
 
 			BeforeAll(func(ctx SpecContext) {
 				p, pod, _ = setupStandaloneProfile(ctx, h, name)
+				p = withRenderedNICs(ctx, h, p)
 			})
 
 			It("publishes profile ConfigMaps in the fake-GPU-operator's discovery shape", Label("fgo"), func(ctx SpecContext) {

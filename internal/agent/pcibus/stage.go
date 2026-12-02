@@ -18,6 +18,8 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/cpulocality"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
+	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+	"github.com/NVIDIA/k8s-test-infra/internal/nicsysfs"
 	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
 )
 
@@ -84,15 +86,18 @@ func stageDMI(h *host.Host) error {
 }
 
 // stageSysfs renders the PCI sysfs tree under h.Root, plus the DMI mount
-// targets a container served that tree needs. With nics set, the tree holds
-// the node's NIC functions next to its GPUs; with kernel set, every function
-// has the files the kernel adds. A state with no PCI topology empties the tree and stages no DMI,
-// since nothing is served. log, when set, reports NIC functions that don't
-// fit.
-func stageSysfs(h *host.Host, state *agent.State, nics, kernel bool, log *nicLog) error {
+// targets a container served that tree needs. On a node whose RDMA devices
+// come from its NIC slots, the tree also holds the NIC functions next to the
+// GPUs, and each RDMA device and netdev in its function with its class link.
+// With kernel set, every function also gets the files the kernel adds. A
+// state with no PCI topology empties the tree and stages no DMI, since
+// nothing is served. log, when set, reports NIC functions that don't fit.
+func stageSysfs(h *host.Host, state *agent.State, kernel bool, log *nicLog) error {
 	online := cpulocality.Online(h)
 	topo, ids := buildTopology(state, online), buildIdentities(state)
-	if nics {
+	slotted := state.RDMASource == agent.RDMASourceNICSlots
+	var nics *nicstate.NICs
+	if slotted {
 		// Fail open: the source resolved and checked this tree with the GPUs,
 		// so a NIC tree that doesn't fit here is a bug, and the GPUs render
 		// as they would without NICs rather than not at all.
@@ -101,8 +106,22 @@ func stageSysfs(h *host.Host, state *agent.State, nics, kernel bool, log *nicLog
 		})
 		log.report(err)
 		if err == nil {
-			topo, ids = t, i
+			topo, ids, nics = t, i, &state.NICs
 		}
+	}
+
+	// One list for both sides: each entry's directory in its function and
+	// its class link come from one plan, and entries the state dropped leave
+	// before their functions do.
+	var dirs map[string]string
+	if slotted {
+		dirs = entryDirs(topo, ids, nics)
+		plan, _ := nicsysfs.Plan(nics, dirs)
+		if err := nicsysfs.Retract(h.Root, plan, dirs); err != nil {
+			zap.L().Error("NIC entries the state dropped not all removed", zap.Error(err))
+		}
+	} else if err := nicsysfs.Clear(h.Root); err != nil {
+		return fmt.Errorf("clear NIC entries: %w", err)
 	}
 
 	for _, root := range []string{h.Root, h.RootPath(driverRootRelPath)} {
@@ -116,11 +135,33 @@ func stageSysfs(h *host.Host, state *agent.State, nics, kernel bool, log *nicLog
 		}
 	}
 
+	if slotted {
+		// Fail open: an entry that can't be placed is left out, and the
+		// others render.
+		if err := nicsysfs.Render(nicsysfs.Options{Root: h.Root, NICs: nics, Dirs: dirs}); err != nil {
+			zap.L().Error("NIC RDMA devices and netdevs not all rendered", zap.Error(err))
+		}
+	}
+
 	if !state.HasPCITopology() {
 		return nil
 	}
 
 	return stageDMI(h)
+}
+
+// entryDirs is the directory of every PCI function the tree renders; nil
+// when there are no NICs to place in them.
+func entryDirs(topo *pcisysfs.PCIeTopology, ids map[string]pcisysfs.PCI, nics *nicstate.NICs) map[string]string {
+	if nics == nil || topo == nil {
+		return nil
+	}
+	dirs, err := pcisysfs.DeviceDirs(topo, ids)
+	if err != nil {
+		zap.L().Error("NIC RDMA devices and netdevs not rendered", zap.Error(err))
+		return nil
+	}
+	return dirs
 }
 
 // shimGlob locates the shim in the container image. A package var so tests can

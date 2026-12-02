@@ -190,10 +190,13 @@ type Profile struct {
 	// the profile names no system.
 	ProductName string
 
-	gpuCount    int
-	ibEnabled   bool
-	hcasPerGPU  int
-	roce        bool
+	gpuCount   int
+	ibEnabled  bool
+	hcasPerGPU int
+	roce       bool
+	// nics, when set, is what the node renders from its NIC slots in place
+	// of the infiniband block; see WithNICs.
+	nics        *NICs
 	linksPerGPU int
 	hasSwitches bool
 
@@ -525,7 +528,49 @@ func (p Profile) ExpectedPCIBridges() int { return p.pciBridges }
 func (p Profile) ExpectedPCIFunctions() int { return p.gpuCount + p.pciBridges }
 
 // IBEnabled reports whether the profile ships InfiniBand enabled.
-func (p Profile) IBEnabled() bool { return p.ibEnabled }
+func (p Profile) IBEnabled() bool {
+	if p.nics != nil {
+		return p.nics.IBPorts > 0
+	}
+	return p.ibEnabled
+}
+
+// NICs is what a node renders from its profile's NIC slots: its RDMA devices
+// and netdevs, as the deployed NIC declaration resolves them.
+type NICs struct {
+	// HCAs are the RDMA device names, such as mlx5_0.
+	HCAs []string
+	// Ports and IBPorts count the devices' ports, and those on InfiniBand.
+	Ports, IBPorts int
+	// Netdevs is how many netdevs the devices have, IPoIB included.
+	Netdevs int
+}
+
+// WithNICs returns the profile as a node on its NIC slots renders it: its
+// RDMA expectations come from nics, and its infiniband block, which such a
+// node ignores, no longer counts.
+func (p Profile) WithNICs(nics NICs) Profile {
+	p.nics = &nics
+	return p
+}
+
+// HCANames are the RDMA device names a node on its NIC slots renders; nil on
+// a node that renders the infiniband block, whose names the e2e doesn't fix.
+func (p Profile) HCANames() []string {
+	if p.nics == nil {
+		return nil
+	}
+	return p.nics.HCAs
+}
+
+// ExpectedActivePorts is how many ACTIVE ports ibstatus shows: one per HCA
+// on the infiniband block, every declared port on NIC slots.
+func (p Profile) ExpectedActivePorts() int {
+	if p.nics != nil {
+		return p.nics.Ports
+	}
+	return p.ExpectedHCAs()
+}
 
 // PCIAddresses lists every PCI function pcie_topology declares, GPUs and
 // NVSwitches alike, lowercased as sysfs names them.
@@ -537,6 +582,9 @@ func (p Profile) GPUNUMANodes() []int { return p.gpuNUMA }
 // ExpectedNetdevs is the number of RoCE netdevs the IB tree renders under
 // sys/class/net: one per HCA on an Ethernet link layer, none on InfiniBand.
 func (p Profile) ExpectedNetdevs() int {
+	if p.nics != nil {
+		return p.nics.Netdevs
+	}
 	if !p.roce {
 		return 0
 	}
@@ -553,6 +601,9 @@ func (p Profile) MIGCapable() bool { return p.migMaxInstances > 0 }
 // hcas_per_gpu per GPU when IB is enabled, otherwise 0 (l40s/t4 negative
 // control). Most profiles pair one HCA with each GPU; vrnvl72 pairs three.
 func (p Profile) ExpectedHCAs() int {
+	if p.nics != nil {
+		return len(p.nics.HCAs)
+	}
 	if !p.ibEnabled {
 		return 0
 	}

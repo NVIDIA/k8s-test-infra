@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  node-agent: on a profile with NIC slots, the RDMA devices, ports and netdevs render on their NICs' PCI functions from the NIC declaration, and the profile's infiniband block is ignored; runtime values such as port state and LIDs survive a re-render, and /readyz reports the source under rdma-source.
+time: 2026-12-02T22:00:00Z
+custom:
+  Issue: "1434"

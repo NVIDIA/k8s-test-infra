@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
+	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
 	"github.com/NVIDIA/k8s-test-infra/internal/migcaps"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 )
@@ -56,6 +57,10 @@ type State struct {
 	// enricher has already rewritten every address and derived name in this
 	// State, so the rest of the agent reads rendered addresses only.
 	PCIDomains PCIDomainState
+	// RDMASource says where the node's RDMA devices come from, as the
+	// rdmasource enricher decided: RDMASourceNICSlots or RDMASourceLegacy.
+	// pcibus and ib branch on it alone.
+	RDMASource string
 	// ConfigRaw holds the raw YAML profile bytes so gpudriver can write the
 	// engine config without re-deriving it from the narrower State fields.
 	// TODO(https://github.com/NVIDIA/k8s-test-infra/issues/717): replace with Profile/Runtime *config.YAMLConfig split — Profile carries
@@ -74,6 +79,17 @@ type State struct {
 	// environment that could name it anywhere else.
 	MIGProfilesRaw []byte
 }
+
+// Where a node's RDMA devices come from (State.RDMASource); see ibroot.
+const (
+	// RDMASourceNICSlots: the RDMA devices and netdevs State.NICs resolves,
+	// each on its NIC's PCI function, rendered by pcibus in the overlay root.
+	// The profile's infiniband block is ignored.
+	RDMASourceNICSlots = ibroot.NICSlots
+	// RDMASourceLegacy: the ib simulator's standalone tree, from the
+	// profile's infiniband block.
+	RDMASourceLegacy = ibroot.Legacy
+)
 
 // DefaultRootComplexID is the host bridge a synthesized layout hangs every
 // device off, matching what a single-socket profile declares explicitly.

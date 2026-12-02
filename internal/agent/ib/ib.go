@@ -23,6 +23,8 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
 	"github.com/NVIDIA/k8s-test-infra/internal/ib/daemon"
+	"github.com/NVIDIA/k8s-test-infra/internal/ib/sysfs"
+	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
 )
 
 const (
@@ -97,6 +99,10 @@ type Simulator struct {
 	// restart carries reload requests to the Run loop. Buffered depth 1: a
 	// pending signal already covers any newer shape.
 	restart chan struct{}
+
+	// sweep are the InfiniBand ports the subnet manager gives LIDs on a node
+	// on its NIC slots; nil on the legacy path, whose tree renders its own.
+	sweep atomic.Pointer[[]sweepPort]
 }
 
 // New returns an infiniband Simulator.
@@ -153,6 +159,19 @@ func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 		socket = s.host.RootPath("run", socketName)
 	}
 	s.socketPath.Store(&socket)
+
+	if state.RDMASource == agent.RDMASourceNICSlots {
+		return s.stageNICSlots(state)
+	}
+	return s.stageLegacy(state)
+}
+
+// stageLegacy is Stage on a node on the legacy path: the standalone tree of
+// the profile's infiniband block, in the ib directory.
+func (s *Simulator) stageLegacy(state *agent.State) error {
+	if err := s.leaveNICSlots(); err != nil {
+		return err
+	}
 
 	net := state.NodeShape.Network
 	simulating := s.opts.Mode != ModeOff && net.IBEnabled
@@ -212,6 +231,10 @@ func (s *Simulator) Discard(_ context.Context) error {
 	return errors.Join(
 		// The whole ib/ subtree: infiniband is its only writer.
 		removeTree(ibRoot(s.host)),
+		// On a node on its NIC slots, the device classes; the devices
+		// themselves are pcibus's.
+		sysfs.ClearNICClasses(s.host.Root),
+		fsutil.Remove(s.host.RootPath(ibroot.File)),
 		retractTools(s.host),
 		discardShims(s.host),
 	)
@@ -285,6 +308,9 @@ const serverRestartBackoff = 2 * time.Second
 // whenever Reload reports a changed IB shape. The agent calls this on the Stage
 // barrier, so the tree it scans already exists.
 func (s *Simulator) Run(ctx context.Context) error {
+	// In every mode: sysfs mode has no daemon, and its readers still expect
+	// a LID on an InfiniBand port.
+	s.sweepLIDs()
 	if s.opts.Mode != ModeFull {
 		return nil
 	}
@@ -371,6 +397,8 @@ func (s *Simulator) serveOnce(ctx context.Context) error {
 // Reload rebuilds the daemon only when Stage saw the IB shape change, so an
 // unrelated GPU-field edit never bounces the socket.
 func (s *Simulator) Reload(_ context.Context, _ *agent.State) error {
+	// Before a restart, so the new daemon advertises the LIDs.
+	s.sweepLIDs()
 	if s.opts.Mode != ModeFull || !s.dirty.Swap(false) {
 		return nil
 	}

@@ -32,6 +32,7 @@ const caGUIDsCmd = `for ca in ${MOCK_IB_ROOT:-/var/lib/nvml-mock/ib}/sys/class/i
   for f in "$ca/ports/1/port_guid" "$ca/node_guid" "$ca/sys_image_guid"; do
     [ -r "$f" ] && cat "$f"
   done
+  [ -r "$ca/ports/1/gids/0" ] && cut -d: -f5-8 "$ca/ports/1/gids/0"
 done 2>/dev/null`
 
 // IBNetDiscover asserts the whole-fabric scan: the libibnetdisc directed-route

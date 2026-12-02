@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
 )
 
 func requireNoEnvKey(t *testing.T, env []string, key string) {
@@ -87,6 +89,23 @@ func TestAdjustPointsInfiniBandToolsAtTheOverlay(t *testing.T) {
 	for _, key := range []string{"MOCK_NVML_CONFIG", "MOCK_PCI_ROOT", "GFD_MACHINE_TYPE_FILE", "NODE_NAME", "MOCK_TOPOLOGY_CONFIG"} {
 		requireNoEnvKey(t, adjustment.Env, key)
 	}
+}
+
+// A node whose RDMA devices come from its NIC slots keeps its RDMA class
+// tree in the overlay root itself, and says so in the file it records.
+func TestAdjustPointsInfiniBandToolsAtANICSlotsNodesRoot(t *testing.T) {
+	t.Parallel()
+
+	cfg := DefaultConfig()
+	cfg.HostOverlayPath = stageTopology(t)
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.HostOverlayPath, ibroot.File), []byte(ibroot.NICSlots+"\n"), 0o644))
+
+	adjustment, ok := Adjust(cfg, Container{
+		Namespace:      "default",
+		PodAnnotations: map[string]string{"nvml-mock.nvidia.com/infiniband": "true"},
+	})
+	require.True(t, ok)
+	require.Contains(t, adjustment.Env, "MOCK_IB_ROOT=/opt/nvml-mock")
 }
 
 // The machine type reaches GFD as a default, so a cluster that pins its own

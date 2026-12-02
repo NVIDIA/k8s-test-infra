@@ -32,7 +32,7 @@ outlive a reconcile.
 | `imex` | On every profile: a `/proc/devices` overlay and the capability file the DRA compute-domain plugin reads. On multi-node NVLink profiles also the IMEX `channel0` character device, plus `nvidia-imex` and `nvidia-imex-ctl` from a pinned archive: delivered by the chart's `imex.binaries.image`, or downloaded from NVIDIA into a node cache while the `IMEXDownload` [feature gate](../feature-gates.md) is on. A node without the archive stays ready and stages no IMEX, as a real node without the IMEX package |
 | `nvlink` | The ComputeDomain topology document, which gives the node its NVLink fabric identity. Staged in the overlay for NRI-injected containers and beside the driver tree's `config.yaml`, where the mock library finds it in a process that mounts only the driver root, such as the DRA driver's kubelet plugin |
 | `fabricmanager` | A stand-in for `nv-fabricmanager`, which on a real NVSwitch platform must register GPUs before they are usable                                           |
-| `ib` | A fake `/sys/class/infiniband` tree, the IB shims and CLI tools, and the `mock-ib` daemon serving UMAD and verbs                                         |
+| `ib` | The RDMA device classes (`/sys/class/infiniband`, `infiniband_mad`, `infiniband_verbs`, `/dev/infiniband`), the IB shims and CLI tools, and the `mock-ib` daemon serving UMAD and verbs. On a node whose RDMA devices come from its NIC slots, the devices sit on their NICs' PCI functions; see [RDMA devices on their NICs](#rdma-devices-on-their-nics) |
 | `kernellog` | Announces injected Xids on the node's kernel log, the way a driver's printk does                                                                         |
 
 ### Which nvidia-smi a node runs
@@ -215,6 +215,42 @@ reboot, before the DaemonSet reapplies simulation.
 
 For configuration, requirements, restart behavior, and removal, see
 [NUMA filesystem simulation](../helm-chart.md#numa-filesystem-simulation).
+
+### RDMA devices on their NICs
+
+On a node whose profile declares NIC slots, with the `NodeNetworkSurfaces`
+[feature gate](../feature-gates.md) on, the node's RDMA devices come from the
+NIC declaration instead of the profile's `infiniband` block. The RDMA source
+enricher decides this for each state, and every simulator reads the result. A
+node keeps its NIC slots as its source when it rejects a new declaration, as
+it keeps the last one it rendered. Every other node, including any node with
+the gate off, renders the `infiniband` block under `/var/lib/nvml-mock/ib` as
+before.
+
+On the NIC slots, `pcibus` renders each RDMA device, its ports and its network
+interfaces below the NIC's PCI function in `/var/lib/nvml-mock/sys`, the tree
+that also holds the GPUs, so a consumer walking from a device finds its NIC
+and the GPU beside it. A port's `device` link targets the function at
+`bus/pci/devices/<bdf>`, and the interface names are the ones the declaration
+resolves. `ib` renders the device classes beside them, starts `mock-ib` on
+these devices and gives each InfiniBand port its LID and the subnet manager's
+before the daemon starts or restarts. The NRI plugin points a container's
+`MOCK_IB_ROOT` at the overlay mount on such a node. The legacy root,
+`/var/lib/nvml-mock/ib`, keeps only links into the overlay root, so tools that
+read it, like those in the agent's own container, see the same devices.
+
+Values that software writes at runtime, such as a port's state or a LID,
+survive a re-render. The renderer records the values it seeded in
+`/var/lib/nvml-mock/state/nicsysfs-seeds.json` and keeps any file whose value
+differs from its seed while the device or interface keeps its identity.
+Writers change a file in place, with one write, so a reader never sees it
+missing.
+
+The agent reports the source under the `rdma-source` component of `/readyz`,
+`nic-slots` or `legacy`, which never fails the probe. It also logs the source
+and records a Normal Event, `RDMASourceSelected`, on its pod when the source
+changes, the first time included. On the NIC slots, the Event says when the
+profile's `infiniband` block is ignored.
 
 ## Health
 

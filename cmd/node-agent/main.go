@@ -22,6 +22,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcibus"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcidomain"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/podevents"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/rdmasource"
 	"github.com/urfave/cli/v3"
 	"go.uber.org/zap"
 	"golang.org/x/sync/errgroup"
@@ -301,7 +302,12 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	// PCI domains move first: every later enricher and simulator reads the
 	// addresses the node renders. With NUMA disabled, nothing reads the
 	// node's CPU and memory layout.
-	enrichers := []agent.Enricher{pcidomain.NewEnricher(h, features.Enabled(features.NodeNetworkSurfaces))}
+	// The RDMA source is decided once per State, so pcibus and ib, which
+	// stage concurrently, never disagree on it.
+	enrichers := []agent.Enricher{
+		pcidomain.NewEnricher(h, features.Enabled(features.NodeNetworkSurfaces)),
+		rdmasource.NewEnricher(features.Enabled(features.NodeNetworkSurfaces)),
+	}
 	if cmd.Bool("numa-simulation") {
 		enrichers = append(enrichers, numatopology.NewEnricher(h))
 	}

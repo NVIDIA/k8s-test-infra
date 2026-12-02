@@ -7,6 +7,7 @@ package assertions
 
 import (
 	"context"
+	"strings"
 
 	ginkgo "github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
@@ -28,6 +29,10 @@ func IBStat(ctx context.Context, k *kube.Client, pod kube.PodRef, p profile.Prof
 	actual := countLinesWithPrefix(list.Combined(), "mlx")
 	gomega.Expect(actual).To(gomega.Equal(expected),
 		"ibstat -l reported %d HCAs, expected %d\n%s", actual, expected, list.Combined())
+	if names := p.HCANames(); names != nil {
+		ginkgo.By("ibstat -l lists the declared RDMA devices")
+		gomega.Expect(strings.Fields(list.Stdout)).To(gomega.ConsistOf(names), list.Combined())
+	}
 
 	if expected == 0 {
 		return // IB disabled negative control passes here.
@@ -37,8 +42,8 @@ func IBStat(ctx context.Context, k *kube.Client, pod kube.PodRef, p profile.Prof
 	status, err := k.ExecSh(ctx, pod, "ibstatus 2>&1")
 	gomega.Expect(err).NotTo(gomega.HaveOccurred(), "ibstatus failed: %s", status.Combined())
 	active := countMatches(status.Combined(), `state:[[:space:]]+[0-9]+:[[:space:]]+ACTIVE`)
-	gomega.Expect(active).To(gomega.Equal(expected),
-		"ibstatus shows %d ACTIVE ports, expected %d", active, expected)
+	gomega.Expect(active).To(gomega.Equal(p.ExpectedActivePorts()),
+		"ibstatus shows %d ACTIVE ports, expected %d", active, p.ExpectedActivePorts())
 
 	ginkgo.By("ibstat shows one CA section per HCA")
 	full, err := k.ExecSh(ctx, pod, "ibstat 2>&1")

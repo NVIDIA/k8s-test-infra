@@ -18,6 +18,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
+	"github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcidomain"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/source"
@@ -27,6 +28,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/config"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/harness"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/kube"
+	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/profile"
 )
 
 // agentReadyz is the node agent's /readyz body.
@@ -294,4 +296,28 @@ func requireRootOnlyVPD(ctx context.Context, h *harness.Harness, pod kube.PodRef
 	Expect(fields).To(HaveLen(2), st.Stdout)
 	Expect(fields[0]).To(Equal("600"), "%s/vpd mode", addr)
 	Expect(fields[1]).NotTo(Equal("0"), "%s/vpd is empty", addr)
+}
+
+// withRenderedNICs returns p as the nodes render it. A node whose profile
+// declares NIC slots, with the NodeNetworkSurfaces gate on, renders the RDMA
+// devices and netdevs its NIC declaration resolves in place of the profile's
+// infiniband block; every other node renders the block as before.
+func withRenderedNICs(ctx context.Context, h *harness.Harness, p profile.Profile) profile.Profile {
+	GinkgoHelper()
+	if !config.NodeNetworkSurfaces() || !declaration.DeclaresSlots(deployedDocument(ctx, h)) {
+		return p
+	}
+	nics := renderedNICs(ctx, h)
+	want := profile.NICs{Netdevs: len(nics.Netdevs)}
+	for _, d := range nics.Devices {
+		want.HCAs = append(want.HCAs, d.Name)
+		for _, port := range d.Ports {
+			want.Ports++
+			if port.Technology == v1alpha1.NICTechnologyIB {
+				want.IBPorts++
+			}
+		}
+	}
+	AddReportEntry("RDMA devices from NIC slots", want)
+	return p.WithNICs(want)
 }

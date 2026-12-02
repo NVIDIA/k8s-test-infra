@@ -167,7 +167,12 @@ helm install nvml-mock oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock \
 
 Each profile carries an `infiniband:` block alongside the GPU config. When the
 DaemonSet starts, `mock-ib` reads it and writes a fake sysfs tree at
-`/var/lib/nvml-mock/ib/sys/class/infiniband/...`. Inside the container, three
+`/var/lib/nvml-mock/ib/sys/class/infiniband/...`. A profile that declares NIC
+slots, such as `gb300`, takes its RDMA devices from the slots instead while
+the `NodeNetworkSurfaces` [feature gate](feature-gates.md) is on, and ignores
+this block; see
+[RDMA devices on their NICs](components/node-daemon.md#rdma-devices-on-their-nics).
+Inside the container, three
 LD_PRELOAD shims cooperate (preload order
 `libibmockumad.so:libibmockverbs.so:libibmocksys.so`):
 

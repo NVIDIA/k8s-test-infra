@@ -167,7 +167,10 @@ degrees rather than all at once:
 
 Matching is case-insensitive, and there is no separate disable flag: leaving
 `MOCK_IB` unset is how you turn the shims off. Redirection targets
-`MOCK_IB_ROOT`, which the chart points at `/var/lib/nvml-mock/ib`.
+`MOCK_IB_ROOT`, which the chart points at `/var/lib/nvml-mock/ib`. On a node
+whose RDMA devices come from its NIC slots, the NRI plugin points it at the
+overlay mount instead; see
+[RDMA devices on their NICs](node-daemon.md#rdma-devices-on-their-nics).
 
 The libraries target glibc 2.36 and later. Older `__xstat`-family symbols are
 also intercepted so the shim still behaves on earlier libc versions.
