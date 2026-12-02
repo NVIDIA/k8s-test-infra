@@ -308,6 +308,10 @@ var _ = Describe("nvml-mock standalone", Ordered, func() {
 				requirePCIDomainsMoved(ctx, h, pod)
 			})
 
+			It("renders each NIC below its PCIe switch port, with its VPD", Label("pcisysfs", "nic-pci"), func(ctx SpecContext) {
+				requireNICsBelowTheirParents(ctx, h, pod)
+			})
+
 			It("renders the kernel-module surface", Label("kmod"), func(ctx SpecContext) {
 				assertions.KernelModules(ctx, h.Kube, pod, p.IBEnabled())
 			})

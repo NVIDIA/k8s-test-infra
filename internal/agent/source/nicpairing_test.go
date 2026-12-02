@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright 2026 NVIDIA CORPORATION
+
+package source
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+)
+
+// Each network function pairs with the GPU its slot serves the way Topograph
+// and rdma_topo pair them on a real node: by the V3 its VPD shares with a
+// Data Direct function, then by the GPU below the same PCIe switch as that
+// function. On gb300 that pairing is crosswise, a NIC in one GPU's domain
+// serving the other GPU, and the expectation comes from the state's slot
+// table, never from addresses written here.
+func TestNICsPairWithTheirGPUsByV3(t *testing.T) {
+	for _, tc := range []struct{ profile, configurations string }{
+		{"gb300", "[]"},
+		{"gb300", ethMultiplane},
+		{"vrnvl72", "[]"},
+	} {
+		t.Run(tc.profile+tc.configurations, func(t *testing.T) {
+			state, h := stageNode(t, tc.profile, tc.configurations, true)
+			devices := h.RootPath("sys/bus/pci/devices")
+			vpdOf := func(bdf string) map[string]string {
+				t.Helper()
+				path := filepath.Join(devices, bdf, "vpd")
+				info, err := os.Stat(path)
+				require.NoError(t, err, bdf)
+				require.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "%s: vpd is root's alone, as the kernel has it", bdf)
+				b, err := os.ReadFile(path)
+				require.NoError(t, err)
+				return decodeVPD(t, b)
+			}
+			sysDevices, err := filepath.EvalSymlinks(h.RootPath("sys/devices"))
+			require.NoError(t, err)
+			realPath := func(bdf string) []string {
+				t.Helper()
+				p, err := filepath.EvalSymlinks(filepath.Join(devices, bdf))
+				require.NoError(t, err, bdf)
+				rel, err := filepath.Rel(sysDevices, p)
+				require.NoError(t, err)
+				return strings.Split(rel, "/")
+			}
+
+			dataDirect := map[string]string{} // V3 -> Data Direct function
+			for _, f := range state.NICs.Functions {
+				if f.Type == "dataDirect" {
+					dataDirect[vpdOf(f.Address)["V3"]] = f.Address
+				}
+			}
+			slotGPUs := map[string][]int32{}
+			for _, in := range state.NICs.Instances {
+				slotGPUs[in.Slot] = in.GPUs
+			}
+
+			paired := 0
+			for _, f := range state.NICs.Functions {
+				if f.Type != "network" || len(slotGPUs[f.Slot]) == 0 {
+					continue
+				}
+				dd, ok := dataDirect[vpdOf(f.Address)["V3"]]
+				if !ok {
+					continue // a NIC that serves its GPUs without Data Direct
+				}
+				gpu := gpuBelowTheSwitchOf(realPath(dd), state.NICs.GPUs, realPath)
+				require.NotNil(t, gpu, "%s pairs by V3 with %s, which shares a switch with no GPU", f.Address, dd)
+				require.Contains(t, slotGPUs[f.Slot], gpu.Index, "%s (slot %s) pairs with GPU %d", f.Address, f.Slot, gpu.Index)
+				paired++
+			}
+			if tc.profile == "gb300" {
+				require.NotZero(t, paired, "gb300 pairs its ConnectX-8s through Data Direct")
+			}
+		})
+	}
+}
+
+// gpuBelowTheSwitchOf is the GPU that shares a PCIe switch with the function
+// at path: their paths part below the root port, as rdma_topo requires.
+func gpuBelowTheSwitchOf(path []string, gpus []nicstate.GPU, realPath func(string) []string) *nicstate.GPU {
+	for i := range gpus {
+		g := realPath(strings.ToLower(gpus[i].Address))
+		common := 0
+		for common < min(len(g), len(path)) && g[common] == path[common] {
+			common++
+		}
+		// path[0] is the root complex and path[1] the root port.
+		if common > 2 && !slices.Equal(g, path) {
+			return &gpus[i]
+		}
+	}
+	return nil
+}
+
+// decodeVPD reads a vpd file as lspci and Topograph do: the identifier string
+// as "name", then the read-only keywords, checking the RV checksum on the way.
+func decodeVPD(t *testing.T, b []byte) map[string]string {
+	t.Helper()
+	require.GreaterOrEqual(t, len(b), 3)
+	require.Equal(t, byte(0x82), b[0], "identifier string tag")
+	n := int(b[1]) | int(b[2])<<8
+	out := map[string]string{"name": string(b[3 : 3+n])}
+	i := 3 + n
+	require.Equal(t, byte(0x90), b[i], "read-only resource tag")
+	end := i + 3 + (int(b[i+1]) | int(b[i+2])<<8)
+	for i += 3; i < end; {
+		k, l := string(b[i:i+2]), int(b[i+2])
+		if k == "RV" {
+			var sum byte
+			for _, c := range b[:i+4] {
+				sum += c
+			}
+			require.Zero(t, sum, "RV checksum")
+		} else {
+			out[k] = string(b[i+3 : i+3+l])
+		}
+		i += 3 + l
+	}
+	require.Equal(t, byte(0x78), b[end], "end tag")
+	return out
+}
