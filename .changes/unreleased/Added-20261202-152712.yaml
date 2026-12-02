@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  node-agent: optionally pull simulator configuration from an authenticated control plane and restore the last applied snapshot during outages.
+time: 2026-12-02T15:27:12Z
+custom:
+  Issue: "812"

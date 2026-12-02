@@ -5,6 +5,7 @@ package numa
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"testing"
 
@@ -18,14 +19,17 @@ func TestEnricherWritesOnlyTheLayoutAndStageUsesIt(t *testing.T) {
 	t.Parallel()
 	h := testHost(t)
 	state := testState()
-	profile := string(state.ConfigRaw)
+	profile, err := json.Marshal(state.NVML)
+	require.NoError(t, err)
 	require.NoError(t, numatopology.NewEnricher(h).Enrich(t.Context(), state))
 	require.Equal(t, []agent.NUMAZone{
 		{ID: 0, CPUs: []int{0, 1, 4, 5}, MemoryKB: 8000},
 		{ID: 1, CPUs: []int{2, 3, 6, 7}, MemoryKB: 8000},
 	}, state.NodeShape.NUMA.Zones)
 	require.Empty(t, state.NodeShape.Topology.RootComplexes[0].CPUAffinity, "the profile's fields stay as the source wrote them")
-	require.Equal(t, profile, string(state.ConfigRaw))
+	after, err := json.Marshal(state.NVML)
+	require.NoError(t, err)
+	require.Equal(t, profile, after)
 
 	// Stage renders the enriched layout without reading the node again.
 	require.NoError(t, os.Remove(h.ProcPath("meminfo")))

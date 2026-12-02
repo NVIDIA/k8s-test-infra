@@ -21,17 +21,10 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	ibconfig "github.com/NVIDIA/k8s-test-infra/internal/ib/config"
 	"github.com/NVIDIA/k8s-test-infra/internal/nic/declaration"
+	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/delivery"
+	nvmlconfig "github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/config"
 	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/engine"
 )
-
-// envIntOrDefault returns the integer value of the env var key, or def when
-// the var is unset or not a valid integer.
-func envIntOrDefault(key string, def int) int {
-	if v, err := strconv.Atoi(os.Getenv(key)); err == nil {
-		return v
-	}
-	return def
-}
 
 // settleDelay coalesces the burst a single update produces. Kubernetes renames
 // a ConfigMap through a scratch directory and two symlinks, and an editor saves
@@ -206,7 +199,12 @@ func (f *FileSource) reload(ctx context.Context, ch chan<- agent.Update, lastHas
 		return
 	}
 
-	migTable := f.migTable()
+	migPath := engine.MIGProfilesPathFor(f.configPath)
+	migTable, err := engine.ReadMIGProfiles(migPath)
+	if err != nil {
+		f.send(ctx, ch, agent.Update{Err: err, At: time.Now()})
+		return
+	}
 
 	h := inputsHash(data, topology, migTable)
 	if h == *lastHash {
@@ -215,12 +213,11 @@ func (f *FileSource) reload(ctx context.Context, ch chan<- agent.Update, lastHas
 	}
 	*lastHash = h
 
-	state, err := compileStateWith(data, f.configPath, f.accepted)
+	state, err := compileStateWith(data, migTable, migPath, f.accepted)
 	if err != nil {
 		f.send(ctx, ch, agent.Update{Err: fmt.Errorf("%s: %w", f.configPath, err), At: time.Now()})
 		return
 	}
-	state.ConfigRaw = data
 	state.TopologyRaw = topology
 	state.MIGProfilesRaw = migTable
 	f.remember(state, data)
@@ -273,218 +270,175 @@ func readTopology(path string, log *zap.Logger) ([]byte, error) {
 	return data, nil
 }
 
-// migTable returns the board's partition table bytes, or nil where the node has
-// none. The bytes are hashed to detect a change and carried on the State for
-// gpudriver to stage; parseProfile resolves and validates the document for the
-// agent's own use, so a read failure surfaces from there rather than here.
-//
-// The table has to be hashed because it is a mount of its own. It can arrive
-// after the first reload, and the config it belongs to does not change when it
-// does, so hashing the config alone would latch the compile that saw no table
-// and the node would stage no capability surface for the rest of its life.
-func (f *FileSource) migTable() []byte {
-	path := engine.MIGProfilesPathFor(f.configPath)
-	if path == "" {
-		return nil
-	}
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		f.log.Debug("MIG profile table not readable; treating the board as unpartitioned",
-			zap.String("path", path), zap.Error(err))
-		return nil
-	}
-
-	return data
-}
-
 // inputsHash digests every watched document so an edit to any of them is a
 // change. Hashing the fixed-width sums keeps a byte from shifting across a
 // boundary.
 func inputsHash(config, topology, migTable []byte) [32]byte {
 	c, t, m := sha256.Sum256(config), sha256.Sum256(topology), sha256.Sum256(migTable)
 
-	joined := make([]byte, 0, len(c)+len(t)+len(m))
+	joined := make([]byte, 0, len(c)+len(t)+len(m)+1)
 	joined = append(joined, c[:]...)
 	joined = append(joined, t[:]...)
 	joined = append(joined, m[:]...)
+	if migTable != nil {
+		joined = append(joined, 1) // distinguish absent from present but empty
+	}
 
 	return sha256.Sum256(joined)
 }
 
-// parseProfile decodes a profile and holds it to the same rules the mock
-// library applies when it loads one. The agent stages the document the library
-// later reads, and the library answers a profile it rejects by falling back to
-// its built-in defaults rather than failing, so a profile the agent waved
-// through would leave the node simulating hardware that the character devices,
-// PCI tree, capability nodes and CDI entries staged beside it do not describe.
-// Colliding minors and PCI addresses are among those rules, and matter here
-// before anywhere else: the agent renders from them first.
-func parseProfile(data []byte, configPath string) (engine.YAMLConfig, error) {
-	var cfg engine.YAMLConfig
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return cfg, fmt.Errorf("parse yaml: %w", err)
+// compileStateWith prepares the file-only profile and NIC declaration before
+// passing the typed baseline to the same projection used for delivery.
+func compileStateWith(data, migTable []byte, migPath string, retained *declaration.Document) (*agent.State, error) {
+	var profile nvmlconfig.YAMLConfig
+	if err := yaml.Unmarshal(data, &profile); err != nil {
+		return nil, fmt.Errorf("parse yaml: %w", err)
 	}
-	// A board's partition table is a document of its own, and the agent has to
-	// join it exactly as the library does: the capability nodes it stages are
-	// keyed by the instance IDs the library derives from this table, so an
-	// agent that could not see it would compile a node with no MIG surface
-	// while NVML enumerated the partitions regardless.
-	if err := engine.ApplyMIGProfilesOverlay(&cfg, configPath); err != nil {
-		return cfg, fmt.Errorf("resolve MIG profile table: %w", err)
+	if migTable != nil {
+		if err := engine.AttachMIGProfiles(&profile, migTable, migPath); err != nil {
+			return nil, fmt.Errorf("resolve MIG profile table: %w", err)
+		}
 	}
-	return cfg, engine.ValidateConfig(&cfg)
-}
-
-// compileIMEX gives every board the IMEX capability surface the NVIDIA kernel
-// module registers wherever it loads, and a multi-node NVLink board the channel
-// and node software as well. The DRA driver's ComputeDomain kubelet plugin reads
-// the surface at startup on every GPU node, NVLink fabric or not. The chart sets
-// the device numbers the agent prefers; the IMEX simulator replaces any the host
-// already uses.
-func compileIMEX(nvlink *engine.NVLinkConfig) agent.IMEXState {
-	return agent.IMEXState{
-		Enabled:   true,
-		MultiNode: nvlink != nil && nvlink.MultiNode,
-		IMEXMajor: envIntOrDefault("IMEX_CHANNEL_MAJOR", 235),
-		CapsMajor: envIntOrDefault("IMEX_CAPS_MAJOR", 236),
+	resolveFileVersions(&profile.System)
+	// Validate the full profile before trimming, just as the library does for
+	// a raw file. In particular GPU_COUNT must not hide a bad declaration.
+	if err := engine.ValidateConfig(&profile); err != nil {
+		return nil, err
 	}
-}
 
-// compileState parses raw YAML config bytes and builds the agent State.
-// Runtime telemetry fields (utilization, power, temperature, clocks) are
-// discarded — they belong to the runtime override file owned by nvml-mock-ctl.
-//
-// configPath is where those bytes came from, because a board's partition table
-// is resolved relative to it. Callers with a config that carries its own table
-// inline pass "".
-func compileState(data []byte, configPath string) (*agent.State, error) {
-	return compileStateWith(data, configPath, nil)
-}
-
-// compileStateWith is compileState on a node whose last accepted NIC
-// declaration is retained, which one that doesn't resolve may fall back on.
-func compileStateWith(data []byte, configPath string, retained *declaration.Document) (*agent.State, error) {
-	cfg, err := parseProfile(data, configPath)
+	count := resolveDeviceCount(profile)
+	// Keep the declared count and explicitly described capped GPUs for NICs,
+	// but give them the same active GPU addresses as the staged NVML config.
+	profile.System.NumDevices = declaredDeviceCount(profile)
+	devices, err := resolveFileDevices(&profile, count)
 	if err != nil {
 		return nil, err
 	}
-
-	dv := cfg.System.DriverVersion
-	if dv == "" {
-		// TODO(https://github.com/NVIDIA/k8s-test-infra/issues/717): bootstrap
-		// shim — remove once Profile/Runtime split lands and driverVersion is
-		// always embedded in the profile.
-		dv = os.Getenv("DRIVER_VERSION")
-	}
-	state := &agent.State{
-		Node: agent.NodeMeta{
-			NodeName: os.Getenv("NODE_NAME"),
-			Hostname: os.Getenv("HOSTNAME"),
-			HostRoot: "/host",
-		},
-		Software: agent.SoftwareVersions{
-			DriverVersion: dv,
-			NVMLVersion:   cfg.System.NVMLVersion,
-			CUDAVersion:   cfg.System.CUDAVersion,
-		},
-	}
-
-	numDevices := resolveDeviceCount(cfg)
-	state.NodeShape.NumGPUs = numDevices
-	state.NodeShape.ProductName = cfg.System.ProductName
-
-	// PCIe topology
-	if cfg.PCIeTopology != nil {
-		state.NodeShape.Topology.CoresPerNUMA = cfg.PCIeTopology.CoresPerNUMA
-		for _, rc := range cfg.PCIeTopology.RootComplexes {
-			state.NodeShape.Topology.RootComplexes = append(
-				state.NodeShape.Topology.RootComplexes,
-				agent.RootComplex{
-					ID:          rc.ID,
-					NUMANode:    rc.NUMANode,
-					DeviceBDFs:  rc.Devices,
-					CPUAffinity: rc.CPUAffinity,
-				},
-			)
-		}
-	}
-
-	// Per-device specs: merge DeviceDefaults with per-device overrides.
-	defaults := cfg.DeviceDefaults
-	for i := range numDevices {
-		state.Devices = append(state.Devices, buildDeviceSpec(i, defaults, cfg.Devices))
-	}
-
-	// NVLink / fabric state
-	if cfg.NVLink != nil {
-		state.Fabric.Enabled = true
-		state.Fabric.LinksPerGPU = cfg.NVLink.LinksPerGPU
-		state.Fabric.BandwidthPerLinkMbps = cfg.NVLink.BandwidthPerLinkMbps
-		state.Switches = compileSwitches(cfg.NVLink.Switches)
-	}
-	if defaults.Fabric != nil {
-		state.Fabric.ClusterUUID = defaults.Fabric.ClusterUUID
-		state.Fabric.CliqueID = defaults.Fabric.CliqueID
-	}
-	// Set by the chart only where it also creates the marker directory and
-	// starts the daemon, so it is the one signal that both exist on this node.
-	state.Fabric.ManagerStateDir = strings.TrimSpace(os.Getenv(engine.EnvFabricStateDir))
-
-	if err := compileNetworking(data, &cfg, state, numDevices, retained); err != nil {
+	profile.Devices = devices
+	cfg := profile
+	cfg.System.NumDevices = count
+	cfg.Devices = devices[:count]
+	ib, err := prepareFileNetwork(data, count)
+	if err != nil {
 		return nil, err
 	}
-
-	state.IMEX = compileIMEX(cfg.NVLink)
-
-	state.MIG = compileMIG(&cfg, numDevices)
-
+	node := agent.NodeMeta{NodeName: os.Getenv("NODE_NAME"), Hostname: os.Getenv("HOSTNAME"), HostRoot: "/host"}
+	state, err := projectConfiguration(delivery.Configuration{NVML: &cfg, Infiniband: &ib}, LocalProjectionOptions(node))
+	if err != nil {
+		return nil, err
+	}
+	// NICs are a separate file-only declaration and still refer to GPUs in
+	// the original profile, even those not exposed due to a GPU_COUNT cap.
+	compileNICs(data, &profile, state, retained)
 	return state, nil
 }
 
-// compileMIG asks the NVML engine which partitions the profile boots with,
-// rather than re-reading the mig block here. The capability names the agent
-// stages are keyed by instance ID, so a second derivation that disagreed with
-// the library's would point a consumer at another partition's cap device.
-func compileMIG(cfg *engine.YAMLConfig, numDevices int) agent.MIGState {
-	ec := &engine.Config{NumDevices: numDevices, YAMLConfig: cfg}
-	layouts := engine.DeclaredMIGLayout(ec)
-	if len(layouts) == 0 {
-		return agent.MIGState{}
+func resolveFileVersions(sys *nvmlconfig.SystemConfig) {
+	if sys.DriverVersion == "" {
+		sys.DriverVersion = os.Getenv("DRIVER_VERSION")
 	}
-
-	state := agent.MIGState{CapsMajor: envIntOrDefault("MIG_CAPS_MAJOR", defaultCapsMajor)}
-	for _, layout := range layouts {
-		// A capability name identifies its GPU by device-node minor, which a
-		// profile can set independently of the NVML index. Deriving it from
-		// the index instead would name cap devices for a GPU other than the
-		// one gpudriver mknod'd, whenever the two differ.
-		gpu := agent.MIGGPU{Minor: ec.GetDeviceMinorNumber(layout.GPUIndex)}
-		for _, gi := range layout.GPUInstances {
-			cis := make([]agent.MIGComputeInstance, 0, len(gi.ComputeInstances))
-			for _, ci := range gi.ComputeInstances {
-				cis = append(cis, agent.MIGComputeInstance{ID: ci.ID, UUID: ci.UUID})
-			}
-			gpu.GPUInstances = append(gpu.GPUInstances, agent.MIGGPUInstance{
-				ID:               gi.ID,
-				ComputeInstances: cis,
-			})
-		}
-		state.GPUs = append(state.GPUs, gpu)
+	defaults := engine.BaseSoftwareVersions()
+	if sys.NVMLVersion == "" {
+		sys.NVMLVersion = defaults.NVMLVersion
 	}
-	return state
+	if sys.CUDAVersionMajor <= 0 {
+		sys.CUDAVersionMajor, sys.CUDAVersionMinor = defaults.CUDAVersionMajor, defaults.CUDAVersionMinor
+	}
+	if sys.CUDAVersion == "" {
+		sys.CUDAVersion = fmt.Sprintf("%d.%d", sys.CUDAVersionMajor, sys.CUDAVersionMinor)
+	}
 }
 
-// defaultCapsMajor is the char-device major for nvidia-caps. It matches the
-// IMEX simulator's default so a node running both stages one consistent major.
-const defaultCapsMajor = 236
+// resolveFileDevices puts the active devices first, keeping the remaining
+// declarations available to the file-only NIC resolver.
+func resolveFileDevices(profile *nvmlconfig.YAMLConfig, count int) ([]nvmlconfig.DeviceOverride, error) {
+	devices := make([]nvmlconfig.DeviceOverride, count)
+	stems := make(map[string]bool, len(profile.Devices))
+	for _, device := range profile.Devices {
+		if device.Index >= 0 && device.Index < count {
+			devices[device.Index] = device
+		} else {
+			devices = append(devices, device)
+		}
+		if device.UUID != "" {
+			stems[strings.ToLower(engine.MIGDeviceUUIDStem(device.UUID))] = true
+		}
+	}
+	bdfs := filePCIClaims(profile, devices[:count])
+	for i := range count {
+		device := &devices[i]
+		device.Index = i
+		minor := profile.GetDeviceMinorNumber(i)
+		device.MinorNumber = &minor
+		if device.UUID == "" {
+			device.UUID = allocateFileUUID(i, stems)
+		}
+		if device.PCI == nil || device.PCI.BusID == "" {
+			bdf := engine.BaseDevicePCIBusID(i)
+			key := fileBDFKey(bdf)
+			if owner := bdfs[key]; owner != "" {
+				return nil, fmt.Errorf("duplicate pci bus id: %s (device %d fallback and %s)", key, i, owner)
+			}
+			bdfs[key] = fmt.Sprintf("device %d fallback", i)
+			device.PCI = filePCIWithBDF(profile, device, bdf)
+		}
+	}
+	return devices, nil
+}
+
+func allocateFileUUID(index int, stems map[string]bool) string {
+	// Keep each index's preferred UUID unless it is reserved. The stride
+	// keeps any alternate out of the other indices' candidate sequences.
+	for candidate := index; ; candidate += nvmlconfig.MaxDevices {
+		uuid := engine.DefaultDeviceUUID(candidate)
+		stem := strings.ToLower(engine.MIGDeviceUUIDStem(uuid))
+		if !stems[stem] {
+			stems[stem] = true
+			return uuid
+		}
+	}
+}
+
+func filePCIClaims(profile *nvmlconfig.YAMLConfig, active []nvmlconfig.DeviceOverride) map[string]string {
+	bdfs := make(map[string]string, len(active))
+	for _, device := range active {
+		if device.PCI != nil && device.PCI.BusID != "" {
+			bdfs[fileBDFKey(device.PCI.BusID)] = fmt.Sprintf("device %d", device.Index)
+		}
+	}
+	if profile.NVLink != nil {
+		for i, sw := range profile.NVLink.Switches {
+			bdfs[fileBDFKey(sw.BDF)] = fmt.Sprintf("nvlink.switches[%d]", i)
+		}
+	}
+	return bdfs
+}
+
+// Compare alternate spellings of a BDF as NVML does, without rewriting the
+// declared address used by the rest of the profile.
+func fileBDFKey(bdf string) string {
+	domain, bus, device, function, err := engine.ParsePCIBusID(bdf)
+	if err != nil {
+		return strings.ToLower(bdf)
+	}
+	return fmt.Sprintf("%04x:%02x:%02x.%x", domain, bus, device, function)
+}
+
+func filePCIWithBDF(profile *nvmlconfig.YAMLConfig, device *nvmlconfig.DeviceOverride, bdf string) *nvmlconfig.PCIConfig {
+	pci := nvmlconfig.PCIConfig{}
+	if device.PCI != nil {
+		pci = *device.PCI
+	} else if profile.DeviceDefaults.PCI == nil {
+		// Materializing the BDF must not suppress the engine's no-PCI-block defaults.
+		pci.DeviceID, pci.SubsystemID = engine.BasePCIDeviceID, engine.BasePCISubsystemID
+	}
+	pci.BusID = bdf
+	return &pci
+}
 
 // resolveDeviceCount returns the active GPU count from the profile, applying
 // system.num_devices and then the GPU_COUNT env var as successive overrides.
-// TODO(https://github.com/NVIDIA/k8s-test-infra/issues/717): GPU_COUNT is a
-// bootstrap shim — runtime overrides should flow through a dedicated Runtime
-// state populated by MEP-0001 CP and nvml-mock-ctl, not via env vars here.
-func resolveDeviceCount(cfg engine.YAMLConfig) int {
+func resolveDeviceCount(cfg nvmlconfig.YAMLConfig) int {
 	n := declaredDeviceCount(cfg)
 	if v, err := strconv.Atoi(os.Getenv("GPU_COUNT")); err == nil && v > 0 {
 		if v > n {
@@ -496,12 +450,16 @@ func resolveDeviceCount(cfg engine.YAMLConfig) int {
 			n = v
 		}
 	}
-	return n
+	if n > nvmlconfig.MaxDevices {
+		zap.L().Warn("profile exceeds the NVML mock device limit; capping",
+			zap.Int("requested", n), zap.Int("limit", nvmlconfig.MaxDevices))
+	}
+	return min(n, nvmlconfig.MaxDevices)
 }
 
 // declaredDeviceCount is the GPU count the profile declares, before GPU_COUNT
 // trims it.
-func declaredDeviceCount(cfg engine.YAMLConfig) int {
+func declaredDeviceCount(cfg nvmlconfig.YAMLConfig) int {
 	n := len(cfg.Devices)
 	if n == 0 {
 		n = 8
@@ -512,129 +470,18 @@ func declaredDeviceCount(cfg engine.YAMLConfig) int {
 	return n
 }
 
-func buildDeviceSpec(i int, defaults engine.DeviceConfig, devices []engine.DeviceOverride) agent.DeviceSpec {
-	spec := agent.DeviceSpec{
-		Index: i,
-		// Absent an explicit minor_number, the driver is taken to have probed
-		// in index order.
-		MinorNumber:  i,
-		Name:         defaults.Name,
-		Architecture: defaults.Architecture,
-		Serial:       defaults.Serial,
-	}
-	if defaults.ComputeCapability != nil {
-		spec.ComputeCapMajor = defaults.ComputeCapability.Major
-		spec.ComputeCapMinor = defaults.ComputeCapability.Minor
-	}
-	if defaults.Memory != nil {
-		spec.MemoryTotalBytes = defaults.Memory.TotalBytes
-	}
-	if defaults.PCI != nil {
-		spec.PCIDeviceID = defaults.PCI.DeviceID
-		spec.PCISubsystemID = defaults.PCI.SubsystemID
-		spec.PCIBusID = defaults.PCI.BusID
-	}
-	if g := defaults.Virtualization.Guest(); g != nil {
-		spec.VGPUGuest = &agent.VGPUGuestSpec{
-			HostDriverVersion: g.HostDriverVersion,
-			HostDriverBranch:  g.HostDriverBranch,
-		}
-	}
-	for _, ov := range devices {
-		if ov.Index != i {
-			continue
-		}
-		applyDeviceOverride(&spec, ov)
-	}
-	return spec
-}
-
-func applyDeviceOverride(spec *agent.DeviceSpec, ov engine.DeviceOverride) {
-	if ov.UUID != "" {
-		spec.UUID = ov.UUID
-	}
-	if ov.Serial != "" {
-		spec.Serial = ov.Serial
-	}
-	if ov.MinorNumber != nil {
-		spec.MinorNumber = *ov.MinorNumber
-	}
-	// Each PCI field overrides independently, matching how the mock NVML engine
-	// merges the same block (engine/config.go): a device that sets only bus_id
-	// keeps the profile's identity words.
-	if ov.PCI != nil {
-		if ov.PCI.BusID != "" {
-			spec.PCIBusID = ov.PCI.BusID
-		}
-		if ov.PCI.DeviceID != 0 {
-			spec.PCIDeviceID = ov.PCI.DeviceID
-		}
-		if ov.PCI.SubsystemID != 0 {
-			spec.PCISubsystemID = ov.PCI.SubsystemID
-		}
-	}
-}
-
-// compileSwitches keeps the NVSwitches that sit on this node's PCIe bus, which
-// is the subset of nvlink.switches carrying a PCI identity. A switch without
-// one is an NVLink remote endpoint the node cannot see over PCIe — how a
-// rack-scale platform's switch trays present — and compiling it anyway would
-// put a bridge in lspci that no compute tray has.
-func compileSwitches(switches []engine.NVSwitchConfig) []agent.SwitchSpec {
-	out := make([]agent.SwitchSpec, 0, len(switches))
-
-	for _, sw := range switches {
-		if sw.DeviceID == 0 {
-			continue
-		}
-		out = append(out, agent.SwitchSpec{
-			PCIBusID:       sw.BDF,
-			PCIDeviceID:    sw.DeviceID,
-			PCISubsystemID: sw.SubsystemID,
-		})
-	}
-	if len(out) == 0 {
-		return nil
-	}
-
-	return out
-}
-
-// compileNetwork resolves the profile's infiniband block into a NetworkShape.
-// It parses the same bytes a second time through mockib's own partial schema,
-// which already models this block and carries the default ladder the renderer
-// expects; engine.YAMLConfig deliberately does not model it because the NVML
-// engine never reads it.
-func compileNetwork(data []byte, numGPUs int) (agent.NetworkShape, error) {
+// prepareFileNetwork resolves the chart/profile IB defaults and count once.
+func prepareFileNetwork(data []byte, numGPUs int) (ibconfig.Infiniband, error) {
 	var prof ibconfig.Profile
 	if err := yaml.Unmarshal(data, &prof); err != nil {
-		return agent.NetworkShape{}, fmt.Errorf("parse infiniband: %w", err)
+		return ibconfig.Infiniband{}, fmt.Errorf("parse infiniband: %w", err)
 	}
 	if !prof.Infiniband.Enabled {
-		return agent.NetworkShape{}, nil
+		return prof.Infiniband, nil
 	}
-
-	// Resolve defaults here rather than leaving them to render time, so State
-	// fully describes the node and Reload can compare two shapes for equality.
 	ib := prof.Infiniband.Defaults()
-
-	hcaCount := ib.HCACountOverride
-	if hcaCount <= 0 {
-		hcaCount = numGPUs * ib.HCAsPerGPU
+	if ib.HCACountOverride <= 0 {
+		ib.HCACountOverride = numGPUs * ib.HCAsPerGPU
 	}
-
-	return agent.NetworkShape{
-		IBEnabled:        true,
-		HCACount:         hcaCount,
-		HCAType:          ib.HCAType,
-		FWVersion:        ib.FWVersion,
-		HWRev:            ib.HWRev,
-		BoardID:          ib.BoardID,
-		NodeDescTemplate: ib.NodeDescTemplate,
-		LinkLayer:        ib.LinkLayer,
-		RateGbps:         ib.RateGbps,
-		PortState:        ib.PortState,
-		PhysState:        ib.PhysState,
-		GUIDPrefix:       ib.GUIDPrefix,
-	}, nil
+	return ib, nil
 }

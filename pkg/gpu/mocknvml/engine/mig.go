@@ -764,6 +764,10 @@ func (st *migState) newMigDeviceLocked(
 	return dev
 }
 
+// MIGDeviceUUIDStem returns the partition UUID for a fixed pair of instance
+// IDs so callers can tell whether two parents would name the same partitions.
+func MIGDeviceUUIDStem(parentUUID string) string { return migDeviceUUID(parentUUID, 0, 0) }
+
 // migDeviceUUID derives a MIG device's UUID from its parent and instance IDs.
 //
 // It must be deterministic: two processes load the mock independently and have

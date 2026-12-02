@@ -95,29 +95,44 @@ func (s *Simulator) Discard(_ context.Context) error { return nil }
 // not fail the Apply wave: the mock GPUs still reach containers through the
 // other paths.
 func (s *Simulator) Apply(ctx context.Context, state *agent.State) error {
+	return s.apply(ctx, state, false)
+}
+
+// ApplyDelivery requires configured runtime setup to succeed before the node
+// acknowledges the control-plane snapshot.
+func (s *Simulator) ApplyDelivery(ctx context.Context, state *agent.State) error {
+	return s.apply(ctx, state, true)
+}
+
+func (s *Simulator) apply(ctx context.Context, state *agent.State, strict bool) error {
 	zap.L().Info("applying simulator", zap.String("simulator", name))
 	s.ready.Store(false)
 
-	if s.opts.Runtime == nil {
-		if err := s.publishSpecs(state); err != nil {
-			return err
-		}
-
-		s.ready.Store(true)
-		return nil
+	var proceed bool
+	var setupErr error
+	if s.opts.Runtime != nil {
+		proceed, setupErr = s.prepare()
 	}
 
-	proceed, setupErr := s.prepare()
-
+	if strict && setupErr != nil {
+		return setupErr
+	}
 	if err := s.publishSpecs(state); err != nil {
 		return err
 	}
+	return s.finishSetup(ctx, proceed, setupErr, strict)
+}
 
+func (s *Simulator) finishSetup(ctx context.Context, proceed bool, setupErr error, strict bool) error {
 	switch {
 	case setupErr != nil:
 		zap.L().Error("container runtime setup failed", zap.String("simulator", name), zap.Error(setupErr))
 	case proceed:
-		s.ready.Store(s.setUp(ctx))
+		err := s.setUp(ctx)
+		if strict && err != nil {
+			return err
+		}
+		s.ready.Store(err == nil || errors.Is(err, cri.ErrRestartPending))
 	default:
 		// The simulator stands aside, and prepare logged why.
 		s.ready.Store(true)
@@ -160,9 +175,8 @@ func (s *Simulator) prepare() (bool, error) {
 	return true, nil
 }
 
-// setUp registers the handler with the runtime and reports whether the
-// simulator is ready.
-func (s *Simulator) setUp(ctx context.Context) bool {
+// setUp registers the handler with the runtime.
+func (s *Simulator) setUp(ctx context.Context) error {
 	err := s.opts.Runtime.Setup(ctx)
 
 	switch {
@@ -173,7 +187,6 @@ func (s *Simulator) setUp(ctx context.Context) bool {
 			zap.String("handler", cri.HandlerName),
 		)
 
-		return true
 	case errors.Is(err, cri.ErrRestartPending):
 		zap.L().Warn(
 			"container runtime configuration written; it takes effect when the runtime restarts",
@@ -181,16 +194,14 @@ func (s *Simulator) setUp(ctx context.Context) bool {
 			zap.Error(err),
 		)
 
-		return true
 	default:
 		zap.L().Error(
 			"container runtime setup failed",
 			zap.String("simulator", name),
 			zap.Error(err),
 		)
-
-		return false
 	}
+	return err
 }
 
 // Revoke removes both CDI specs and, with a Runtime, reverts the runtime
@@ -198,18 +209,21 @@ func (s *Simulator) setUp(ctx context.Context) bool {
 // installer owns the toolkit on this node.
 func (s *Simulator) Revoke(ctx context.Context) error {
 	zap.L().Info("revoking simulator", zap.String("simulator", name))
-	s.ready.Store(false)
-
-	err := errors.Join(
-		fsutil.Remove(s.host.RunPath(nvidiaSpecFile)),
-		fsutil.Remove(s.host.RunPath(nriSpecFile)),
-	)
-
+	err := s.RevokeDelivery(ctx)
 	if s.opts.Runtime != nil {
 		err = errors.Join(err, s.revert(ctx))
 	}
-
 	return err
+}
+
+// RevokeDelivery removes both owned CDI specs without uninstalling the runtime
+// handler, which is not scoped to the assignment.
+func (s *Simulator) RevokeDelivery(_ context.Context) error {
+	s.ready.Store(false)
+	return errors.Join(
+		fsutil.Remove(s.host.RunPath(nvidiaSpecFile)),
+		fsutil.Remove(s.host.RunPath(nriSpecFile)),
+	)
 }
 
 func (s *Simulator) revert(ctx context.Context) error {

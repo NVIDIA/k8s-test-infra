@@ -5,6 +5,7 @@ package source
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,6 +20,16 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/engine"
 )
+
+// compileState is the file compile helper for tests without a watcher.
+func compileState(data []byte, configPath string) (*agent.State, error) {
+	migPath := engine.MIGProfilesPathFor(configPath)
+	migTable, err := engine.ReadMIGProfiles(migPath)
+	if err != nil {
+		return nil, err
+	}
+	return compileStateWith(data, migTable, migPath, nil)
+}
 
 func TestCompileState_AllSKUs(t *testing.T) {
 	configs := shippedConfigs(t)
@@ -369,9 +380,9 @@ func TestCompileNetwork_HCACount(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			net, err := compileNetwork([]byte(c.yaml), c.numGPUs)
+			ib, err := prepareFileNetwork([]byte(c.yaml), c.numGPUs)
 			require.NoError(t, err)
-			require.Equal(t, c.want, net.HCACount)
+			require.Equal(t, c.want, projectNetwork(ib).HCACount)
 		})
 	}
 }
@@ -379,9 +390,10 @@ func TestCompileNetwork_HCACount(t *testing.T) {
 // A minimal block must still compile to a renderable shape, matching what
 // render.Render would otherwise fill in via config.Infiniband.Defaults().
 func TestCompileNetwork_AppliesDefaults(t *testing.T) {
-	net, err := compileNetwork([]byte("infiniband:\n  enabled: true\n  hcas_per_gpu: 1\n"), 2)
+	ib, err := prepareFileNetwork([]byte("infiniband:\n  enabled: true\n  hcas_per_gpu: 1\n"), 2)
 	require.NoError(t, err)
 
+	net := projectNetwork(ib)
 	require.True(t, net.IBEnabled)
 	require.Equal(t, 2, net.HCACount)
 	require.NotEmpty(t, net.HCAType)
@@ -1050,17 +1062,15 @@ devices:
 		"cap names must use the profile's minor numbers, not the NVML indices")
 }
 
-// profileBytes returns a real profile and an edited copy. The edit is a
-// trailing comment: it moves the bytes the source hashes while leaving every
-// field compileState reads exactly as the fixture has them, so an assertion on
-// the raw document does not depend on GPU_COUNT or DRIVER_VERSION.
+// profileBytes returns a real profile and a copy with a different product
+// name so the watcher assertions can check the projected update.
 func profileBytes(t *testing.T) (original, edited []byte) {
 	t.Helper()
 
 	original, err := os.ReadFile("../../../pkg/gpu/mocknvml/configs/mock-nvml-config-gb200.yaml")
 	require.NoError(t, err)
 
-	return original, []byte(string(original) + "\n# edited\n")
+	return original, []byte(strings.Replace(string(original), "system:\n", "system:\n  product_name: edited\n", 1))
 }
 
 // watchedSource subscribes and consumes the state emitted on subscribe, leaving
@@ -1123,7 +1133,7 @@ func TestFileSource_EmitsOnConfigWrite(t *testing.T) {
 
 	u := nextUpdate(t, ch)
 	require.NoError(t, u.Err)
-	require.Equal(t, string(edited), string(u.State.ConfigRaw))
+	require.Equal(t, "edited", u.State.NodeShape.ProductName)
 }
 
 // vim, sed -i and Ansible all save by renaming a temporary file over the
@@ -1144,7 +1154,7 @@ func TestFileSource_EmitsOnAtomicRename(t *testing.T) {
 
 	u := nextUpdate(t, ch)
 	require.NoError(t, u.Err)
-	require.Equal(t, string(edited), string(u.State.ConfigRaw))
+	require.Equal(t, "edited", u.State.NodeShape.ProductName)
 }
 
 // Pointing --config at a symlink into a directory of profiles is how a host
@@ -1166,7 +1176,7 @@ func TestFileSource_EmitsWhenConfigIsASymlinkElsewhere(t *testing.T) {
 
 	u := nextUpdate(t, ch)
 	require.NoError(t, u.Err)
-	require.Equal(t, string(edited), string(u.State.ConfigRaw))
+	require.Equal(t, "edited", u.State.NodeShape.ProductName)
 }
 
 // Kubernetes renames ..data onto a fresh directory and deletes the old one, so
@@ -1186,7 +1196,7 @@ func TestFileSource_EmitsOnConfigMapSymlinkSwap(t *testing.T) {
 
 	u := nextUpdate(t, ch)
 	require.NoError(t, u.Err)
-	require.Equal(t, string(edited), string(u.State.ConfigRaw))
+	require.Equal(t, "edited", u.State.NodeShape.ProductName)
 }
 
 // The chart mounts the topology ConfigMap in its own directory, so it needs a
@@ -1240,7 +1250,7 @@ func TestFileSource_FollowsARetargetedSymlink(t *testing.T) {
 	t.Parallel()
 
 	original, edited := profileBytes(t)
-	replacement := []byte(string(original) + "\n# replacement\n")
+	replacement := []byte(strings.Replace(string(original), "system:\n", "system:\n  product_name: replacement\n", 1))
 	etc, before, after := t.TempDir(), t.TempDir(), t.TempDir()
 
 	initial := filepath.Join(before, "gb200.yaml")
@@ -1259,7 +1269,7 @@ func TestFileSource_FollowsARetargetedSymlink(t *testing.T) {
 
 	u := nextUpdate(t, ch)
 	require.NoError(t, u.Err)
-	require.Equal(t, string(replacement), string(u.State.ConfigRaw))
+	require.Equal(t, "replacement", u.State.NodeShape.ProductName)
 
 	// Editing the new target reaches the source only if the reload above moved
 	// the watch to the directory holding it.
@@ -1267,7 +1277,7 @@ func TestFileSource_FollowsARetargetedSymlink(t *testing.T) {
 
 	u = nextUpdate(t, ch)
 	require.NoError(t, u.Err)
-	require.Equal(t, string(edited), string(u.State.ConfigRaw))
+	require.Equal(t, "edited", u.State.NodeShape.ProductName)
 }
 
 func TestBuildDeviceSpec_VGPUGuest(t *testing.T) {
@@ -1277,7 +1287,7 @@ func TestBuildDeviceSpec_VGPUGuest(t *testing.T) {
 		return engine.DeviceConfig{Virtualization: &engine.VirtualizationConfig{Mode: mode, VGPU: block}}
 	}
 	require.Equal(t, &agent.VGPUGuestSpec{HostDriverVersion: "550.163.01", HostDriverBranch: "r550_00"},
-		buildDeviceSpec(0, withBlock(engine.VirtualizationModeVGPU), nil).VGPUGuest)
+		buildDeviceSpec(&engine.YAMLConfig{DeviceDefaults: withBlock(engine.VirtualizationModeVGPU)}, 0).VGPUGuest)
 
 	// Only mode vgpu makes a guest, so a guest block under any other mode
 	// must not reach the PCI capability.
@@ -1288,6 +1298,111 @@ func TestBuildDeviceSpec_VGPUGuest(t *testing.T) {
 		"bare metal":           withBlock("none"),
 		"vgpu without a block": {Virtualization: &engine.VirtualizationConfig{Mode: engine.VirtualizationModeVGPU}},
 	} {
-		require.Nil(t, buildDeviceSpec(0, cfg, nil).VGPUGuest, name)
+		require.Nil(t, buildDeviceSpec(&engine.YAMLConfig{DeviceDefaults: cfg}, 0).VGPUGuest, name)
 	}
+}
+
+func TestCompileState_SparseProfileUsesEngineIdentities(t *testing.T) {
+	t.Setenv("GPU_COUNT", "")
+	t.Setenv("DRIVER_VERSION", "999.99.99")
+	state, err := compileState([]byte(`
+version: "1.0"
+system:
+  driver_version: "550.163.01"
+  num_devices: 3
+device_defaults:
+  name: "Default GPU"
+  serial: "default-serial"
+  pci:
+    bus_id: "0000:aa:00.0"
+    device_id: 0x20B010DE
+    subsystem_id: 0x134F10DE
+devices:
+  - index: 1
+    minor_number: 0
+    uuid: "GPU-aaa"
+    name: "Different GPU"
+    serial: "explicit-serial"
+    memory:
+      total_bytes: 4096
+  - index: 0
+    minor_number: 1
+`), "")
+	require.NoError(t, err)
+	require.Equal(t, "550.163.01", state.Software.DriverVersion, "YAML wins over DRIVER_VERSION")
+	require.Equal(t, "12.550.54.15", state.Software.NVMLVersion)
+	require.Equal(t, "12.4", state.Software.CUDAVersion)
+	require.Len(t, state.Devices, 3)
+	require.Equal(t, []int{1, 0, 2}, []int{state.Devices[0].MinorNumber, state.Devices[1].MinorNumber, state.Devices[2].MinorNumber})
+	require.Equal(t, "GPU-aaa", state.Devices[1].UUID)
+	require.NotEmpty(t, state.Devices[0].UUID)
+	require.NotEmpty(t, state.Devices[2].UUID)
+	require.NotEqual(t, state.Devices[0].UUID, state.Devices[2].UUID)
+	require.Equal(t, "default-serial", state.Devices[0].Serial)
+	require.Equal(t, "explicit-serial", state.Devices[1].Serial)
+	require.Equal(t, "Different GPU", state.Devices[1].Name)
+	require.Equal(t, uint64(4096), state.Devices[1].MemoryTotalBytes)
+	for i, device := range state.Devices {
+		require.Equal(t, engine.BaseDevicePCIBusID(i), device.PCIBusID, "device_defaults.pci.bus_id is not an NVML device address")
+		require.Equal(t, device.PCIBusID, state.NVML.GetDevicePCIBusID(i))
+		require.Equal(t, uint32(0x20B010DE), device.PCIDeviceID)
+		require.Equal(t, uint32(0x134F10DE), device.PCISubsystemID)
+	}
+}
+
+func TestCompileState_SparseUUIDAvoidsDeclaredIdentities(t *testing.T) {
+	preferred := engine.DefaultDeviceUUID(0)
+	for _, tc := range []struct{ name, uuid string }{
+		{"exact UUID", preferred},
+		{"same MIG stem", strings.Replace(preferred, "-0000-000000000000", "-abcd-000000000000", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GPU_COUNT", "")
+			data := fmt.Appendf(nil, `
+version: "1.0"
+system: {driver_version: "550.163.01", num_devices: 3}
+devices:
+  - {index: 1, uuid: %q}
+`, tc.uuid)
+			state, err := compileState(data, "")
+			require.NoError(t, err)
+			require.Len(t, state.Devices, 3)
+			uuid := state.Devices[0].UUID
+			require.NotEqual(t, preferred, uuid)
+			require.Equal(t, uuid, state.NVML.GetDeviceUUID(0))
+			require.Equal(t, tc.uuid, state.Devices[1].UUID)
+			require.Equal(t, engine.DefaultDeviceUUID(2), state.Devices[2].UUID)
+
+			t.Setenv("GPU_COUNT", "1")
+			capped, err := compileState(data, "")
+			require.NoError(t, err)
+			require.Len(t, capped.Devices, 1)
+			require.Equal(t, uuid, capped.Devices[0].UUID, "capping must not change the remaining GPU's identity")
+		})
+	}
+}
+
+func TestCompileState_RejectsCollidingSparseBDF(t *testing.T) {
+	t.Setenv("GPU_COUNT", "")
+	bdf := strings.ToUpper(engine.BaseDevicePCIBusID(0))
+	require.True(t, agent.ValidBDF(strings.ToLower(bdf)))
+	for _, tc := range []struct{ name, declaration string }{
+		{"GPU", fmt.Sprintf("devices: [{index: 1, pci: {bus_id: %q}}]", bdf)},
+		{"NVML alias", fmt.Sprintf("devices: [{index: 1, pci: {bus_id: %q}}]", "0000"+bdf)},
+		{"PCIe switch", fmt.Sprintf("nvlink: {switches: [{bdf: %q, device_id: 0x22a310de}]}", bdf)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte("version: '1.0'\nsystem: {driver_version: '550.163.01', num_devices: 2}\n" + tc.declaration)
+			state, err := compileState(data, "")
+			require.ErrorContains(t, err, "duplicate pci bus id")
+			require.Nil(t, state, "a colliding fallback must not reach host staging")
+		})
+	}
+}
+
+func TestCompileState_FileVersionFallsBackToDriverEnv(t *testing.T) {
+	t.Setenv("DRIVER_VERSION", "580.65.06")
+	state, err := compileState([]byte(`version: "1.0"`), "")
+	require.NoError(t, err)
+	require.Equal(t, "580.65.06", state.Software.DriverVersion)
 }

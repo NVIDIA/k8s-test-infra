@@ -28,10 +28,11 @@ var (
 // Simulator stages the directory shared with workloads. Daemon owns the
 // marker lifecycle, including transitions between staged directories.
 type Simulator struct {
-	host    *host.Host
-	staged  atomic.Bool
-	enabled atomic.Bool
-	daemon  *fabricmanager.Daemon
+	host             *host.Host
+	deliveryStateDir string
+	staged           atomic.Bool
+	enabled          atomic.Bool
+	daemon           *fabricmanager.Daemon
 }
 
 // Options configures the simulator.
@@ -39,13 +40,17 @@ type Options struct {
 	// InitDelay withholds readiness after the daemon starts, reproducing the
 	// window during which real GPUs report IN_PROGRESS while registering.
 	InitDelay time.Duration
+	// DeliveryStateDir is the reserved host directory for authorized delivery
+	// withdrawal, even before Stage. Leave it empty in file mode.
+	DeliveryStateDir string
 }
 
 // New returns a fabricmanager Simulator.
 func New(h *host.Host, opts Options) *Simulator {
 	return &Simulator{
-		host:   h,
-		daemon: fabricmanager.NewDaemon(fabricmanager.Config{InitDelay: opts.InitDelay}),
+		host:             h,
+		deliveryStateDir: opts.DeliveryStateDir,
+		daemon:           fabricmanager.NewDaemon(fabricmanager.Config{InitDelay: opts.InitDelay}),
 	}
 }
 
@@ -95,4 +100,16 @@ func (s *Simulator) Discard(_ context.Context) error {
 	s.staged.Store(false)
 	zap.L().Info("discarding simulator", zap.String("simulator", name))
 	return s.daemon.Stop()
+}
+
+// DiscardDelivery also withdraws a persisted marker that this process never
+// staged. The agent calls it only for an authorized delivery withdrawal.
+func (s *Simulator) DiscardDelivery(ctx context.Context) error {
+	if err := s.Discard(ctx); err != nil {
+		return err
+	}
+	if s.deliveryStateDir == "" {
+		return nil
+	}
+	return fabricmanager.RemoveReady(s.host.HostPath(s.deliveryStateDir))
 }

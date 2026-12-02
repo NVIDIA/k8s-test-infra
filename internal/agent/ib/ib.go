@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -81,18 +82,19 @@ type Simulator struct {
 	opts Options
 
 	ready   atomic.Bool
-	serving atomic.Bool
+	serving atomic.Pointer[agent.NetworkShape] // shape of the listening generation
 
 	// Captured by Stage because Run is called without a Host. Both must resolve
 	// under the host mount so workloads and the agent address the same files.
 	ibRootPath atomic.Pointer[string]
 	socketPath atomic.Pointer[string]
 
-	// lastStaged is the shape the tree holds; dirty says it changed since the
-	// daemon was built. Stage does the comparison because it runs before Reload
-	// in one reconcile — comparing in Reload would always see its own refresh.
+	// A shape pointer identifies a generation, not just its value: A -> B -> A
+	// must not acknowledge the original A listener. Restaging the same shape
+	// keeps its identity. treeMu pairs the daemon's scan with this generation.
+	treeMu     sync.Mutex
 	lastStaged atomic.Pointer[agent.NetworkShape]
-	dirty      atomic.Bool
+	dirty      atomic.Bool // a changed shape still needs a Reload signal
 
 	// restart carries reload requests to the Run loop. Buffered depth 1: a
 	// pending signal already covers any newer shape.
@@ -113,18 +115,38 @@ func (s *Simulator) Ready() bool {
 	if !s.ready.Load() {
 		return false
 	}
-	return !s.daemonExpected() || s.serving.Load()
+	shape := s.lastStaged.Load()
+	return !s.daemonExpected(shape) || s.serving.Load() == shape
 }
 
-// daemonExpected reports whether this node should be running mock-ib. Full mode
-// alone is not enough: the chart may select it on a profile that declares no
-// InfiniBand, and readiness must not then wait on a daemon that never starts.
-func (s *Simulator) daemonExpected() bool {
-	if s.opts.Mode != ModeFull {
-		return false
+// daemonExpected reports whether the tier and profile both require mock-ib.
+func (s *Simulator) daemonExpected(shape *agent.NetworkShape) bool {
+	return s.opts.Mode == ModeFull && shape != nil && shape.IBEnabled
+}
+
+// WaitForDelivery waits for the offered shape, not just any bound listener.
+// Run keeps retrying independently, so a failed offer can be retried without
+// starting a second supervisor or forcing a restart for an unchanged shape.
+func (s *Simulator) WaitForDelivery(ctx context.Context) error {
+	shape := s.lastStaged.Load()
+	if !s.daemonExpected(shape) {
+		return nil
 	}
-	staged := s.lastStaged.Load()
-	return staged != nil && staged.IBEnabled
+
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		if s.serving.Load() == shape {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+		case <-tick.C:
+		}
+	}
+	return fmt.Errorf("listener not serving the staged shape: %w", ctx.Err())
 }
 
 // Stage converges the IB sysfs tree, tools and shims on what the profile
@@ -150,7 +172,7 @@ func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 
 	socket := s.opts.SocketPath
 	if socket == "" {
-		socket = s.host.RootPath("run", socketName)
+		socket = stockSocketPath(s.host)
 	}
 	s.socketPath.Store(&socket)
 
@@ -164,11 +186,9 @@ func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 	// A profile that retracts InfiniBand has to take its HCAs with it: the tree
 	// lives on a host mount that outlives the edit, and the daemon keys its
 	// lifecycle off the staged shape.
-	if err := stageSysfs(s.host, state, simulating); err != nil {
+	if err := s.stageTree(state, simulating); err != nil {
 		return fmt.Errorf("render ib sysfs: %w", err)
 	}
-
-	s.recordShape(net)
 
 	if !simulating {
 		if err := retractTools(s.host); err != nil {
@@ -194,12 +214,27 @@ func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 	return nil
 }
 
-// recordShape stores the staged shape and flags a change for Reload.
-func (s *Simulator) recordShape(net agent.NetworkShape) {
-	if prev := s.lastStaged.Load(); prev != nil && *prev != net {
+func (s *Simulator) stageTree(state *agent.State, simulating bool) error {
+	s.treeMu.Lock()
+	defer s.treeMu.Unlock()
+
+	if err := stageSysfs(s.host, state, simulating); err != nil {
+		// A failed render may have left a partial tree. Do not let a retrying
+		// daemon build from it or reuse the generation on the next Stage.
+		if s.lastStaged.Swap(nil) != nil {
+			s.dirty.Store(true)
+		}
+		return err
+	}
+	shape := state.NodeShape.Network
+	if prev := s.lastStaged.Load(); prev != nil {
+		if *prev == shape {
+			return nil
+		}
 		s.dirty.Store(true)
 	}
-	s.lastStaged.Store(&net)
+	s.lastStaged.Store(&shape)
+	return nil
 }
 
 // Discard removes the rendered tree and every file Stage copied into the
@@ -208,6 +243,39 @@ func (s *Simulator) Discard(_ context.Context) error {
 	if !s.ready.Load() {
 		return nil
 	}
+	return s.discard()
+}
+
+// DiscardDelivery removes artifacts after an authorized withdrawal and daemon
+// shutdown. The host mount can outlive the process, so local readiness is not
+// evidence of ownership.
+func (s *Simulator) DiscardDelivery(_ context.Context) error {
+	s.ready.Store(false)
+	return errors.Join(s.discard(), discardStockSocket(s.host))
+}
+
+func stockSocketPath(h *host.Host) string {
+	return h.RootPath("run", socketName)
+}
+
+func discardStockSocket(h *host.Host) error {
+	// Only the stock path is reserved across restarts. Leave overrides and
+	// non-socket entries, including symlinks, alone.
+	path := stockSocketPath(h)
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect IB socket: %w", err)
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return nil
+	}
+	return fsutil.Remove(path)
+}
+
+func (s *Simulator) discard() error {
 	zap.L().Info("discarding simulator", zap.String("simulator", name))
 	return errors.Join(
 		// The whole ib/ subtree: infiniband is its only writer.
@@ -292,7 +360,7 @@ func (s *Simulator) Run(ctx context.Context) error {
 	for ctx.Err() == nil {
 		// Park rather than return when the profile declares no IB: Run is
 		// launched once, so returning would strand a later edit that turns it on.
-		if !s.daemonExpected() {
+		if !s.daemonExpected(s.lastStaged.Load()) {
 			zap.L().Debug("mock-ib daemon parked; profile declares no InfiniBand", zap.String("simulator", name))
 			s.awaitRestart(ctx)
 			continue
@@ -315,57 +383,74 @@ func (s *Simulator) awaitRestart(ctx context.Context) {
 	}
 }
 
-// serveOnce runs one daemon generation, returning when ctx is cancelled or a
-// restart is requested.
-func (s *Simulator) serveOnce(ctx context.Context) error {
-	root, socket := s.ibRootPath.Load(), s.socketPath.Load()
-	if root == nil || socket == nil {
-		return errors.New("ib root not staged")
+func (s *Simulator) buildServer() (*agent.NetworkShape, *daemon.Server, error) {
+	s.treeMu.Lock()
+	defer s.treeMu.Unlock()
+
+	shape := s.lastStaged.Load()
+	if !s.daemonExpected(shape) {
+		return nil, nil, nil
 	}
-
-	genCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	// Rebuilding drops the peer registry, but peers re-register on
-	// registerWithPeersLoop's 2s cadence, so the fabric re-converges.
-	go func() {
-		select {
-		case <-genCtx.Done():
-		case <-s.restart:
-			cancel()
-		}
-	}()
-
+	// A staged shape implies the root and socket paths have been set.
 	srv, err := daemon.NewServer(daemon.Config{
-		SocketPath: *socket,
-		IBRoot:     *root,
+		SocketPath: *s.socketPath.Load(),
+		IBRoot:     *s.ibRootPath.Load(),
 		TCPPort:    s.opts.TCPPort,
 		Fabric:     s.opts.Fabric,
 	})
-	if err != nil {
+	return shape, srv, err
+}
+
+// serveOnce runs one daemon generation, returning when ctx is cancelled or a
+// restart is requested. Peers re-register after a rebuild, so the fabric
+// reconverges even though restarting drops the peer registry.
+func (s *Simulator) serveOnce(ctx context.Context) error {
+	shape, srv, err := s.buildServer()
+	if err != nil || srv == nil {
 		return err
 	}
 
-	// Bind before advertising. Ready() gates the agent's /readyz, and a consumer
-	// told the simulator is ready dials the socket at once, so flipping serving
-	// around ListenAndServe would advertise a socket that does not exist yet.
-	// Binding here makes that impossible: serving can only be true between a
-	// successful Listen and the Close below.
+	genCtx, cancel := context.WithCancel(ctx)
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		s.watchRestart(genCtx, shape)
+		cancel()
+	}()
+	defer func() {
+		cancel()
+		<-watchDone // this generation must not consume the next one's restart
+	}()
+
 	ln, err := srv.Listen()
 	if err != nil {
 		return err
 	}
-	// Deferred in this order so they unwind the other way: readiness is
-	// withdrawn first, and only then does the socket go away.
 	defer func() { _ = ln.Close() }()
+	defer s.serving.Store(nil)
 
-	s.serving.Store(true)
-	defer s.serving.Store(false)
-
-	if err := srv.Serve(genCtx, ln); err != nil && genCtx.Err() == nil {
+	if err := srv.Serve(genCtx, ln, func() {
+		if genCtx.Err() == nil {
+			s.serving.Store(shape)
+		}
+	}); err != nil && genCtx.Err() == nil {
 		return err
 	}
 	return nil
+}
+
+func (s *Simulator) watchRestart(ctx context.Context, shape *agent.NetworkShape) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.restart:
+			if s.lastStaged.Load() != shape {
+				return
+			}
+			// An automatic retry may already be starting the requested shape.
+		}
+	}
 }
 
 // Reload rebuilds the daemon only when Stage saw the IB shape change, so an

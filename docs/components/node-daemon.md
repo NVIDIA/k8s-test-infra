@@ -181,9 +181,9 @@ serving what it already staged instead of triggering a fleet-wide restart.
 
 ## Where the desired state comes from
 
-A **state source** feeds the daemon. Today one implementation ships: a file
-source that watches the profile and the topology document, emitting an update
-whenever either changes.
+A **state source** feeds the daemon. The chart uses the file source, which
+watches the profile and the topology document and emits an update whenever
+either changes.
 
 It watches the containing *directories* rather than the files, through
 filesystem events. A ConfigMap update and an editor's save both replace the
@@ -196,9 +196,11 @@ arrives too.
 node whose kernel reports none: a profile on NFS, or a host at its inotify
 watch limit.
 
-A control-plane source is stubbed for [MEP-0001](../../enhancements/meps/0001-mokka-control-plane/README.md),
-which would let a cluster-wide component drive node state instead of a
-ConfigMap. It is not implemented; the file source is the only path in use.
+The agent also implements the control-plane source from
+[MEP-0001](../../enhancements/meps/0001-mokka-control-plane/README.md): it polls
+for per-Node state and checkpoints the last applied snapshot. See the
+[control-plane source prerequisites](../tools/node-agent.md#control-plane-source)
+for current availability and manual deployment requirements.
 
 ## Container runtime setup
 

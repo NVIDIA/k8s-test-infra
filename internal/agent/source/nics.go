@@ -15,38 +15,20 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/internal/nic/declaration"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
-	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/engine"
+	nvmlconfig "github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/config"
 )
-
-// compileNetworking fills the network shape the ib simulator renders, from
-// the profile's infiniband block, and the node's NIC state, from its NIC
-// declaration (MEP-0016). The NIC state is reported but not rendered until
-// the ib simulator renders it (#1355); until then the infiniband block decides
-// what the node shows, and NIC configuration choices change nothing a workload
-// sees.
-//
-// retained is the NIC declaration last accepted on this node, or nil; see
-// failOpen.
-func compileNetworking(data []byte, cfg *engine.YAMLConfig, state *agent.State, numDevices int, retained *declaration.Document) error {
-	network, err := compileNetwork(data, numDevices)
-	if err != nil {
-		return err
-	}
-	state.NodeShape.Network = network
-	compileNICs(data, cfg, nodeName(state), state, retained)
-	return nil
-}
 
 // compileNICs resolves the profile document's NIC declaration for this node
 // into state.NICs. The node's whole PCI tree is checked together: its GPUs,
 // its NVSwitches and its NIC tree. A declaration that doesn't resolve fails
 // open: state.NICError says why, and failOpen decides the NICs.
-func compileNICs(data []byte, cfg *engine.YAMLConfig, node string, state *agent.State, retained *declaration.Document) {
-	gpus := nicGPUSlots(cfg)
+func compileNICs(data []byte, cfg *nvmlconfig.YAMLConfig, state *agent.State, retained *declaration.Document) {
 	doc, err := declaration.DecodeDocument(data)
 	if err == nil && !doc.Declares() {
 		return
 	}
+	node := nodeName(state)
+	gpus := nicGPUSlots(cfg)
 	parented := false
 	var nics *nicstate.NICs
 	if err == nil {
@@ -71,7 +53,7 @@ func compileNICs(data []byte, cfg *engine.YAMLConfig, node string, state *agent.
 // resolveDocument resolves a NIC document for the node with its GPU slots
 // and checks that no PCI address is claimed twice across GPUs, NVSwitches and
 // the NIC tree.
-func resolveDocument(cfg *engine.YAMLConfig, node string, doc *declaration.Document, gpus []v1alpha1.GPUSlot) (*nicstate.NICs, error) {
+func resolveDocument(cfg *nvmlconfig.YAMLConfig, node string, doc *declaration.Document, gpus []v1alpha1.GPUSlot) (*nicstate.NICs, error) {
 	nics, err := nicstate.Resolve(nicstate.Input{
 		Node:           nicstate.FileNode(node),
 		Topology:       &v1alpha1.SGPUTopology{RootPorts: doc.RootPorts, GPUSlots: gpus, NICs: doc.Slots},
@@ -96,7 +78,7 @@ func resolveDocument(cfg *engine.YAMLConfig, node string, doc *declaration.Docum
 // are the node's GPU slots; when parented, the new document placed them, and
 // those parents count, since a GPU's place in the tree is the current state,
 // else they keep the ones the accepted declaration gave them.
-func failOpen(cfg *engine.YAMLConfig, node string, gpus []v1alpha1.GPUSlot, parented bool,
+func failOpen(cfg *nvmlconfig.YAMLConfig, node string, gpus []v1alpha1.GPUSlot, parented bool,
 	rootPorts []v1alpha1.RootPort, retained *declaration.Document) (nicstate.NICs, bool) {
 	if retained == nil {
 		return noNICs(cfg, node, gpus, rootPorts), false
@@ -114,7 +96,7 @@ func failOpen(cfg *engine.YAMLConfig, node string, gpus []v1alpha1.GPUSlot, pare
 // rejected document's and then the last accepted ones, so a root port the
 // node just rejected never becomes a GPU's parent. When none does, the GPUs
 // have no parent.
-func noNICs(cfg *engine.YAMLConfig, node string, gpus []v1alpha1.GPUSlot, candidates ...[]v1alpha1.RootPort) nicstate.NICs {
+func noNICs(cfg *nvmlconfig.YAMLConfig, node string, gpus []v1alpha1.GPUSlot, candidates ...[]v1alpha1.RootPort) nicstate.NICs {
 	for _, ports := range candidates {
 		if len(ports) == 0 {
 			continue
@@ -169,11 +151,11 @@ func rootPortOf(g v1alpha1.GPUSlot, ports []v1alpha1.RootPort) string {
 // NVSwitches and the NIC rules compare GPUs with the NIC tree; only the node
 // agent has all three. Switches count whether or not they are on the PCIe
 // bus, as they do in the engine's check.
-func checkUniqueAddresses(cfg *engine.YAMLConfig, nics *nicstate.NICs) error {
+func checkUniqueAddresses(cfg *nvmlconfig.YAMLConfig, nics *nicstate.NICs) error {
 	owners := map[string]string{}
 	var errs []error
 	claim := func(addr, owner string) {
-		addr = strings.ToLower(strings.TrimSpace(addr))
+		addr = fileBDFKey(strings.TrimSpace(addr))
 		if addr == "" {
 			return
 		}
@@ -184,7 +166,7 @@ func checkUniqueAddresses(cfg *engine.YAMLConfig, nics *nicstate.NICs) error {
 		owners[addr] = owner
 	}
 	for i := range declaredDeviceCount(*cfg) {
-		claim(buildDeviceSpec(i, cfg.DeviceDefaults, cfg.Devices).PCIBusID, fmt.Sprintf("GPU %d", i))
+		claim(cfg.GetDevicePCIBusID(i), fmt.Sprintf("GPU %d", i))
 	}
 	if cfg.NVLink != nil {
 		for i, sw := range cfg.NVLink.Switches {
@@ -215,12 +197,10 @@ func nodeName(state *agent.State) string {
 	return state.Node.Hostname
 }
 
-// nicGPUSlots places the profile's GPUs as NIC slots refer to them: by index,
-// at the address and under the root complex the profile declares. Every GPU
-// the profile declares counts, so trimming GPUs with GPU_COUNT never makes a
-// NIC slot that serves one invalid.
-func nicGPUSlots(cfg *engine.YAMLConfig) []v1alpha1.GPUSlot {
-	roots := map[string]engine.RootComplexConfig{}
+// nicGPUSlots places GPUs at their effective addresses, including explicitly
+// addressed GPUs beyond GPU_COUNT so NICs can still refer to those slots.
+func nicGPUSlots(cfg *nvmlconfig.YAMLConfig) []v1alpha1.GPUSlot {
+	roots := map[string]nvmlconfig.RootComplexConfig{}
 	if cfg.PCIeTopology != nil {
 		for _, rc := range cfg.PCIeTopology.RootComplexes {
 			for _, bdf := range rc.Devices {
@@ -230,7 +210,7 @@ func nicGPUSlots(cfg *engine.YAMLConfig) []v1alpha1.GPUSlot {
 	}
 	var slots []v1alpha1.GPUSlot
 	for i := range declaredDeviceCount(*cfg) {
-		bdf := strings.ToLower(buildDeviceSpec(i, cfg.DeviceDefaults, cfg.Devices).PCIBusID)
+		bdf := strings.ToLower(cfg.GetDevicePCIBusID(i))
 		if !agent.ValidBDF(bdf) {
 			continue
 		}

@@ -103,14 +103,6 @@ func (d *ConfigurableDevice) powerSmoothing() (*PowerSmoothingConfig, bool) {
 	return cfg, supported
 }
 
-func (c *PowerSmoothingConfig) enabled() bool {
-	return c.State == "enabled"
-}
-
-func (c *PowerSmoothingConfig) profile(id uint32) PowerSmoothingProfileConfig {
-	return c.Profiles[id]
-}
-
 func isPowerSmoothingField(fieldID uint32) bool {
 	return fieldID >= fiPwrSmoothingEnabled && fieldID <= fiPwrSmoothingAdminOverrideRampDownHyst
 }
@@ -137,11 +129,11 @@ func (d *ConfigurableDevice) powerSmoothingFieldValue(fieldID, scopeID uint32) (
 	if profileID >= powerSmoothingMaxProfiles {
 		profileID = cfg.ActiveProfile
 	}
-	preset := cfg.profile(profileID)
+	preset := cfg.Profiles[profileID]
 
 	switch fieldID {
 	case fiPwrSmoothingEnabled:
-		return FieldValueUint, boolField(cfg.enabled()), nvml.SUCCESS
+		return FieldValueUint, boolField(cfg.State == "enabled"), nvml.SUCCESS
 	case fiPwrSmoothingPrivLvl:
 		// NVML documents no encoding for the privilege level, so it stays
 		// N/A rather than being invented.
@@ -156,8 +148,8 @@ func (d *ConfigurableDevice) powerSmoothingFieldValue(fieldID, scopeID uint32) (
 		watts := float64(ceilMW) / 1000
 		if fieldID == fiPwrSmoothingAppliedTMPFloor {
 			watts = 0
-			if cfg.enabled() {
-				watts = float64(ceilMW) / 1000 * cfg.profile(cfg.ActiveProfile).PercentTMPFloor / 100
+			if cfg.State == "enabled" {
+				watts = float64(ceilMW) / 1000 * cfg.Profiles[cfg.ActiveProfile].PercentTMPFloor / 100
 			}
 		}
 		return doubleField(watts)

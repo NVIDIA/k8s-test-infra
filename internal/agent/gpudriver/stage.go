@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"go.uber.org/zap"
@@ -370,21 +371,13 @@ func writeMachineType(ctx context.Context, h *host.Host, state *agent.State) err
 // GPUs to expose and their properties at dlopen time.
 // Written to two locations: h.Root/config/ (device-plugin) and
 // h.Root/driver/config/ (auto-discovered by the .so via /proc/self/maps).
-//
-// system.num_devices is stamped to len(state.Devices) so the shim caps at the
-// runtime GPU count even when the profile lists more devices than are active.
 func writeEngineConfig(ctx context.Context, h *host.Host, state *agent.State) error {
-	if len(state.ConfigRaw) == 0 {
-		return errors.New("state.ConfigRaw is empty; FileSource must populate it")
+	if state.NVML == nil {
+		return errors.New("state has no NVML configuration")
 	}
-	var cfg engine.YAMLConfig
-	if err := yaml.Unmarshal(state.ConfigRaw, &cfg); err != nil {
-		return fmt.Errorf("parse engine config: %w", err)
-	}
-	// TODO: replace with Runtime.System.NumDevices once the Profile/Runtime split lands.
-	cfg.System.NumDevices = len(state.Devices)
-	limitCPUAffinity(cfg.PCIeTopology, cpulocality.Online(h), state.NodeShape.NUMA)
-	configBytes, err := yaml.Marshal(&cfg)
+
+	doc, migTable := engineConfigDocument(h, state)
+	configBytes, err := yaml.Marshal(&doc)
 	if err != nil {
 		return fmt.Errorf("marshal engine config: %w", err)
 	}
@@ -398,11 +391,35 @@ func writeEngineConfig(ctx context.Context, h *host.Host, state *agent.State) er
 		if err := fsutil.Write(p, configBytes, 0o644); err != nil {
 			return err
 		}
-		if err := writeMIGProfiles(p, state.MIGProfilesRaw); err != nil {
+		if err := writeMIGProfiles(p, migTable); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func engineConfigDocument(h *host.Host, state *agent.State) (engine.ConfigDocument, []byte) {
+	// Render host affinity using the same calculation as the PCI simulator.
+	// Clone only the blocks that are changed so the baseline stays immutable.
+	cfg := *state.NVML
+	if cfg.PCIeTopology != nil {
+		topology := *cfg.PCIeTopology
+		topology.RootComplexes = slices.Clone(topology.RootComplexes)
+		limitCPUAffinity(&topology, cpulocality.Online(h), state.NodeShape.NUMA)
+		cfg.PCIeTopology = &topology
+	}
+	migTable := state.MIGProfilesRaw
+	if state.IgnoreProfileOverlays {
+		migTable = nil
+	}
+	// File mode keeps the resolved table in State, but stages it separately.
+	// The file-mode NVML loader rejects both an inline and a sibling table.
+	if len(migTable) > 0 && cfg.DeviceDefaults.MIG != nil {
+		mig := *cfg.DeviceDefaults.MIG
+		mig.SupportedProfiles = nil
+		cfg.DeviceDefaults.MIG = &mig
+	}
+	return engine.ConfigDocument{YAMLConfig: &cfg, IgnoreProfileOverlays: state.IgnoreProfileOverlays}, migTable
 }
 
 // limitCPUAffinity pins each root complex's CPU affinity to the set the PCI

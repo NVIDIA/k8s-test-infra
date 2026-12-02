@@ -262,6 +262,27 @@ func BaseDevicePCIBusID(index int) string {
 	return busIDs[index]
 }
 
+// DefaultDeviceUUID gives file profiles with no declared UUID the same
+// deterministic identity as the legacy engine. The prefix spells "MOCK" and
+// keeps even index 0 distinct from the nil UUID used as a not-found probe.
+func DefaultDeviceUUID(index int) string {
+	return fmt.Sprintf("GPU-4d4f434b-0000-0000-0000-%012d", index)
+}
+
+var baseSoftwareVersions = sync.OnceValue(func() SystemConfig {
+	base := dgxa100.New()
+	nvmlVersion, _ := base.SystemGetNVMLVersion()
+	cudaVersion, _ := base.SystemGetCudaDriverVersion()
+	return SystemConfig{
+		NVMLVersion:      nvmlVersion,
+		CUDAVersionMajor: cudaVersion / 1000,
+		CUDAVersionMinor: (cudaVersion % 1000) / 10,
+	}
+})
+
+// BaseSoftwareVersions returns the mock's initialized NVML and CUDA defaults.
+func BaseSoftwareVersions() SystemConfig { return baseSoftwareVersions() }
+
 // createDefaultDevices creates devices with default/env configuration (legacy mode).
 // Uses deterministic UUIDs and PCI bus IDs so that multiple processes loading the
 // library for the same device index see identical identifiers -- critical for shared
@@ -277,12 +298,7 @@ func (e *Engine) createDefaultDevices(server *MockServer, base *mockserver.Serve
 			continue
 		}
 
-		// Deterministic UUID and PCI bus ID based on device index. The first
-		// hex group spells "MOCK" (0x4d4f434b) so that no device ever carries
-		// the all-zeros nil UUID: real GPUs never report it, and NVML
-		// consumers use it as the canonical nonexistent-UUID probe, which
-		// DeviceGetHandleByUUID must answer with ERROR_NOT_FOUND.
-		uuid := fmt.Sprintf("GPU-4d4f434b-0000-0000-0000-%012d", i)
+		uuid := DefaultDeviceUUID(i)
 		pciBusID := fmt.Sprintf("0000:%02X:00.0", i+1)
 
 		server.configurableDevices[i] = NewConfigurableDevice(

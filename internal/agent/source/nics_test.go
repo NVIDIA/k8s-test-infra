@@ -23,6 +23,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/internal/nic/declaration"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/engine"
 )
 
 const (
@@ -488,6 +489,37 @@ func TestAddressesAreUniqueAcrossGPUsSwitchesAndNICs(t *testing.T) {
 		require.Contains(t, state.NICError, c.want)
 		require.True(t, state.NICs.Empty())
 	}
+}
+
+func TestSparseGPUAddressIsCheckedByTheNICResolver(t *testing.T) {
+	t.Setenv("GPU_COUNT", "1")
+	t.Setenv("NODE_NAME", "node-a")
+	bdf := strings.ToLower(engine.BaseDevicePCIBusID(0))
+	require.True(t, agent.ValidBDF(bdf))
+	nicProfile, err := os.ReadFile(filepath.Join(chartDir, "profiles", "nics", "bf3-b3240.yaml"))
+	require.NoError(t, err)
+	nicJSON, err := yaml.YAMLToJSON(nicProfile)
+	require.NoError(t, err)
+	data := fmt.Appendf(nil, `
+version: "1.0"
+system: {driver_version: "550.163.01", num_devices: 2}
+devices:
+  - {index: 1, pci: {bus_id: "0000:aa:00.0"}}
+nics:
+  rootPorts:
+    - {address: %q, rootComplex: %q}
+nic_profiles:
+  - %s
+`, bdf, "pci"+bdf[:7], nicJSON)
+	state, err := compileState(data, "")
+	require.NoError(t, err, "NIC conflicts still fail open")
+	require.Contains(t, state.NICError, "PCI address "+bdf)
+	require.Empty(t, state.NICs.RootPorts, "the colliding port must not reach host staging")
+	require.Len(t, state.Devices, 1)
+	require.Equal(t, bdf, strings.ToLower(state.Devices[0].PCIBusID))
+	require.Len(t, state.NICs.GPUs, 2, "the NIC resolver still sees the explicitly declared capped GPU")
+	require.Equal(t, bdf, state.NICs.GPUs[0].Address)
+	require.Equal(t, "0000:aa:00.0", state.NICs.GPUs[1].Address)
 }
 
 // TestShippedProfilesHaveUniqueAddresses compiles every shipped GPU profile

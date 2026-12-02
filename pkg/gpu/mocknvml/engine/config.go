@@ -24,12 +24,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
 
 	"sigs.k8s.io/yaml"
+
+	nvmlconfig "github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/config"
 )
 
 var (
@@ -93,9 +94,9 @@ func LoadConfig() *Config {
 
 	// Check for YAML config file first
 	if configPath != "" {
-		yamlConfig, err := LoadYAMLConfig(configPath)
+		doc, err := loadConfigDocument(configPath)
 		if err == nil {
-			applyYAMLConfig(config, yamlConfig, configPath)
+			applyYAMLConfig(config, doc.YAMLConfig, configPath, doc.IgnoreProfileOverlays)
 			return config
 		}
 		// Log visible warning since user explicitly requested this config file
@@ -125,7 +126,7 @@ func LoadConfig() *Config {
 // primes the LoadConfig cache. Callers only reach this once LoadYAMLConfig
 // returned nil error, so the YAML values are trusted here — the fall-back /
 // env-var branches stay in LoadConfig itself.
-func applyYAMLConfig(config *Config, yamlConfig *YAMLConfig, configPath string) {
+func applyYAMLConfig(config *Config, yamlConfig *YAMLConfig, configPath string, ignoreProfileOverlays bool) {
 	config.YAMLConfig = yamlConfig
 	// Apply system-level config from YAML
 	config.DriverVersion = yamlConfig.System.DriverVersion
@@ -138,7 +139,9 @@ func applyYAMLConfig(config *Config, yamlConfig *YAMLConfig, configPath string) 
 	// the correct ComputeDomain identity. Nodes not present in the
 	// topology fall through to the YAML-default fabric config (or
 	// to NOT_SUPPORTED when none is set, matching non-GB200 GPUs).
-	applyTopologyOverlay(yamlConfig, configPath)
+	if !ignoreProfileOverlays {
+		applyTopologyOverlay(yamlConfig, configPath)
+	}
 
 	debugLog("[CONFIG] Loaded YAML config: %d devices, driver %s\n", config.NumDevices, config.DriverVersion)
 
@@ -270,30 +273,55 @@ func discoverConfigPath() string {
 	return ""
 }
 
-// LoadYAMLConfig loads and parses a YAML configuration file
+// ConfigDocument is the on-disk engine configuration. Local loader policy
+// belongs here, not in the shared NVML schema used for delivery.
+type ConfigDocument struct {
+	*YAMLConfig           `json:",inline"`
+	IgnoreProfileOverlays bool `json:"ignore_profile_overlays,omitempty"`
+}
+
+// LoadYAMLConfig loads and validates the NVML baseline, with its MIG table if
+// the document allows profile overlays.
 func LoadYAMLConfig(path string) (*YAMLConfig, error) {
+	doc, err := loadConfigDocument(path)
+	if err != nil {
+		return nil, err
+	}
+	return doc.YAMLConfig, nil
+}
+
+func loadConfigDocument(path string) (*ConfigDocument, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading config file: %w", err)
 	}
 
-	var config YAMLConfig
-	if err := yaml.Unmarshal(data, &config); err != nil {
+	doc := &ConfigDocument{YAMLConfig: &YAMLConfig{}}
+	if err := yaml.Unmarshal(data, doc.YAMLConfig); err != nil {
 		return nil, fmt.Errorf("parsing YAML config: %w", err)
 	}
-
-	// Before validation, so a table that arrived from its own file is checked
-	// by the same rules as one declared inline.
-	if err := ApplyMIGProfilesOverlay(&config, path); err != nil {
-		return nil, fmt.Errorf("resolving MIG profile table: %w", err)
+	// The YAML decoder must see the concrete baseline type to preserve its
+	// legacy scalar coercion rules. Read engine-only metadata independently.
+	var metadata struct {
+		IgnoreProfileOverlays bool `json:"ignore_profile_overlays"`
 	}
+	if err := yaml.Unmarshal(data, &metadata); err != nil {
+		return nil, fmt.Errorf("parsing YAML config metadata: %w", err)
+	}
+	doc.IgnoreProfileOverlays = metadata.IgnoreProfileOverlays
 
-	// Validate config
-	if err := validateYAMLConfig(&config); err != nil {
+	// Before validation, so an external table is checked by the same rules as
+	// one declared inline. Runtime override files are read independently.
+	if !doc.IgnoreProfileOverlays {
+		if err := ApplyMIGProfilesOverlay(doc.YAMLConfig, path); err != nil {
+			return nil, fmt.Errorf("resolving MIG profile table: %w", err)
+		}
+	}
+	if err := validateYAMLConfig(doc.YAMLConfig); err != nil {
 		return nil, fmt.Errorf("validating config: %w", err)
 	}
 
-	return &config, nil
+	return doc, nil
 }
 
 // ValidateConfig checks a profile by the rules LoadYAMLConfig applies, for
@@ -798,7 +826,7 @@ func validateBoardIDs(config *YAMLConfig) error {
 func validateBoardIDCollisions(config *YAMLConfig) error {
 	declaredBy := make(map[uint32]int) // board ID -> first device declaring it
 	var derive []int
-	for _, i := range deviceIndices(config) {
+	for _, i := range nvmlconfig.DeviceIndices(config) {
 		if id := configuredBoardID(config, i); id != nil {
 			if _, seen := declaredBy[uint32(*id)]; !seen { // width checked by validateBoardIDs
 				declaredBy[uint32(*id)] = i
@@ -902,106 +930,34 @@ func validateMIGProfileRef(profile string, profileID *int) error {
 }
 
 // GetDeviceConfig returns the device configuration for a specific index,
-// merging defaults with per-device overrides
+// merging defaults with per-device overrides.
 func (c *Config) GetDeviceConfig(index int) *DeviceConfig {
-	if c.YAMLConfig == nil {
-		return nil
-	}
-
-	// Start with a copy of defaults. The copy is shallow, so every pointer
-	// field still aliases the shared defaults. mergeDeviceOverride writes
-	// THROUGH the PCI pointer instead of replacing it, so clone PCIConfig here
-	// or a per-device PCI override lands on the defaults and leaks into every
-	// device merged afterwards (issue #589). mergePlatformOverride clones
-	// Platform itself; the remaining branches replace the pointer wholesale.
-	merged := c.YAMLConfig.DeviceDefaults
-	if merged.PCI != nil {
-		pci := *merged.PCI
-		merged.PCI = &pci
-	}
-
-	// Find and apply per-device overrides
-	for _, override := range c.YAMLConfig.Devices {
-		if override.Index == index {
-			mergeDeviceOverride(&merged, &override)
-			break
-		}
-	}
-
-	return &merged
+	return c.YAMLConfig.GetDeviceConfig(index)
 }
 
-// GetDeviceUUID returns the UUID for a specific device index
+// GetDeviceUUID returns the UUID for a specific device index.
 func (c *Config) GetDeviceUUID(index int) string {
-	if c.YAMLConfig == nil {
-		return ""
-	}
-
-	for _, dev := range c.YAMLConfig.Devices {
-		if dev.Index == index {
-			return dev.UUID
-		}
-	}
-	return ""
+	return c.YAMLConfig.GetDeviceUUID(index)
 }
 
 // GetDeviceMinorNumber returns the minor number for a specific device index.
 func (c *Config) GetDeviceMinorNumber(index int) int {
-	return DeviceMinorNumber(c.YAMLConfig, index)
+	return c.YAMLConfig.GetDeviceMinorNumber(index)
 }
 
-// maxDeviceMinor is the highest minor major 195 leaves for a GPU: the driver
-// keeps 255 for nvidiactl.
-const maxDeviceMinor = 254
-
-// DeviceMinorNumber returns the /dev/nvidia<N> a device is staged under,
-// defaulting to the index for devices that do not declare one — the numbering
-// a driver produces when it probes in PCI enumeration order.
-//
-// The agent and the engine both resolve minors through here so the nodes that
-// get staged and the nodes the visibility filter looks for cannot drift apart.
+// DeviceMinorNumber returns the /dev/nvidia<N> minor, defaulting to the index.
 func DeviceMinorNumber(config *YAMLConfig, index int) int {
-	if config == nil {
-		return index
-	}
-
-	for _, dev := range config.Devices {
-		if dev.Index == index && dev.MinorNumber != nil {
-			return *dev.MinorNumber
-		}
-	}
-	return index
+	return nvmlconfig.DeviceMinorNumber(config, index)
 }
 
-// ValidateMinorNumbers rejects minors that no device node can carry and minors
-// two devices would end up sharing. Defaulted devices take part: one that never
-// declares a minor still occupies its index, so an explicit value elsewhere can
-// collide with it.
+// ValidateMinorNumbers rejects out-of-range and colliding device minors.
 func ValidateMinorNumbers(config *YAMLConfig) error {
-	if config == nil {
-		return nil
-	}
+	return nvmlconfig.ValidateMinorNumbers(config)
+}
 
-	for _, dev := range config.Devices {
-		if dev.MinorNumber == nil {
-			continue
-		}
-		if *dev.MinorNumber < 0 || *dev.MinorNumber > maxDeviceMinor {
-			return fmt.Errorf("device %d: device minor number out of range (0-%d): %d",
-				dev.Index, maxDeviceMinor, *dev.MinorNumber)
-		}
-	}
-
-	seen := make(map[int]int, deviceSpace(config))
-	for _, index := range deviceIndices(config) {
-		minor := DeviceMinorNumber(config, index)
-		if other, dup := seen[minor]; dup {
-			return fmt.Errorf("duplicate device minor number: %d (devices %d and %d)", minor, other, index)
-		}
-		seen[minor] = index
-	}
-
-	return nil
+// GetDevicePCIBusID returns the PCI bus ID for a specific device index.
+func (c *Config) GetDevicePCIBusID(index int) string {
+	return c.YAMLConfig.GetDevicePCIBusID(index)
 }
 
 // ValidateUniqueBDFs rejects a PCI address that more than one function claims.
@@ -1100,7 +1056,7 @@ func validateDeviceUUIDs(config *YAMLConfig) error {
 		}
 		byUUID[dev.UUID] = this
 
-		stem := migDeviceUUID(dev.UUID, 0, 0)
+		stem := MIGDeviceUUIDStem(dev.UUID)
 		if other, dup := byMIGStem[stem]; dup {
 			return fmt.Errorf(
 				"device uuids %q and %q differ only where MIG instance ids are spliced in: "+
@@ -1137,7 +1093,7 @@ func validateDeviceIdentifiers(config *YAMLConfig) error {
 		owners[value] = index
 		return nil
 	}
-	for _, index := range deviceIndices(config) {
+	for _, index := range nvmlconfig.DeviceIndices(config) {
 		dev := merged.GetDeviceConfig(index)
 		pdi, pdiKnown := knownPDI(dev, merged.GetDeviceUUID(index))
 		if pdiKnown {
@@ -1164,7 +1120,7 @@ func knownFabricGUID(dev *DeviceConfig, pdi uint64, pdiKnown bool) (uint64, bool
 	if guid.FromPDI && !pdiKnown {
 		return 0, false
 	}
-	return guid.resolve(pdi), true
+	return guid.Resolve(pdi), true
 }
 
 // knownPDI is the PDI a device will report, when that is known at load.
@@ -1191,252 +1147,6 @@ func yamlDeviceCount(config *YAMLConfig) int {
 		return n
 	}
 	return 8
-}
-
-// deviceIndices lists every device the config brings into being: those the
-// count covers, plus any the overrides declare beyond it.
-func deviceIndices(config *YAMLConfig) []int {
-	n := deviceSpace(config)
-	indices := make([]int, 0, n)
-	seen := make(map[int]bool, n)
-	for i := range n {
-		indices = append(indices, i)
-		seen[i] = true
-	}
-	for _, dev := range config.Devices {
-		if !seen[dev.Index] {
-			indices = append(indices, dev.Index)
-			seen[dev.Index] = true
-		}
-	}
-	slices.Sort(indices)
-	return indices
-}
-
-// deviceSpace is how many devices the config describes before any runtime cap.
-func deviceSpace(config *YAMLConfig) int {
-	n := len(config.Devices)
-	if config.System.NumDevices > n {
-		n = config.System.NumDevices
-	}
-	return n
-}
-
-// GetDevicePCIBusID returns the PCI bus ID for a specific device index
-func (c *Config) GetDevicePCIBusID(index int) string {
-	if c.YAMLConfig == nil {
-		return ""
-	}
-
-	for _, dev := range c.YAMLConfig.Devices {
-		if dev.Index == index && dev.PCI != nil {
-			return dev.PCI.BusID
-		}
-	}
-	return ""
-}
-
-// mergeDeviceOverride merges non-zero override values into the base config
-//
-//nolint:cyclop // existing complexity; refactor deferred
-func mergeDeviceOverride(base *DeviceConfig, override *DeviceOverride) {
-	if override.Name != "" {
-		base.Name = override.Name
-	}
-	if override.Serial != "" {
-		base.Serial = override.Serial
-	}
-	if override.Brand != "" {
-		base.Brand = override.Brand
-	}
-	if override.BoardPartNumber != "" {
-		base.BoardPartNumber = override.BoardPartNumber
-	}
-	if override.VBIOSVersion != "" {
-		base.VBIOSVersion = override.VBIOSVersion
-	}
-	if override.PDI != nil {
-		base.PDI = override.PDI
-	}
-	if override.Hostname != "" {
-		base.Hostname = override.Hostname
-	}
-	if override.Architecture != "" {
-		base.Architecture = override.Architecture
-	}
-	if override.Excluded {
-		base.Excluded = true
-	}
-	if override.AddressingMode != "" {
-		base.AddressingMode = override.AddressingMode
-	}
-	// A bool override can only turn EGM on: false is indistinguishable from
-	// an omitted key, so a device inherits the default unless it sets true.
-	if override.EGM {
-		base.EGM = true
-	}
-	if override.PCI != nil {
-		if base.PCI == nil {
-			base.PCI = &PCIConfig{}
-		}
-		if override.PCI.BusID != "" {
-			base.PCI.BusID = override.PCI.BusID
-		}
-		if override.PCI.DeviceID != 0 {
-			base.PCI.DeviceID = override.PCI.DeviceID
-		}
-		if override.PCI.SubsystemID != 0 {
-			base.PCI.SubsystemID = override.PCI.SubsystemID
-		}
-	}
-	if override.Memory != nil {
-		base.Memory = override.Memory
-	}
-	if override.BAR1Memory != nil {
-		base.BAR1Memory = override.BAR1Memory
-	}
-	if override.Power != nil {
-		base.Power = override.Power
-	}
-	if override.Thermal != nil {
-		base.Thermal = override.Thermal
-	}
-	// Cooling is a property of one board's form factor, so a profile can mix a
-	// fanned PCIe board with fanless SXM modules; the per-device block replaces
-	// the defaults' whole rather than inheriting their fan count or envelope.
-	if override.Fan != nil {
-		base.Fan = override.Fan
-	}
-	if override.Clocks != nil {
-		base.Clocks = override.Clocks
-	}
-	if override.ClocksThrottleReasons != nil {
-		base.ClocksThrottleReasons = override.ClocksThrottleReasons
-	}
-	if override.Utilization != nil {
-		base.Utilization = override.Utilization
-	}
-	if override.ECC != nil {
-		base.ECC = override.ECC
-	}
-	if override.DynamicMetrics != nil {
-		base.DynamicMetrics = override.DynamicMetrics
-	}
-	if override.Failure != nil {
-		base.Failure = override.Failure
-	}
-	if override.Fabric != nil {
-		base.Fabric = override.Fabric
-	}
-	if override.NVLinkError != nil {
-		base.NVLinkError = override.NVLinkError
-	}
-	if override.Processes != nil {
-		base.Processes = override.Processes // nil = not overridden; [] = explicit clear
-	}
-	if override.Accounting != nil {
-		base.Accounting = override.Accounting
-	}
-	if override.EncoderStats != nil {
-		base.EncoderStats = override.EncoderStats
-	}
-	if override.FBCStats != nil {
-		base.FBCStats = override.FBCStats
-	}
-	if override.GPUOperationMode != nil {
-		base.GPUOperationMode = override.GPUOperationMode
-	}
-	if override.BoardID != nil {
-		base.BoardID = override.BoardID
-	}
-	if override.MIG != nil {
-		mergeMIGOverride(base, override.MIG)
-	}
-	if override.Platform != nil {
-		mergePlatformOverride(base, override.Platform)
-	}
-	// Add more fields as needed
-}
-
-// mergeMIGOverride merges per-field, for the same reason as
-// mergePlatformOverride: what varies between the GPUs of a node is the mode and
-// the layout, while the partition table and the instance ceiling describe the
-// board they all are.
-//
-// Replacing the block would make a devices[] entry restate the table to keep
-// it, and since the table is a document of its own it cannot — so that GPU
-// would answer ERROR_NOT_SUPPORTED while its siblings partitioned normally. A
-// device that does declare a table still wins, because a node is free to mix
-// boards and the table is then the only thing saying which one this GPU is.
-//
-// The block is copied before it is written to, as the platform merge is: every
-// device's merge starts out pointing at the same MIGConfig.
-func mergeMIGOverride(base *DeviceConfig, override *MIGConfig) {
-	if base.MIG == nil {
-		base.MIG = &MIGConfig{}
-	} else {
-		clone := *base.MIG
-		base.MIG = &clone
-	}
-	if override.ModeCurrent != "" {
-		base.MIG.ModeCurrent = override.ModeCurrent
-	}
-	if override.ModePending != "" {
-		base.MIG.ModePending = override.ModePending
-	}
-	if override.MaxGPUInstances != 0 {
-		base.MIG.MaxGPUInstances = override.MaxGPUInstances
-	}
-	if len(override.SupportedProfiles) > 0 {
-		base.MIG.SupportedProfiles = override.SupportedProfiles
-	}
-	if len(override.GPUInstances) > 0 {
-		base.MIG.GPUInstances = override.GPUInstances
-	}
-	// Absent and present-but-empty differ here: an empty list is a partitioned
-	// board with every instance deleted, so the pointer is carried as given.
-	if override.Instances != nil {
-		base.MIG.Instances = override.Instances
-	}
-}
-
-// mergePlatformOverride merges per-field rather than replacing the block, so a
-// device can set its own module_id — the one field that varies between the GPUs
-// of a node — without restating the chassis, slot, tray, and host id it shares
-// with them.
-//
-// The block is copied before it is written to: GetDeviceConfig copies
-// DeviceDefaults shallowly, so every device's merge starts out pointing at the
-// same PlatformConfig. Editing that in place would give all of them whichever
-// module id was merged last.
-func mergePlatformOverride(base *DeviceConfig, override *PlatformConfig) {
-	if base.Platform == nil {
-		base.Platform = &PlatformConfig{}
-	} else {
-		clone := *base.Platform
-		base.Platform = &clone
-	}
-	if override.ChassisSerialNumber != "" {
-		base.Platform.ChassisSerialNumber = override.ChassisSerialNumber
-	}
-	if override.SlotNumber != 0 {
-		base.Platform.SlotNumber = override.SlotNumber
-	}
-	if override.TrayIndex != 0 {
-		base.Platform.TrayIndex = override.TrayIndex
-	}
-	if override.HostID != 0 {
-		base.Platform.HostID = override.HostID
-	}
-	if override.PeerType != "" {
-		base.Platform.PeerType = override.PeerType
-	}
-	if override.ModuleID != 0 {
-		base.Platform.ModuleID = override.ModuleID
-	}
-	if override.GPUFabricGUID != nil {
-		base.Platform.GPUFabricGUID = override.GPUFabricGUID
-	}
 }
 
 // applyTopologyOverlay rewrites yamlConfig.DeviceDefaults.Fabric (and any
@@ -1566,23 +1276,32 @@ func ApplyMIGProfilesOverlay(yamlConfig *YAMLConfig, configPath string) error {
 	if migPath == "" {
 		return nil
 	}
-	// Only "it is not there" means the board has no table. Any other failure
-	// is a table we cannot read — a mount part-way up, a permission fault —
-	// and reporting those as absence is destructive rather than merely wrong:
-	// the node agent stages the table beside every config it writes and
-	// withdraws it again when it compiles a board without one, so a transient
-	// error would take the partitions off a board that has them.
-	if _, err := os.Stat(migPath); err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("looking for MIG profiles %s: %w", migPath, err)
-		}
-		debugLog("[CONFIG] MIG profiles: no table at %s, board is not MIG-capable\n", migPath)
-		return nil
+	data, err := ReadMIGProfiles(migPath)
+	if err != nil || data == nil {
+		return err
 	}
-	data, err := os.ReadFile(migPath)
+	return AttachMIGProfiles(yamlConfig, data, migPath)
+}
+
+// ReadMIGProfiles distinguishes an absent table from a read failure. Callers
+// that hash and stage a table can use the same bytes they attach and validate.
+func ReadMIGProfiles(path string) ([]byte, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return fmt.Errorf("reading MIG profiles %s: %w", migPath, err)
+		return nil, fmt.Errorf("reading MIG profiles %s: %w", path, err)
 	}
+	// An existing empty file must still be parsed and rejected.
+	return data, nil
+}
+
+// AttachMIGProfiles applies the table bytes from path to a decoded profile.
+func AttachMIGProfiles(yamlConfig *YAMLConfig, data []byte, migPath string) error {
 	var doc MIGProfilesDocument
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return fmt.Errorf("parsing MIG profiles %s: %w", migPath, err)

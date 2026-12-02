@@ -190,5 +190,21 @@ nav:
         self.assertEqual(before, self.sources())
 
 
+class NodeAgentDeliveryDocsTests(unittest.TestCase):
+    def test_operator_prerequisites_are_linked_from_architecture_and_proposal(self):
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as site_dir:
+            config = load_config(str(root / "mkdocs.yml"), site_dir=site_dir, strict=True)
+            build(config)
+            site = Path(site_dir)
+            for page in ("components/node-daemon", "meps/0001-mokka-control-plane"):
+                with self.subTest(page=page):
+                    html = (site / page / "index.html").read_text()
+                    self.assertIn('href="../../tools/node-agent/#control-plane-source"', html)
+            html = (site / "tools/node-agent/index.html").read_text()
+            self.assertIn('id="control-plane-source"', html)
+            self.assertIn('href="../../meps/0001-mokka-control-plane/node-agent-delivery/"', html)
+
+
 if __name__ == "__main__":
     unittest.main()

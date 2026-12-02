@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  node-agent: Host NUMA simulation is supported only in file mode. Experimental control-plane delivery rejects NUMA simulation and leaves existing file-mode NUMA setup untouched.
+time: 2026-12-02T16:11:36Z
+custom:
+  Issue: "1086"

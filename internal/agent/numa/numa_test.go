@@ -19,6 +19,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/numatopology"
 	"github.com/NVIDIA/k8s-test-infra/internal/fsutil"
 	"github.com/NVIDIA/k8s-test-infra/internal/kubelet"
+	nvmlconfig "github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/config"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/yaml"
@@ -46,7 +47,10 @@ func testState() *agent.State {
 	return &agent.State{NodeShape: agent.NodeShape{Topology: agent.PCIeTopology{RootComplexes: []agent.RootComplex{
 		{ID: "pci0000:00", NUMANode: 0, DeviceBDFs: []string{"0000:07:00.0"}},
 		{ID: "pci0000:80", NUMANode: 1, DeviceBDFs: []string{"0000:87:00.0"}},
-	}}}, ConfigRaw: []byte("version: '1.0'\npcie_topology:\n  root_complexes:\n    - id: pci0000:00\n      numa_node: 0\n    - id: pci0000:80\n      numa_node: 1\n")}
+	}}}, NVML: &nvmlconfig.YAMLConfig{Version: "1.0", PCIeTopology: &nvmlconfig.PCIeTopologyConfig{RootComplexes: []nvmlconfig.RootComplexConfig{
+		{ID: "pci0000:00", NUMANode: 0, Devices: []string{"0000:07:00.0"}},
+		{ID: "pci0000:80", NUMANode: 1, Devices: []string{"0000:87:00.0"}},
+	}}}}
 }
 
 func TestResolveKeepsThreadsTogether(t *testing.T) {

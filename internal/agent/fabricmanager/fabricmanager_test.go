@@ -5,7 +5,9 @@ package fabricmanager
 
 import (
 	"context"
+	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -212,6 +214,49 @@ func TestDiscard_WithdrawsReadiness(t *testing.T) {
 
 func TestDiscard_NoOpBeforeStage(t *testing.T) {
 	require.NoError(t, New(host.New(t.TempDir()), Options{}).Discard(t.Context()))
+}
+
+type deliverySourceFunc func(context.Context, agent.DeliveryReconcile) error
+
+func (f deliverySourceFunc) Run(ctx context.Context, _ <-chan struct{}, reconcile agent.DeliveryReconcile) error {
+	return f(ctx, reconcile)
+}
+
+func TestDeliveryWithdrawsPersistedReadinessBeforeStage(t *testing.T) {
+	h := host.New(t.TempDir())
+	const stateDir = "/run/fabric-state"
+	dir := h.HostPath(stateDir)
+	marker := fabricmanager.MarkerPath(dir)
+	otherMarker := fabricmanager.MarkerPath(h.HostPath(fabricmanager.DefaultStateDir))
+	sibling := filepath.Join(dir, "unrelated")
+	require.NoError(t, fabricmanager.WriteReady(dir))
+	require.NoError(t, fabricmanager.WriteReady(h.HostPath(fabricmanager.DefaultStateDir)))
+	require.NoError(t, os.WriteFile(sibling, nil, 0o600))
+
+	s := New(h, Options{DeliveryStateDir: stateDir})
+	run := func(deliver deliverySourceFunc) error {
+		return agent.New(agent.Config{Simulators: []agent.Simulator{s}, Delivery: deliver, Log: zap.NewNop()}).Run(t.Context())
+	}
+	require.NoError(t, s.Discard(t.Context()))
+	require.FileExists(t, marker, "ordinary discard must leave a persisted marker alone")
+	require.NoError(t, run(func(context.Context, agent.DeliveryReconcile) error { return nil }))
+	require.FileExists(t, marker, "idle shutdown must leave a persisted marker alone")
+
+	denied := errors.New("withdrawal not authorized")
+	require.ErrorIs(t, run(func(ctx context.Context, reconcile agent.DeliveryReconcile) error {
+		return reconcile(ctx, nil, func() error { return denied })
+	}), denied)
+	require.FileExists(t, marker)
+
+	withdraw := func(ctx context.Context, reconcile agent.DeliveryReconcile) error {
+		return reconcile(ctx, nil, func() error { return nil })
+	}
+	require.NoError(t, run(withdraw))
+	require.NoFileExists(t, marker)
+	require.FileExists(t, otherMarker)
+	require.FileExists(t, sibling)
+	require.False(t, s.Ready())
+	require.NoError(t, run(withdraw), "an already removed marker must not block withdrawal")
 }
 
 func TestReload_IsNoOp(t *testing.T) {
