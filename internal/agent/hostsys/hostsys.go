@@ -38,6 +38,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
 	"github.com/NVIDIA/k8s-test-infra/internal/liveports"
 	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
+	"github.com/NVIDIA/k8s-test-infra/internal/staginggate"
 	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
 )
 
@@ -61,10 +62,13 @@ type Options struct {
 	// Probe checks that the kernel accepts node, a sysfs directory, as an
 	// overlay lower layer below layer. Nil probes with a real mount.
 	Probe func(layer, node string) error
-	// ProbeRetry is how long after a refused probe the agent reconciles
-	// again to retry it; each further refusal doubles it, up to
-	// maxProbeRetry. Zero uses defaultProbeRetry.
+	// ProbeRetry is how long after a refused probe the simulator probes
+	// again; each further refusal doubles it, up to maxProbeRetry. Zero uses
+	// defaultProbeRetry.
 	ProbeRetry time.Duration
+	// StagingLockPath is the agent's staging lock, which a retry holds
+	// shared while it updates the layer; empty takes none.
+	StagingLockPath string
 }
 
 // Retry delays for a refused probe. A kernel that refuses the overlay will
@@ -88,18 +92,20 @@ type Simulator struct {
 	accepted bool
 	// unlinked lists the live ports whose PCI function the rendered tree lacks.
 	unlinked []string
-	// requeue asks the agent to reconcile again, to retry a refused probe
-	// after retry; retrying says one is scheduled.
-	requeue  chan struct{}
+	// retry is the delay before the next retry of a refused probe; retrying
+	// says one is scheduled, and stopped that the agent stopped.
 	retry    time.Duration
 	retrying bool
+	stopped  bool
 	timer    *time.Timer
+
+	// work serializes the passes that change the layer: Apply and a retry.
+	work sync.Mutex
 }
 
 var (
 	_ agent.Simulator = (*Simulator)(nil)
 	_ agent.Applier   = (*Simulator)(nil)
-	_ agent.Requeuer  = (*Simulator)(nil)
 )
 
 // New returns the simulator for h.
@@ -116,12 +122,8 @@ func New(h *host.Host, opts Options) *Simulator {
 	if opts.ProbeRetry <= 0 {
 		opts.ProbeRetry = defaultProbeRetry
 	}
-	return &Simulator{host: h, opts: opts, off: "not staged yet", requeue: make(chan struct{}, 1), retry: opts.ProbeRetry}
+	return &Simulator{host: h, opts: opts, off: "not staged yet", retry: opts.ProbeRetry}
 }
-
-// Requeue implements agent.Requeuer: it fires when a refused probe is due
-// for a retry.
-func (s *Simulator) Requeue() <-chan struct{} { return s.requeue }
 
 // Name implements agent.Simulator.
 func (s *Simulator) Name() string { return name }
@@ -158,6 +160,11 @@ func (s *Simulator) Stage(context.Context, *agent.State) error { return nil }
 // serves its GPUs, and the Board says so. The NRI plugin decides on the layer
 // without the staging lock, which is why every change is made in place.
 func (s *Simulator) Apply(_ context.Context, state *agent.State) error {
+	s.work.Lock()
+	defer s.work.Unlock()
+	s.mu.Lock()
+	s.stopped = false
+	s.mu.Unlock()
 	switch {
 	case !s.opts.Enabled:
 		s.withdraw("the NodeNetworkSurfaces feature gate is off")
@@ -215,28 +222,52 @@ func (s *Simulator) probed(layer string) bool {
 	return true
 }
 
-// scheduleRetry has the agent reconcile again after the current delay, which
-// then doubles. Nothing else would: the agent reconciles on a profile change
-// or a restart.
+// scheduleRetry probes again after the current delay, which then doubles.
+// Nothing else would: the agent applies again only on a profile change or a
+// restart. The retry serves the layer itself rather than asking the agent to
+// reconcile, because a reconcile restages every simulator and closes the
+// staging gate to the containers created meanwhile.
 func (s *Simulator) scheduleRetry() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.retrying {
+	if s.retrying || s.stopped {
 		return
 	}
 	s.retrying = true
 	delay := s.retry
 	s.retry = min(2*s.retry, maxProbeRetry)
 	zap.L().Info("retrying the sysfs overlay probe", zap.Duration("after", delay))
-	s.timer = time.AfterFunc(delay, func() {
-		s.mu.Lock()
-		s.retrying = false
-		s.mu.Unlock()
-		select {
-		case s.requeue <- struct{}{}:
-		default:
+	s.timer = time.AfterFunc(delay, s.retryProbe)
+}
+
+// retryProbe serves the layer if the node still should, holding the shared
+// side of the staging lock, so it never copies the rendered tree while the
+// agent restages it. While the agent stages, it tries again later.
+func (s *Simulator) retryProbe() {
+	s.mu.Lock()
+	s.retrying = false
+	s.mu.Unlock()
+	if s.opts.StagingLockPath != "" {
+		lock, acquired, err := staginggate.Shared(s.opts.StagingLockPath)
+		if err != nil || !acquired {
+			if err != nil {
+				zap.L().Warn("taking the staging lock to retry the sysfs overlay probe", zap.Error(err))
+			}
+			s.scheduleRetry()
+			return
 		}
-	})
+		defer func() { _ = lock.Close() }()
+	}
+	s.work.Lock()
+	defer s.work.Unlock()
+	s.mu.Lock()
+	skip := s.stopped || s.off != "" || s.accepted
+	s.mu.Unlock()
+	if skip {
+		return
+	}
+	s.serve()
+	s.publish()
 }
 
 // render copies the rendered PCI root complexes and lookup links into the
@@ -349,10 +380,13 @@ func (s *Simulator) Revoke(context.Context) error { return nil }
 func (s *Simulator) Discard(_ context.Context) error {
 	zap.L().Info("discarding simulator", zap.String("simulator", name))
 	s.mu.Lock()
+	s.stopped = true
 	if s.timer != nil {
 		s.timer.Stop()
 	}
 	s.mu.Unlock()
+	s.work.Lock()
+	defer s.work.Unlock()
 	return prune(filepath.Join(syslayer.Dir(s.host.Root), syslayer.NetRelPath), func(string) bool { return false })
 }
 

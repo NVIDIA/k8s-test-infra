@@ -392,9 +392,10 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 	}
 
 	surfaces, err := failOpenSurfaces(h, board, surfaceOptions{
-		Enabled:        features.Enabled(features.NodeNetworkSurfaces),
-		PluginLockPath: deps.pluginLock,
-		Events:         deps.events,
+		Enabled:         features.Enabled(features.NodeNetworkSurfaces),
+		PluginLockPath:  deps.pluginLock,
+		Events:          deps.events,
+		StagingLockPath: cmd.String("staging-lock-path"),
 	})
 	if err != nil {
 		return nil, err
@@ -432,6 +433,8 @@ type surfaceOptions struct {
 	PluginLockPath string
 	// Events records on the node agent's pod.
 	Events agent.Events
+	// StagingLockPath is the agent's staging lock.
+	StagingLockPath string
 }
 
 // failOpenSurfaces builds the simulators that report on the Board instead of
@@ -450,9 +453,10 @@ func failOpenSurfaces(h *host.Host, board *health.Board, opts surfaceOptions) ([
 	return []agent.Simulator{
 		procDriver,
 		hostsys.New(h, hostsys.Options{
-			Enabled: opts.Enabled,
-			Events:  opts.Events,
-			Board:   board,
+			Enabled:         opts.Enabled,
+			Events:          opts.Events,
+			Board:           board,
+			StagingLockPath: opts.StagingLockPath,
 		}),
 	}, nil
 }
