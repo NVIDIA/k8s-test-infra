@@ -299,12 +299,13 @@ func TestLLDPDU(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, neighbor{Switch: "leaf-plane2", Port: "swp4"}, n)
 	require.EqualValues(t, 120, ttl)
-	require.Equal(t, []byte{0x02, 0x07, chassisIDMAC}, pdu[:3], "chassis ID: a MAC")
-	chassis := pdu[3:9]
-	require.Equal(t, []byte(switchChassis("leaf-plane2")), chassis)
-	require.Equal(t, byte(0x02), chassis[0]&0x03, "locally administered unicast")
-	require.Equal(t, chassis, []byte(switchChassis("leaf-plane2")), "the same chassis on every port of a switch")
-	require.NotEqual(t, chassis, []byte(switchChassis("leaf-plane3")))
+	require.Equal(t, []byte{0x02, 0x07, 0x04}, pdu[:3], "chassis ID TLV, 7 bytes, subtype MAC")
+	// The first six bytes of SHA-256("mokka-standin-switch/leaf-plane2"), made
+	// locally administered unicast; lldpcli shows them as 62:a2:31:57:b3:0a.
+	chassis := []byte{0x62, 0xa2, 0x31, 0x57, 0xb3, 0x0a}
+	require.Equal(t, chassis, pdu[3:9])
+	require.Equal(t, chassis, lldpdu("leaf-plane2", "swp1", lldpTTL)[3:9], "the same chassis on every port of a switch")
+	require.Equal(t, []byte{0x7a, 0x77, 0x1d, 0x59, 0x84, 0x85}, lldpdu("leaf-plane3", "swp4", lldpTTL)[3:9])
 
 	shutdown := lldpdu("leaf-plane2", "swp4", 0)
 	_, ttl, err = decodeLLDPDU(shutdown)
