@@ -44,6 +44,11 @@ func TestDeliveryWithdrawalDoesNotStageAnEmptyProfile(t *testing.T) {
 	require.NoError(t, a.applyDelivery(t.Context(), state, claim))
 	require.True(t, a.Staged().OK)
 
+	authErr := errors.New("cannot sync withdrawal intent")
+	require.ErrorIs(t, a.applyDelivery(t.Context(), nil, func() error { return authErr }), authErr)
+	require.True(t, a.Staged().OK, "withdrawal must not close publication before recording intent")
+	require.Zero(t, s.withdrawals)
+
 	s.withdrawErr = errors.New("cannot withdraw publication")
 	require.ErrorIs(t, a.applyDelivery(t.Context(), nil, nil), s.withdrawErr)
 	require.False(t, a.Staged().OK)
@@ -97,6 +102,22 @@ func TestDeliveryClaimFailureLeavesHostUntouched(t *testing.T) {
 	require.Zero(t, sim.stageCalls.Load())
 	require.Zero(t, sim.discards.Load())
 	require.Zero(t, sim.withdrawals)
+}
+
+func TestDeliveryEnrichmentFailureDoesNotAuthorizeMutation(t *testing.T) {
+	t.Parallel()
+	sim := &withdrawalSim{mockSimApplier: mockSimApplier{name: "driver"}}
+	enrichErr := errors.New("cannot enrich assignment")
+	a := New(Config{
+		Simulators: []Simulator{sim}, Log: zap.NewNop(),
+		Enrichers: []Enricher{enricherFunc{"test", func(*State) error { return enrichErr }}},
+	})
+	err := a.applyDelivery(t.Context(), &State{AssignmentRevision: 1}, func() error {
+		t.Fatal("an enrichment failure must not record a mutation intent")
+		return nil
+	})
+	require.ErrorIs(t, err, enrichErr)
+	require.Zero(t, sim.stageCalls.Load())
 }
 
 func TestDeliveryReportsSynchronousDaemonReloadFailure(t *testing.T) {

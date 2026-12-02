@@ -347,10 +347,19 @@ func merge(ctx context.Context, chans []<-chan struct{}) <-chan struct{} {
 // except sysoverlay's layer, which it changes only in place and serves only
 // once its marker is written.
 func (a *Agent) reconcile(ctx context.Context, state *State) error {
+	return a.reconcileBeforeStage(ctx, state, nil)
+}
+
+func (a *Agent) reconcileBeforeStage(ctx context.Context, state *State, beforeStage func() error) error {
 	a.reportNICs(state)
 	a.reportPCIDomains(state)
 	a.reportRDMASource(state)
 	if err := a.withStagingLock(ctx, func() error {
+		if beforeStage != nil {
+			if err := beforeStage(); err != nil {
+				return err
+			}
+		}
 		return a.stage(ctx, state)
 	}); err != nil {
 		return err

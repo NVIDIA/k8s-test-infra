@@ -27,8 +27,8 @@ const (
 var errCheckpointAbsent = fmt.Errorf("open delivery checkpoint: %w", os.ErrNotExist)
 
 // The caller owns a private, persistent directory and serializes commits.
-// A checkpoint stores ownership and the last successful input to reconciliation,
-// not the staged host files. Ownership can precede the first successful apply.
+// A checkpoint stores ownership, the last completed input, and any newer
+// input authorized to mutate the host, not the staged host files.
 type deliveryCheckpoint struct {
 	dir       string
 	authority string
@@ -39,12 +39,14 @@ type checkpointDocument struct {
 	Authority string                 `json:"authority"`
 	Owner     *delivery.NodeIdentity `json:"owner,omitempty"`
 	Snapshot  json.RawMessage        `json:"snapshot,omitempty"`
+	Intent    json.RawMessage        `json:"intent,omitempty"`
 }
 
 type checkpointContents struct {
 	ownershipKnown bool
 	owned          bool
-	snapshot       *delivery.Response // only set if the snapshot is usable for the verified Node and authority
+	snapshot       *delivery.Response // last completed reconcile for the verified Node and authority
+	intent         *delivery.Response // durable floor for fresh offers (not an applied receipt)
 }
 
 func (s deliveryCheckpoint) openDir() (*os.File, error) {
@@ -97,17 +99,31 @@ func (doc checkpointDocument) forNode(node delivery.NodeIdentity, authority stri
 	if doc.Owner != nil && *doc.Owner != node {
 		return contents, errors.New("checkpoint owner does not match the verified Node")
 	}
-	if len(doc.Snapshot) == 0 {
-		return contents, nil
+	request := delivery.Request{Node: node}
+	var snapshot, intent *delivery.Response
+	if len(doc.Snapshot) != 0 {
+		decoded, err := delivery.DecodeResponse(doc.Snapshot, request)
+		if err != nil {
+			return contents, err
+		}
+		if decoded.State == delivery.Assigned && !contents.owned {
+			return contents, errors.New("assigned checkpoint has no delivery owner")
+		}
+		snapshot = &decoded
 	}
-	snapshot, err := delivery.DecodeResponse(doc.Snapshot, delivery.Request{Node: node})
-	if err != nil {
-		return contents, err
+	if len(doc.Intent) != 0 {
+		decoded, err := delivery.DecodeResponse(doc.Intent, request)
+		if err != nil {
+			return contents, fmt.Errorf("decode delivery mutation intent: %w", err)
+		}
+		if snapshot != nil {
+			if err := decoded.ValidateSuccessor(*snapshot); err != nil {
+				return contents, fmt.Errorf("validate delivery mutation intent: %w", err)
+			}
+		}
+		intent = &decoded
 	}
-	if snapshot.State == delivery.Assigned && !contents.owned {
-		return checkpointContents{}, errors.New("assigned checkpoint has no delivery owner")
-	}
-	contents.snapshot = &snapshot
+	contents.snapshot, contents.intent = snapshot, intent
 	return contents, nil
 }
 
@@ -138,12 +154,6 @@ func readCheckpoint(dir *os.File) (_ []byte, err error) {
 	return data, nil
 }
 
-// claim is the write-ahead record for host mutation. It retains any previous
-// cursor without acknowledging the assignment about to be applied.
-func (s deliveryCheckpoint) claim(node delivery.NodeIdentity, committed *delivery.Response) error {
-	return s.write(&node, committed)
-}
-
 // save promotes a reconciled snapshot and releases ownership on a tombstone.
 // A directory sync failure must not advance the caller's cursor even if a new
 // record is already visible to a process that subsequently starts.
@@ -152,15 +162,23 @@ func (s deliveryCheckpoint) save(snapshot delivery.Response) error {
 	if snapshot.State == delivery.Assigned {
 		owner = &snapshot.Node
 	}
-	return s.write(owner, &snapshot)
+	return s.record(owner, &snapshot, nil)
 }
 
-func (s deliveryCheckpoint) write(owner *delivery.NodeIdentity, snapshot *delivery.Response) (err error) {
+// record atomically updates the write-ahead intent and ownership without
+// acknowledging the intent. The caller passes the existing applied receipt.
+func (s deliveryCheckpoint) record(owner *delivery.NodeIdentity, snapshot, intent *delivery.Response) (err error) {
 	doc := checkpointDocument{Version: checkpointVersion, Authority: s.authority, Owner: owner}
 	if snapshot != nil {
 		doc.Snapshot, err = json.Marshal(snapshot)
 		if err != nil {
 			return fmt.Errorf("encode delivery snapshot: %w", err)
+		}
+	}
+	if intent != nil {
+		doc.Intent, err = json.Marshal(intent)
+		if err != nil {
+			return fmt.Errorf("encode delivery mutation intent: %w", err)
 		}
 	}
 	data, err := json.Marshal(doc)

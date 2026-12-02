@@ -24,39 +24,53 @@ func (f fetchSnapshot) Fetch(ctx context.Context, req delivery.Request) (deliver
 }
 
 type memoryCheckpoint struct {
-	stored delivery.Response
-	owner  delivery.NodeIdentity
-	err    error
+	stored    delivery.Response
+	owner     *delivery.NodeIdentity
+	intent    *delivery.Response
+	recordErr error
+	err       error
 }
 
 func (m *memoryCheckpoint) load(node delivery.NodeIdentity) (checkpointContents, error) {
-	cached := checkpointContents{ownershipKnown: true, owned: m.owner.NodeUID != ""}
+	cached := checkpointContents{ownershipKnown: true, owned: m.owner != nil}
 	if m.stored.Node == node {
-		cached.snapshot = &m.stored
+		committed := m.stored
+		cached.snapshot = &committed
+	}
+	if m.intent != nil && m.intent.Node == node {
+		cached.intent = m.intent
 	}
 	return cached, nil
 }
 
-func (m *memoryCheckpoint) claim(node delivery.NodeIdentity, _ *delivery.Response) error {
-	m.owner = node
+func (m *memoryCheckpoint) record(owner *delivery.NodeIdentity, snapshot, intent *delivery.Response) error {
+	if m.recordErr != nil {
+		return m.recordErr
+	}
+	m.owner, m.intent = nil, intent
+	if owner != nil {
+		m.owner = new(*owner)
+	}
+	m.stored = delivery.Response{}
+	if snapshot != nil {
+		m.stored = *snapshot
+	}
 	return nil
 }
 
 func (m *memoryCheckpoint) clear() error {
-	m.owner = delivery.NodeIdentity{}
-	m.stored = delivery.Response{}
-	return nil
+	return m.record(nil, nil, nil)
 }
 
 func (m *memoryCheckpoint) save(r delivery.Response) error {
 	if m.err != nil {
 		return m.err
 	}
-	m.stored = r
-	if r.State == delivery.Unassigned {
-		m.owner = delivery.NodeIdentity{}
+	var owner *delivery.NodeIdentity
+	if r.State == delivery.Assigned {
+		owner = &r.Node
 	}
-	return nil
+	return m.record(owner, &r, nil)
 }
 
 func TestPollOnlyAdvancesAfterApplyAndCheckpoint(t *testing.T) {
@@ -204,7 +218,7 @@ func TestColdPollFencesInitialPartialApply(t *testing.T) {
 		require.NoError(t, claim())
 		cached, err := store.load(snapshot.Node)
 		require.NoError(t, err)
-		require.Equal(t, checkpointContents{ownershipKnown: true, owned: true}, cached, "persist ownership, not a cursor, before publication")
+		require.Equal(t, checkpointContents{ownershipKnown: true, owned: true, intent: &snapshot}, cached, "persist intent and ownership, not an applied receipt, before publication")
 		return partialErr
 	})
 	require.ErrorIs(t, err, partialErr)
@@ -229,8 +243,13 @@ func TestColdPollFencesInitialPartialApply(t *testing.T) {
 	require.True(t, cached.owned, "keep ownership while withdrawal is incomplete")
 	withdrawErr = nil
 	require.ErrorIs(t, s.poll(t.Context(), &p, apply), outage)
-	_, err = store.load(snapshot.Node)
-	require.ErrorIs(t, err, os.ErrNotExist)
+	cached, err = store.load(snapshot.Node)
+	require.NoError(t, err)
+	require.Equal(t, checkpointContents{ownershipKnown: true, intent: &snapshot}, cached, "cleanup releases ownership without forgetting the floor")
+	lower := snapshot
+	lower.RackDeliveryGeneration--
+	s.client = fetchSnapshot(func(context.Context, delivery.Request) (delivery.Response, error) { return lower, nil })
+	require.ErrorContains(t, s.poll(t.Context(), &p, apply), "regresses the last-applied cursor")
 }
 
 func TestFirstTombstoneDoesNotWithdrawUnownedHost(t *testing.T) {

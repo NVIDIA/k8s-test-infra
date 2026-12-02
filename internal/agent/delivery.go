@@ -16,9 +16,10 @@ type DeliveredStateSource interface {
 	Run(context.Context, <-chan struct{}, DeliveryReconcile) error
 }
 
-// DeliveryReconcile calls claim before mutating the host for an assignment.
-// A withdrawal has nil state and needs no claim.
-type DeliveryReconcile func(ctx context.Context, state *State, claim func() error) error
+// DeliveryReconcile calls authorize after enrichment and before host mutation.
+// A nil state withdraws the assignment. A nil authorize is allowed only for
+// withdrawal already authorized by an existing ownership record.
+type DeliveryReconcile func(ctx context.Context, state *State, authorize func() error) error
 
 type daemonRun struct {
 	cancel context.CancelFunc
@@ -58,19 +59,27 @@ func (a *Agent) applySimulator(ctx context.Context, app Applier, state *State) e
 	return app.Apply(ctx, state)
 }
 
-func (a *Agent) applyDelivery(ctx context.Context, state *State, claim func() error) error {
+func (a *Agent) applyDelivery(ctx context.Context, state *State, authorize func() error) error {
 	if state == nil {
+		if authorize != nil {
+			if err := authorize(); err != nil {
+				return fmt.Errorf("authorize delivery withdrawal: %w", err)
+			}
+		}
 		return a.withdrawDelivery(ctx)
 	}
 	enriched, err := a.enrich(ctx, state)
 	if err != nil {
 		return err
 	}
-	if err := claim(); err != nil {
-		return fmt.Errorf("record delivery ownership: %w", err)
+	beforeStage := func() error {
+		if err := authorize(); err != nil {
+			return fmt.Errorf("authorize delivery assignment: %w", err)
+		}
+		a.deliveryTouched = true
+		return nil
 	}
-	a.deliveryTouched = true
-	if err := a.reconcile(ctx, enriched); err != nil {
+	if err := a.reconcileBeforeStage(ctx, enriched, beforeStage); err != nil {
 		return err
 	}
 	for _, sim := range a.simulators {
