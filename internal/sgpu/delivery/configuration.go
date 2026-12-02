@@ -55,13 +55,8 @@ func validateSystem(config *nvmlconfig.YAMLConfig) error {
 	if system.DriverVersion == "" || system.NVMLVersion == "" || system.CUDAVersion == "" || system.CUDAVersionMajor <= 0 || system.CUDAVersionMinor < 0 {
 		return errors.New("nvml.system requires resolved driver, NVML and CUDA versions")
 	}
-	// The node agent uses the delivered version in shim filenames.
-	if !safeDriverVersion(system.DriverVersion) {
-		return errors.New("nvml.system.driver_version must be a safe filename component")
-	}
-	// The NVML and CUDA compatibility symlinks already use the .so.1 name.
-	if system.DriverVersion == "1" {
-		return errors.New(`nvml.system.driver_version "1" is reserved for shim compatibility links`)
+	if err := validateDriverVersion(system.DriverVersion); err != nil {
+		return err
 	}
 	if system.NumDevices <= 0 || system.NumDevices > nvmlconfig.MaxDevices || system.NumDevices != len(config.Devices) {
 		return fmt.Errorf("nvml.system.num_devices must be between 1 and %d and match the explicit device list", nvmlconfig.MaxDevices)
@@ -69,8 +64,16 @@ func validateSystem(config *nvmlconfig.YAMLConfig) error {
 	return nil
 }
 
-func safeDriverVersion(version string) bool {
-	return version != "." && version != ".." && driverVersionComponent.MatchString(version)
+func validateDriverVersion(version string) error {
+	// The node agent uses the delivered version in shim filenames.
+	if version == "." || version == ".." || !driverVersionComponent.MatchString(version) {
+		return errors.New("nvml.system.driver_version must be a safe filename component")
+	}
+	// The NVML and CUDA compatibility symlinks already use the .so.1 name.
+	if version == "1" {
+		return errors.New(`nvml.system.driver_version "1" is reserved for shim compatibility links`)
+	}
+	return nil
 }
 
 func validateDevices(config *nvmlconfig.YAMLConfig) error {

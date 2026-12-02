@@ -72,11 +72,7 @@ func ensureHostAssetReservation(dir *os.File, checkVacant func() error) error {
 	// An interrupted bootstrap can leave only the empty no-owner receipt.
 	// Never adopt other receipts without a reservation, and repeat the host
 	// vacancy check even when that empty receipt already exists.
-	data, err := readCheckpoint(dir)
-	if err == nil && !bytes.Equal(data, []byte(noOwnerCheckpoint)) {
-		return errors.New("existing delivery checkpoint has no host asset reservation; resolve host state offline before starting delivery")
-	}
-	if err != nil && !errors.Is(err, errCheckpointAbsent) {
+	if err := checkUnreservedCheckpoint(dir); err != nil {
 		return err
 	}
 	if err := checkVacant(); err != nil {
@@ -94,6 +90,17 @@ func ensureHostAssetReservation(dir *os.File, checkVacant func() error) error {
 	}
 	marker := os.NewFile(uintptr(markerFD), hostAssetReservation)
 	return errors.Join(marker.Sync(), marker.Close())
+}
+
+func checkUnreservedCheckpoint(dir *os.File) error {
+	data, err := readCheckpoint(dir)
+	if err == nil && !bytes.Equal(data, []byte(noOwnerCheckpoint)) {
+		return errors.New("existing delivery checkpoint has no host asset reservation; resolve host state offline before starting delivery")
+	}
+	if errors.Is(err, errCheckpointAbsent) {
+		return nil
+	}
+	return err
 }
 
 func validHostAssetReservation(info unix.Stat_t) bool {
