@@ -34,6 +34,9 @@ func agentSources(cmd *cli.Command, log *zap.Logger) (agent.StateSource, agent.D
 		}
 		return source.NewFileSource(path, cmd.String("topology"), cmd.Duration("resync-interval"), log), nil, nil
 	case "control-plane":
+		if cmd.Bool("numa-simulation") {
+			return nil, nil, errors.New("--numa-simulation is not supported with --config-source=control-plane: kubelet restart recovery must not depend on the agent Pod")
+		}
 		if err := validateDeliveryRuntime(cmd); err != nil {
 			return nil, nil, err
 		}

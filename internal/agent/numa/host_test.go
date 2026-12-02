@@ -117,28 +117,27 @@ func TestHostApplyMountsConfigWithoutChangingOriginalAndRestores(t *testing.T) {
 	require.Contains(t, *calls, "systemctl start kubelet")
 }
 
-func TestDeliveryWithdrawalRestartsKubeletAfterCancellation(t *testing.T) {
+func TestHostRestoreRestartsKubeletAfterCancellation(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	withdrawing := false
+	restoring := false
 	setup, calls := hostFixture(t, func(ops *hostOperations) {
 		run := ops.run
 		ops.run = func(ctx context.Context, name string, args ...string) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if withdrawing && name == "systemctl" && args[0] == "stop" && args[1] == "kubelet" {
+			if restoring && name == "systemctl" && args[0] == "stop" && args[1] == "kubelet" {
 				cancel() // The caller goes away as kubelet stops.
 			}
 			return run(ctx, name, args...)
 		}
 	})
 	require.NoError(t, setup.apply(t.Context()))
-	sim := &Simulator{host: setup.host, setup: setup}
-	withdrawing = true
+	restoring = true
 	*calls = nil
-	require.ErrorIs(t, sim.RevokeDelivery(ctx), context.Canceled)
+	require.ErrorIs(t, setup.restore(ctx), context.Canceled)
 	require.Equal(t, []string{
 		"systemctl stop kubelet",
 		"umount " + setup.host.HostPath(kubeletConfig),
@@ -147,25 +146,25 @@ func TestDeliveryWithdrawalRestartsKubeletAfterCancellation(t *testing.T) {
 		"systemctl start kubelet",
 	}, *calls)
 	require.FileExists(t, setup.host.RunPath(appliedRel), "an unverified restore must remain retryable")
-	withdrawing = false
-	require.NoError(t, sim.RevokeDelivery(t.Context()))
+	restoring = false
+	require.NoError(t, setup.restore(t.Context()))
 	require.NoFileExists(t, setup.host.RunPath(appliedRel))
 }
 
-func TestDeliveryWithdrawalReservesTimeToRestartKubelet(t *testing.T) {
+func TestHostRestoreReservesTimeToRestartKubelet(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		withdrawing := false
+		restoring := false
 		unmountErr := errors.New("unmount did not complete")
 		setup, calls := hostFixture(t, func(ops *hostOperations) {
 			run := ops.run
 			ops.run = func(ctx context.Context, name string, args ...string) error {
-				if withdrawing && name == "umount" {
+				if restoring && name == "umount" {
 					<-ctx.Done()
 					return errors.Join(unmountErr, ctx.Err())
 				}
 				err := run(ctx, name, args...)
-				if withdrawing && name == "systemctl" && args[0] == "start" {
+				if restoring && name == "systemctl" && args[0] == "start" {
 					require.NoError(t, ctx.Err(), "restart needs time even after restoration times out")
 					<-ctx.Done()
 					return ctx.Err()
@@ -174,11 +173,10 @@ func TestDeliveryWithdrawalReservesTimeToRestartKubelet(t *testing.T) {
 			}
 		})
 		require.NoError(t, setup.apply(t.Context()))
-		sim := &Simulator{host: setup.host, setup: setup}
-		withdrawing = true
+		restoring = true
 		*calls = nil
 		started := time.Now()
-		err := sim.RevokeDelivery(t.Context())
+		err := setup.restore(t.Context())
 		require.ErrorIs(t, err, unmountErr)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.ErrorContains(t, err, "start kubelet after NUMA restore")

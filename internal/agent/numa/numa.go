@@ -209,27 +209,6 @@ func (s *Simulator) stageHelper() error {
 // Revoke keeps node state across pod teardown; explicit disable restores it.
 func (s *Simulator) Revoke(context.Context) error { return nil }
 
-// RevokeDelivery restores kubelet configuration and mounts owned by the
-// assignment. Unlike Pod replacement, withdrawal must not leave the simulated
-// topology in place. The outer reconcile retries a failed restore.
-func (s *Simulator) RevokeDelivery(ctx context.Context) error {
-	s.ready.Store(false)
-	s.scheduleRetry(nil)
-	_, err := readApplied(s.host)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			return err
-		}
-		registered, err := kubelet.BootResetRegistered(s.host)
-		if err != nil || !registered {
-			return err
-		}
-	}
-	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
-	defer cancel()
-	return s.setup.restore(ctx)
-}
-
 // Discard retains staging files and the boot helper across pod replacement.
 func (s *Simulator) Discard(context.Context) error { return nil }
 

@@ -76,7 +76,7 @@ func startCommand() *cli.Command {
 			&cli.StringFlag{Name: "control-plane-token-file", Usage: "path to the rotating Mokka delivery bearer token, not the Kubernetes API token"},
 			&cli.StringFlag{Name: "control-plane-checkpoint-dir", Usage: "existing agent-owned persistent 0700 directory for the last applied snapshot"},
 			&cli.DurationFlag{Name: "control-plane-poll-interval", Value: 30 * time.Second, Usage: "interval between successful control-plane polls"},
-			&cli.BoolFlag{Name: "numa-simulation", Usage: "simulate the host NUMA topology and configure and restart kubelet", Sources: cli.EnvVars("MOKKA_NUMA_SIMULATION")},
+			&cli.BoolFlag{Name: "numa-simulation", Usage: "simulate the host NUMA topology and configure and restart kubelet (file mode only)", Sources: cli.EnvVars("MOKKA_NUMA_SIMULATION")},
 			&cli.StringFlag{Name: "numa-memory-manager-policy", Value: "none", Usage: "Memory Manager policy (none or static)", Sources: cli.EnvVars("MOKKA_NUMA_MEMORY_MANAGER_POLICY")},
 			&cli.StringFlag{Name: "numa-system-reserved-cpu", Usage: "system CPU reservation instead of an explicit reserved CPU list", Sources: cli.EnvVars("MOKKA_NUMA_SYSTEM_RESERVED_CPU")},
 			&cli.StringFlag{Name: "numa-system-reserved-memory", Value: "256Mi", Usage: "system memory reservation when Memory Manager is Static", Sources: cli.EnvVars("MOKKA_NUMA_SYSTEM_RESERVED_MEMORY")},
@@ -455,8 +455,12 @@ type simulatorDeps struct {
 	netdev     agent.Simulator
 }
 
-func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps simulatorDeps) ([]agent.Simulator, error) {
-	numaSimulator, err := numa.New(h, numa.Options{
+func fileModeNUMA(cmd *cli.Command, h *host.Host) ([]agent.Simulator, error) {
+	// Even a disabled NUMA simulator restores prior file-mode state on Apply.
+	if cmd.String("config-source") != "file" {
+		return nil, nil
+	}
+	sim, err := numa.New(h, numa.Options{
 		Enabled:              cmd.Bool("numa-simulation"),
 		Policy:               cmd.String("numa-topology-manager-policy"),
 		CPUManagerPolicy:     cmd.String("numa-cpu-manager-policy"),
@@ -468,7 +472,14 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 	if err != nil {
 		return nil, err
 	}
+	return []agent.Simulator{sim}, nil
+}
 
+func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps simulatorDeps) ([]agent.Simulator, error) {
+	numaSims, err := fileModeNUMA(cmd, h)
+	if err != nil {
+		return nil, err
+	}
 	surfaces, err := failOpenSurfaces(h, board, surfaceOptions{
 		PCIDiscovery:    cmd.Bool("pci-discovery"),
 		Enabled:         features.Enabled(features.NodeNetworkSurfaces),
@@ -480,8 +491,7 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 	if err != nil {
 		return nil, err
 	}
-	return append([]agent.Simulator{
-		numaSimulator,
+	sims := append(numaSims,
 		gpudriver.New(h),
 		pcibus.New(h, pcibus.Options{}),
 		deps.netdev,
@@ -498,7 +508,8 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 			InitDelay: cmd.Duration("fabricmanager-init-delay"),
 		}),
 		deps.ib,
-	}, surfaces...), nil
+	)
+	return append(sims, surfaces...), nil
 }
 
 // surfaceOptions are the settings the fail-open surfaces share.
