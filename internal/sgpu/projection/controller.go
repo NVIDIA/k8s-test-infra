@@ -116,8 +116,10 @@ type NodePatcher interface {
 
 // Controller applies projections and tracks exact cleanup acknowledgements.
 type Controller struct {
-	cache   Cache
-	patcher NodePatcher
+	// WaitForKWOKCleanup optionally gates slot reuse on the data plane acknowledgement.
+	WaitForKWOKCleanup func(context.Context, *mokkav1alpha1.SGPURack, sgpurelease.Cleanup) error
+	cache              Cache
+	patcher            NodePatcher
 
 	mu                  sync.RWMutex
 	outcomes            map[bindingKey]Outcome
@@ -327,15 +329,23 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 		rack = nil
 	}
 	outcome := cleanupOutcome(needed)
+	finish := func(reason string) (Outcome, error) {
+		if rack != nil && rack.Spec.NodeType == mokkav1alpha1.NodeTypeKWOK && c.WaitForKWOKCleanup != nil {
+			if err := c.WaitForKWOKCleanup(ctx, rack, needed); err != nil {
+				return outcome, err
+			}
+		}
+		return c.completeCleanup(needed, outcome, reason, exactBindingPresent), nil
+	}
 	node, err := c.cache.Node(ctx, needed.Binding.Node.Name)
 	if apierrors.IsNotFound(err) {
-		return c.completeCleanup(needed, outcome, ReasonExactNodeAbsent, exactBindingPresent), nil
+		return finish(ReasonExactNodeAbsent)
 	}
 	if err != nil {
 		return c.failCleanup(outcome, fmt.Errorf("get Node %q: %w", needed.Binding.Node.Name, err), exactBindingPresent)
 	}
 	if node.UID != needed.Binding.Node.UID {
-		return c.completeCleanup(needed, outcome, ReasonExactNodeAbsent, exactBindingPresent), nil
+		return finish(ReasonExactNodeAbsent)
 	}
 	if fields, blocked := c.blockedCleanup(needed, node); blocked {
 		outcome, conflict := conflictOutcome(outcome, node.Name, fields)
@@ -346,6 +356,10 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 	encoded := node.Annotations[sgpumetadata.AssignmentAnnotation]
 	tombstone, release := releaseTombstone(encoded, needed)
 	if !release {
+		binding, err := sgpuassignment.DecodeAssignment(encoded)
+		if err == nil && binding.Tombstone() && binding.NodeUID == needed.Binding.Node.UID && binding.Generation == needed.AssignmentGeneration+1 {
+			return finish(ReasonCleaned)
+		}
 		return c.completeCleanup(needed, outcome, ReasonCleaned, exactBindingPresent), nil
 	}
 
@@ -417,7 +431,7 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 		), exactBindingPresent)
 	}
 	if response.UID != node.UID {
-		return c.completeCleanup(needed, outcome, ReasonExactNodeAbsent, exactBindingPresent), nil
+		return finish(ReasonExactNodeAbsent)
 	}
 	retained := retainedCleanupFields(response, encoded)
 	if len(held) == 0 && response.Annotations[sgpumetadata.AssignmentAnnotation] != tombstone {
@@ -435,7 +449,7 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 	}
 	zap.L().Info("Released sGPU assignment on Node",
 		append(outcomeFields(outcome), zap.String("reason", string(needed.Reason)))...)
-	return c.completeCleanup(needed, outcome, ReasonCleaned, exactBindingPresent), nil
+	return finish(ReasonCleaned)
 }
 
 // Ready reports whether an exact cleanup acknowledgement is pending.

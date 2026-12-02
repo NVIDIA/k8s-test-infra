@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	applycore "k8s.io/client-go/applyconfigurations/core/v1"
 	coreinformers "k8s.io/client-go/informers/core/v1"
@@ -25,6 +26,7 @@ import (
 	mokkav1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/allocate"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/assignment"
+	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/inventory"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/metadata"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/projection"
 )
@@ -113,12 +115,29 @@ func (p *nodeResourcePublisher) enqueue(obj any) {
 	}
 }
 
+// A Node tombstone can arrive without a new rack publication. Reconcile the
+// durable binding even when this replica has never fetched its hardware.
+func (p *nodeResourcePublisher) enqueueCleanup(uid types.UID) {
+	racks, err := p.racks.GetIndexer().ByIndex(inventory.RackByNodeUIDIndex, string(uid))
+	if err != nil {
+		return
+	}
+	for _, obj := range racks {
+		p.views.pods.allocations.Add(obj.(*mokkav1.SGPURack).Name)
+	}
+}
+
 func (p *nodeResourcePublisher) nodeUpdated(old, current any) {
 	a, b := old.(*nodeObservation), current.(*nodeObservation)
 	if a.UID != b.UID {
+		p.enqueueCleanup(a.UID)
 		p.views.forgetNode(a.UID)
 	}
-	if a.UID != b.UID || a.assignment != b.assignment || a.gpu != b.gpu || a.ownership != b.ownership || a.kwok != b.kwok || a.assigned != b.assigned || !maps.Equal(a.Labels, b.Labels) {
+	bindingChanged := a.UID != b.UID || a.assignment != b.assignment
+	if bindingChanged {
+		p.enqueueCleanup(b.UID)
+	}
+	if bindingChanged || a.gpu != b.gpu || a.ownership != b.ownership || a.kwok != b.kwok || a.assigned != b.assigned || !maps.Equal(a.Labels, b.Labels) {
 		p.enqueue(b)
 	}
 }
@@ -133,6 +152,7 @@ func (p *nodeResourcePublisher) run(ctx context.Context) error {
 			obj = t.Obj
 		}
 		if n, ok := obj.(*nodeObservation); ok {
+			p.enqueueCleanup(n.UID)
 			p.views.forgetNode(n.UID)
 		}
 	}})
@@ -177,6 +197,11 @@ func (p *nodeResourcePublisher) reconcile(ctx context.Context, name string) erro
 	}
 	raw := node.Annotations[metadata.AssignmentAnnotation]
 	if !isKWOK(node.ObjectMeta) || raw == "" || node.Labels[metadata.AssignedLabel] != "true" {
+		// The rack worker removes allocations before it withdraws Node fields.
+		racks, err := p.racks.GetIndexer().ByIndex(inventory.RackByNodeUIDIndex, string(node.UID))
+		if err != nil || len(racks) != 0 {
+			return err
+		}
 		return p.publishResources(ctx, node, nil)
 	}
 	desired, err := p.desiredLabels(node)
