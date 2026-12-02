@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -57,7 +58,7 @@ func newFixture(t *testing.T) *fixture {
 }
 
 func (f *fixture) simulator(enabled bool) *Simulator {
-	return New(f.host, Options{Enabled: enabled, Events: f.events, Probe: func(layer, node string) error {
+	return New(f.host, Options{Enabled: enabled, Events: f.events, ProbeRetry: time.Millisecond, Probe: func(layer, node string) error {
 		f.probed++
 		require.Equal(f.t, filepath.Join(syslayer.Dir(f.host.Root), "devices"), layer)
 		require.Equal(f.t, f.host.SysPath("devices"), node)
@@ -187,6 +188,11 @@ func TestReportsAKernelThatRefusesTheOverlay(t *testing.T) {
 	require.Equal(t, health.Probe{Reason: f.refuse.Error()}, component(sim))
 	require.Equal(t, []string{"Warning " + ReasonUnavailable + ": selected containers get the node's /sys, without the simulated NICs: " + f.refuse.Error()}, f.events.list())
 
+	select {
+	case <-sim.Requeue():
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "a refused probe asks for a retry")
+	}
 	f.refuse = nil
 	require.NoError(t, sim.Apply(t.Context(), nicNode()))
 	require.FileExists(t, syslayer.ReadyPath(f.host.Root))
