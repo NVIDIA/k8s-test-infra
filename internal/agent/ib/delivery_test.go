@@ -1,0 +1,140 @@
+// Copyright 2026 NVIDIA CORPORATION
+// SPDX-License-Identifier: Apache-2.0
+
+package ib
+
+import (
+	"context"
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/agent"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/fabricmanager"
+	"github.com/NVIDIA/k8s-test-infra/internal/ib/protocol"
+)
+
+type deliveryRequest struct {
+	state  *agent.State
+	result chan error
+}
+
+type testDelivery chan deliveryRequest
+
+func (d testDelivery) Run(ctx context.Context, _ <-chan struct{}, apply func(context.Context, *agent.State) error) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case req := <-d:
+			req.result <- apply(ctx, req.state)
+		}
+	}
+}
+
+func startTestDelivery(t *testing.T, sims ...agent.Simulator) func(*agent.State) error {
+	t.Helper()
+	source := make(testDelivery)
+	a := agent.New(agent.Config{Simulators: sims, Delivery: source, Log: zap.NewNop()})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Error("agent did not stop")
+		}
+	})
+	return func(state *agent.State) error {
+		t.Helper()
+		result := make(chan error, 1)
+		source <- deliveryRequest{state: state, result: result}
+		select {
+		case err := <-result:
+			return err
+		case <-time.After(10 * time.Second):
+			t.Fatal("delivery did not return after bounded listener failure")
+			return nil
+		}
+	}
+}
+
+func TestDeliveryWaitsForCurrentIBListener(t *testing.T) {
+	for _, reload := range []bool{false, true} {
+		name := "initial bind"
+		if reload {
+			name = "shape change"
+		}
+		t.Run(name, func(t *testing.T) {
+			isolateSources(t)
+			socket := socketPathFor(t)
+			s := New(newTestHost(t), Options{Mode: ModeFull, SocketPath: socket})
+			apply := startTestDelivery(t, s)
+			shape := testNetwork()
+			if reload {
+				require.NoError(t, apply(testState(shape)))
+				requireDialable(t, socket)
+				// The old listener is still serving, but cannot satisfy the new shape.
+				require.NoError(t, os.Rename(socket, socket+".old"))
+			}
+			// A non-empty directory cannot be removed by Listen or the old listener's Close.
+			require.NoError(t, os.Mkdir(socket, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(socket, "occupant"), []byte("x"), 0o644))
+			shape.HCACount = 4
+			state := testState(shape)
+			require.ErrorIs(t, apply(state), context.DeadlineExceeded, "delivery must not complete with the offered listener blocked")
+			require.False(t, s.Ready())
+
+			require.NoError(t, os.RemoveAll(socket))
+			require.NoError(t, apply(state), "the same offer must complete once the listener can start")
+			requireIBPort(t, socket, "mlx5_3")
+		})
+	}
+}
+
+func TestDeliveryDoesNotWaitForOptionalIBOrFabricManager(t *testing.T) {
+	for _, tc := range []struct {
+		mode  Mode
+		shape agent.NetworkShape
+	}{
+		{ModeOff, testNetwork()},
+		{ModeSysfs, testNetwork()},
+		{ModeFull, agent.NetworkShape{}},
+	} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			isolateSources(t)
+			h := newTestHost(t)
+			socket := socketPathFor(t)
+			s := New(h, Options{Mode: tc.mode, SocketPath: socket})
+			fm := fabricmanager.New(h, fabricmanager.Options{InitDelay: time.Minute})
+			state := testState(tc.shape)
+			state.Fabric.ManagerStateDir = "/fabricmanager"
+			require.NoError(t, startTestDelivery(t, s, fm)(state))
+			require.False(t, fm.Ready(), "delivery must not wait for intentional fabricmanager initialization")
+			require.NoFileExists(t, socket)
+		})
+	}
+}
+
+func requireIBPort(t *testing.T, socket, caName string) {
+	t.Helper()
+	c, err := net.DialTimeout("unix", socket, time.Second)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+	require.NoError(t, c.SetDeadline(time.Now().Add(time.Second)))
+	require.NoError(t, protocol.WriteMessage(c, protocol.TypeOpen, protocol.OpenReq{CAName: caName, Port: 1}))
+	var env protocol.Envelope
+	require.NoError(t, protocol.ReadEnvelope(c, &env))
+	var response protocol.OpenResp
+	require.NoError(t, protocol.DecodeBody(env, &response))
+	require.Empty(t, response.Error)
+	require.NotZero(t, response.Handle)
+}

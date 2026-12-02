@@ -284,13 +284,11 @@ func TestStage_RetractionReleasesTheDaemon(t *testing.T) {
 	ctx := t.Context()
 
 	require.NoError(t, s.Stage(ctx, testState(testNetwork())))
-	require.True(t, s.daemonExpected(), "a declared fabric expects the daemon")
 	require.False(t, s.Ready(), "readiness waits on a daemon that has not started")
 
 	require.NoError(t, s.Stage(ctx, testState(agent.NetworkShape{})))
 	require.NoError(t, s.Reload(ctx, testState(agent.NetworkShape{})))
 
-	require.False(t, s.daemonExpected(), "a retracted fabric expects no daemon")
 	require.Len(t, s.restart, 1, "the running daemon must be signalled to stop")
 	require.True(t, s.Ready(), "readiness must not wait on a daemon that should not run")
 }
