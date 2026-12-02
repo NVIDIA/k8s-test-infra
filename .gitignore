@@ -54,3 +54,7 @@ site/
 !*.tfvars.example
 *.tfplan
 crash.log
+
+# The Topograph source, archive and image tarball the Topograph e2e builds
+# (TOPOGRAPH_DIR).
+/.topograph/

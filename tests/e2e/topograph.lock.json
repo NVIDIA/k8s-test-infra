@@ -1,0 +1,18 @@
+{
+  "repo": "https://github.com/NVIDIA/topograph",
+  "pr": 676,
+  "commit": "c42edfd6bb668bd9e606bcf25726f8fae6576fa3",
+  "archive": {
+    "url": "https://github.com/NVIDIA/topograph/archive/c42edfd6bb668bd9e606bcf25726f8fae6576fa3.tar.gz",
+    "sha256": "77046a13319cfc17215ad34188578336ec2cbaeef936408278889dd7ce19b827"
+  },
+  "api": {
+    "group": "topograph.run",
+    "version": "v1alpha1",
+    "kind": "NodeNICTopology",
+    "resource": "nodenictopologies",
+    "valuesKey": "addons.nicTopology",
+    "pluginLabel": "topograph.run/node-metadata-plugin=nic-topology",
+    "lldpdRelease": "1.0.18"
+  }
+}

@@ -125,6 +125,13 @@ func NodeNetworkSurfaces() bool { return envBoolDefault("E2E_NODE_NETWORK_SURFAC
 // node agent never downloads IMEX; empty leaves it to the IMEXDownload default.
 func IMEXBinariesImage() string { return env("E2E_IMEX_BINARIES_IMAGE", "") }
 
+// TopographImage is the Topograph image (repo:tag) the Topograph specs install,
+// built by `make topograph-image` and already loaded into the cluster.
+func TopographImage() string { return env("E2E_TOPOGRAPH_IMAGE", "") }
+
+// TopographChart is the Topograph chart directory from the same build.
+func TopographChart() string { return env("E2E_TOPOGRAPH_CHART", "") }
+
 // Timeouts (overridable; conservative defaults matching the bash waits).
 
 // ClusterTimeout bounds the Kind cluster-create/attach wait.
