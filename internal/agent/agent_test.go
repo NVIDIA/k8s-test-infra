@@ -311,11 +311,11 @@ func TestApplyFailureKeepsStagedGateOpen(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()
 
-	updates <- Update{State: &State{Generation: 1}, At: time.Now()}
+	updates <- Update{State: &State{AssignmentRevision: 1}, At: time.Now()}
 	require.Eventually(t, func() bool { return sim.applyCalls.Load() == 1 }, time.Second, time.Millisecond)
 	require.True(t, a.Staged().OK, "an initial Apply failure must not hold NRI back")
 
-	updates <- Update{State: &State{Generation: 2}, At: time.Now()}
+	updates <- Update{State: &State{AssignmentRevision: 2}, At: time.Now()}
 	require.Eventually(t, func() bool { return sim.applyCalls.Load() == 2 }, time.Second, time.Millisecond)
 	require.True(t, a.Staged().OK, "a restage whose Apply fails must reopen the gate")
 
@@ -488,8 +488,8 @@ func TestShutdownInterruptsTheApplyWave(t *testing.T) {
 func TestSupervise_ReloadRunsBetweenStageAndApply(t *testing.T) {
 	sim := &mockDaemon{name: "daemon"}
 	a := newAgentWith(t, sim,
-		Update{State: &State{Generation: 1}, At: time.Now()},
-		Update{State: &State{Generation: 2}, At: time.Now()},
+		Update{State: &State{AssignmentRevision: 1}, At: time.Now()},
+		Update{State: &State{AssignmentRevision: 2}, At: time.Now()},
 	)
 	runAgent(t, a)
 
@@ -504,9 +504,9 @@ func TestSupervise_ReloadRunsBetweenStageAndApply(t *testing.T) {
 func TestSupervise_RunStartsOnceAcrossReconciles(t *testing.T) {
 	sim := &mockDaemon{name: "daemon"}
 	a := newAgentWith(t, sim,
-		Update{State: &State{Generation: 1}, At: time.Now()},
-		Update{State: &State{Generation: 2}, At: time.Now()},
-		Update{State: &State{Generation: 3}, At: time.Now()},
+		Update{State: &State{AssignmentRevision: 1}, At: time.Now()},
+		Update{State: &State{AssignmentRevision: 2}, At: time.Now()},
+		Update{State: &State{AssignmentRevision: 3}, At: time.Now()},
 	)
 	runAgent(t, a)
 
@@ -519,8 +519,8 @@ func TestSupervise_RunStartsOnceAcrossReconciles(t *testing.T) {
 func TestSupervise_ReloadErrorDoesNotFailReconcile(t *testing.T) {
 	sim := &mockDaemon{name: "daemon", reloadErr: errors.New("reload error")}
 	a := newAgentWith(t, sim,
-		Update{State: &State{Generation: 1}, At: time.Now()},
-		Update{State: &State{Generation: 2}, At: time.Now()},
+		Update{State: &State{AssignmentRevision: 1}, At: time.Now()},
+		Update{State: &State{AssignmentRevision: 2}, At: time.Now()},
 	)
 	runAgent(t, a)
 
@@ -554,8 +554,8 @@ func TestAgentLiveness_Recovery(t *testing.T) {
 	sim := &mockSimApplier{name: "test"}
 	sim.stageFailN.Store(1) // first Stage fails, second succeeds
 	a := newAgent(t, sim,
-		Update{State: &State{Generation: 1}, At: time.Now()},
-		Update{State: &State{Generation: 2}, At: time.Now()},
+		Update{State: &State{AssignmentRevision: 1}, At: time.Now()},
+		Update{State: &State{AssignmentRevision: 2}, At: time.Now()},
 	)
 	runAgent(t, a)
 
@@ -635,7 +635,7 @@ func TestRequeueRestagesTheLatestState(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()
 
-	state := &State{Generation: 7}
+	state := &State{AssignmentRevision: 7}
 	updates <- Update{State: state}
 	require.Same(t, state, <-sim.staged)
 

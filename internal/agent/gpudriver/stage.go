@@ -376,6 +376,29 @@ func writeEngineConfig(ctx context.Context, h *host.Host, state *agent.State) er
 		return errors.New("state has no NVML configuration")
 	}
 
+	doc, migTable := engineConfigDocument(h, state)
+	configBytes, err := yaml.Marshal(&doc)
+	if err != nil {
+		return fmt.Errorf("marshal engine config: %w", err)
+	}
+	for _, p := range []string{
+		h.RootPath("config/config.yaml"),
+		h.RootPath("driver/config/config.yaml"),
+	} {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := fsutil.Write(p, configBytes, 0o644); err != nil {
+			return err
+		}
+		if err := writeMIGProfiles(p, migTable); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func engineConfigDocument(h *host.Host, state *agent.State) (engine.ConfigDocument, []byte) {
 	// Render host affinity using the same calculation as the PCI simulator.
 	// Clone only the blocks that are changed so the baseline stays immutable.
 	cfg := *state.NVML
@@ -396,26 +419,7 @@ func writeEngineConfig(ctx context.Context, h *host.Host, state *agent.State) er
 		mig.SupportedProfiles = nil
 		cfg.DeviceDefaults.MIG = &mig
 	}
-	doc := engine.ConfigDocument{YAMLConfig: &cfg, IgnoreProfileOverlays: state.IgnoreProfileOverlays}
-	configBytes, err := yaml.Marshal(&doc)
-	if err != nil {
-		return fmt.Errorf("marshal engine config: %w", err)
-	}
-	for _, p := range []string{
-		h.RootPath("config/config.yaml"),
-		h.RootPath("driver/config/config.yaml"),
-	} {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := fsutil.Write(p, configBytes, 0o644); err != nil {
-			return err
-		}
-		if err := writeMIGProfiles(p, migTable); err != nil {
-			return err
-		}
-	}
-	return nil
+	return engine.ConfigDocument{YAMLConfig: &cfg, IgnoreProfileOverlays: state.IgnoreProfileOverlays}, migTable
 }
 
 // limitCPUAffinity pins each root complex's CPU affinity to the set the PCI

@@ -62,7 +62,7 @@ func (a *Agent) enrichOrRetry(ctx context.Context, p *pendingState, latest *Stat
 			p.delay = a.enrichRetryFirst
 		}
 		a.log.Error("enrichment failed; keeping the last enriched state",
-			zap.Int64("generation", p.state.Generation), zap.Duration("retry_in", p.delay), zap.Error(err))
+			zap.Int64("generation", p.state.AssignmentRevision), zap.Duration("retry_in", p.delay), zap.Error(err))
 		p.retry = time.After(p.delay)
 		p.delay = min(2*p.delay, enrichRetryLimit)
 		return latest

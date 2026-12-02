@@ -39,7 +39,7 @@ func reconfigurationFixture(t *testing.T, configure func(*hostOperations)) (*Sim
 func replacementState(t *testing.T, h *host.Host) *agent.State {
 	t.Helper()
 	state := testState()
-	state.Generation = 2
+	state.AssignmentRevision = 2
 	state.NodeShape.Topology.RootComplexes = append(state.NodeShape.Topology.RootComplexes, agent.RootComplex{ID: "pci0000:c0", NUMANode: 2})
 	require.NoError(t, numatopology.NewEnricher(h).Enrich(t.Context(), state))
 	return state

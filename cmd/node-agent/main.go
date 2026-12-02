@@ -32,7 +32,6 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/ib"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/kernellog"
-	"github.com/NVIDIA/k8s-test-infra/internal/agent/source"
 	"github.com/NVIDIA/k8s-test-infra/internal/cri"
 	"github.com/NVIDIA/k8s-test-infra/internal/cri/containerd"
 	"github.com/NVIDIA/k8s-test-infra/internal/features"
@@ -64,6 +63,12 @@ func startCommand() *cli.Command {
 		Usage: "start the node agent",
 		Flags: []cli.Flag{
 			features.CLIFlag(),
+			&cli.StringFlag{Name: "config-source", Value: "file", Usage: "configuration source (file or control-plane)"},
+			&cli.StringFlag{Name: "control-plane-url", Usage: "HTTPS origin of an authenticated node state endpoint"},
+			&cli.StringFlag{Name: "control-plane-ca", Usage: "optional PEM file containing the delivery server's issuing CA"},
+			&cli.StringFlag{Name: "control-plane-token-file", Usage: "path to the rotating Mokka delivery bearer token, not the Kubernetes API token"},
+			&cli.StringFlag{Name: "control-plane-checkpoint-dir", Usage: "existing agent-owned persistent 0700 directory for the last applied snapshot"},
+			&cli.DurationFlag{Name: "control-plane-poll-interval", Value: 30 * time.Second, Usage: "interval between successful control-plane polls"},
 			&cli.BoolFlag{Name: "numa-simulation", Usage: "simulate the host NUMA topology and configure and restart kubelet", Sources: cli.EnvVars("MOKKA_NUMA_SIMULATION")},
 			&cli.StringFlag{Name: "numa-memory-manager-policy", Value: "none", Usage: "Memory Manager policy (none or static)", Sources: cli.EnvVars("MOKKA_NUMA_MEMORY_MANAGER_POLICY")},
 			&cli.StringFlag{Name: "numa-system-reserved-cpu", Usage: "system CPU reservation instead of an explicit reserved CPU list", Sources: cli.EnvVars("MOKKA_NUMA_SYSTEM_RESERVED_CPU")},
@@ -223,6 +228,8 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	log := logging.NewLogger(logging.Config{Level: level, Format: format})
+	restoreLogger := zap.ReplaceGlobals(log)
+	defer restoreLogger()
 	defer func() { _ = log.Sync() }()
 
 	if err := features.ConfigureFromCLI(cmd, log); err != nil {
@@ -230,8 +237,9 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	configPath := cmd.String("config")
-	if configPath == "" {
-		return errors.New("--config is required")
+	fileSource, deliveredSource, err := agentSources(cmd, log)
+	if err != nil {
+		return err
 	}
 
 	ibMode, err := ib.ParseMode(cmd.String("ib-mode"))
@@ -330,7 +338,8 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 			}),
 		},
 		Enrichers:       enrichers,
-		Source:          source.NewFileSource(configPath, cmd.String("topology"), resyncInterval, log),
+		Source:          fileSource,
+		Delivery:        deliveredSource,
 		Log:             log,
 		ShutdownTimeout: shutdownTimeout,
 		StagingLockPath: cmd.String("staging-lock-path"),

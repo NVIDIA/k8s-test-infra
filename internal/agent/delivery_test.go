@@ -1,0 +1,69 @@
+// Copyright 2026 NVIDIA CORPORATION
+// SPDX-License-Identifier: Apache-2.0
+
+package agent
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+)
+
+type deliveryDrive func(context.Context, <-chan struct{}, func(context.Context, *State) error) error
+
+func (f deliveryDrive) Run(ctx context.Context, requeues <-chan struct{}, apply func(context.Context, *State) error) error {
+	return f(ctx, requeues, apply)
+}
+
+type withdrawalSim struct {
+	mockSimApplier
+	withdrawErr error
+	withdrawals int
+}
+
+func (s *withdrawalSim) RevokeDelivery(context.Context) error {
+	s.withdrawals++
+	return s.withdrawErr
+}
+
+func TestDeliveryWithdrawalDoesNotStageAnEmptyProfile(t *testing.T) {
+	t.Parallel()
+	s := &withdrawalSim{mockSimApplier: mockSimApplier{name: "driver"}}
+	a := New(Config{Simulators: []Simulator{s}, Log: zap.NewNop()})
+	state := &State{AssignmentRevision: 7, RackDeliveryGeneration: 12}
+	require.NoError(t, a.applyDelivery(t.Context(), state))
+	require.True(t, a.Staged().OK)
+
+	s.withdrawErr = errors.New("cannot withdraw publication")
+	require.ErrorIs(t, a.applyDelivery(t.Context(), nil), s.withdrawErr)
+	require.False(t, a.Staged().OK)
+	require.Zero(t, s.discards.Load())
+	s.withdrawErr = nil
+	require.NoError(t, a.applyDelivery(t.Context(), nil))
+	require.False(t, a.Staged().OK)
+	require.EqualValues(t, 1, s.discards.Load())
+	require.EqualValues(t, 1, s.stageCalls.Load())
+	require.Equal(t, 2, s.withdrawals)
+
+	require.NoError(t, a.applyDelivery(t.Context(), &State{AssignmentRevision: 9, RackDeliveryGeneration: 2}))
+	require.True(t, a.Staged().OK)
+	require.EqualValues(t, 2, s.stageCalls.Load())
+}
+
+func TestDeliveryReportsSynchronousDaemonReloadFailure(t *testing.T) {
+	t.Parallel()
+	reloadErr := errors.New("reload failed")
+	daemon := &mockDaemon{name: "daemon", reloadErr: reloadErr}
+	source := deliveryDrive(func(ctx context.Context, _ <-chan struct{}, apply func(context.Context, *State) error) error {
+		if err := apply(ctx, &State{AssignmentRevision: 1, RackDeliveryGeneration: 1}); err != nil {
+			return err
+		}
+		return apply(ctx, &State{AssignmentRevision: 1, RackDeliveryGeneration: 2})
+	})
+	a := New(Config{Simulators: []Simulator{daemon}, Delivery: source, Log: zap.NewNop()})
+	require.ErrorIs(t, a.Run(t.Context()), reloadErr)
+	require.Equal(t, []string{"stage", "apply", "stage", "reload", "apply"}, daemon.callLog())
+}

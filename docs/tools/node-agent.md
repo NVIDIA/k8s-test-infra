@@ -10,13 +10,19 @@ command line.
 
 ## Flags
 
-All flags belong to the `start` subcommand. Each also reads one environment
-variable; the flag wins when both are set.
+All flags belong to the `start` subcommand. Where an environment variable is
+listed, the flag wins when both are set.
 
 | Flag | Environment variable | Default | Description |
 |------|----------------------|---------|-------------|
 | `--feature-gates` | `MOKKA_FEATURE_GATES` | empty | Comma-separated `Name=true\|false` pairs. See [Feature Gates](../feature-gates.md) |
-| `--config` | `MOKKA_AGENT_CONFIG` | none | Path to the mock NVML YAML profile. Required — an unset value fails startup with `--config is required` |
+| `--config-source` | — | `file` | Read a local profile (`file`) or poll a configured HTTPS endpoint (`control-plane`). |
+| `--config` | `MOKKA_AGENT_CONFIG` | none | Path to the mock NVML YAML profile. Required only in file mode. |
+| `--control-plane-url` | — | none | HTTPS origin serving the node-state endpoint. |
+| `--control-plane-ca` | — | system trust | Optional PEM trust bundle for that endpoint. |
+| `--control-plane-token-file` | — | none | File containing the rotating Mokka delivery credential. Do not use the Kubernetes API token. |
+| `--control-plane-checkpoint-dir` | — | none | Existing agent-owned persistent directory with `0700` permissions, outside the injected driver tree. |
+| `--control-plane-poll-interval` | — | `30s` | Time between successful polls, before jitter. |
 | `--topology` | `MOKKA_AGENT_TOPOLOGY` | empty | Path to the cluster ComputeDomain topology document |
 | `--host-root` | `MOKKA_AGENT_HOST_ROOT` | `/host` | Where the host filesystem is mounted in this process's namespace |
 | `--health-addr` | `MOKKA_AGENT_HEALTH_ADDR` | `:9090` | Address for `/healthz`, `/readyz`, `/stagedz` and `/startedz`; empty disables all four. `/stagedz` passes once the latest Stage wave has written the driver tree; the NRI plugin gates on it. `/startedz` also waits for the first Apply wave to return; the chart's startup probe reads it |
@@ -69,6 +75,27 @@ simulator, so no flag shadows them. The chart sets them — see
   `<host-root>/var/lib/nvml-mock/config/overrides.yaml` and
   `<host-root>/var/lib/nvml-mock/driver/config/overrides.yaml`. Restarting the
   pod is therefore the way back to the pristine profile.
+
+### Control-plane source
+
+The agent can poll an **authenticated** `GET /v1alpha1/nodes/{name}/state`
+endpoint. The in-tree control-plane service does not yet serve it; follow
+[#1285](https://github.com/NVIDIA/k8s-test-infra/issues/1285) and
+[#1287](https://github.com/NVIDIA/k8s-test-infra/issues/1287). The agent uses
+`NODE_NAME` and its Kubernetes API credential to GET that Node and verify its
+UID. This needs permission to `get` Nodes, not to list or modify them. The
+separate delivery credential must be authorized for that Node by the HTTPS
+endpoint.
+
+A successful reconcile persists the snapshot and its cursor together. On
+restart, the agent re-applies that snapshot if the Kubernetes API still
+confirms the same Node UID and the delivery origin matches. It does not fall
+back to the chart during an outage. A published withdrawal closes the staging
+gate and removes assignment-owned publication; it does not evict workloads
+or revoke devices already injected into running containers. Drain the Node
+before changing or withdrawing an in-use assignment. Long-running NVML
+processes retain their loaded baseline; do not assume rewriting the config
+updates those processes in place.
 
 ## Usage
 

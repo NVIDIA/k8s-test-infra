@@ -97,14 +97,7 @@ func projectConfiguration(baseline delivery.Configuration, opts ProjectionOption
 		},
 	}
 
-	if cfg.PCIeTopology != nil {
-		state.NodeShape.Topology.CoresPerNUMA = cfg.PCIeTopology.CoresPerNUMA
-		for _, rc := range cfg.PCIeTopology.RootComplexes {
-			state.NodeShape.Topology.RootComplexes = append(state.NodeShape.Topology.RootComplexes, agent.RootComplex{
-				ID: rc.ID, NUMANode: rc.NUMANode, DeviceBDFs: slices.Clone(rc.Devices), CPUAffinity: rc.CPUAffinity,
-			})
-		}
-	}
+	state.NodeShape.Topology = projectPCIeTopology(cfg.PCIeTopology)
 	for i := range numDevices {
 		state.Devices = append(state.Devices, buildDeviceSpec(cfg, i))
 	}
@@ -120,6 +113,19 @@ func projectConfiguration(baseline delivery.Configuration, opts ProjectionOption
 	}
 	state.MIG = compileMIG(cfg, opts.MIGCapsMajor)
 	return state, nil
+}
+
+func projectPCIeTopology(cfg *nvmlconfig.PCIeTopologyConfig) agent.PCIeTopology {
+	if cfg == nil {
+		return agent.PCIeTopology{}
+	}
+	topology := agent.PCIeTopology{CoresPerNUMA: cfg.CoresPerNUMA}
+	for _, rc := range cfg.RootComplexes {
+		topology.RootComplexes = append(topology.RootComplexes, agent.RootComplex{
+			ID: rc.ID, NUMANode: rc.NUMANode, DeviceBDFs: slices.Clone(rc.Devices), CPUAffinity: rc.CPUAffinity,
+		})
+	}
+	return topology
 }
 
 func buildDeviceSpec(cfg *nvmlconfig.YAMLConfig, i int) agent.DeviceSpec {
