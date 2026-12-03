@@ -1,0 +1,4 @@
+kind: Security
+body: |-
+  build: the Go module now requires github.com/google/cel-go v0.30.0, clearing GO-2026-6094 from dependency scans; no shipped image or binary links cel-go.
+time: 2026-12-01T09:52:13Z
