@@ -170,3 +170,18 @@ func TestSMInfoMasterRejectsAnUnansweredQuery(t *testing.T) {
 
 	require.Equal(t, "sminfo output contains forbidden pattern iberror:", why)
 }
+
+// TestCAGUIDsIn: a peer CA counts as reached only when ibnetdiscover prints a
+// Ca record with the node GUID its sysfs shows.
+func TestCAGUIDsIn(t *testing.T) {
+	out := "caguid=0x1a2b3c4d5e6f7a81\nCa\t1 \"H-1a2b3c4d5e6f7a81\"\ncaguid=0xa088c20300ab0000\n"
+	peer := map[string]struct{}{
+		normGUID("1a2b:3c4d:5e6f:7a81"): {},
+		normGUID("1a2b:3c4d:5e6f:7a83"): {},
+	}
+	require.Equal(t, []string{"1a2b3c4d5e6f7a81"}, caGUIDsIn(out, peer))
+
+	// The node GUID with bit 0 cleared is not the peer's.
+	out = "caguid=0x1a2b3c4d5e6f7a80\ncaguid=0xa088c20300ab0000\n"
+	require.Empty(t, caGUIDsIn(out, peer))
+}

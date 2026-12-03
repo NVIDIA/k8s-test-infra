@@ -20,11 +20,10 @@ import (
 
 // caGUIDsCmd reads the GUIDs the local CAs claim. It collects the CA-level
 // node_guid and sys_image_guid as well as the port GUID because ibnetdiscover
-// prints node GUIDs (caguid=) alongside port GUIDs, and the mock derives
-// node_guid from port_guid by clearing the EUI-64 U/L bit
-// (fabric.nodeGUIDFromPortGUID) — so the two differ. A local set built from
-// port GUIDs alone would let the local CA's own node GUID pass as a cross-pod
-// peer and false-pass the assertion below.
+// prints node GUIDs (caguid=) alongside port GUIDs, and the two can differ: in
+// the legacy tree the port GUID is the node GUID with the EUI-64 U/L bit set.
+// A local set built from port GUIDs alone would let the local CA's own node
+// GUID pass as a cross-pod peer and false-pass the assertion below.
 //
 // MOCK_IB_ROOT expands pod-side inside `sh -c`, against the pod's env, the same
 // way the ibping sysfs paths do.
@@ -34,6 +33,9 @@ const caGUIDsCmd = `for ca in ${MOCK_IB_ROOT:-/var/lib/nvml-mock/ib}/sys/class/i
   done
   [ -r "$ca/ports/1/gids/0" ] && cut -d: -f5-8 "$ca/ports/1/gids/0"
 done 2>/dev/null`
+
+// nodeGUIDsCmd reads the node GUID of each CA.
+const nodeGUIDsCmd = `cat ${MOCK_IB_ROOT:-/var/lib/nvml-mock/ib}/sys/class/infiniband/*/node_guid 2>/dev/null`
 
 // IBNetDiscover asserts the whole-fabric scan: the libibnetdisc directed-route
 // walk from the local pod must print at least one Ca record and must reach at
@@ -60,15 +62,13 @@ func IBNetDiscover(ctx context.Context, k *kube.Client, local, peer kube.PodRef,
 		}
 	}
 
-	res, _ := k.ExecSh(ctx, local, caGUIDsCmd)
-	localGUIDs := map[string]struct{}{}
-	for line := range strings.SplitSeq(res.Combined(), "\n") {
-		if g := normGUID(line); g != "" {
-			localGUIDs[g] = struct{}{}
-		}
-	}
+	localGUIDs := readGUIDs(ctx, k, local, caGUIDsCmd)
 	gomega.Expect(localGUIDs).NotTo(gomega.BeEmpty(),
 		"could not enumerate local GUIDs (port/node/sys_image) from sysfs on %s", local.Pod)
+
+	peerNodeGUIDs := readGUIDs(ctx, k, peer, nodeGUIDsCmd)
+	gomega.Expect(peerNodeGUIDs).NotTo(gomega.BeEmpty(),
+		"could not enumerate node GUIDs from sysfs on %s", peer.Pod)
 
 	ginkgo.By("ibnetdiscover scan from " + local.Pod + " reaches a cross-pod peer")
 	var last string
@@ -78,6 +78,11 @@ func IBNetDiscover(ctx context.Context, k *kube.Client, local, peer kube.PodRef,
 		last = out.Combined()
 
 		cross, why := ibNetDiscoverPeer(last, localGUIDs)
+		// The peer's CA reports the node GUID its sysfs shows. The scan reaches
+		// only the CAs wired to the local one, so one is enough.
+		if why == "" && len(caGUIDsIn(last, peerNodeGUIDs)) == 0 {
+			why = "ibnetdiscover printed no Ca record with a node GUID of " + peer.Pod
+		}
 		if why == "" {
 			_, _ = fmt.Fprintf(ginkgo.GinkgoWriter, "ibnetdiscover cross-pod peer GUID: %s\n", cross)
 			return
@@ -89,4 +94,16 @@ func IBNetDiscover(ctx context.Context, k *kube.Client, local, peer kube.PodRef,
 	}
 	ginkgo.Fail(fmt.Sprintf("ibnetdiscover on %s did not reach a cross-pod peer after %d attempts:\n%s",
 		local.Pod, retries, last))
+}
+
+// readGUIDs runs cmd on pod and collects the GUIDs it prints, one per line.
+func readGUIDs(ctx context.Context, k *kube.Client, pod kube.PodRef, cmd string) map[string]struct{} {
+	res, _ := k.ExecSh(ctx, pod, cmd)
+	guids := map[string]struct{}{}
+	for line := range strings.SplitSeq(res.Combined(), "\n") {
+		if g := normGUID(line); guidHexRE.MatchString(g) {
+			guids[g] = struct{}{}
+		}
+	}
+	return guids
 }

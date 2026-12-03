@@ -53,7 +53,7 @@ func Build(local []protocol.PortAdvert, peers map[string]registry.Peer) *Graph {
 	for guid, peer := range peers {
 		ports = append(ports, Port{
 			PortGUID: guid,
-			NodeGUID: nodeGUIDFromPortGUID(guid),
+			NodeGUID: coalesceGUID(peer.NodeGUID, guid),
 			LID:      peer.LID,
 			CAName:   peer.CAName,
 			Num:      max(peer.Port, 1),
@@ -145,14 +145,18 @@ func (g *Graph) ByCAName(caName string) (Port, bool) {
 	return Port{}, false
 }
 
+// coalesceGUID is a port's node GUID: the one its device advertised, or, for a
+// device that advertised none, one derived from the port GUID.
 func coalesceGUID(nodeGUID, portGUID string) string {
 	if nodeGUID != "" {
-		return nodeGUID
+		return gid.NormalizePortGUID(nodeGUID)
 	}
 	return nodeGUIDFromPortGUID(portGUID)
 }
 
 // nodeGUIDFromPortGUID derives CA node_guid from port_guid (clear port U/L bit).
+// That matches the legacy tree only: a NIC slot's first port carries the node
+// GUID itself and its other ports their own GUIDs.
 func nodeGUIDFromPortGUID(portGUID string) string {
 	n := gid.NormalizePortGUID(portGUID)
 	parts := strings.Split(n, ":")
