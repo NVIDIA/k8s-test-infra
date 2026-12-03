@@ -149,11 +149,6 @@ This guide walks through setting up [Mokka (`nvml-mock`)](https://github.com/NVI
    kubeletPlugin:
      podAnnotations:
        nvml-mock.nvidia.com/devices: "true"
-     containers:
-       gpus:
-         env:
-           - name: NVIDIA_DRA_SYSFS_ROOT
-             value: /driver-root/sys
    EOF
 
    helm upgrade --install dra-driver-nvidia-gpu \

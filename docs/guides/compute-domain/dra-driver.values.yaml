@@ -36,10 +36,3 @@ kubeletPlugin:
               - key: mokka.nvidia.com/type
                 operator: In
                 values: ["sgpu"]
-  # The GPU plugin sees the node only through the driver root, so it reads PCIe
-  # roots and NUMA nodes from the PCI tree the node agent renders there.
-  containers:
-    gpus:
-      env:
-        - name: NVIDIA_DRA_SYSFS_ROOT
-          value: /driver-root/sys
