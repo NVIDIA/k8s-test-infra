@@ -34,9 +34,12 @@ func remapNode(t *testing.T, h *host.Host, enricher *pcidomain.Enricher, profile
 		require.NoError(t, os.MkdirAll(h.SysPath("bus/pci/devices", addr), 0o755))
 		require.NoError(t, os.WriteFile(h.SysPath("bus/pci/devices", addr, "vendor"), []byte("0x8086\n"), 0o644))
 	}
-	state, err := compileState(assembledDocument(t, profile, "[]"), filepath.Join(chartDir, "profiles", profile+".yaml"))
+	doc := assembledDocument(t, profile, "[]")
+	state, err := compileState(doc, filepath.Join(chartDir, "profiles", profile+".yaml"))
 	require.NoError(t, err)
 	require.Empty(t, state.NICError)
+	// The file source sets it; the enricher rewrites it with the State.
+	state.ConfigRaw = doc
 	if enricher == nil {
 		enricher = pcidomain.NewEnricher(h, gate)
 	}
@@ -141,14 +144,18 @@ func requireEngineMoved(t *testing.T, state *agent.State, hostDomain uint16) {
 	t.Helper()
 	var cfg engine.YAMLConfig
 	require.NoError(t, yaml.Unmarshal(state.ConfigRaw, &cfg))
+	moved := 0
 	for _, d := range cfg.Devices {
 		if d.PCI == nil || d.PCI.BusID == "" {
 			continue
 		}
+		moved++
+		require.NotEqual(t, hostDomain, domainOf(t, d.PCI.BusID), "engine device %d", d.Index)
 		require.True(t, slices.ContainsFunc(state.Devices, func(s agent.DeviceSpec) bool {
 			return strings.EqualFold(s.PCIBusID, d.PCI.BusID)
 		}), "engine device %d at %s, which the State doesn't have", d.Index, d.PCI.BusID)
 	}
+	require.Equal(t, len(state.Devices), moved, "every GPU has its address in the engine config")
 	if cfg.PCIeTopology != nil {
 		for _, rc := range cfg.PCIeTopology.RootComplexes {
 			require.Contains(t, pcidomain.Declared(state), domainOf(t, rc.ID), rc.ID)

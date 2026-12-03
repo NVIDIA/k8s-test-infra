@@ -247,6 +247,27 @@ nics: {slots: [{name: nic0, address: "0000:03:00.0"}]}
 	require.Contains(t, string(out), "device_id: 0x2941")
 }
 
+// An address a profile sets through a YAML merge key moves too, as the engine
+// reads it, and a key the mapping sets itself wins over the merged one.
+func TestApplyEngineFollowsMergeKeys(t *testing.T) {
+	raw := []byte(`base: &gpu
+  pci: {bus_id: "0000:1A:00.0"}
+devices:
+  - <<: *gpu
+    index: 0
+  - <<: [*gpu]
+    index: 1
+    pci: {bus_id: "0008:06:00.0"}
+`)
+	out, err := applyEngine(raw, Map{0: 1})
+	require.NoError(t, err)
+
+	var got map[string]any
+	require.NoError(t, yaml.Unmarshal(out, &got))
+	require.Equal(t, "0001:1A:00.0", dig(got, "devices", 0, "pci", "bus_id"))
+	require.Equal(t, "0008:06:00.0", dig(got, "devices", 1, "pci", "bus_id"))
+}
+
 func dig(v any, path ...any) any {
 	for _, p := range path {
 		switch k := p.(type) {

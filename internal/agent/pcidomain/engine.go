@@ -51,9 +51,7 @@ func applyEngine(raw []byte, m Map) ([]byte, error) {
 
 // rewrite applies m to every scalar at path below n.
 func rewrite(n *yaml.Node, path []string, m Map) {
-	for n.Kind == yaml.AliasNode {
-		n = n.Alias
-	}
+	n = resolveAlias(n)
 	if len(path) == 0 {
 		if n.Kind == yaml.ScalarNode {
 			n.Value = m.Addr(n.Value)
@@ -66,10 +64,53 @@ func rewrite(n *yaml.Node, path []string, m Map) {
 			rewrite(item, path[1:], m)
 		}
 	case n.Kind == yaml.MappingNode:
-		for i := 0; i+1 < len(n.Content); i += 2 {
-			if n.Content[i].Value == path[0] {
-				rewrite(n.Content[i+1], path[1:], m)
-			}
+		if v := mapValue(n, path[0]); v != nil {
+			rewrite(v, path[1:], m)
 		}
 	}
+}
+
+// mapValue is key's value in mapping n, or, when n doesn't set key itself, in
+// the mappings n merges with `<<`, the first that sets it winning as YAML
+// merges do. It is nil when nothing sets key.
+func mapValue(n *yaml.Node, key string) *yaml.Node {
+	var merges []*yaml.Node
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		switch n.Content[i].Value {
+		case key:
+			return n.Content[i+1]
+		case "<<":
+			merges = append(merges, mergeSources(n.Content[i+1])...)
+		}
+	}
+	for _, src := range merges {
+		if got := mapValue(src, key); got != nil {
+			return got
+		}
+	}
+	return nil
+}
+
+// mergeSources are the mappings a `<<` value merges: one mapping, or a
+// sequence of them, each possibly an alias.
+func mergeSources(v *yaml.Node) []*yaml.Node {
+	v = resolveAlias(v)
+	items := []*yaml.Node{v}
+	if v.Kind == yaml.SequenceNode {
+		items = v.Content
+	}
+	var out []*yaml.Node
+	for _, item := range items {
+		if item = resolveAlias(item); item.Kind == yaml.MappingNode {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func resolveAlias(n *yaml.Node) *yaml.Node {
+	for n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	return n
 }
