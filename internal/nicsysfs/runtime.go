@@ -52,7 +52,7 @@ const SeedsRelPath = "state/nicsysfs-seeds.json"
 // file's value when Clear took the entries, where a writer had changed it from
 // its seed: the next Render gives it back to a device that is still the same,
 // so an agent restart keeps runtime values as a re-render does. Render removes
-// it once it has rendered.
+// it once it has placed entries.
 const KeptRelPath = "state/nicsysfs-kept.json"
 
 // seeds is the boot value last seeded into each runtime file.

@@ -13,10 +13,11 @@ import (
 
 func TestEnrich(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		enabled bool
-		states  []agent.State
-		want    []string
+		name     string
+		enabled  bool
+		recorded string
+		states   []agent.State
+		want     []string
 	}{
 		{
 			name: "NIC slots with the gate on", enabled: true,
@@ -46,13 +47,25 @@ func TestEnrich(t *testing.T) {
 			want:   []string{agent.RDMASourceLegacy},
 		},
 		{
+			// The agent restarted: the source the node recorded stands in for
+			// the previous State.
+			name: "rejected declaration after a restart on slots", enabled: true, recorded: agent.RDMASourceNICSlots,
+			states: []agent.State{{NICError: "nics.slots: not a list"}},
+			want:   []string{agent.RDMASourceNICSlots},
+		},
+		{
+			name: "rejected declaration after a restart on legacy", enabled: true, recorded: agent.RDMASourceLegacy,
+			states: []agent.State{{NICError: "nics.slots: not a list"}},
+			want:   []string{agent.RDMASourceLegacy},
+		},
+		{
 			name: "slots dropped from the profile", enabled: true,
 			states: []agent.State{{NICsDeclared: true}, {}},
 			want:   []string{agent.RDMASourceNICSlots, agent.RDMASourceLegacy},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := NewEnricher(tc.enabled, true)
+			e := NewEnricher(tc.enabled, true, tc.recorded)
 			for i := range tc.states {
 				require.NoError(t, e.Enrich(t.Context(), &tc.states[i]))
 				require.Equal(t, tc.want[i], tc.states[i].RDMASource, "state %d", i)
@@ -66,7 +79,7 @@ func TestEnrich(t *testing.T) {
 // RDMA devices from it.
 func TestEnrichOffTier(t *testing.T) {
 	for _, st := range []agent.State{{NICsDeclared: true}, {}} {
-		require.NoError(t, NewEnricher(true, false).Enrich(t.Context(), &st))
+		require.NoError(t, NewEnricher(true, false, "").Enrich(t.Context(), &st))
 		require.True(t, st.RDMAOff)
 	}
 }

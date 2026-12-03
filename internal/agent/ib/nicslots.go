@@ -38,6 +38,7 @@ var compatLinks = map[string]string{
 	"sys/class/infiniband":       "../../../sys/class/infiniband",
 	"sys/class/infiniband_mad":   "../../../sys/class/infiniband_mad",
 	"sys/class/infiniband_verbs": "../../../sys/class/infiniband_verbs",
+	"sys/class/net":              "../../../sys/class/net",
 	"dev/infiniband":             "../../dev/infiniband",
 }
 
@@ -64,7 +65,11 @@ func (s *Simulator) stageNICSlots(state *agent.State) error {
 	}
 
 	s.recordShape(nicShape(state.NICs.Devices))
-	sweep := sweepPorts(state)
+	// Not simulating, no subnet manager sweeps.
+	var sweep []sweepPort
+	if simulating {
+		sweep = sweepPorts(state)
+	}
 	s.sweep.Store(&sweep)
 
 	if err := writeRDMASource(s.host, state.RDMASource); err != nil {
@@ -133,7 +138,7 @@ func compatLinksStaged(legacy string) bool {
 		if err != nil {
 			return err
 		}
-		rel, _ := filepath.Rel(legacy, p)
+		rel, _ := filepath.Rel(legacy, p) // p is below legacy, so Rel can't fail
 		if rel == "." {
 			return nil
 		}
@@ -170,14 +175,19 @@ func classDevices(devs []nicstate.RDMADevice) []sysfs.ClassDevice {
 
 // nicShape stands for the node's RDMA devices where the legacy path keeps
 // its network shape, so a change restarts the daemon and daemonExpected
-// sees the devices. Only identity counts: a device's name, GUID and port
-// link layers.
+// sees the devices. Only identity counts: a device's name and GUID, and each
+// port's link layer and the GUID and GID 0 that Scan advertises.
 func nicShape(devs []nicstate.RDMADevice) agent.NetworkShape {
 	var b strings.Builder
 	for _, d := range devs {
 		b.WriteString(d.Name + "=" + d.NodeGUID)
 		for _, p := range d.Ports {
-			b.WriteString("," + strconv.Itoa(p.Number) + string(p.Technology))
+			b.WriteString("," + strconv.Itoa(p.Number) + string(p.Technology) + "/" + p.GUID)
+			for _, g := range p.GIDs {
+				if g.Index == 0 {
+					b.WriteString("/" + g.Address)
+				}
+			}
 		}
 		b.WriteString(";")
 	}
@@ -210,25 +220,33 @@ func sweepPorts(state *agent.State) []sweepPort {
 
 // sweepLIDs is the mock subnet manager's sweep: every InfiniBand port the
 // renderer shows without a LID gets its LID, and the SM's LID with it. A port
-// that has one keeps it. It runs on the Stage barrier, so the renderer isn't
-// writing the same files.
+// that has one keeps it, and a port that needs one takes a LID of the node's
+// bucket that no port holds, so a kept LID never repeats. It runs on the Stage
+// barrier, so the renderer isn't writing the same files.
 func (s *Simulator) sweepLIDs() {
 	ports, root := s.sweep.Load(), s.ibRootPath.Load()
 	if ports == nil || root == nil {
 		return
 	}
+	held := map[uint16]bool{}
+	var need []sweepPort
 	for _, p := range *ports {
-		lid := fmt.Sprintf("ports/%d/lid", p.port)
-		cur, err := nicsysfs.ReadRuntime(*root, nicsysfs.RDMA, p.device, lid)
+		cur, err := nicsysfs.ReadRuntime(*root, nicsysfs.RDMA, p.device, lidFile(p.port))
 		if err != nil {
 			zap.L().Warn("no LID file to sweep", zap.String("device", p.device), zap.Error(err))
 			continue
 		}
 		if v, err := strconv.ParseUint(strings.TrimPrefix(cur, "0x"), 16, 16); err == nil && v != 0 {
+			held[uint16(v)] = true
 			continue
 		}
+		need = append(need, p)
+	}
+	for _, p := range need {
+		lid := freeLID(p.lid, *ports, held)
+		held[lid] = true
 		for rel, value := range map[string]string{
-			lid:                                    fmt.Sprintf("0x%04x", p.lid),
+			lidFile(p.port):                        fmt.Sprintf("0x%04x", lid),
 			fmt.Sprintf("ports/%d/sm_lid", p.port): smLID,
 		} {
 			if err := nicsysfs.WriteRuntime(*root, nicsysfs.RDMA, p.device, rel, value); err != nil {
@@ -236,6 +254,23 @@ func (s *Simulator) sweepLIDs() {
 			}
 		}
 	}
+}
+
+func lidFile(port int) string { return fmt.Sprintf("ports/%d/lid", port) }
+
+// freeLID is want, or the first LID of the node's bucket no port holds when a
+// kept LID already took it. The bucket has a LID for every port, so one is
+// free.
+func freeLID(want uint16, bucket []sweepPort, held map[uint16]bool) uint16 {
+	if !held[want] {
+		return want
+	}
+	for _, q := range bucket {
+		if !held[q.lid] {
+			return q.lid
+		}
+	}
+	return want
 }
 
 // smLID is the subnet manager's LID, as the legacy tree shows it.

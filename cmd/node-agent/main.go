@@ -39,6 +39,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/cri/containerd"
 	"github.com/NVIDIA/k8s-test-infra/internal/features"
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
+	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
 	"github.com/NVIDIA/k8s-test-infra/internal/logging"
 	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mockctl"
 )
@@ -306,7 +307,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	// stage concurrently, never disagree on it.
 	enrichers := []agent.Enricher{
 		pcidomain.NewEnricher(h, features.Enabled(features.NodeNetworkSurfaces)),
-		rdmasource.NewEnricher(features.Enabled(features.NodeNetworkSurfaces), ibMode != ib.ModeOff),
+		rdmasource.NewEnricher(features.Enabled(features.NodeNetworkSurfaces), ibMode != ib.ModeOff, ibroot.Read(h.Root)),
 	}
 	if cmd.Bool("numa-simulation") {
 		enrichers = append(enrichers, numatopology.NewEnricher(h))

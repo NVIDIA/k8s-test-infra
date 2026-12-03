@@ -225,10 +225,9 @@ jobs:
         network-surfaces: ["on"]
         # The legacy RDMA path: gb300 declares NIC slots, and with the
         # NodeNetworkSurfaces gate off its node renders the infiniband block as
-        # before. The value differs from the matrix's, so this adds a leg.
-        include:
-          - gpu-profile: gb300
-            network-surfaces: "off"
+        # before. The value differs from the matrix's, so this adds a leg, when
+        # the run tests gb300 at all.
+        include: ${{ fromJson(contains(fromJson(inputs.gpu_profiles), 'gb300') && '[{"gpu-profile":"gb300","network-surfaces":"off"}]' || '[]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6

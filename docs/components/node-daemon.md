@@ -246,17 +246,23 @@ whose value differs from its seed while the device or interface keeps its
 identity. When the agent stops, it saves those values to
 `/var/lib/nvml-mock/state/nicsysfs-kept.json`, and its next start gives them
 back. Writers change a file in place, with one write that never leaves it
-empty, so a reader never sees it missing.
+empty, so a reader never sees it missing. An entry that moves to another PCI
+function starts again from its boot values, as a device the kernel
+re-enumerates does. A port that kept its LID keeps it, and the sweep gives the
+other ports LIDs no port holds.
 
 With the InfiniBand mock tier off (`infiniband.mockTier: off`), the node shows
 no RDMA devices from its NIC slots, as it shows none from the `infiniband`
-block. Its NIC functions and netdevs still render.
+block. Its NIC functions and Ethernet netdevs still render; the IPoIB
+netdevs, which the InfiniBand driver makes, go with the RDMA devices.
 
 The agent reports the source under the `rdma-source` component of `/readyz`,
 `nic-slots` or `legacy`, which never fails the probe. It also logs the source
 and records a Normal Event, `RDMASourceSelected`, on its pod when the source
 changes, the first time included. On the NIC slots, the Event says when the
-profile's `infiniband` block is ignored.
+profile's `infiniband` block is ignored. A declaration the agent rejects keeps
+the node on the source it had, which a restarted agent reads from
+`/var/lib/nvml-mock/rdma-source`.
 
 ## Health
 

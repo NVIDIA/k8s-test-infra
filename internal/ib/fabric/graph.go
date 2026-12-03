@@ -37,6 +37,15 @@ type Graph struct {
 	byGUID map[string]Port
 }
 
+// addressed reports whether p has a LID: a RoCE port, or an InfiniBand port
+// before the sweep, has none, and 0xFFFF is the permissive LID.
+func addressed(p Port) bool { return p.LID != 0 && p.LID != 0xffff }
+
+// inSubnet reports whether p takes part in the InfiniBand subnet: it has a
+// LID, or no port in the graph has one, as on a node whose ports are all
+// RoCE and are served the legacy way.
+func (g *Graph) inSubnet(p Port) bool { return addressed(p) || len(g.byLID) == 0 }
+
 // Build merges local sysfs ports and registered peer ports.
 func Build(local []protocol.PortAdvert, peers map[string]registry.Peer) *Graph {
 	ports := make([]Port, 0, len(local)+len(peers))
@@ -78,9 +87,7 @@ func Build(local []protocol.PortAdvert, peers map[string]registry.Peer) *Graph {
 		byGUID: make(map[string]Port, len(ports)),
 	}
 	for _, p := range ports {
-		// LID 0 is unassigned (a RoCE port, or an InfiniBand port before the
-		// sweep) and 0xFFFF is the permissive LID: neither addresses a port.
-		if p.LID != 0 && p.LID != 0xffff {
+		if addressed(p) {
 			g.byLID[p.LID] = p
 		}
 		g.byGUID[p.PortGUID] = p
@@ -101,18 +108,19 @@ func (g *Graph) ByLID(lid uint16) (Port, bool) {
 }
 
 // MasterSM returns the fabric's master subnet manager: the lowest-PortGUID port
-// in the graph. There is no election protocol — every pod that has converged on
+// in the subnet, so never a RoCE port beside InfiniBand ones. There is no election protocol — every pod that has converged on
 // the same peer set picks the same port, so sminfo reports one identity fabric
 // wide. Pods disagree only during the pre-REGISTER convergence window.
 //
 // Assumes a CA-only graph. A synthetic switch node would have to be excluded
 // here to keep the elected SM an HCA port.
 func (g *Graph) MasterSM() (Port, bool) {
-	if len(g.ports) == 0 {
-		return Port{}, false
+	for _, p := range g.ports {
+		if g.inSubnet(p) {
+			return p, true
+		}
 	}
-
-	return g.ports[0], true
+	return Port{}, false
 }
 
 // ByCAPort returns the local port num of an HCA, such as mlx5_0's port 1.

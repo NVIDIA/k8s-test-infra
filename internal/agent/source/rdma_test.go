@@ -40,7 +40,7 @@ type node struct {
 // gate is the NodeNetworkSurfaces feature gate.
 func boot(prefix string, gate bool) *node {
 	h := host.New(prefix)
-	return &node{h: h, pci: pcibus.New(h, pcibus.Options{KernelFiles: gate}), ib: ib.New(h, ib.Options{Mode: ib.ModeSysfs}), source: rdmasource.NewEnricher(gate, true)}
+	return &node{h: h, pci: pcibus.New(h, pcibus.Options{KernelFiles: gate}), ib: ib.New(h, ib.Options{Mode: ib.ModeSysfs}), source: rdmasource.NewEnricher(gate, true, "")}
 }
 
 // reconcile runs one reconcile as the agent does: both Stages concurrently,
@@ -499,7 +499,7 @@ func TestRDMAOffTierShowsNoRDMADevices(t *testing.T) {
 	boot(prefix, true).reconcile(t, gb300State(t, "[]"), true)
 	require.NotEmpty(t, classNames(t, h.Root, nicsysfs.ClassInfiniband))
 
-	n := &node{h: h, pci: pcibus.New(h, pcibus.Options{KernelFiles: true}), ib: ib.New(h, ib.Options{Mode: ib.ModeOff}), source: rdmasource.NewEnricher(true, false)}
+	n := &node{h: h, pci: pcibus.New(h, pcibus.Options{KernelFiles: true}), ib: ib.New(h, ib.Options{Mode: ib.ModeOff}), source: rdmasource.NewEnricher(true, false, "")}
 	state := gb300State(t, "[]")
 	require.NoError(t, n.source.Enrich(t.Context(), state))
 	require.Equal(t, agent.RDMASourceNICSlots, state.RDMASource)
