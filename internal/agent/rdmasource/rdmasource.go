@@ -25,9 +25,9 @@ type Enricher struct {
 // NewEnricher returns an Enricher. enabled is the NodeNetworkSurfaces
 // feature gate: off puts every node on the legacy path. simulated is false
 // when the InfiniBand mock tier is off, so the node shows no RDMA devices from
-// either source. recorded is the source the node last recorded (ibroot.Read),
-// so an agent that restarts on a rejected declaration keeps the node where it
-// was.
+// either source. recorded is the source the node last recorded
+// (ibroot.ReadLast), so an agent that restarts on a rejected declaration keeps
+// the node where it was.
 func NewEnricher(enabled, simulated bool, recorded string) *Enricher {
 	return &Enricher{enabled: enabled, simulated: simulated, last: recorded}
 }

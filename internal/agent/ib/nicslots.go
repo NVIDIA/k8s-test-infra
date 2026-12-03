@@ -152,9 +152,14 @@ func compatLinksStaged(legacy string) bool {
 	return err == nil && found == len(want)
 }
 
-// writeRDMASource records the node's RDMA source for the NRI plugin.
+// writeRDMASource records the node's RDMA source for the NRI plugin, and
+// where the agent's teardown leaves it for a restarted agent.
 func writeRDMASource(h *host.Host, source string) error {
-	return fsutil.Write(h.RootPath(ibroot.File), []byte(source+"\n"), 0o644)
+	b := []byte(source + "\n")
+	return errors.Join(
+		fsutil.Write(h.RootPath(ibroot.File), b, 0o644),
+		fsutil.Write(h.RootPath(ibroot.LastRelPath), b, 0o644),
+	)
 }
 
 func classDevices(devs []nicstate.RDMADevice) []sysfs.ClassDevice {

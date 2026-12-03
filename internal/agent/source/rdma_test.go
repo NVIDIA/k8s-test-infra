@@ -40,7 +40,7 @@ type node struct {
 // gate is the NodeNetworkSurfaces feature gate.
 func boot(prefix string, gate bool) *node {
 	h := host.New(prefix)
-	return &node{h: h, pci: pcibus.New(h, pcibus.Options{KernelFiles: gate}), ib: ib.New(h, ib.Options{Mode: ib.ModeSysfs}), source: rdmasource.NewEnricher(gate, true, "")}
+	return &node{h: h, pci: pcibus.New(h, pcibus.Options{KernelFiles: gate}), ib: ib.New(h, ib.Options{Mode: ib.ModeSysfs}), source: rdmasource.NewEnricher(gate, true, ibroot.ReadLast(h.Root))}
 }
 
 // reconcile runs one reconcile as the agent does: both Stages concurrently,
@@ -516,4 +516,19 @@ func TestRDMAOffTierShowsNoRDMADevices(t *testing.T) {
 		require.False(t, d.IsDir() && d.Name() == "infiniband", "%s: an RDMA device directory is left on a function", p)
 		return nil
 	}))
+}
+
+// The agent's teardown takes the record the NRI plugin reads, and keeps the
+// one a restarted agent starts from: a declaration it then rejects keeps the
+// node on its NIC slots.
+func TestRestartAfterTeardownKeepsTheSource(t *testing.T) {
+	prefix := t.TempDir()
+	n := boot(prefix, true)
+	n.reconcile(t, gb300State(t, "[]"), true)
+	require.NoError(t, n.ib.Discard(t.Context()))
+	require.Equal(t, ibroot.Legacy, ibroot.Read(n.h.Root), "containers are no longer pointed at the NIC slots' tree")
+
+	rejected := &agent.State{NICError: "nics.slots: not a list"}
+	require.NoError(t, boot(prefix, true).source.Enrich(t.Context(), rejected))
+	require.Equal(t, agent.RDMASourceNICSlots, rejected.RDMASource)
 }

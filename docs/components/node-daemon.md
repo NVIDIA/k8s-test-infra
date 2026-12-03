@@ -237,7 +237,11 @@ these devices and gives each InfiniBand port its LID and the subnet manager's
 before the daemon starts or restarts. The NRI plugin points a container's
 `MOCK_IB_ROOT` at the overlay mount on such a node. The legacy root,
 `/var/lib/nvml-mock/ib`, keeps only links into the overlay root, so tools that
-read it, like those in the agent's own container, see the same devices.
+read it, like those in the agent's own container, see the same devices. A
+container keeps the `MOCK_IB_ROOT` it started with: one started while the node
+was on its NIC slots finds no RDMA devices once the profile drops them, until
+it restarts, since the overlay root then holds no RDMA classes, as on a node
+that never had slots.
 
 Values that software writes at runtime, such as a LID, a GID or a counter,
 survive a re-render and an agent restart. The renderer records the values it
@@ -262,7 +266,8 @@ and records a Normal Event, `RDMASourceSelected`, on its pod when the source
 changes, the first time included. On the NIC slots, the Event says when the
 profile's `infiniband` block is ignored. A declaration the agent rejects keeps
 the node on the source it had, which a restarted agent reads from
-`/var/lib/nvml-mock/rdma-source`.
+`/var/lib/nvml-mock/state/rdma-source`; the agent's teardown removes only the
+copy the NRI plugin reads, `/var/lib/nvml-mock/rdma-source`.
 
 ## Health
 
