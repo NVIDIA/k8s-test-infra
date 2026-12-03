@@ -396,6 +396,12 @@ $ cat /var/lib/nvml-mock/sys/devices/pci0000:00/0000:07:00.0/numa_node
 0
 ```
 
+The simulator renders the same tree a second time under the driver root, at
+`/var/lib/nvml-mock/driver/sys/...`. The NVIDIA DRA driver's GPU kubelet plugin
+mounts only the driver root, so it reads `pcieRoot` and `numaNode` from that
+copy when `NVIDIA_DRA_SYSFS_ROOT=/driver-root/sys` is set; see the
+[DRA guide](guides/dra.md).
+
 ### Defaults per profile
 
 | Profile | Root complexes | NUMA nodes | GPUs per root | NVSwitch bridges |

@@ -248,6 +248,7 @@ helm upgrade --install nvidia-dra-driver nvidia/dra-driver-nvidia-gpu \
 | `resources.computeDomains.enabled: true` | Turns ComputeDomains on |
 | `altProcDevices: /var/lib/nvml-mock/imex/proc-devices` | The node agent's substitute `/proc/devices`; the compute-domain kubelet plugin aborts at startup without the IMEX majors it lists |
 | `kubeletPlugin.affinity` on `mokka.nvidia.com/type In [sgpu]` | The default affinity requires NFD or GFD labels, which nothing in this cluster writes |
+| `kubeletPlugin.containers.gpus.env` sets `NVIDIA_DRA_SYSFS_ROOT=/driver-root/sys` | The GPU plugin reads PCIe roots and NUMA nodes from the PCI tree the node agent renders in the driver root; without it the GPUs publish no `pcieRoot` or `numaNode` |
 
 The kubelet plugin reads each node's clique and the IMEX binaries when it
 starts. If you reinstalled nvml-mock or changed its topology after installing

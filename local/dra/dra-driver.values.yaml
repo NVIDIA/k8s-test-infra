@@ -24,6 +24,15 @@ kubeletPlugin:
   # merging them: an overlay that adds a toleration must restate this one.
   tolerations:
     - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}
+  # The GPU plugin sees the node only through /driver-root, so it reads PCIe
+  # roots and NUMA nodes from the PCI tree the node agent renders there. By
+  # default it reads its own /sys, which lists the node's real devices and none
+  # of the mock GPUs.
+  containers:
+    gpus:
+      env:
+        - name: NVIDIA_DRA_SYSFS_ROOT
+          value: /driver-root/sys
 
 # On for every profile, as downstream stacks such as AICR deploy the driver: the
 # compute-domain kubelet plugin starts on every GPU node, NVLink fabric or not.

@@ -74,6 +74,8 @@ helm install nvidia-dra-driver nvidia/dra-driver-nvidia-gpu \
   --set nvidiaDriverRoot=/var/lib/nvml-mock/driver \
   --set gpuResourcesEnabledOverride=true \
   --set resources.computeDomains.enabled=false \
+  --set 'kubeletPlugin.containers.gpus.env[0].name=NVIDIA_DRA_SYSFS_ROOT' \
+  --set 'kubeletPlugin.containers.gpus.env[0].value=/driver-root/sys' \
   --wait --timeout 180s
 ```
 
@@ -81,6 +83,7 @@ helm install nvidia-dra-driver nvidia/dra-driver-nvidia-gpu \
 |---|---|
 | `nvidiaDriverRoot` | Points the driver at Mokka's staged tree instead of a real driver root |
 | `gpuResourcesEnabledOverride` | The driver otherwise gates GPU resource publishing on checks a mock node does not satisfy |
+| `NVIDIA_DRA_SYSFS_ROOT` on the GPU kubelet plugin | The plugin sees the node only through the driver root, so it reads each GPU's PCIe root and NUMA node from the PCI tree Mokka renders there. Without it the GPUs publish no `resource.kubernetes.io/pcieRoot` or `numaNode` |
 | `resources.computeDomains.enabled=false` | ComputeDomain support needs an NVLink fabric — see the [ComputeDomain guide](compute-domain/README.md) for that path |
 
 ## Step 4 — Check the ResourceSlices
@@ -93,6 +96,16 @@ kubectl get resourceslices -o json | jq '[.items[].spec.devices // [] | length] 
 ```
 
 Each device the driver publishes came from Mokka answering NVML on that node.
+Its PCIe root and NUMA node came from Mokka's PCI tree:
+
+```bash
+kubectl get resourceslices -o json | jq -c '.items[].spec.devices[]
+  | (.basic.attributes // .attributes)
+  | {bus: ."resource.kubernetes.io/pciBusID".string,
+     pcieRoot: ."resource.kubernetes.io/pcieRoot".string,
+     numaNode: ."resource.kubernetes.io/numaNode".int}'
+# {"bus":"0000:0a:00.0","pcieRoot":"pci0000:00","numaNode":0} ... one line per GPU
+```
 
 ## Step 5 — Schedule a pod that claims a GPU
 

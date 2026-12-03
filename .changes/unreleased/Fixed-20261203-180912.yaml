@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  node-agent: the NVIDIA DRA driver now publishes `pcieRoot` and `numaNode` for mock GPUs when its GPU kubelet plugin sets `NVIDIA_DRA_SYSFS_ROOT=/driver-root/sys`; see the DRA guide.
+time: 2026-12-03T18:09:12Z
+custom:
+  Issue: "1373"
