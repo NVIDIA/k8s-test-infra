@@ -65,3 +65,19 @@ func TestRenderGuaranteedResources(t *testing.T) {
 	gpu := resources.Limits["nvidia.com/gpu"]
 	require.Equal(t, "1", gpu.String())
 }
+
+// A read-only host path pairs a hostPath volume with a read-only mount at the
+// same path, which is what the NRI plugin's node-daemon rule looks for.
+func TestRenderReadOnlyHostPaths(t *testing.T) {
+	t.Parallel()
+	manifest := Spec{Name: "daemon", Image: "debian:bookworm-slim", ReadOnlyHostPaths: []string{"/sys"}}.Render()
+	var rendered corev1.Pod
+	require.NoError(t, yaml.UnmarshalStrict(manifest, &rendered), "manifest:\n%s", manifest)
+
+	require.Len(t, rendered.Spec.Volumes, 1)
+	volume := rendered.Spec.Volumes[0]
+	require.NotNil(t, volume.HostPath)
+	require.Equal(t, "/sys", volume.HostPath.Path)
+	require.Equal(t, []corev1.VolumeMount{{Name: volume.Name, MountPath: "/sys", ReadOnly: true}},
+		rendered.Spec.Containers[0].VolumeMounts)
+}

@@ -16,7 +16,14 @@ container's mount namespace after its mounts and before `pivot_root`.
 procfs has no `mkdir`, so `/proc/driver/nvidia` cannot be created on its own.
 The hook binds the whole staged `/proc/driver` instead: the node agent stages
 the simulated `nvidia/` there and mirrors the node's own entries, such as
-`rtc`, beside it, so the container still sees them.
+`rtc`, beside it, so the container still finds them, as copies from the
+last staging (see below).
+
+The runtime starts the hook once for every selected container, as root,
+inside container setup and under a two-second deadline. So it parses its flags
+with the standard library and logs plain lines to stderr rather than pull in
+the project's CLI and logging libraries: fewer dependencies in a root
+process, and a faster start.
 
 ## What it does
 
@@ -38,8 +45,8 @@ The runtime passes the container's state on standard input. The hook:
 
 It exits 0 on every path, including a panic and its own `--deadline`, because
 a hook that exits non-zero fails the container. At the deadline it exits
-within half a second even if writing its report or log is stuck. A container it skips starts
-with the node's own `/proc/driver`.
+within half a second even if writing its report or log is stuck. A
+container it skips starts with the node's own `/proc/driver`.
 
 After each run it writes the outcome to `--report`. The node agent reads it and
 reports a run that timed out or skipped its container as the `procfs-hook`

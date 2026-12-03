@@ -99,6 +99,19 @@ the container runtime, to `/usr/bin`, `/usr/local/nvml-mock`,
 socket, to `/run/nvml-mock/lldpd`. `/sys`, the
 pod-resources socket and the host's root filesystem are mounted read-only.
 
+On nodes whose profile declares NIC slots, with the `NodeNetworkSurfaces`
+feature gate on, the NRI plugin has the container runtime run the
+`mokka-procfs-hook` binary, as root, while it sets up a selected container:
+only one whose pod mounts the node's `/sys` through a `hostPath` and opts in
+by label or by the chart's pod selectors, outside `kube-system` and Mokka's
+own pods. The hook resolves the container's `/proc/driver` with
+`openat2(RESOLVE_IN_ROOT)`, so the image's symlinks cannot point it at the
+node, refuses a target off procfs, and attaches a read-only, `nosuid`,
+`nodev`, `noexec` mount to that resolved descriptor; it skips the container
+rather than fall back to a weaker path. The node agent installs the binary in
+`/var/lib/nvml-mock/procfs-hook`, which makes that directory a source of code
+the runtime executes as root.
+
 Inputs come from the operator installing the chart rather than from untrusted
 third parties, so validation is scoped accordingly: chart values are checked
 against `deployments/nvml-mock/helm/nvml-mock/values.schema.json`, and the YAML
@@ -106,7 +119,8 @@ device profile is checked by `validateYAMLConfig` in
 `pkg/gpu/mocknvml/engine/config.go`. Review attention goes to the error classes
 this codebase can actually hit — memory handling across the CGo boundary in
 `shims/` and `pkg/gpu/mocknvml`, and path handling in the code that writes to
-hostPath mounts and performs NRI injection.
+hostPath mounts and performs NRI injection, including the procfs hook in
+`internal/procfshook`.
 
 Mokka implements no cryptography. It stores no passwords and generates no keys,
 and where TLS is needed to reach the Kubernetes API server it calls `client-go`

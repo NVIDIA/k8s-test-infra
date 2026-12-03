@@ -121,6 +121,30 @@ func HoldPlugin(path string) (*Lock, error) {
 	return &Lock{file: file}, nil
 }
 
+// WhilePluginStopped runs fn only if no plugin holds the lock at path, and
+// holds the lock exclusively while fn runs, so a plugin that starts meanwhile
+// waits for fn before it decides on a container. It reports whether fn ran. A
+// missing file means no plugin ever ran beside this agent, and one that
+// starts now injects nothing until the agent creates the file.
+func WhilePluginStopped(path string, fn func() error) (bool, error) {
+	file, err := os.Open(filepath.Clean(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return true, fn()
+	}
+	if err != nil {
+		return false, fmt.Errorf("open plugin lock %s: %w", path, err)
+	}
+	defer func() { _ = file.Close() }() // releases the exclusive lock
+	err = unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+	if errors.Is(err, unix.EWOULDBLOCK) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("probe plugin lock %s: %w", path, err)
+	}
+	return true, fn()
+}
+
 // PluginRunning reports whether a plugin holds the lock at path. A missing
 // file means no plugin ever ran beside this agent.
 func PluginRunning(path string) (bool, error) {

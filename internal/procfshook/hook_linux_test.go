@@ -123,7 +123,9 @@ func TestMainAlwaysExitsZero(t *testing.T) { //nolint:paralleltest // subtests s
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				Main(append([]string{"--report=" + report}, tc.args...), strings.NewReader(tc.stdin), &stderr, func(code int) { codes <- code })
+				// A short deadline, so the watchdog's own exit falls inside the test.
+				args := append([]string{"--report=" + report, "--deadline=" + testDeadline.String()}, tc.args...)
+				Main(args, strings.NewReader(tc.stdin), &stderr, func(code int) { codes <- code })
 			}()
 
 			select {
@@ -142,10 +144,14 @@ func TestMainAlwaysExitsZero(t *testing.T) { //nolint:paralleltest // subtests s
 				return
 			}
 			<-done
-			require.Empty(t, codes, "exit is called once")
+			time.Sleep(testDeadline + ExitGrace + 100*time.Millisecond)
+			require.Empty(t, codes, "exit is called once, also after the watchdog fires")
 		})
 	}
 }
+
+// testDeadline is the hook deadline of the Main tests that do not time out.
+const testDeadline = 50 * time.Millisecond
 
 // The staged tree lands over the container's /proc/driver read-only, with
 // nosuid, nodev and noexec, from the moment it is attached.

@@ -5,11 +5,14 @@ package staginggate
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 func TestStagingLockExcludesAdjustments(t *testing.T) {
@@ -68,6 +71,36 @@ func TestExclusiveGivesUpWhenContextEnds(t *testing.T) {
 	lock, err := Exclusive(ctx, path)
 	require.ErrorIs(t, err, context.DeadlineExceeded, "a held shared lock must not hang the agent")
 	require.Nil(t, lock)
+}
+
+// The agent removes what the plugin may point at only while no plugin runs,
+// and a plugin that starts meanwhile waits until the removal is done.
+func TestWhilePluginStoppedExcludesThePlugin(t *testing.T) {
+	t.Parallel()
+
+	path := PluginLockPath(filepath.Join(t.TempDir(), FileName))
+	ran, err := WhilePluginStopped(path, func() error { return nil })
+	require.NoError(t, err)
+	require.True(t, ran, "no plugin ever ran")
+
+	require.NoError(t, CreatePluginLock(path))
+	held, err := HoldPlugin(path)
+	require.NoError(t, err)
+	ran, err = WhilePluginStopped(path, func() error { t.Fatal("ran while the plugin holds the lock"); return nil })
+	require.NoError(t, err)
+	require.False(t, ran)
+	require.NoError(t, held.Close())
+
+	ran, err = WhilePluginStopped(path, func() error {
+		probe, err := os.Open(path)
+		require.NoError(t, err)
+		defer func() { _ = probe.Close() }()
+		require.ErrorIs(t, unix.Flock(int(probe.Fd()), unix.LOCK_SH|unix.LOCK_NB), unix.EWOULDBLOCK,
+			"a plugin starting now must wait")
+		return errors.New("removal failed")
+	})
+	require.True(t, ran)
+	require.EqualError(t, err, "removal failed")
 }
 
 func TestPluginRunningFollowsThePluginLock(t *testing.T) {

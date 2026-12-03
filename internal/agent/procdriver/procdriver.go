@@ -74,7 +74,7 @@ type Options struct {
 	// HookSource is the hook binary to install.
 	HookSource string
 	// PluginLockPath is the NRI plugin's lifetime lock; empty when the node
-	// runs no plugin. See staginggate.PluginRunning.
+	// runs no plugin. See staginggate.WhilePluginStopped.
 	PluginLockPath string
 	// Events records on the node agent's pod; nil records nothing.
 	Events agent.Events
@@ -240,23 +240,27 @@ func removeIfPresent(path string) error {
 // container. While the plugin runs, both stay: across an agent restart the
 // node keeps serving, and the hook waits for the agent to stage the GPUs
 // again. On a pod that stops, the plugin stops first and the agent then
-// removes both.
+// removes both. The removal holds the plugin lock, so a plugin that starts
+// meanwhile decides only once the marker is gone.
 func (s *Simulator) removeHook() error {
 	if !exists(procfshook.ServingPath(s.host.Root)) && !exists(procfshook.BinaryPath(s.host.Root)) {
 		return nil // never installed here, as on a GPU-only node
 	}
-	if s.opts.PluginLockPath != "" {
-		running, err := staginggate.PluginRunning(s.opts.PluginLockPath)
-		if err != nil {
-			return fmt.Errorf("check the NRI plugin before removing the procfs hook: %w", err)
+	remove := func() error {
+		if err := errors.Join(removeIfPresent(procfshook.ServingPath(s.host.Root)), removeIfPresent(procfshook.BinaryPath(s.host.Root))); err != nil {
+			return fmt.Errorf("remove procfs hook: %w", err)
 		}
-		if running {
-			zap.L().Info("NRI plugin still running; keeping the procfs hook it may have injected")
-			return nil
-		}
+		return nil
 	}
-	if err := errors.Join(removeIfPresent(procfshook.ServingPath(s.host.Root)), removeIfPresent(procfshook.BinaryPath(s.host.Root))); err != nil {
-		return fmt.Errorf("remove procfs hook: %w", err)
+	if s.opts.PluginLockPath == "" {
+		return remove()
+	}
+	removed, err := staginggate.WhilePluginStopped(s.opts.PluginLockPath, remove)
+	if err != nil {
+		return err
+	}
+	if !removed {
+		zap.L().Info("NRI plugin still running; keeping the procfs hook it may have injected")
 	}
 	return nil
 }
