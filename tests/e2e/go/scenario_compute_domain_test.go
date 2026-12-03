@@ -397,7 +397,7 @@ func installComputeDomainChart(ctx context.Context, h *harness.Harness, p profil
 		CreateNamespace: true,
 		HideOutput:      true,
 		ValuesFiles:     []string{topo},
-		Set:             set,
+		Set:             withSuiteFeatureGates(set),
 		Wait:            true,
 		Timeout:         config.HelmTimeout(),
 	})).To(Succeed(), "install nvml-mock for ComputeDomains")
