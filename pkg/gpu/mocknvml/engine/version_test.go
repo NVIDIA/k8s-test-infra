@@ -162,6 +162,11 @@ func TestFunctionAvailable(t *testing.T) {
 		{"adaptive tgp setter not available on 580", "580.95.05", "nvmlDeviceSetAdaptiveTgpMode_v1", false},
 		{"adaptive tgp available on 615", "615.71.09", "nvmlDeviceGetAdaptiveTgpModeInfo_v1", true},
 		{"adaptive tgp setter available on 615", "615.71.09", "nvmlDeviceSetAdaptiveTgpMode_v1", true},
+
+		// 610 is the last branch whose library lacks the symbol, so the gate
+		// must sit above it rather than at the r600 header boundary.
+		{"perf metric samples not available on 610", "610.57.04", "nvmlDevicePerfMetricsGetSamples_v1", false},
+		{"perf metric samples available on 615", "615.71.09", "nvmlDevicePerfMetricsGetSamples_v1", true},
 	}
 
 	for _, tt := range tests {
