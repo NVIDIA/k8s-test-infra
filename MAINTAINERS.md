@@ -14,6 +14,7 @@ Maintainers approve pull requests. They are the `approvers` in `OWNERS`.
 | Carlos Eduardo Arango Gutierrez | [@ArangoGutierrez](https://github.com/ArangoGutierrez) | NVIDIA |
 | Giulio Calzolari | [@giuliocalzo](https://github.com/giuliocalzo) | NVIDIA |
 | Kayne Tu | [@kaynetu](https://github.com/kaynetu) | NVIDIA |
+| Oleg Leizerov | [@olegleyz](https://github.com/olegleyz) | NVIDIA |
 | Roma Hlushko | [@roma-glushko](https://github.com/roma-glushko) | NVIDIA |
 
 ## Reviewers
@@ -24,4 +25,3 @@ Reviewers review pull requests in their area. They are the `reviewers` in
 | Name | GitHub ID | Company/Organization |
 |---|---|---|
 | Fagani Hajizada | [@faganihajizada](https://github.com/faganihajizada) | NVIDIA |
-| Oleg Leizerov | [@olegleyz](https://github.com/olegleyz) | NVIDIA |
