@@ -314,7 +314,7 @@ var _ = Describe("nvml-mock standalone", Ordered, func() {
 			})
 
 			It("renders the kernel-module surface", Label("kmod"), func(ctx SpecContext) {
-				assertions.KernelModules(ctx, h.Kube, pod, p.IBEnabled())
+				assertions.KernelModules(ctx, h.Kube, pod, p.RDMAFabric())
 			})
 
 			It("resolves the profile's NIC declaration on every node", Label("nic"), func(ctx SpecContext) {

@@ -535,6 +535,16 @@ func (p Profile) IBEnabled() bool {
 	return p.ibEnabled
 }
 
+// RDMAFabric reports whether the node shows RDMA devices, so the kernel
+// modules that need a fabric load: on its NIC slots, whether they resolve to
+// any device, InfiniBand or RoCE; otherwise, whether InfiniBand is enabled.
+func (p Profile) RDMAFabric() bool {
+	if p.nics != nil {
+		return len(p.nics.HCAs) > 0
+	}
+	return p.ibEnabled
+}
+
 // NICs is what a node renders from its profile's NIC slots: its RDMA devices
 // and netdevs, as the deployed NIC declaration resolves them.
 type NICs struct {

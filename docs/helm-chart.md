@@ -26,7 +26,8 @@ Deploys a DaemonSet that creates on every node:
 - A fake kernel-module surface at `/var/lib/nvml-mock/proc/modules` and
   `/var/lib/nvml-mock/sys/module/...`. `/sys/module/nvidia/refcnt` exists, and
   `lsmod` lists `nvidia`, `nvidia_uvm`, `nvidia_modeset`, `gdrdrv` and
-  `nvidia_fs`, plus `nvidia_peermem` and `mlx5_core` when InfiniBand is enabled.
+  `nvidia_fs`, plus `nvidia_peermem` and `mlx5_core` when the node shows RDMA
+  devices (InfiniBand enabled, or NIC slots that render any device).
   That covers every module the GPU Operator validator greps for and the `nvidia`
   refcount it stats. The node's own modules are mirrored beside them.
   `libmockfs.so` redirects both paths for libc consumers. Both CDI specs

@@ -64,20 +64,20 @@ var (
 	simulatedFabricOnly    = []string{"mlx5_core"}
 )
 
-func expectedHolders(ibEnabled bool) []string {
+func expectedHolders(fabric bool) []string {
 	holders := append([]string{}, simulatedHolders...)
-	if ibEnabled {
+	if fabric {
 		holders = append(holders, simulatedFabricHolders...)
 	}
 
 	return holders
 }
 
-func expectLsmodListsSimulatedModules(rows map[string]lsmodRow, combined string, ibEnabled bool) {
+func expectLsmodListsSimulatedModules(rows map[string]lsmodRow, combined string, fabric bool) {
 	ginkgo.GinkgoHelper()
 
-	want := expectedHolders(ibEnabled)
-	if ibEnabled {
+	want := expectedHolders(fabric)
+	if fabric {
 		want = append(want, simulatedFabricOnly...)
 	}
 
@@ -88,7 +88,7 @@ func expectLsmodListsSimulatedModules(rows map[string]lsmodRow, combined string,
 
 	nvidia, ok := rows["nvidia"]
 	gomega.Expect(ok).To(gomega.BeTrue(), "nvidia needs an lsmod line\n%s", combined)
-	gomega.Expect(nvidia.holders).To(gomega.ConsistOf(expectedHolders(ibEnabled)),
+	gomega.Expect(nvidia.holders).To(gomega.ConsistOf(expectedHolders(fabric)),
 		"nvidia's Used-by column must name every module that holds it\n%s", combined)
 
 	// The count and the names come from different files: refcnt from
@@ -101,7 +101,7 @@ func expectLsmodListsSimulatedModules(rows map[string]lsmodRow, combined string,
 }
 
 // KernelModules checks the simulated module surface.
-func KernelModules(ctx context.Context, k *kube.Client, pod kube.PodRef, ibEnabled bool) {
+func KernelModules(ctx context.Context, k *kube.Client, pod kube.PodRef, fabric bool) {
 	ginkgo.GinkgoHelper()
 
 	ginkgo.By("checking whether the node loads a real nvidia module")
@@ -121,7 +121,7 @@ func KernelModules(ctx context.Context, k *kube.Client, pod kube.PodRef, ibEnabl
 	gomega.Expect(err).NotTo(gomega.HaveOccurred(), "lsmod failed\n%s", res.Combined())
 	mirrored := parseLsmod(res.Stdout)
 	if !hostDriver {
-		expectLsmodListsSimulatedModules(mirrored, res.Combined(), ibEnabled)
+		expectLsmodListsSimulatedModules(mirrored, res.Combined(), fabric)
 	}
 
 	// lsmod takes Size from /sys/module/<name>/coresize, not from the
@@ -166,7 +166,7 @@ func KernelModules(ctx context.Context, k *kube.Client, pod kube.PodRef, ibEnabl
 		"the validator parses this as an integer\n%s", res.Combined())
 	if !hostDriver {
 		gomega.Expect(strings.TrimSpace(res.Stdout)).
-			To(gomega.Equal(strconv.Itoa(len(expectedHolders(ibEnabled)))),
+			To(gomega.Equal(strconv.Itoa(len(expectedHolders(fabric)))),
 				"the served refcount must match the simulated holder count\n%s", res.Combined())
 	}
 
