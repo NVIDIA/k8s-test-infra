@@ -230,7 +230,6 @@ func (s *Simulator) announce(port string, ttl uint16) {
 	}
 }
 
-// announceAll sends the switch announcement of every live scale-out port.
 func (s *Simulator) announceAll(ttl uint16) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -290,7 +289,6 @@ func (s *Simulator) setNeighbors(got map[string][]neighbor) []string {
 	return missing
 }
 
-// scaleOut counts the ports in ports that have a switch.
 func scaleOut(ports []liveports.Port) int {
 	n := 0
 	for _, p := range ports {
