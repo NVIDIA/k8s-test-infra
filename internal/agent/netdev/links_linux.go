@@ -126,7 +126,7 @@ func packetSocketIn(ns netns.NsHandle) (int, error) {
 			ch <- result{fd: -1, err: err}
 			return
 		}
-		defer func() { _ = orig.Close() }()
+		defer func() { _ = orig.Close() }() // a read-only handle; nothing is lost if closing it fails
 		if err := netns.Set(ns); err != nil {
 			ch <- result{fd: -1, err: err}
 			return
@@ -134,7 +134,7 @@ func packetSocketIn(ns netns.NsHandle) (int, error) {
 		fd, serr := unix.Socket(unix.AF_PACKET, unix.SOCK_RAW|unix.SOCK_CLOEXEC, 0)
 		if err := netns.Set(orig); err != nil {
 			if serr == nil {
-				_ = unix.Close(fd)
+				_ = unix.Close(fd) // the namespace error is the one to report; the fd is unused
 			}
 			ch <- result{fd: -1, err: fmt.Errorf("return to the agent's network namespace: %w", err)}
 			return

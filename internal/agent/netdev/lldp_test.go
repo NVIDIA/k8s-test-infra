@@ -32,7 +32,7 @@ type fakeLLDPD struct {
 	failStart error
 }
 
-func (l *fakeLLDPD) Start(ifaces []string) (<-chan error, error) {
+func (l *fakeLLDPD) Start(_ context.Context, ifaces []string) (<-chan error, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.starts = append(l.starts, slices.Clone(ifaces))
@@ -282,10 +282,13 @@ func TestLLDPOnNodesWithoutScaleOutPorts(t *testing.T) {
 			fakeD := s.lldpd.(*fakeLLDPD)
 			require.NoError(t, s.Stage(t.Context(), tc.state))
 			stop := startRun(t, s)
-			time.Sleep(30 * time.Millisecond)
-			require.Equal(t, tc.reason, lldpReason(s))
+			require.Eventually(t, func() bool { return lldpReason(s) == tc.reason }, time.Second, time.Millisecond)
 			require.True(t, component(s, lldpName).OK)
-			require.Equal(t, tc.lldpd, len(fakeD.startList()) > 0)
+			if tc.lldpd {
+				require.Eventually(t, func() bool { return len(fakeD.startList()) > 0 }, time.Second, time.Millisecond)
+			} else {
+				require.Empty(t, fakeD.startList())
+			}
 			stop()
 			require.Empty(t, ev.list())
 		})
@@ -342,4 +345,41 @@ func TestParseNeighbors(t *testing.T) {
 	require.Empty(t, got, "lldpd with no neighbors")
 	_, err = parseNeighbors([]byte("lldpcli: unable to connect"))
 	require.Error(t, err)
+}
+
+// A scale-out port that couldn't be created is netdev's to report: lldp
+// neither waits for its neighbor nor records an Event for it.
+func TestLLDPLeavesAMissingPortToNetdev(t *testing.T) {
+	t.Parallel()
+	s, fake, ev := newSim(t, true)
+	s.timing.grace = 0
+	fake.setForeign("enp3s0f0np0", true)
+	require.NoError(t, s.Stage(t.Context(), ethernetState()))
+	stop := startRun(t, s)
+	defer stop()
+
+	require.Eventually(t, func() bool {
+		return lldpReason(s) == "off: no scale-out port exists; the netdev component says why"
+	}, time.Second, time.Millisecond)
+	require.True(t, component(s, lldpName).OK)
+	for _, e := range ev.list() {
+		require.NotContains(t, e, ReasonLLDPNeighborsMissing)
+	}
+}
+
+// With no port to run lldpd on, the check waits the long interval.
+func TestLLDPCheckIdlesWithoutPorts(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newSim(t, true)
+	require.NoError(t, s.Stage(t.Context(), &agent.State{}))
+	l := &lldpLoop{s: s}
+	require.Equal(t, s.timing.checkReady, l.check(t.Context()))
+}
+
+// A clean exit is reported as one, not as a missing error.
+func TestExitErrorNamesACleanExit(t *testing.T) {
+	t.Parallel()
+	require.EqualError(t, fmt.Errorf("lldpd exited: %w", exitError(nil)), "lldpd exited: exit status 0")
+	other := errors.New("signal: killed")
+	require.Equal(t, other, exitError(other))
 }

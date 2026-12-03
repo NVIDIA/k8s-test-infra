@@ -98,7 +98,7 @@ func (s *Simulator) Run(ctx context.Context) error {
 	defer check.Stop()
 	ports := time.NewTicker(s.check)
 	defer ports.Stop()
-	l.sync()
+	l.sync(ctx)
 	for {
 		select {
 		case <-ctx.Done():
@@ -109,14 +109,14 @@ func (s *Simulator) Run(ctx context.Context) error {
 		// A new or stopped lldpd has to be read soon, whatever the last
 		// check found: frames sent before it resumed are lost.
 		case <-s.portsChanged:
-			l.sync()
+			l.sync(ctx)
 			check.Reset(s.timing.checkPending)
 		case err := <-l.exited:
-			l.failed(fmt.Errorf("lldpd exited: %w", err))
+			l.failed(fmt.Errorf("lldpd exited: %w", exitError(err)))
 			check.Reset(s.timing.checkPending)
 		case <-l.retry:
 			l.retry = nil
-			l.sync()
+			l.sync(ctx)
 			check.Reset(s.timing.checkPending)
 		case <-ports.C:
 			s.checkPorts(ctx)
@@ -130,7 +130,7 @@ func (s *Simulator) Run(ctx context.Context) error {
 
 // sync runs lldpd on the live ports: it starts lldpd, or starts it again
 // when the ports changed, and stops it when there are none.
-func (l *lldpLoop) sync() {
+func (l *lldpLoop) sync(ctx context.Context) {
 	names := l.s.liveNames()
 	if l.exited != nil && slices.Equal(names, l.ifaces) {
 		return
@@ -140,7 +140,7 @@ func (l *lldpLoop) sync() {
 		l.s.setNeighbors(nil)
 		return
 	}
-	exited, err := l.s.lldpd.Start(names)
+	exited, err := l.s.lldpd.Start(ctx, names)
 	if err != nil {
 		l.failed(err)
 		return
@@ -177,12 +177,16 @@ func (l *lldpLoop) shutdown() {
 
 // check reads lldpd's neighbors and announces again each switch it misses.
 // It returns when to check next: soon while a scale-out port has no
-// neighbor, later once every one has.
+// neighbor, or lldpd is due to run and doesn't, so a lasting gap is
+// reported; later once every one has, or when lldpd has no port to run on.
 func (l *lldpLoop) check(ctx context.Context) time.Duration {
 	if l.exited == nil {
 		l.s.mu.Lock()
+		defer l.s.mu.Unlock()
 		l.s.reportLLDP()
-		l.s.mu.Unlock()
+		if len(l.s.live) == 0 {
+			return l.s.timing.checkReady
+		}
 		return l.s.timing.checkPending
 	}
 	got, err := l.s.lldpd.Neighbors(ctx)
@@ -268,13 +272,14 @@ func (s *Simulator) lldpDown(why string) {
 	s.reportLLDP()
 }
 
-// setNeighbors records the neighbors lldpd lists and returns the scale-out
-// ports with none from their switch.
+// setNeighbors records the neighbors lldpd lists and returns the live
+// scale-out ports with none from their switch. A port that doesn't exist is
+// netdev's to report, not lldp's.
 func (s *Simulator) setNeighbors(got map[string][]neighbor) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var missing []string
-	for _, p := range s.want {
+	for _, p := range s.live {
 		want := neighbor{Switch: p.Switch, Port: p.SwitchPort}
 		if p.Switch != "" && !slices.Contains(got[p.Name], want) {
 			missing = append(missing, p.Name)
@@ -285,10 +290,10 @@ func (s *Simulator) setNeighbors(got map[string][]neighbor) []string {
 	return missing
 }
 
-// scaleOut counts the declared ports that have a switch; s.mu is held.
-func (s *Simulator) scaleOut() int {
+// scaleOut counts the ports in ports that have a switch.
+func scaleOut(ports []liveports.Port) int {
 	n := 0
-	for _, p := range s.want {
+	for _, p := range ports {
 		if p.Switch != "" {
 			n++
 		}
@@ -300,12 +305,14 @@ func (s *Simulator) scaleOut() int {
 // every scale-out port has a neighbor named after its switch, and on nodes
 // that have none.
 func (s *Simulator) lldpProbe() health.Probe {
-	n := s.scaleOut()
+	n := scaleOut(s.live)
 	switch {
 	case s.off != "":
 		return health.Probe{OK: true, Reason: s.off}
-	case n == 0:
+	case scaleOut(s.want) == 0:
 		return health.Probe{OK: true, Reason: "off: no port has a switch"}
+	case n == 0:
+		return health.Probe{OK: true, Reason: "off: no scale-out port exists; the netdev component says why"}
 	case s.lldp.down != "":
 		return health.Probe{Reason: "lldpd isn't running: " + s.lldp.down}
 	case !s.lldp.checked:

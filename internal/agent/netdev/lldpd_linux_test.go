@@ -6,6 +6,8 @@
 package netdev
 
 import (
+	"context"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,14 +27,16 @@ func testLLDPD(t *testing.T) *execLLDPD {
 	l.command = func(string, []string) *exec.Cmd {
 		return exec.Command("sh", "-c", `: > "$0"; exec sleep 60`, socket)
 	}
+	l.answers = func(context.Context) error { return nil }
 	return l
 }
 
 // An lldpd that exited by itself, whose exit its caller took, is started
 // again without waiting for it.
 func TestExecLLDPDStartsAgainAfterItExits(t *testing.T) {
+	t.Parallel()
 	l := testLLDPD(t)
-	done, err := l.Start([]string{"enp3s0f0np0"})
+	done, err := l.Start(t.Context(), []string{"enp3s0f0np0"})
 	require.NoError(t, err)
 	info, err := os.Stat(l.opts.Socket)
 	require.NoError(t, err)
@@ -48,7 +52,7 @@ func TestExecLLDPDStartsAgainAfterItExits(t *testing.T) {
 
 	started := make(chan error, 1)
 	go func() {
-		_, err := l.Start([]string{"enp3s0f0np0"})
+		_, err := l.Start(t.Context(), []string{"enp3s0f0np0"})
 		started <- err
 	}()
 	select {
@@ -59,4 +63,18 @@ func TestExecLLDPDStartsAgainAfterItExits(t *testing.T) {
 	}
 	l.Stop()
 	require.NoFileExists(t, l.opts.Socket, "a clean stop removes the socket")
+}
+
+// A socket another lldpd still serves is left as it is, and Start fails.
+func TestExecLLDPDLeavesASocketInUse(t *testing.T) {
+	t.Parallel()
+	l := testLLDPD(t)
+	require.NoError(t, os.MkdirAll(filepath.Dir(l.opts.Socket), 0o755))
+	ln, err := net.Listen("unix", l.opts.Socket)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, ln.Close()) })
+
+	_, err = l.Start(t.Context(), []string{"enp3s0f0np0"})
+	require.ErrorContains(t, err, "another lldpd serves")
+	require.FileExists(t, l.opts.Socket)
 }

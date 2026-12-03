@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,19 +31,33 @@ const (
 )
 
 const (
-	// lldpdStartTimeout is how long lldpd gets to create its socket.
+	// lldpdStartTimeout is how long lldpd gets to answer on its socket.
 	lldpdStartTimeout = 10 * time.Second
-	// lldpdStopTimeout is how long lldpd gets to exit on SIGTERM.
-	lldpdStopTimeout = 5 * time.Second
+	// lldpdStopTimeout is how long lldpd gets to exit on SIGTERM; it
+	// exits at once, and the agent's own shutdown waits on this.
+	lldpdStopTimeout = 2 * time.Second
 	// lldpcliTimeout bounds one lldpcli call.
 	lldpcliTimeout = 5 * time.Second
 )
 
+// lldpdEnv is the whole environment of lldpd and lldpcli. The agent's own
+// carries the LD_PRELOAD shims and MOCK_* settings of the simulated devices,
+// which would rewrite what lldpd reads of /sys and /proc.
+var lldpdEnv = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
+
 func newLLDPD(opts lldpdOptions) lldpdRunner {
-	return &execLLDPD{opts: opts, command: func(conf string, ifaces []string) *exec.Cmd {
-		return exec.Command("nsenter", "--net="+opts.NodeNetNS, "--",
+	l := &execLLDPD{opts: opts}
+	l.command = func(conf string, ifaces []string) *exec.Cmd {
+		cmd := exec.Command("nsenter", "--net="+opts.NodeNetNS, "--",
 			lldpdPath, "-d", "-u", opts.Socket, "-O", conf, "-I", strings.Join(ifaces, ","))
-	}}
+		cmd.Env = lldpdEnv
+		return cmd
+	}
+	l.answers = func(ctx context.Context) error {
+		_, err := l.lldpcli(ctx, "show", "configuration")
+		return err
+	}
+	return l
 }
 
 // execLLDPD runs lldpd in the node's network namespace through nsenter, in
@@ -50,15 +65,17 @@ func newLLDPD(opts lldpdOptions) lldpdRunner {
 // mount of the socket's directory.
 type execLLDPD struct {
 	opts lldpdOptions
-	// command is lldpd's command line; tests replace it.
+	// command is lldpd's command line, and answers whether lldpd serves
+	// its socket; tests replace both.
 	command func(conf string, ifaces []string) *exec.Cmd
+	answers func(ctx context.Context) error
 	cmd     *exec.Cmd
 	// exited is closed once the running lldpd has exited, whoever took its
 	// exit status.
 	exited chan struct{}
 }
 
-func (l *execLLDPD) Start(ifaces []string) (<-chan error, error) {
+func (l *execLLDPD) Start(ctx context.Context, ifaces []string) (<-chan error, error) {
 	l.Stop()
 	conf, err := l.prepare()
 	if err != nil {
@@ -86,7 +103,9 @@ func (l *execLLDPD) Start(ifaces []string) (<-chan error, error) {
 			return
 		}
 		started <- nil
-		go logLines(out)
+		// Wait closes the pipe: read lldpd's last lines, such as why it
+		// exited, first.
+		logLines(out)
 		done <- cmd.Wait()
 		close(exited)
 	}()
@@ -94,7 +113,7 @@ func (l *execLLDPD) Start(ifaces []string) (<-chan error, error) {
 		return nil, fmt.Errorf("start lldpd: %w", err)
 	}
 	l.cmd, l.exited = cmd, exited
-	if err := l.awaitSocket(done); err != nil {
+	if err := l.awaitSocket(ctx, done); err != nil {
 		l.Stop()
 		return nil, err
 	}
@@ -104,21 +123,39 @@ func (l *execLLDPD) Start(ifaces []string) (<-chan error, error) {
 }
 
 // prepare makes the socket's directory, removes what a killed lldpd left,
-// and writes lldpd's configuration, whose path it returns.
+// and writes lldpd's configuration, whose path it returns. It refuses a
+// socket another lldpd still serves.
 func (l *execLLDPD) prepare() (string, error) {
 	dir := filepath.Dir(l.opts.Socket)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fmt.Errorf("lldpd socket directory: %w", err)
 	}
+	if socketInUse(l.opts.Socket) {
+		return "", fmt.Errorf("another lldpd serves %s", l.opts.Socket)
+	}
 	// A new lldpd refuses to start over the socket a killed one left.
 	if err := removeSocket(l.opts.Socket); err != nil {
 		return "", err
 	}
+	var config string
+	if l.opts.SystemName != "" {
+		config = "configure system hostname " + l.opts.SystemName + "\n"
+	}
 	conf := filepath.Join(dir, "lldpd.conf")
-	if err := os.WriteFile(conf, []byte("configure system hostname "+l.opts.SystemName+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(conf, []byte(config), 0o644); err != nil {
 		return "", fmt.Errorf("lldpd configuration: %w", err)
 	}
 	return conf, nil
+}
+
+// socketInUse is whether a process accepts connections on socket.
+func socketInUse(socket string) bool {
+	c, err := net.DialTimeout("unix", socket, time.Second)
+	if err != nil {
+		return false
+	}
+	_ = c.Close() // only the connect mattered
+	return true
 }
 
 func removeSocket(socket string) error {
@@ -130,19 +167,22 @@ func removeSocket(socket string) error {
 	return nil
 }
 
-// awaitSocket waits for lldpd's socket and gives it the configured group.
-func (l *execLLDPD) awaitSocket(done <-chan error) error {
-	deadline := time.After(lldpdStartTimeout)
+// awaitSocket waits until lldpd answers on its socket, then gives the
+// socket the configured group. lldpd sets the socket's owner and mode itself
+// once it has bound it, so changing them any earlier could be undone.
+func (l *execLLDPD) awaitSocket(ctx context.Context, done <-chan error) error {
+	ctx, cancel := context.WithTimeout(ctx, lldpdStartTimeout)
+	defer cancel()
 	for {
-		if _, err := os.Stat(l.opts.Socket); err == nil {
+		if _, err := os.Stat(l.opts.Socket); err == nil && l.answers(ctx) == nil {
 			break
 		}
 		select {
 		case err := <-done:
-			return fmt.Errorf("lldpd exited before it listened: %w", err)
-		case <-deadline:
-			return fmt.Errorf("lldpd didn't create its socket within %s", lldpdStartTimeout)
-		case <-time.After(20 * time.Millisecond):
+			return fmt.Errorf("lldpd exited before it listened: %w", exitError(err))
+		case <-ctx.Done():
+			return fmt.Errorf("lldpd didn't answer on its socket: %w", context.Cause(ctx))
+		case <-time.After(50 * time.Millisecond):
 		}
 	}
 	if err := os.Chown(l.opts.Socket, -1, l.opts.SocketGroup); err != nil {
@@ -160,28 +200,44 @@ func (l *execLLDPD) Stop() {
 	}
 	cmd, exited := l.cmd, l.exited
 	l.cmd, l.exited = nil, nil
+	// An lldpd that already exited can't be signalled; exited says when it
+	// has, either way.
 	_ = cmd.Process.Signal(syscall.SIGTERM)
 	select {
 	case <-exited:
 	case <-time.After(lldpdStopTimeout):
 		zap.L().Warn("lldpd ignored SIGTERM; killing it")
-		_ = cmd.Process.Kill()
+		_ = cmd.Process.Kill() // as above
 		<-exited
 	}
-	if err := removeSocket(l.opts.Socket); err != nil {
-		zap.L().Warn("lldpd socket not removed", zap.Error(err))
+	// The socket is this lldpd's unless another one took the path since.
+	if !socketInUse(l.opts.Socket) {
+		if err := removeSocket(l.opts.Socket); err != nil {
+			zap.L().Warn("lldpd socket not removed", zap.Error(err))
+		}
 	}
 	zap.L().Info("lldpd stopped")
 }
 
 func (l *execLLDPD) Neighbors(ctx context.Context) (map[string][]neighbor, error) {
+	out, err := l.lldpcli(ctx, "-f", "json0", "show", "neighbors")
+	if err != nil {
+		return nil, err
+	}
+	return parseNeighbors(out)
+}
+
+// lldpcli runs lldpcli on lldpd's socket and returns its output.
+func (l *execLLDPD) lldpcli(ctx context.Context, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, lldpcliTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, lldpcliPath, "-u", l.opts.Socket, "-f", "json0", "show", "neighbors").Output()
+	cmd := exec.CommandContext(ctx, lldpcliPath, append([]string{"-u", l.opts.Socket}, args...)...)
+	cmd.Env = lldpdEnv
+	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("lldpcli: %w", err)
 	}
-	return parseNeighbors(out)
+	return out, nil
 }
 
 func logLines(r io.Reader) {

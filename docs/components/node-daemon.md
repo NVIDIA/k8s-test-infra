@@ -147,9 +147,12 @@ The socket lives in a directory of Mokka's own, so it never meets a node's own
 hears the stand-in switches too. The chart mounts the host's
 `/run/nvml-mock/lldpd` into the daemon at the same path. The socket has mode
 0660 and the group `nodeAgent.lldp.socketGroup` (root by default), so a
-non-root reader adds that group to its `supplementalGroups`. `lldpd` stops with
-the daemon, `SIGKILL` included, and a stale socket goes when it starts again.
-`netdev` starts `lldpd` again when it exits, and when the ports change.
+non-root reader adds that group to its `supplementalGroups`. The daemon sets
+them once `lldpd` answers, after `lldpd` has set its own. `lldpd` runs with
+only `PATH` in its environment, so none of the daemon's device shims reach it,
+and stops with the daemon, `SIGKILL` included. A stale socket goes when it
+starts again; a socket another `lldpd` still serves is left, and that start
+fails. `netdev` starts `lldpd` again when it exits, and when the ports change.
 
 The daemon's image ships `lldpd` 1.0.18, built from Debian trixie's source
 package without SNMP or XML. Its `lldpcli` protocol is part of Mokka's
@@ -159,8 +162,9 @@ against 1.0.16, Debian bookworm's, it fails to decode. Ubuntu 24.04 ships
 1.0.18; use the daemon's own, `/usr/sbin/lldpcli` in its image, when in doubt.
 
 The `lldp` component of `/readyz` is `ok` once `lldpd` lists a neighbor from
-its switch on every scale-out port, and on nodes without one. Until then it
-says what is missing: `lldpd` not running, or the ports without a neighbor,
+its switch on every scale-out port that exists, and on nodes without one; a
+port that couldn't be created is the `netdev` component's to report. Until
+then it says what is missing: `lldpd` not running, or the ports without a neighbor,
 which the daemon announces again every second. It never fails the probe, and
 a degradation that lasts a minute is recorded as an `LLDPNeighborsMissing`
 Warning Event on the daemon's pod, with `LLDPNeighborsReady` on recovery.
