@@ -24,20 +24,22 @@ func TestRepositoryLockIsValid(t *testing.T) {
 
 func TestLoadLockRejects(t *testing.T) {
 	t.Parallel()
-	const valid = `{"commit": "%C", "archive": {"url": "https://x/%C.tar.gz", "sha256": "%S"},
-	  "api": {"group": "g", "version": "v", "kind": "K", "resource": "ks", "valuesKey": "a.b",
+	const valid = `{"commit": "%C", "archive": {"url": "https://x/%U.tar.gz", "sha256": "%S"},
+	  "api": {"group": "g", "version": "v", "kind": "%K", "resource": "ks", "valuesKey": "a.b",
 	          "pluginLabel": "%L", "lldpdRelease": "1.0.18"}}`
-	commit, sum := strings.Repeat("a", 40), strings.Repeat("b", 64)
-	for name, tc := range map[string]struct{ commit, sum, label string }{
-		"valid":             {commit, sum, "k=v"},
-		"short commit":      {"abc1234", sum, "k=v"},
-		"bad sha256":        {commit, "xyz", "k=v"},
-		"label without =":   {commit, sum, "plugin"},
-		"label without key": {commit, sum, "=v"},
+	commit, other, sum := strings.Repeat("a", 40), strings.Repeat("c", 40), strings.Repeat("b", 64)
+	for name, tc := range map[string]struct{ commit, url, sum, kind, label string }{
+		"valid":              {commit, commit, sum, "K", "k=v"},
+		"short commit":       {"abc1234", "abc1234", sum, "K", "k=v"},
+		"bad sha256":         {commit, commit, "xyz", "K", "k=v"},
+		"url of another one": {commit, other, sum, "K", "k=v"},
+		"empty api field":    {commit, commit, sum, "", "k=v"},
+		"label without =":    {commit, commit, sum, "K", "plugin"},
+		"label without key":  {commit, commit, sum, "K", "=v"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			body := strings.NewReplacer("%C", tc.commit, "%S", tc.sum, "%L", tc.label).Replace(valid)
+			body := strings.NewReplacer("%C", tc.commit, "%U", tc.url, "%S", tc.sum, "%K", tc.kind, "%L", tc.label).Replace(valid)
 			path := filepath.Join(t.TempDir(), "lock.json")
 			require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
 			_, err := LoadLock(path)
@@ -146,9 +148,20 @@ func TestProblems(t *testing.T) {
 		"unknown NIC": {func(p *NodeNICTopology) {
 			p.Status.NICs["0003:03:00.0"] = NIC{Interface: "enP3p3s0f0np0"}
 		}, "0003:03:00.0 (enP3p3s0f0np0) is published but is not a live port"},
+		"wrong interface": {func(p *NodeNICTopology) {
+			nic := p.Status.NICs["0001:03:00.0"]
+			nic.Interface = "enp3s0f1np1"
+			p.Status.NICs["0001:03:00.0"] = nic
+		}, `interface "enp3s0f1np1", want "enp3s0f0np0"`},
 		"another node": {func(p *NodeNICTopology) {
 			p.Spec.NodeRef.UID = "uid-1"
 		}, "spec.nodeRef"},
+		"another node's name": {func(p *NodeNICTopology) {
+			p.Spec.NodeRef.Name = "worker-1"
+		}, "spec.nodeRef is worker-1/uid-0"},
+		"not owned by the node": {func(p *NodeNICTopology) {
+			p.Metadata.OwnerReferences = nil
+		}, "is not owned by Node worker-0"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

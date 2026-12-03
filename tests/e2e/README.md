@@ -344,12 +344,13 @@ cluster, loads the image onto the nodes, and rolls it out with
 registry keeps this working on fork pull requests with no credentials.
 
 The scenario jobs run in parallel: `e2e`, `e2e-dra`, `e2e-compute-domain`,
-`e2e-gpu-operator`, `e2e-multi-node`, `e2e-nri`, `e2e-nfd`, `e2e-mig` and
-`e2e-vgpu`. Each runs one GPU profile per matrix entry, with `fail-fast: false`
-so one profile's failure does not cancel the others. `e2e-nfd` and `e2e-vgpu`
-are pinned to `a100` and `e2e-mig` runs `h100` and `b200`; `e2e-multi-node` has
-no matrix and uses its own fixed A100/T4 topology; `e2e-compute-domain` runs
-`gb200` on the two-rack cluster.
+`e2e-gpu-operator`, `e2e-multi-node`, `e2e-nri`, `e2e-nfd`, `e2e-mig`,
+`e2e-vgpu` and `e2e-topograph`. Each runs one GPU profile per matrix entry, with
+`fail-fast: false` so one profile's failure does not cancel the others.
+`e2e-nfd` and `e2e-vgpu` are pinned to `a100` and `e2e-mig` runs `h100` and
+`b200`; `e2e-multi-node` has no matrix and uses its own fixed A100/T4 topology;
+`e2e-compute-domain` runs `gb200` on the two-rack cluster; `e2e-topograph` has
+no matrix and runs `gb300` with its NICs on Ethernet.
 
 No job downloads IMEX from NVIDIA inside its cluster: `E2E_IMEX_DOWNLOAD=false`
 turns the `IMEXDownload` gate off in every install. The `prepare-imex` job

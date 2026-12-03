@@ -11,10 +11,13 @@ import (
 )
 
 // GB300EthernetPairs is the GPU each GB300 ConnectX-8 NIC slot serves through
-// its Data Direct function, by NIC slot and GPU index, as the GB300 tray
-// capture pairs them: crosswise, so nic0 serves GPU 1. It is written down
-// here rather than read from Mokka's NIC declaration, so a declaration that
-// pairs them wrongly fails the e2e.
+// its Data Direct function, by NIC slot and GPU index, as the GB300 Ethernet
+// tray capture pairs them: crosswise, so nic0 serves GPU 1. Each NIC shares
+// its VPD V3 key with one Data Direct function, and that function shares a
+// PCIe switch with one GPU (tests/hardware-captures/gb300-roce/node-a,
+// pci-vpd-fields.txt and pci-all-functions.txt). It is written down here
+// rather than read from Mokka's NIC declaration, so a declaration that pairs
+// them wrongly fails the e2e.
 var GB300EthernetPairs = map[string]int{"nic0": 1, "nic1": 0, "nic2": 3, "nic3": 2}
 
 // MappingDataDirect is the mapping mode of a NIC paired with a GPU through a

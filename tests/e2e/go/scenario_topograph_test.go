@@ -44,9 +44,9 @@ const (
 	// The NIC configuration the GB300 pairing table holds for.
 	topographNICConfiguration = "eth-multiplane"
 
-	// Node paths the M1 surfaces publish (MEP-0014, M1 design): the live
-	// ports the netdev simulator writes under the node agent's host path, and
-	// the socket of the node's lldpd.
+	// Node paths the node agent publishes: the live ports its netdev
+	// simulator writes under its host path, and the socket of the node's
+	// lldpd.
 	livePortsFile = "/var/lib/nvml-mock/network/ports"
 	lldpdSocket   = "/run/nvml-mock/lldpd/lldpd.socket"
 
