@@ -1551,7 +1551,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `generation` _integer_ | Generation grows whenever a binding in the rack or an input in its<br />manifest changes, and is never reused for this rack UID. Readers order<br />rack state by it. |  | Minimum: 1 <br /> |
+| `generation` _integer_ | Generation grows whenever a binding in the rack or an input in its<br />manifest changes. Readers order a Node's rack state by the Node's<br />assignment generation first and by this generation second. If this<br />published state is lost, the generation starts again at 1. |  | Minimum: 1 <br /> |
 | `rackSpecGeneration` _integer_ | RackSpecGeneration is the rack metadata.generation the state was<br />computed from. |  | Minimum: 1 <br /> |
 | `inventoryRef` _[SGPURackDependency](#sgpurackdependency)_ | InventoryRef is the inventory revision the state was computed from. |  |  |
 | `profileRef` _[SGPURackProfileDependency](#sgpurackprofiledependency)_ | ProfileRef is the profile revision the state was computed from. |  |  |

@@ -576,12 +576,14 @@ func TestRackStatusConflictContinuesFromTheStoredPublishedGeneration(t *testing.
 	input := singleProjectedRackInput(t)
 	input.Rack.Generation = 2
 	manifest := testManifest(input.Rack)
+	manifest.InventoryRef.Generation = 2
 	beforeBinding := manifest
 	beforeBinding.RackSpecGeneration = 1
 	input.Rack.Status.Published = beforeBinding.Publication(12)
 	input.Manifest = &manifest
-	otherInventory := manifest
-	otherInventory.InventoryRef.Generation++
+	olderInventory, newerInventory := manifest, manifest
+	olderInventory.InventoryRef.Generation--
+	newerInventory.InventoryRef.Generation++
 
 	tests := []struct {
 		name string
@@ -590,6 +592,7 @@ func TestRackStatusConflictContinuesFromTheStoredPublishedGeneration(t *testing.
 		stored  *mokkav1alpha1.SGPURackPublication
 		want    *mokkav1alpha1.SGPURackPublication
 		updates int
+		err     error
 	}{
 		{
 			name:    "the other leader published the same manifest",
@@ -598,10 +601,17 @@ func TestRackStatusConflictContinuesFromTheStoredPublishedGeneration(t *testing.
 			updates: 1,
 		},
 		{
-			name:    "the other leader published another manifest",
-			stored:  otherInventory.Publication(13),
+			name:    "the other leader published older inputs",
+			stored:  olderInventory.Publication(13),
 			want:    manifest.Publication(14),
 			updates: 2,
+		},
+		{
+			name:    "the other leader published newer inputs",
+			stored:  newerInventory.Publication(13),
+			want:    newerInventory.Publication(13),
+			updates: 1,
+			err:     ErrManifestBehind,
 		},
 	}
 	for _, tt := range tests {
@@ -612,12 +622,33 @@ func TestRackStatusConflictContinuesFromTheStoredPublishedGeneration(t *testing.
 
 			_, err := NewReconciler(nil, writer, func() metav1.Time { return now }).
 				ReconcileRack(t.Context(), input)
-			require.NoError(t, err)
+			require.ErrorIs(t, err, tt.err)
 			require.Equal(t, 2, writer.gets, "a conflict rereads the rack")
 			require.Equal(t, tt.updates, writer.updates)
 			require.Equal(t, tt.want, writer.object.Status.Published)
 		})
 	}
+}
+
+func TestRackStatusKeepsACachedRecordOfNewerInputsAndRetries(t *testing.T) {
+	t.Parallel()
+	now := metav1.NewTime(time.Unix(200, 0))
+	input := singleProjectedRackInput(t)
+	manifest := testManifest(input.Rack)
+	manifest.AcceptedPolicies = []mokkav1alpha1.SGPURackDependency{{UID: "policy-uid", Generation: 1}}
+	newerPolicy := manifest
+	newerPolicy.AcceptedPolicies = []mokkav1alpha1.SGPURackDependency{{UID: "policy-uid", Generation: 2}}
+	input.Rack.Status = ComputeRack(input, now)
+	input.Rack.Status.Published = newerPolicy.Publication(5)
+	input.Manifest = &manifest
+	writer := &fakeRackWriter{object: input.Rack.DeepCopy()}
+
+	changed, err := NewReconciler(nil, writer, func() metav1.Time { return now }).
+		ReconcileRack(t.Context(), input)
+	require.ErrorIs(t, err, ErrManifestBehind)
+	require.False(t, changed)
+	require.Zero(t, writer.gets, "a cached record of newer inputs needs no API read")
+	require.Zero(t, writer.updates)
 }
 
 func TestRackStatusDoesNotPublishARackSpecTheAPIHasMovedPast(t *testing.T) {
@@ -689,6 +720,26 @@ func TestRackStatusTrustsCacheAfterInformerObservesPendingWrite(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, changed)
 	require.Equal(t, gets, writer.gets)
+}
+
+func TestObserveRackStatusTellsTheReconcilersOwnWrite(t *testing.T) {
+	t.Parallel()
+
+	now := metav1.NewTime(time.Unix(200, 0))
+	input := singleProjectedRackInput(t)
+	writer := &fakeRackWriter{object: input.Rack.DeepCopy()}
+	reconciler := NewReconciler(nil, writer, func() metav1.Time { return now })
+	changed, err := reconciler.ReconcileRack(t.Context(), input)
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	written := input.Rack.DeepCopy()
+	written.Status = writer.object.Status
+	foreign := written.DeepCopy()
+	foreign.Status.AssignedNodes++
+
+	require.False(t, reconciler.ObserveRackStatus(foreign), "another writer's status")
+	require.True(t, reconciler.ObserveRackStatus(written), "the status the reconciler wrote")
 }
 
 func TestStatusWritersSuppressIdenticalUpdatesAndRetryConflicts(t *testing.T) {

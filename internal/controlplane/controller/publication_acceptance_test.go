@@ -6,12 +6,15 @@ package controller
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -22,7 +25,10 @@ import (
 
 	mokkav1alpha1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/rackrender"
+	sgpustatus "github.com/NVIDIA/k8s-test-infra/internal/sgpu/status"
+	"github.com/NVIDIA/k8s-test-infra/pkg/generated/clientset/versioned"
 	mokkafake "github.com/NVIDIA/k8s-test-infra/pkg/generated/clientset/versioned/fake"
+	mokkatyped "github.com/NVIDIA/k8s-test-infra/pkg/generated/clientset/versioned/typed/api/v1alpha1"
 )
 
 func TestControllerPublishesRackStateWhenBindingsChange(t *testing.T) {
@@ -135,9 +141,135 @@ func TestControllerPublishedGenerationSurvivesALeaderChange(t *testing.T) {
 	publications.requireNeverReused(t)
 }
 
+func TestControllerKeepsANewerPublicationWhenAPausedLeaderResumes(t *testing.T) {
+	// Replacing the process-wide logger precludes parallel execution.
+	core, logs := observer.New(zap.DebugLevel)
+	t.Cleanup(zap.ReplaceGlobals(zap.New(core)))
+	nodes := newAcceptanceNodeClient()
+	mokka := mokkafake.NewSimpleClientset()
+	installAcceptanceAPIReactors(t, mokka)
+	publications := watchPublications(t, mokka)
+	profile := acceptanceProfile(2)
+	inventory := acceptanceInventory()
+	rackName := rackrender.RackName(inventory.Name, inventory.UID, "compute", 0)
+
+	leaderA := newPausingClient(mokka, rackName)
+	runAcceptanceController(t, nodes, leaderA)
+	_, err := mokka.MokkaV1alpha1().SGPURackProfiles().Create(t.Context(), profile, metav1.CreateOptions{})
+	require.NoError(t, err)
+	_, err = mokka.MokkaV1alpha1().SGPUInventories().Create(t.Context(), inventory, metav1.CreateOptions{})
+	require.NoError(t, err)
+	nodes.create(acceptanceNode("node-a", "node-a-uid", 1))
+	before := waitForPublishedRack(t, mokka, rackName, inventory.Generation, "node-a-uid", "")
+
+	// Leader A lists the manifest of node-b's binding from its caches, then
+	// pauses past its lease inside the update that publishes it.
+	leaderA.pauseAbove(before.Status.Published.Generation)
+	nodes.create(acceptanceNode("node-b", "node-b-uid", 2))
+	require.Eventually(t, leaderA.paused, 10*time.Second, 20*time.Millisecond,
+		"binding node-b must start a publication")
+
+	// The inventory changes, and leader B publishes the binding with the new
+	// inventory generation.
+	current, err := mokka.MokkaV1alpha1().SGPUInventories().Get(t.Context(), inventory.Name, metav1.GetOptions{})
+	require.NoError(t, err)
+	current.Spec.RackGroups[0].Count = 2
+	current.Generation++
+	_, err = mokka.MokkaV1alpha1().SGPUInventories().Update(t.Context(), current, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	runAcceptanceController(t, nodes, mokka)
+	after := waitForPublishedRack(t, mokka, rackName, current.Generation, "node-a-uid", "node-b-uid")
+
+	// Leader A resumes: its update conflicts, and the retry rereads a record
+	// of newer inputs than the manifest it listed before the pause.
+	leaderA.resume()
+	require.Eventually(t, func() bool { return requeuedBehind(logs, rackName) }, 10*time.Second, 20*time.Millisecond,
+		"the resumed leader must retry instead of publishing its older inputs")
+	require.Equal(t, after.Status.Published, getAcceptanceRack(t.Context(), t, mokka, rackName).Status.Published)
+
+	publications.requireInputsNeverGoBack(t)
+	publications.requireNeverReused(t)
+}
+
+func TestControllerPublishesTheCurrentPolicySetWhenAPausedLeaderResumes(t *testing.T) {
+	t.Parallel()
+
+	hot := acceptancePolicy("rack-hot", 1, acceptanceInventory().Name, mokkav1alpha1.PolicyTargetRef{}, gpuTemperature(90))
+	tests := []struct {
+		name string
+		// before and after are the accepted policies before and after the pause.
+		before, after []types.UID
+	}{
+		{name: "a policy created during the pause", after: []types.UID{hot.UID}},
+		{name: "a policy deleted during the pause", before: []types.UID{hot.UID}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			nodes := newAcceptanceNodeClient()
+			mokka := mokkafake.NewSimpleClientset()
+			installAcceptanceAPIReactors(t, mokka)
+			publications := watchPublications(t, mokka)
+			inventory := acceptanceInventory()
+			rackName := rackrender.RackName(inventory.Name, inventory.UID, "compute", 0)
+			policies := mokka.MokkaV1alpha1().SGPURuntimePolicies()
+
+			leaderA := newPausingClient(mokka, rackName)
+			runAcceptanceController(t, nodes, leaderA)
+			_, err := mokka.MokkaV1alpha1().SGPURackProfiles().Create(t.Context(), acceptanceProfile(2), metav1.CreateOptions{})
+			require.NoError(t, err)
+			_, err = mokka.MokkaV1alpha1().SGPUInventories().Create(t.Context(), inventory, metav1.CreateOptions{})
+			require.NoError(t, err)
+			if tt.before != nil {
+				_, err = policies.Create(t.Context(), hot.DeepCopy(), metav1.CreateOptions{})
+				require.NoError(t, err)
+			}
+			nodes.create(acceptanceNode("node-a", "node-a-uid", 1))
+			before := waitForPublishedPolicies(t, mokka, rackName, []types.UID{"node-a-uid", ""}, tt.before...)
+
+			// Leader A lists node-b's binding with the policies of the time,
+			// and pauses inside the update that publishes it. The policy
+			// changes, and leader B publishes the binding with the new set.
+			leaderA.pauseAbove(before.Status.Published.Generation)
+			nodes.create(acceptanceNode("node-b", "node-b-uid", 2))
+			require.Eventually(t, leaderA.paused, 10*time.Second, 20*time.Millisecond,
+				"binding node-b must start a publication")
+			if tt.before != nil {
+				require.NoError(t, policies.Delete(t.Context(), hot.Name, metav1.DeleteOptions{}))
+			} else {
+				_, err = policies.Create(t.Context(), hot.DeepCopy(), metav1.CreateOptions{})
+				require.NoError(t, err)
+			}
+			runAcceptanceController(t, nodes, mokka)
+			bound := []types.UID{"node-a-uid", "node-b-uid"}
+			current := waitForPublishedPolicies(t, mokka, rackName, bound, tt.after...).Status.Published
+
+			// Leader A resumes and publishes the set it listed before the
+			// pause: no revision orders a policy that only one side lists.
+			// Leader B sees a publication it did not write, and publishes the
+			// current set again.
+			leaderA.resume()
+			var repaired *mokkav1alpha1.SGPURackPublication
+			require.Eventually(t, func() bool {
+				repaired = getAcceptanceRack(t.Context(), t, mokka, rackName).Status.Published
+				return repaired.Generation > current.Generation && slices.Equal(tt.after, policyUIDs(repaired))
+			}, 10*time.Second, 20*time.Millisecond, "a leader must publish the current policies %v again", tt.after)
+			resumed, ok := publications.following(before.UID, current.Generation)
+			require.True(t, ok)
+			require.ElementsMatch(t, tt.before, policyUIDs(&resumed),
+				"leader A must publish its older policies, or the test does not reach the repair")
+			require.Never(t, func() bool {
+				return !equality.Semantic.DeepEqual(repaired, getAcceptanceRack(t.Context(), t, mokka, rackName).Status.Published)
+			}, 200*time.Millisecond, 20*time.Millisecond, "the repaired record must stay")
+
+			publications.requireNeverReused(t)
+		})
+	}
+}
+
 // runAcceptanceController runs a controller until the returned function stops
 // it or the test ends, and waits until it leads.
-func runAcceptanceController(t *testing.T, nodes *acceptanceNodeClient, client *mokkafake.Clientset) func() {
+func runAcceptanceController(t *testing.T, nodes *acceptanceNodeClient, client versioned.Interface) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	controller, err := newForNodes(nodes, client, Options{Workers: 2, StatusDebounce: 0})
@@ -173,18 +305,56 @@ func waitForPublishedRack(
 	var rack *mokkav1alpha1.SGPURack
 	require.Eventually(t, func() bool {
 		rack = getAcceptanceRack(t.Context(), t, client, name)
-		bound := make([]types.UID, 0, len(rack.Spec.Nodes))
-		for _, slot := range rack.Spec.Nodes {
-			var uid types.UID
-			if slot.NodeRef != nil {
-				uid = slot.NodeRef.UID
-			}
-			bound = append(bound, uid)
-		}
-		return slices.Equal(bindings, bound) && publishesCurrentSpec(rack, inventoryGeneration)
+		return slices.Equal(bindings, boundUIDs(rack)) && publishesCurrentSpec(rack, inventoryGeneration)
 	}, 10*time.Second, 20*time.Millisecond, "rack %s must publish its bindings %v", name, bindings)
 
 	return rack
+}
+
+// waitForPublishedPolicies waits until the rack's slots are bound to the Node
+// UIDs in order, and its published state records its current spec and lists
+// exactly the accepted policies, ordered by UID. It returns the rack.
+func waitForPublishedPolicies(
+	t *testing.T,
+	client *mokkafake.Clientset,
+	name string,
+	bindings []types.UID,
+	policies ...types.UID,
+) *mokkav1alpha1.SGPURack {
+	t.Helper()
+	var rack *mokkav1alpha1.SGPURack
+	require.Eventually(t, func() bool {
+		rack = getAcceptanceRack(t.Context(), t, client, name)
+		published := rack.Status.Published
+		return slices.Equal(bindings, boundUIDs(rack)) && published != nil &&
+			published.RackSpecGeneration == rack.Generation && slices.Equal(policies, policyUIDs(published))
+	}, 10*time.Second, 20*time.Millisecond, "rack %s must publish the policies %v", name, policies)
+
+	return rack
+}
+
+// boundUIDs lists the Node UID bound to each of the rack's slots, in order, and
+// an empty UID for a free slot.
+func boundUIDs(rack *mokkav1alpha1.SGPURack) []types.UID {
+	bound := make([]types.UID, 0, len(rack.Spec.Nodes))
+	for _, slot := range rack.Spec.Nodes {
+		var uid types.UID
+		if slot.NodeRef != nil {
+			uid = slot.NodeRef.UID
+		}
+		bound = append(bound, uid)
+	}
+
+	return bound
+}
+
+func policyUIDs(published *mokkav1alpha1.SGPURackPublication) []types.UID {
+	uids := make([]types.UID, 0, len(published.AcceptedPolicies))
+	for _, policy := range published.AcceptedPolicies {
+		uids = append(uids, policy.UID)
+	}
+
+	return uids
 }
 
 // publishesCurrentSpec reports whether the rack's published state records its
@@ -271,4 +441,108 @@ func (l *publicationLog) requireNeverReused(t *testing.T) {
 				"rack %s stored published generation %d after %d", uid, records[i].Generation, records[i-1].Generation)
 		}
 	}
+}
+
+// requireInputsNeverGoBack checks that no published state records an older
+// rack spec or inventory generation than the one stored before it.
+func (l *publicationLog) requireInputsNeverGoBack(t *testing.T) {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for uid, records := range l.records {
+		for i := range len(records) - 1 {
+			previous, next := records[i], records[i+1]
+			require.GreaterOrEqual(t, next.RackSpecGeneration, previous.RackSpecGeneration,
+				"rack %s published rack spec generation %d after %d",
+				uid, next.RackSpecGeneration, previous.RackSpecGeneration)
+			require.GreaterOrEqual(t, next.InventoryRef.Generation, previous.InventoryRef.Generation,
+				"rack %s published inventory generation %d after %d",
+				uid, next.InventoryRef.Generation, previous.InventoryRef.Generation)
+		}
+	}
+}
+
+// requeuedBehind reports whether a leader retried the rack's status because
+// its published state records newer inputs than the leader's manifest.
+func requeuedBehind(logs *observer.ObservedLogs, rackName string) bool {
+	return logs.FilterMessage("Controller reconciliation requeued").Filter(func(entry observer.LoggedEntry) bool {
+		fields := entry.ContextMap()
+		message, _ := fields["error"].(string)
+		key, _ := fields["key"].(string)
+		return strings.Contains(message, sgpustatus.ErrManifestBehind.Error()) && strings.Contains(key, rackName)
+	}).Len() > 0
+}
+
+// pausingClient is the API client of a leader that pauses past its lease
+// inside one rack status update, while its caches keep following the API.
+// The fake clientset holds its lock while a reactor runs, so the pause has to
+// happen before the call reaches it.
+type pausingClient struct {
+	*mokkafake.Clientset
+	rack     string
+	above    atomic.Int64
+	pausing  chan struct{}
+	resuming chan struct{}
+}
+
+func newPausingClient(client *mokkafake.Clientset, rack string) *pausingClient {
+	return &pausingClient{Clientset: client, rack: rack, pausing: make(chan struct{}), resuming: make(chan struct{})}
+}
+
+func (c *pausingClient) MokkaV1alpha1() mokkatyped.MokkaV1alpha1Interface {
+	return pausingGroup{MokkaV1alpha1Interface: c.Clientset.MokkaV1alpha1(), client: c}
+}
+
+// pauseAbove pauses the first status update of the rack that publishes a
+// generation above the one given.
+func (c *pausingClient) pauseAbove(generation int64) { c.above.Store(generation) }
+
+func (c *pausingClient) paused() bool {
+	select {
+	case <-c.pausing:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *pausingClient) resume() { close(c.resuming) }
+
+func (c *pausingClient) pauseOn(ctx context.Context, rack *mokkav1alpha1.SGPURack) {
+	above := c.above.Load()
+	record := rack.Status.Published
+	if above == 0 || rack.Name != c.rack || record == nil || record.Generation <= above ||
+		!c.above.CompareAndSwap(above, 0) {
+		return
+	}
+
+	close(c.pausing)
+	select {
+	case <-c.resuming:
+	case <-ctx.Done():
+	}
+}
+
+type pausingGroup struct {
+	mokkatyped.MokkaV1alpha1Interface
+	client *pausingClient
+}
+
+func (g pausingGroup) SGPURacks() mokkatyped.SGPURackInterface {
+	return pausingRacks{SGPURackInterface: g.MokkaV1alpha1Interface.SGPURacks(), client: g.client}
+}
+
+type pausingRacks struct {
+	mokkatyped.SGPURackInterface
+	client *pausingClient
+}
+
+func (r pausingRacks) UpdateStatus(
+	ctx context.Context,
+	rack *mokkav1alpha1.SGPURack,
+	opts metav1.UpdateOptions,
+) (*mokkav1alpha1.SGPURack, error) {
+	r.client.pauseOn(ctx, rack)
+
+	return r.SGPURackInterface.UpdateStatus(ctx, rack, opts)
 }

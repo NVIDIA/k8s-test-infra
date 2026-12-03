@@ -844,7 +844,9 @@ func processNext[T comparable](
 // informer view moved while it ran; its rate-limited retry is routine rather
 // than a failure.
 func routineRequeue(err error) bool {
-	return errors.Is(err, sgpuinventory.ErrRackCacheStale) || errors.Is(err, sgpuinventory.ErrAllocationInputChanged)
+	return errors.Is(err, sgpuinventory.ErrRackCacheStale) ||
+		errors.Is(err, sgpuinventory.ErrAllocationInputChanged) ||
+		errors.Is(err, sgpustatus.ErrManifestBehind)
 }
 
 // keyField formats a queue key for log entries. %+v names the fields of plain
