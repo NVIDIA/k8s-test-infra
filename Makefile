@@ -517,17 +517,18 @@ helm-docs: ## Generate the published nvml-mock Helm values reference
 
 .PHONY: crd-docs
 crd-docs: ## Generate the Control Plane API reference documentation
-	$(GO_CMD) run github.com/elastic/crd-ref-docs@$(CRD_REF_DOCS_VERSION) \
+	@echo "Generating the Control Plane API reference into $(CRD_DOCS_OUT).."
+	@$(GO_CMD) run github.com/elastic/crd-ref-docs@$(CRD_REF_DOCS_VERSION) \
 		--config hack/crd-ref-docs-config.yaml \
 		--source-path api/v1alpha1 \
 		--output-path docs \
 		--renderer markdown \
 		--output-mode single \
 		--max-depth 20
-	awk 'BEGIN { print "<!--"; print "SPDX-License-Identifier: Apache-2.0"; print "SPDX-FileCopyrightText: Copyright 2026 NVIDIA CORPORATION"; print "-->"; print "" } { print }' docs/out.md > $(CRD_DOCS_OUT).tmp
-	perl -0pi -e 's/\n+\z/\n/' $(CRD_DOCS_OUT).tmp
-	mv $(CRD_DOCS_OUT).tmp $(CRD_DOCS_OUT)
-	unlink docs/out.md
+	@awk 'BEGIN { print "<!--"; print "SPDX-License-Identifier: Apache-2.0"; print "SPDX-FileCopyrightText: Copyright 2026 NVIDIA CORPORATION"; print "-->"; print "" } { print }' docs/out.md > $(CRD_DOCS_OUT).tmp
+	@perl -0pi -e 's/\n+\z/\n/' $(CRD_DOCS_OUT).tmp
+	@mv $(CRD_DOCS_OUT).tmp $(CRD_DOCS_OUT)
+	@unlink docs/out.md
 
 # Drives the built libnvidia-ml.so through go-nvml over the real C ABI.
 # Docker-based, hence separate from the `go test` run.
