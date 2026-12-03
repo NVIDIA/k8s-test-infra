@@ -335,7 +335,7 @@ var _ = Describe("nvml-mock standalone", Ordered, func() {
 					Skip("InfiniBand disabled for profile " + name)
 				}
 				server, client := ibPodPair(ctx, h)
-				assertions.IBNetDiscover(ctx, h.Kube, server, client, p, ibFabricRetries, ibFabricRetrySleep)
+				assertions.IBNetDiscover(ctx, h.Kube, server, client, ibRemotePods(ctx, h, server), p, ibFabricRetries, ibFabricRetrySleep)
 				assertions.SMInfo(ctx, h.Kube, server, client, p, ibFabricRetries, ibFabricRetrySleep)
 			})
 

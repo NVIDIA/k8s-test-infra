@@ -8,6 +8,7 @@ package assertions
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -41,8 +42,10 @@ const nodeGUIDsCmd = `cat ${MOCK_IB_ROOT:-/var/lib/nvml-mock/ib}/sys/class/infin
 // walk from the local pod must print at least one Ca record and must reach at
 // least one non-local GUID. It runs over the same NODE_INFO / NODE_DESC /
 // PORT_INFO synthesis iblinkinfo uses, so it needs the mock-ib UMAD daemon and
-// a peer pod. Skips for IB-disabled profiles.
-func IBNetDiscover(ctx context.Context, k *kube.Client, local, peer kube.PodRef, p profile.Profile, retries int, retrySleep time.Duration) {
+// a peer pod. A remote Ca record must carry the node GUID its pod's sysfs
+// shows; remotes are the mock pods other than local, as the scan may reach any
+// of them. Skips for IB-disabled profiles.
+func IBNetDiscover(ctx context.Context, k *kube.Client, local, peer kube.PodRef, remotes []kube.PodRef, p profile.Profile, retries int, retrySleep time.Duration) {
 	ginkgo.GinkgoHelper()
 	if p.ExpectedHCAs() == 0 {
 		ginkgo.Skip("IB disabled for profile " + p.Name)
@@ -66,9 +69,9 @@ func IBNetDiscover(ctx context.Context, k *kube.Client, local, peer kube.PodRef,
 	gomega.Expect(localGUIDs).NotTo(gomega.BeEmpty(),
 		"could not enumerate local GUIDs (port/node/sys_image) from sysfs on %s", local.Pod)
 
-	peerNodeGUIDs := readGUIDs(ctx, k, peer, nodeGUIDsCmd)
-	gomega.Expect(peerNodeGUIDs).NotTo(gomega.BeEmpty(),
-		"could not enumerate node GUIDs from sysfs on %s", peer.Pod)
+	remoteNodeGUIDs := readNodeGUIDs(ctx, k, remotes)
+	gomega.Expect(remoteNodeGUIDs).NotTo(gomega.BeEmpty(),
+		"could not enumerate node GUIDs from sysfs on %v", remotes)
 
 	ginkgo.By("ibnetdiscover scan from " + local.Pod + " reaches a cross-pod peer")
 	var last string
@@ -78,10 +81,10 @@ func IBNetDiscover(ctx context.Context, k *kube.Client, local, peer kube.PodRef,
 		last = out.Combined()
 
 		cross, why := ibNetDiscoverPeer(last, localGUIDs)
-		// The peer's CA reports the node GUID its sysfs shows. The scan reaches
+		// A remote CA reports the node GUID its sysfs shows. The scan reaches
 		// only the CAs wired to the local one, so one is enough.
-		if why == "" && len(caGUIDsIn(last, peerNodeGUIDs)) == 0 {
-			why = "ibnetdiscover printed no Ca record with a node GUID of " + peer.Pod
+		if why == "" && len(caGUIDsIn(last, remoteNodeGUIDs)) == 0 {
+			why = "ibnetdiscover printed no Ca record with a node GUID a remote pod's sysfs shows"
 		}
 		if why == "" {
 			_, _ = fmt.Fprintf(ginkgo.GinkgoWriter, "ibnetdiscover cross-pod peer GUID: %s\n", cross)
@@ -104,6 +107,15 @@ func readGUIDs(ctx context.Context, k *kube.Client, pod kube.PodRef, cmd string)
 		if g := normGUID(line); guidHexRE.MatchString(g) {
 			guids[g] = struct{}{}
 		}
+	}
+	return guids
+}
+
+// readNodeGUIDs collects the node GUIDs of the CAs on pods.
+func readNodeGUIDs(ctx context.Context, k *kube.Client, pods []kube.PodRef) map[string]struct{} {
+	guids := map[string]struct{}{}
+	for _, pod := range pods {
+		maps.Copy(guids, readGUIDs(ctx, k, pod, nodeGUIDsCmd))
 	}
 	return guids
 }
