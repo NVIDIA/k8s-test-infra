@@ -23,9 +23,12 @@
 - match: '^(net|rel\.switch_id)(\.\S+)? \S+/pf0vf0$'
   cause: by design
   note: the VF's switchdev representor, which exists once cluster software sets switchdev mode
-- match: '^(rdma\.ports rdma|port(\.\S+)? port)/(0000|0002|0010|0012):03:00\.0/dev(/\d+)?$'
+- match: '^(rdma\.ports rdma/(0000|0002|0010|0012):03:00\.0/dev|port(\.\S+)? port/(0000|0002|0010|0012):03:00\.0/dev/([2-9]|[1-6]\d|7[0-2]))$'
   cause: by design
-  note: switchdev with a multiport eswitch makes PF0's RDMA device the 72-port representor device; port 1 is the host PF's representor
+  note: switchdev with a multiport eswitch makes PF0's RDMA device the 72-port representor device; ports 2 to 72 are new
+- match: '^port\.(state|phys_state|cap_mask|gids|gid_types|gid_ndevs|link_local_gid_from_mac) port/(0000|0002|0010|0012):03:00\.0/dev/1$'
+  cause: by design
+  note: in switchdev mode port 1 is the host PF's representor, disabled and without GIDs; its rate and link layer stay PF0's
 - match: '^(rdma|port|uverbs|mad|topo|rel\.sys_image_guid|rel\.devnode)(\.\S+)? \S*(0000|0002|0010|0012):03:00\.[1-3](/|$)'
   cause: by design
   note: with a multiport eswitch PFs 1 to 3 have no RDMA device of their own

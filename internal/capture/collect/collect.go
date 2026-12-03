@@ -107,6 +107,12 @@ func newCommand(kubectl string) *cli.Command {
 		if cfg.execIn != "" && cfg.hostDriver {
 			return cmdline.Usage(cmd, "error: -exec-in and -host-driver exclude each other")
 		}
+		// -mock also creates a stand-in pod, and a borrowed pod lacks the
+		// annotations that put the mocks into the -mock host pod: the run
+		// would capture the bare node.
+		if cfg.execIn != "" && cfg.mock {
+			return cmdline.Usage(cmd, "error: -exec-in and -mock exclude each other")
+		}
 		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		c := &collector{cfg: cfg, ctx: ctx, stderr: cmd.Root().ErrWriter, kubectl: kubectl, suffix: strconv.Itoa(os.Getpid())}
@@ -346,7 +352,7 @@ func (c *collector) capture(file string, stdin io.Reader, argv ...string) {
 // retry says whether to run a failed command again, after a pause: only when
 // its connection to the cluster dropped and attempts are left.
 func (c *collector) retry(file string, attempt int, stderr []byte) bool {
-	if attempt >= captureAttempts || c.ctx.Err() != nil || !connectionDropped.Match(stderr) {
+	if attempt >= captureAttempts || c.ctx.Err() != nil || !ConnectionDropped.Match(stderr) {
 		return false
 	}
 	c.logf("%s: the connection to the cluster dropped; trying again", file)
@@ -384,10 +390,11 @@ const (
 	capturedMark = "CAPTURED: "
 )
 
-// connectionDropped matches what kubectl prints when it loses the cluster, as
+// ConnectionDropped matches what kubectl prints when it loses the cluster, as
 // a tunnel such as Teleport's does now and then, rather than an answer from
-// the node.
-var connectionDropped = regexp.MustCompile(`Unable to connect to the server|error dialing backend|TLS handshake timeout|connection reset by peer|i/o timeout`)
+// the node. collect retries such a command, and nic-surfaces counts a file
+// that still failed this way as not captured.
+var ConnectionDropped = regexp.MustCompile(`Unable to connect to the server|error dialing backend|TLS handshake timeout|connection refused|connection reset by peer|i/o timeout`)
 
 // captureText writes text, or notes the error, as capture does.
 func (c *collector) captureText(file, text string, err error) {

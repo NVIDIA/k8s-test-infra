@@ -32,6 +32,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/capture/collect"
 )
 
 // The capture files the records come from.
@@ -139,9 +141,9 @@ func Read(dir string) (*Node, error) {
 // what tools print per device name.
 func (n *Node) read(text map[string]string) {
 	n.readPCISysfs(text[pciNICSysfs])
+	n.readGPUs(text[pciAll])
 	n.readVPD(text[pciVPD])
 	n.readLSPCI(text[lspciNIC])
-	n.readGPUs(text[pciAll])
 	n.readNetSysfs(text[netSysfs])
 	n.readRDMASysfs(text[rdmaSysfs])
 	n.relateIPoIB()
@@ -159,10 +161,7 @@ func (n *Node) read(text map[string]string) {
 	n.keyByDevice()
 }
 
-var (
-	toolMissing    = regexp.MustCompile(`executable file not found|: not found|command not found|none of .* found|\bnot found$|exit code 127$`)
-	connectionLost = regexp.MustCompile(`Unable to connect to the server|error dialing backend|TLS handshake timeout|connection refused|connection reset by peer|i/o timeout`)
-)
+var toolMissing = regexp.MustCompile(`executable file not found|: not found|command not found|none of .* found|\bnot found$|exit code 127$`)
 
 // failedFiles reads errors.log, where each try of a command that failed or
 // printed an error starts with a "--- <file>, try <n>" heading and a failure
@@ -210,7 +209,7 @@ func failureReason(stderr []string) string {
 		switch l := stderr[i]; {
 		case toolMissing.MatchString(l):
 			return "the capturing pod lacks the tool"
-		case connectionLost.MatchString(l):
+		case collect.ConnectionDropped.MatchString(l):
 			return "the connection to the cluster dropped"
 		}
 	}

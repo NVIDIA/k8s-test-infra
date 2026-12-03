@@ -117,17 +117,27 @@ func blindSpot(o, a string, hw, sim node) string {
 			return why
 		}
 	}
-	// Without rdma-sysfs.txt a side cannot key what is keyed by RDMA device:
-	// its records stay under device names and pair with nothing.
-	if keyedByRDMADevice(o) {
-		if why := notCaptured(srcRDMA, ", which keys the RDMA devices,", hw, sim); why != "" {
-			return why
-		}
+	if why := unkeyed(o, hw, sim); why != "" {
+		return why
 	}
 	if needsDeviceNodes(o, a) || nicsurfaces.Kind(o) == "devnode" {
 		if !seesDeviceNodes(hw) || !seesDeviceNodes(sim) {
 			return "a capturing pod cannot see /dev/infiniband"
 		}
+	}
+	return ""
+}
+
+// unkeyed says why a side cannot key the object o, or "". Without
+// rdma-sysfs.txt what is keyed by RDMA device stays under device names, and
+// without net-sysfs.txt what other files give per interface name is dropped:
+// either way the object pairs with nothing.
+func unkeyed(o string, hw, sim node) string {
+	switch {
+	case keyedByRDMADevice(o):
+		return notCaptured(srcRDMA, ", which keys the RDMA devices,", hw, sim)
+	case nicsurfaces.Kind(o) == "net":
+		return notCaptured(srcNet, ", which keys the interfaces,", hw, sim)
 	}
 	return ""
 }

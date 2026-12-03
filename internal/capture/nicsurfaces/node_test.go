@@ -335,7 +335,7 @@ func TestMissingSourcesAreBlindSpots(t *testing.T) {
 		ibstat:      "",
 		"errors.log": "time=\"…\" level=error msg=\"exec failed: unable to start container process: exec: \\\"devlink\\\": executable file not found in $PATH\"\n" +
 			"command terminated with exit code 255\nFAILED: devlink-dev-info.txt\n" +
-			"Unable to connect to the server: net/http: TLS handshake timeout\nFAILED: devlink-port.txt\n" +
+			"dial tcp 10.0.0.1:443: connect: connection refused\nFAILED: devlink-port.txt\n" +
 			"Unable to connect to the server: net/http: TLS handshake timeout\n" +
 			"exec failed: unable to start container process: exec: \"ibstat\": executable file not found in $PATH\nFAILED: host-ibstat.txt\n" +
 			"--- rdma-sysfs.txt, try 1\nUnable to connect to the server: net/http: TLS handshake timeout\n" +
