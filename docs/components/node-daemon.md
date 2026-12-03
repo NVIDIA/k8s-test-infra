@@ -232,9 +232,13 @@ interfaces below the NIC's PCI function in `/var/lib/nvml-mock/sys`, the tree
 that also holds the GPUs, so a consumer walking from a device finds its NIC
 and the GPU beside it. A port's `device` link targets the function at
 `bus/pci/devices/<bdf>`, and the interface names are the ones the declaration
-resolves. `ib` renders the device classes beside them, starts `mock-ib` on
-these devices and gives each InfiniBand port its LID and the subnet manager's
-before the daemon starts or restarts. The NRI plugin points a container's
+resolves. `ib` renders the device classes beside them, the `infiniband_mad` class and
+the `umad` and `issm` files only where `software.rdma.umad` loads `ib_umad`,
+with `umadMode`, starts `mock-ib` on these devices and gives each InfiniBand port its LID and the subnet manager's
+before the daemon starts or restarts. Each RDMA device's `node_desc` is `<node> <device>`, as `rdma-ndd` sets it,
+where `ib_umad` loads, and empty where it doesn't, as the captures show. If
+`pcibus` can't place a device, `ib` leaves it out too and says so under the
+`ib` component of `/readyz`, which stays ready. The NRI plugin points a container's
 `MOCK_IB_ROOT` at the overlay mount on such a node. The legacy root,
 `/var/lib/nvml-mock/ib`, keeps only links into the overlay root, so tools that
 read it, like those in the agent's own container, see the same devices. A
@@ -264,7 +268,8 @@ The agent reports the source under the `rdma-source` component of `/readyz`,
 `nic-slots` or `legacy`, which never fails the probe. It also logs the source
 and records a Normal Event, `RDMASourceSelected`, on its pod when the source
 changes, the first time included. On the NIC slots, the Event says when the
-profile's `infiniband` block is ignored. A declaration the agent rejects keeps
+profile's `infiniband` block is ignored, and on a node that shows no RDMA
+devices it says why. A declaration the agent rejects keeps
 the node on the source it had, which a restarted agent reads from
 `/var/lib/nvml-mock/state/rdma-source`; the agent's teardown removes only the
 copy the NRI plugin reads, `/var/lib/nvml-mock/rdma-source`.
@@ -276,7 +281,7 @@ Both probes are served on port 9091 and answer different questions:
 | Probe | Passes when | Reports |
 |---|---|---|
 | `/healthz` | the last `Stage` wave completed without error | the simulators that failed. Recovers on the next successful staging |
-| `/readyz` | every simulator reports itself ready | which simulator is not serving, under `nics` why the profile's NIC declaration was ignored, if it was, under `pcibus` why the NIC functions don't render beside the GPUs, if they don't, and under `pci-domains` what the node did about declared PCI domains the host uses. None of these fails the probe: the node still serves its GPUs |
+| `/readyz` | every simulator reports itself ready | which simulator is not serving, under `nics` why the profile's NIC declaration was ignored, if it was, under `pcibus` why the NIC functions don't render beside the GPUs, if they don't, under `ib` which RDMA devices it leaves out because `pcibus` couldn't place them, under `rdma-source` where the RDMA devices come from, and under `pci-domains` what the node did about declared PCI domains the host uses. None of these fails the probe: the node still serves its GPUs |
 
 Neither consults the state source. Liveness reflects what staging did, not
 whether new state can be fetched — so an unreachable source leaves the node

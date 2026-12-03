@@ -15,7 +15,10 @@ import (
 // NICClassDirs are the RDMA stack's device-class directories, below the
 // overlay root, on a node whose RDMA devices come from its NIC slots. The
 // devices themselves, and sys/class/infiniband, are the NIC renderer's.
-var NICClassDirs = []string{"sys/class/infiniband_mad", "sys/class/infiniband_verbs", "dev/infiniband"}
+var NICClassDirs = []string{madClassDir, "sys/class/infiniband_verbs", "dev/infiniband"}
+
+// madClassDir is ib_umad's class directory.
+const madClassDir = "sys/class/infiniband_mad"
 
 // ClassDevice is one RDMA device as the device classes name it.
 type ClassDevice struct {
@@ -29,22 +32,58 @@ type ClassPort struct {
 	InfiniBand bool
 }
 
+// UMAD is what ib_umad shows of the RDMA devices.
+type UMAD struct {
+	// Loaded says whether ib_umad loads: without it there is no
+	// infiniband_mad class and no umad or issm device files.
+	Loaded bool
+	// Mode is the file mode udev gives the umad and issm device files.
+	Mode os.FileMode
+}
+
 // RenderNICClasses brings the device-class files under root onto devices:
 //
 //	sys/class/infiniband_mad/    abi_version, umadN/{ibdev,port} per port, issmN per InfiniBand port
 //	sys/class/infiniband_verbs/  abi_version, uverbsN/{ibdev,abi_version,dev} per device
 //	dev/infiniband/              umadN issmN uverbsN, empty placeholders
 //
-// Anything else in NICClassDirs is removed. No devices clears them.
-func RenderNICClasses(root string, devices []ClassDevice) error {
+// The infiniband_mad class and the umad and issm files exist only when
+// umad.Loaded, the files with umad.Mode. Anything else in NICClassDirs is
+// removed. No devices clears them.
+func RenderNICClasses(root string, devices []ClassDevice, umad UMAD) error {
 	if len(devices) == 0 {
 		return ClearNICClasses(root)
 	}
+	want, modes := classFiles(devices, umad)
+	var errs []error
+	for rel, value := range want {
+		mode, ok := modes[rel]
+		if !ok {
+			mode = 0o644
+		}
+		errs = append(errs, writeIfDifferent(filepath.Join(root, rel), value, mode))
+	}
+	for _, dir := range NICClassDirs {
+		errs = append(errs, pruneUnwanted(root, dir, want))
+	}
+	if !umad.Loaded {
+		// The class itself goes with the module.
+		errs = append(errs, os.RemoveAll(filepath.Join(root, madClassDir)))
+	}
+	return errors.Join(errs...)
+}
+
+// classFiles are the class files of devices, with each file's value, and the
+// mode of those that don't take 0644.
+func classFiles(devices []ClassDevice, umad UMAD) (map[string]string, map[string]os.FileMode) {
 	want := map[string]string{
-		"sys/class/infiniband_mad/abi_version":   "5\n",
 		"sys/class/infiniband_verbs/abi_version": "6\n",
 	}
-	umad, issm := 0, 0
+	if umad.Loaded {
+		want["sys/class/infiniband_mad/abi_version"] = "5\n"
+	}
+	modes := map[string]os.FileMode{}
+	nUMAD, nISSM := 0, 0
 	for i, d := range devices {
 		verbs := "sys/class/infiniband_verbs/uverbs" + strconv.Itoa(i)
 		want[verbs+"/ibdev"] = d.Name + "\n"
@@ -52,29 +91,30 @@ func RenderNICClasses(root string, devices []ClassDevice) error {
 		// libibverbs reads major:minor from dev.
 		want[verbs+"/dev"] = fmt.Sprintf("231:%d\n", 192+i)
 		want["dev/infiniband/uverbs"+strconv.Itoa(i)] = ""
+		if !umad.Loaded {
+			continue
+		}
 		for _, p := range d.Ports {
-			mad := fmt.Sprintf("sys/class/infiniband_mad/umad%d", umad)
-			want[mad+"/ibdev"] = d.Name + "\n"
-			want[mad+"/port"] = strconv.Itoa(p.Number) + "\n"
-			want[fmt.Sprintf("dev/infiniband/umad%d", umad)] = ""
-			umad++
+			madPort(want, modes, "umad", nUMAD, d.Name, p.Number, umad.Mode)
+			nUMAD++
 			if p.InfiniBand {
-				sm := fmt.Sprintf("sys/class/infiniband_mad/issm%d", issm)
-				want[sm+"/ibdev"] = d.Name + "\n"
-				want[sm+"/port"] = strconv.Itoa(p.Number) + "\n"
-				want[fmt.Sprintf("dev/infiniband/issm%d", issm)] = ""
-				issm++
+				madPort(want, modes, "issm", nISSM, d.Name, p.Number, umad.Mode)
+				nISSM++
 			}
 		}
 	}
-	var errs []error
-	for rel, value := range want {
-		errs = append(errs, writeIfDifferent(filepath.Join(root, rel), value))
-	}
-	for _, dir := range NICClassDirs {
-		errs = append(errs, pruneUnwanted(root, dir, want))
-	}
-	return errors.Join(errs...)
+	return want, modes
+}
+
+// madPort adds the ib_umad files of one port: kind is umad or issm, n its
+// index.
+func madPort(want map[string]string, modes map[string]os.FileMode, kind string, n int, dev string, port int, mode os.FileMode) {
+	class := fmt.Sprintf("%s/%s%d", madClassDir, kind, n)
+	want[class+"/ibdev"] = dev + "\n"
+	want[class+"/port"] = strconv.Itoa(port) + "\n"
+	node := fmt.Sprintf("dev/infiniband/%s%d", kind, n)
+	want[node] = ""
+	modes[node] = mode
 }
 
 // ClearNICClasses removes NICClassDirs from root.
@@ -88,16 +128,27 @@ func ClearNICClasses(root string) error {
 	return errors.Join(errs...)
 }
 
-// writeIfDifferent writes value to full in place, leaving a file that
-// already holds it alone.
-func writeIfDifferent(full, value string) error {
+// writeIfDifferent writes value to full in place with mode, leaving a file
+// that already holds both alone.
+func writeIfDifferent(full, value string, mode os.FileMode) error {
 	if cur, err := os.ReadFile(full); err == nil && string(cur) == value {
-		return nil
+		return chmodIfDifferent(full, mode)
 	}
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(full, []byte(value), 0o644)
+	if err := os.WriteFile(full, []byte(value), mode); err != nil {
+		return err
+	}
+	// WriteFile's mode is masked by the umask and kept on an existing file.
+	return chmodIfDifferent(full, mode)
+}
+
+func chmodIfDifferent(full string, mode os.FileMode) error {
+	if fi, err := os.Stat(full); err == nil && fi.Mode().Perm() == mode.Perm() {
+		return nil
+	}
+	return os.Chmod(full, mode)
 }
 
 // pruneUnwanted removes every entry below root/dir that want doesn't name, or

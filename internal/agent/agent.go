@@ -39,7 +39,7 @@ type Agent struct {
 	applied          atomic.Bool                    // an Apply wave has returned, successfully or not
 	nicStatus        atomic.Pointer[string]         // what the node does about an ignored NIC declaration, if one was
 	pciDomains       atomic.Pointer[PCIDomainState] // what the node did about declared PCI domains its host uses, last reconcile
-	rdmaSource       atomic.Pointer[string]         // where the node's RDMA devices come from, last reconcile
+	rdmaSource       atomic.Pointer[string]         // where the node's RDMA devices come from, as last reported
 	events           Events
 
 	// Daemons launch into this group from reconcile but bind to supervisorCtx,
@@ -533,21 +533,34 @@ const RDMASourceComponent = "rdma-source"
 // reportRDMASource publishes the node's RDMA source on /readyz, and logs and
 // records an Event when it differs from the previous State's, the first
 // included.
+// rdmaSourceMessage says where the node's RDMA devices come from, or why it
+// shows none.
+func rdmaSourceMessage(state *State) string {
+	switch {
+	case state.RDMASource != RDMASourceNICSlots && !state.NodeShape.Network.IBEnabled:
+		return "the node shows no RDMA devices: the profile's infiniband block is off"
+	case state.RDMASource != RDMASourceNICSlots:
+		return "RDMA devices come from the profile's infiniband block (legacy)"
+	case state.RDMAOff:
+		return "the node shows no RDMA devices: the InfiniBand mock tier is off"
+	case len(state.NICs.Devices) == 0:
+		return "the node shows no RDMA devices: its NIC slots declare none"
+	case state.NodeShape.Network.IBEnabled:
+		return "RDMA devices come from the profile's NIC slots; its infiniband block is ignored"
+	default:
+		return "RDMA devices come from the profile's NIC slots"
+	}
+}
+
 func (a *Agent) reportRDMASource(state *State) {
 	cur := state.RDMASource
 	if cur == "" {
 		return // no rdmasource enricher
 	}
 	a.board.Set(RDMASourceComponent, health.Probe{OK: true, Reason: cur})
-	if prev := a.rdmaSource.Swap(&cur); prev != nil && *prev == cur {
+	msg := rdmaSourceMessage(state)
+	if prev := a.rdmaSource.Swap(&msg); prev != nil && *prev == msg {
 		return
-	}
-	msg := "RDMA devices come from the profile's infiniband block (legacy)"
-	if cur == RDMASourceNICSlots {
-		msg = "RDMA devices come from the profile's NIC slots"
-		if state.NodeShape.Network.IBEnabled {
-			msg += "; its infiniband block is ignored"
-		}
 	}
 	a.log.Info(msg, zap.String("rdma_source", cur))
 	a.events.Normal(ReasonRDMASourceSelected, msg)

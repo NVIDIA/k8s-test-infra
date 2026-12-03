@@ -73,6 +73,7 @@ type Options struct {
 var (
 	_ agent.Simulator = (*Simulator)(nil)
 	_ agent.Daemon    = (*Simulator)(nil)
+	_ agent.Reasoner  = (*Simulator)(nil)
 )
 
 // Simulator fakes the InfiniBand HCAs (Host Channel Adapters) absent on
@@ -93,7 +94,7 @@ type Simulator struct {
 	// lastStaged is the shape the tree holds; dirty says it changed since the
 	// daemon was built. Stage does the comparison because it runs before Reload
 	// in one reconcile — comparing in Reload would always see its own refresh.
-	lastStaged atomic.Pointer[agent.NetworkShape]
+	lastStaged atomic.Pointer[stagedShape]
 	dirty      atomic.Bool
 
 	// restart carries reload requests to the Run loop. Buffered depth 1: a
@@ -103,7 +104,24 @@ type Simulator struct {
 	// sweep are the InfiniBand ports the subnet manager gives LIDs on a node
 	// on its NIC slots; nil on the legacy path, whose tree renders its own.
 	sweep atomic.Pointer[[]sweepPort]
+
+	// reason says why a node on its NIC slots shows fewer RDMA devices than
+	// its state declares; empty when it shows them all.
+	reason atomic.Pointer[string]
 }
+
+// stagedShape is what the IB tree holds, in the form its path keeps it: the
+// legacy network shape, or the identity of a node's RDMA devices from its NIC
+// slots. A change to either restarts the daemon.
+type stagedShape struct {
+	legacy agent.NetworkShape
+	// slots names each RDMA device of a node on its NIC slots by its
+	// identity; empty on the legacy path and on a node without devices.
+	slots string
+}
+
+// devices reports whether the shape holds any RDMA device.
+func (s stagedShape) devices() bool { return s.legacy.IBEnabled || s.slots != "" }
 
 // New returns an infiniband Simulator.
 func New(h *host.Host, opts Options) *Simulator {
@@ -130,7 +148,7 @@ func (s *Simulator) daemonExpected() bool {
 		return false
 	}
 	staged := s.lastStaged.Load()
-	return staged != nil && staged.IBEnabled
+	return staged != nil && staged.devices()
 }
 
 // Stage converges the IB sysfs tree, tools and shims on what the profile
@@ -187,7 +205,7 @@ func (s *Simulator) stageLegacy(state *agent.State) error {
 		return fmt.Errorf("render ib sysfs: %w", err)
 	}
 
-	s.recordShape(net)
+	s.recordShape(stagedShape{legacy: net})
 
 	if !simulating {
 		if err := retractTools(s.host); err != nil {
@@ -214,7 +232,7 @@ func (s *Simulator) stageLegacy(state *agent.State) error {
 }
 
 // recordShape stores the staged shape and flags a change for Reload.
-func (s *Simulator) recordShape(net agent.NetworkShape) {
+func (s *Simulator) recordShape(net stagedShape) {
 	if prev := s.lastStaged.Load(); prev != nil && *prev != net {
 		s.dirty.Store(true)
 	}

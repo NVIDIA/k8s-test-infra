@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 	"github.com/NVIDIA/k8s-test-infra/internal/nicsysfs"
 )
@@ -64,3 +65,19 @@ func TestNICShapeFollowsPortIdentity(t *testing.T) {
 	}
 	require.NotEqual(t, nicShape(dev("1", "2")), nicShape(dev("2", "1")))
 }
+
+// A device pcibus leaves out is not swept, and the others keep the LIDs they
+// have with it.
+func TestSweepPortsSkipsAnUnplacedDevice(t *testing.T) {
+	t.Parallel()
+	ib := func(name string) nicstate.RDMADevice {
+		return nicstate.RDMADevice{Name: name, Ports: []nicstate.Port{{Number: 1, Technology: v1alpha1.NICTechnologyIB}}}
+	}
+	state := &agent.State{NICs: nicstate.NICs{Devices: []nicstate.RDMADevice{ib("mlx5_0"), ib("mlx5_1"), ib("mlx5_2")}}}
+	state.Node.NodeName = "node-a"
+	all := sweepPorts(state, state.NICs.Devices, true)
+	some := sweepPorts(state, []nicstate.RDMADevice{ib("mlx5_0"), ib("mlx5_2")}, true)
+	require.Equal(t, []sweepPort{all[0], all[2]}, some)
+	require.Empty(t, sweepPorts(state, state.NICs.Devices, false))
+}
+

@@ -17,6 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
+	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 	"github.com/NVIDIA/k8s-test-infra/internal/staginggate"
 )
 
@@ -768,10 +769,12 @@ func TestReadinessReportsPCIDomains(t *testing.T) {
 func TestReadinessReportsRDMASource(t *testing.T) {
 	t.Parallel()
 
-	ib := State{RDMASource: RDMASourceNICSlots}
+	legacy := State{RDMASource: RDMASourceLegacy}
+	legacy.NodeShape.Network.IBEnabled = true
+	ib := State{RDMASource: RDMASourceNICSlots, NICs: nicstate.NICs{Devices: []nicstate.RDMADevice{{Name: "mlx5_0"}}}}
 	ib.NodeShape.Network.IBEnabled = true
-	updates := make(chan Update, 4)
-	updates <- Update{State: &State{RDMASource: RDMASourceLegacy}, At: time.Now()}
+	updates := make(chan Update, 5)
+	updates <- Update{State: &legacy, At: time.Now()}
 	events := &recordedEvents{}
 	a := New(Config{
 		Simulators: []Simulator{readySim{"gpudriver", true}}, Source: &chanSource{ch: updates},
@@ -785,14 +788,19 @@ func TestReadinessReportsRDMASource(t *testing.T) {
 	require.Eventually(t, func() bool { return len(events.list()) == 1 }, time.Second, time.Millisecond)
 	require.Equal(t, health.Probe{OK: true, Reason: RDMASourceLegacy}, component())
 
-	updates <- Update{State: &State{RDMASource: RDMASourceLegacy, Generation: 1}, At: time.Now()}
+	again := legacy
+	again.Generation = 1
+	updates <- Update{State: &again, At: time.Now()}
 	updates <- Update{State: &ib, At: time.Now()}
 	require.Eventually(t, func() bool { return component().Reason == RDMASourceNICSlots }, time.Second, time.Millisecond)
 	require.True(t, a.Readiness().OK)
 	require.Eventually(t, func() bool { return len(events.list()) == 2 }, time.Second, time.Millisecond)
+	updates <- Update{State: &State{RDMASource: RDMASourceNICSlots, RDMAOff: true}, At: time.Now()}
+	require.Eventually(t, func() bool { return len(events.list()) == 3 }, time.Second, time.Millisecond)
 	require.Equal(t, []string{
 		"Normal " + ReasonRDMASourceSelected + ": RDMA devices come from the profile's infiniband block (legacy)",
 		"Normal " + ReasonRDMASourceSelected + ": RDMA devices come from the profile's NIC slots; its infiniband block is ignored",
+		"Normal " + ReasonRDMASourceSelected + ": the node shows no RDMA devices: the InfiniBand mock tier is off",
 	}, events.list())
 
 	cancel()

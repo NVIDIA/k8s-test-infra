@@ -15,12 +15,14 @@ import (
 // One uverbs per device, one umad per port and one issm per InfiniBand
 // port; fewer devices take theirs away, and none clears the classes.
 func TestRenderNICClasses(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
+	loaded := UMAD{Loaded: true, Mode: 0o666}
 	devices := []ClassDevice{
 		{Name: "mlx5_0", Ports: []ClassPort{{Number: 1, InfiniBand: true}}},
 		{Name: "mlx5_1", Ports: []ClassPort{{Number: 1}}},
 	}
-	require.NoError(t, RenderNICClasses(root, devices))
+	require.NoError(t, RenderNICClasses(root, devices, loaded))
 	names := func(dir string) []string {
 		entries, _ := os.ReadDir(filepath.Join(root, dir))
 		out := make([]string, 0, len(entries))
@@ -35,21 +37,44 @@ func TestRenderNICClasses(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(root, "sys/class/infiniband_mad/issm0/ibdev"))
 	require.NoError(t, err)
 	require.Equal(t, "mlx5_0\n", string(b))
+	for _, f := range []string{"umad0", "issm0"} {
+		fi, err := os.Stat(filepath.Join(root, "dev/infiniband", f))
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0o666), fi.Mode().Perm(), "%s takes umadMode", f)
+	}
 
-	require.NoError(t, RenderNICClasses(root, devices[1:]))
+	require.NoError(t, RenderNICClasses(root, devices[1:], loaded))
 	require.ElementsMatch(t, []string{"abi_version", "uverbs0"}, names("sys/class/infiniband_verbs"))
 	require.ElementsMatch(t, []string{"abi_version", "umad0"}, names("sys/class/infiniband_mad"))
 	require.ElementsMatch(t, []string{"uverbs0", "umad0"}, names("dev/infiniband"))
 
-	require.NoError(t, RenderNICClasses(root, nil))
+	require.NoError(t, RenderNICClasses(root, nil, loaded))
 	for _, dir := range NICClassDirs {
 		require.NoDirExists(t, filepath.Join(root, dir))
 	}
 }
 
+// Without ib_umad the node has no infiniband_mad class and no umad or issm
+// files, and turning it off takes them away.
+func TestRenderNICClassesWithoutUMAD(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	devices := []ClassDevice{{Name: "mlx5_0", Ports: []ClassPort{{Number: 1, InfiniBand: true}}}}
+	require.NoError(t, RenderNICClasses(root, devices, UMAD{Loaded: true, Mode: 0o600}))
+	require.FileExists(t, filepath.Join(root, "dev/infiniband/umad0"))
+
+	require.NoError(t, RenderNICClasses(root, devices, UMAD{}))
+	require.NoDirExists(t, filepath.Join(root, "sys/class/infiniband_mad"))
+	entries, err := os.ReadDir(filepath.Join(root, "dev/infiniband"))
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, "uverbs0", entries[0].Name())
+}
+
 // A port without a port_guid file, as the kernel has it, takes its GUID from
 // GID 0.
 func TestScanTakesThePortGUIDFromGID0(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	port := filepath.Join(root, "sys/class/infiniband/mlx5_0/ports/1")
 	require.NoError(t, os.MkdirAll(filepath.Join(port, "gids"), 0o755))
@@ -65,6 +90,7 @@ func TestScanTakesThePortGUIDFromGID0(t *testing.T) {
 // Every port of a device is advertised with its own number, so the daemon
 // opens each one.
 func TestScanAdvertisesEveryPort(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	for i, n := range []string{"1", "2"} {
 		port := filepath.Join(root, "sys/class/infiniband/mlx5_0/ports", n)

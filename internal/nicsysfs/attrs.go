@@ -56,8 +56,13 @@ var (
 // rdmaFiles are an RDMA device's attributes at boot: identity from the
 // state, each port as the driver brings it up, before a subnet manager or an
 // address assignment changes anything.
-func rdmaFiles(d *nicstate.RDMADevice) []file {
+func rdmaFiles(d *nicstate.RDMADevice, host string) []file {
+	desc := ""
+	if host != "" {
+		desc = host + " " + d.Name
+	}
 	files := []file{
+		{rel: "node_desc", value: desc},
 		{rel: "node_type", value: d.NodeType},
 		{rel: "node_guid", value: d.NodeGUID},
 		{rel: "sys_image_guid", value: d.SystemImageGUID},
@@ -114,13 +119,19 @@ func rdmaFiles(d *nicstate.RDMADevice) []file {
 
 // netdevFiles are a netdev's attributes at boot.
 func netdevFiles(n *nicstate.Netdev) []file {
-	typ := "1"
+	// The driver's default MTUs: Ethernet's, and IPoIB's datagram mode on a
+	// 2048-byte IB MTU.
+	typ, mtu := "1", "1500"
 	if n.LinkLayer == nicstate.LinkLayerInfiniBand {
-		typ = "32"
+		typ, mtu = "32", "2044"
 	}
 	files := []file{
 		{rel: "address", value: n.Address},
 		{rel: "type", value: typ},
+		{rel: "mtu", value: mtu},
+		{rel: "duplex", value: "full"},
+		{rel: "dev_id", value: "0x0"},
+		{rel: "dev_port", value: strconv.Itoa(int(n.DevPort))},
 		{rel: "speed", value: strconv.Itoa(int(portGbps(int(n.Width), n.LaneSpeed) * 1000))},
 		{rel: "operstate", value: "up"},
 		{rel: "carrier", value: "1"},

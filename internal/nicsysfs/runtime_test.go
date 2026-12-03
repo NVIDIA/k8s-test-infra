@@ -45,6 +45,7 @@ func fixture(t *testing.T) string {
 // A run-time writer rewrites the file a consumer already holds open: in
 // place, never by rename.
 func TestWriteRuntimeInPlace(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	lid := filepath.Join(root, ClassInfiniband, "mlx5_0", "ports/1/lid")
 	before, err := os.Stat(lid)
@@ -72,6 +73,7 @@ func TestWriteRuntimeInPlace(t *testing.T) {
 // Clear takes every entry and its class link, and leaves the functions and
 // the seed record.
 func TestClear(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	require.FileExists(t, filepath.Join(root, SeedsRelPath))
 	require.NoError(t, Clear(root))
@@ -88,6 +90,7 @@ func TestClear(t *testing.T) {
 // a writer set comes back while the device is the same one, and resets when
 // it isn't.
 func TestRestartKeepsRuntimeValues(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	boot, err := ReadRuntime(root, RDMA, "mlx5_0", "ports/1/lid")
 	require.NoError(t, err)

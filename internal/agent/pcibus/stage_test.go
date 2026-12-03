@@ -685,3 +685,28 @@ func TestEntriesOf_RDMAOffKeepsEthernetNetdevsOnly(t *testing.T) {
 	require.Equal(t, []nicstate.Netdev{nics.Netdevs[1]}, got.Netdevs)
 	require.Nil(t, entriesOf(nil, true))
 }
+
+// The RDMA devices pcibus renders are those whose function is in the tree;
+// the error names the rest, and a node off its NIC slots places none.
+func TestPlacedRDMADevices(t *testing.T) {
+	h := testHost(t)
+	state := nicState()
+	state.NICs.Devices = []nicstate.RDMADevice{
+		{Name: "mlx5_0", Function: "0002:03:00.0"},
+		{Name: "mlx5_1", Function: "0002:09:00.0"}, // no such function
+	}
+	placed, err := PlacedRDMADevices(h, state)
+	require.ErrorContains(t, err, "mlx5_1")
+	require.Equal(t, state.NICs.Devices[:1], placed)
+
+	state.NICs.Devices = state.NICs.Devices[:1]
+	placed, err = PlacedRDMADevices(h, state)
+	require.NoError(t, err)
+	require.Len(t, placed, 1)
+
+	state.RDMASource = agent.RDMASourceLegacy
+	placed, err = PlacedRDMADevices(h, state)
+	require.NoError(t, err)
+	require.Empty(t, placed)
+}
+
