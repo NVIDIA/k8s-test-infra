@@ -59,7 +59,7 @@ type State struct {
 	PCIDomains PCIDomainState
 	// RDMASource says where the node's RDMA devices come from, as the
 	// rdmasource enricher decided: RDMASourceNICSlots or RDMASourceLegacy.
-	// pcibus and ib branch on it alone.
+	// pcibus, ib and the kernel modules (RDMAFabric) branch on it alone.
 	RDMASource string
 	// RDMAOff is set when the InfiniBand mock tier is off: the node renders
 	// no RDMA devices from either source. On the NIC slots its netdevs and
@@ -635,4 +635,14 @@ func (p PCIDomainState) Status() health.Probe {
 // Message describes the remap for a log line, an Event and /readyz.
 func (r PCIDomainRemap) Message() string {
 	return "PCI domain " + r.From + " renders as " + r.To + ": " + r.Reason
+}
+
+// RDMAFabric reports whether the node shows RDMA devices, so the kernel
+// modules that need a fabric load: on its NIC slots, whether they render any
+// device, InfiniBand or RoCE; otherwise, whether the infiniband block is on.
+func (s *State) RDMAFabric() bool {
+	if s.RDMASource == RDMASourceNICSlots {
+		return !s.RDMAOff && len(s.NICs.Devices) > 0
+	}
+	return s.NodeShape.Network.IBEnabled
 }
