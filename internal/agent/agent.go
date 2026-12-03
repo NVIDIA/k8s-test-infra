@@ -139,7 +139,11 @@ func (a *Agent) Readiness() health.Probe {
 		if !ready {
 			probe.OK = false
 		}
-		probe.Components[sim.Name()] = health.Probe{OK: ready}
+		component := health.Probe{OK: ready}
+		if r, ok := sim.(Reasoner); ok {
+			component.Reason = r.Reason()
+		}
+		probe.Components[sim.Name()] = component
 	}
 	// A bad NIC declaration degrades the node rather than failing it: its GPUs
 	// still serve, so readiness stays up and says what the node does instead.

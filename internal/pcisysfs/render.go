@@ -72,7 +72,7 @@ type Options struct {
 	// attributes libpci reads: modalias, uevent, the subsystem link, the
 	// driver link, and a directory under sys/bus/pci/drivers for every bound
 	// driver. Without it a render removes them, and only GPUs are linked from
-	// the nvidia driver's directory, as before they were rendered.
+	// the nvidia driver's directory.
 	KernelFiles bool
 }
 
@@ -128,7 +128,7 @@ func mkdirServed(root string, kernel bool) error {
 	return nil
 }
 
-// Clear tears the tree down for good, emptying the two served directories
+// Clear tears the tree down for good, emptying the three served directories
 // without replacing them.
 //
 // The distinction matters because those directories are CDI mount sources: a
@@ -222,7 +222,8 @@ func pruneDrivers(root string, bound map[string]string) error {
 		dir := filepath.Join(driversDir, d.Name())
 		errs = append(errs, fsutil.PruneDir(dir, func(name string) bool { return bound[name] == d.Name() }))
 		// A driver that binds nothing any more goes, but nvidia's directory
-		// stays, as it did before other drivers were rendered.
+		// stays, since the GPUs are linked from it with or without kernel
+		// files.
 		if d.Name() != gpuDriver {
 			if err := os.Remove(dir); err != nil && !os.IsNotExist(err) && !isNotEmpty(err) {
 				errs = append(errs, fmt.Errorf("remove %s: %w", dir, err))

@@ -49,10 +49,15 @@ func nodeAgentReadyz(ctx context.Context, h *harness.Harness, pod string) (agent
 	return r, nil
 }
 
-// renderedNICs is the NIC state node agents render: what the deployed config
-// document resolves to, or none with the NodeNetworkSurfaces gate off.
-// Addresses and counts don't depend on the node, so any name serves.
-func renderedNICs(ctx context.Context, h *harness.Harness) nicstate.NICs {
+// nicFunctionsByProfile pins how many NIC functions each slotted profile's
+// default configuration renders, as its capture shows, so a resolver bug
+// can't move the expectation with it.
+var nicFunctionsByProfile = map[string]int{"gb300": 11, "vrnvl72": 12}
+
+// renderedNICs is the NIC state node agents render for profile: what the
+// deployed config document resolves to, or none with the NodeNetworkSurfaces
+// gate off. Addresses and counts don't depend on the node, so any name serves.
+func renderedNICs(ctx context.Context, h *harness.Harness, profile string) nicstate.NICs {
 	GinkgoHelper()
 	if !config.NodeNetworkSurfaces() {
 		return nicstate.NICs{}
@@ -61,6 +66,9 @@ func renderedNICs(ctx context.Context, h *harness.Harness) nicstate.NICs {
 	Expect(err).NotTo(HaveOccurred(), "read the nvml-mock config document")
 	nics, err := source.ResolveNICs([]byte(doc), "e2e")
 	Expect(err).NotTo(HaveOccurred(), "resolve the deployed NIC declaration")
+	if want, ok := nicFunctionsByProfile[profile]; ok {
+		Expect(nics.Functions).To(HaveLen(want), "NIC functions of profile %s", profile)
+	}
 	return nics
 }
 

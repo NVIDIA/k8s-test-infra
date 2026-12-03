@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v3"
 
+	crisim "github.com/NVIDIA/k8s-test-infra/internal/agent/cri"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcibus"
 	"github.com/NVIDIA/k8s-test-infra/internal/cri"
 	"github.com/NVIDIA/k8s-test-infra/internal/cri/containerd"
 )
@@ -102,4 +104,14 @@ func TestNewRuntime(t *testing.T) {
 
 	_, err = newRuntime("cri-o", cri.RuntimeOptions{})
 	require.ErrorContains(t, err, "containerd", "the error lists what is supported")
+}
+
+// The NodeNetworkSurfaces gate turns the NIC functions, the kernel files and
+// the served drivers directory on and off together.
+func TestNetworkSurfacesFollowTheGate(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		var opts crisim.Options
+		require.Equal(t, pcibus.Options{NICs: on, KernelFiles: on}, networkSurfaces(on, &opts))
+		require.Equal(t, on, opts.PCIDrivers)
+	}
 }

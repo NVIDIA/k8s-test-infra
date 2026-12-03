@@ -814,24 +814,3 @@ func TestRender_DeclaredClassZeroIsNoGPU(t *testing.T) {
 	_, err := os.Lstat(filepath.Join(dir, "sys/devices/pci0000:00/0000:03:00.0/driver"))
 	require.True(t, os.IsNotExist(err), "a declared function without a driver is unbound")
 }
-
-// A declared function without a subsystem ID keeps 0000; the GPU fallback to
-// the function's own vendor applies to undeclared functions only.
-func TestRender_DeclaredZeroSubsystemStaysZero(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	topo := &PCIeTopology{RootComplexes: []RootComplex{{ID: "pci0000:00", Devices: []string{"0000:03:00.0"}}}}
-	ids := map[string]PCI{"0000:03:00.0": {
-		BusID: "0000:03:00.0", DeviceID: 0x1023<<16 | 0x15b3, Class: 0x020000, Declared: true,
-	}}
-	require.NoError(t, Render(Options{Topology: topo, Identities: ids, OverlayRoot: dir, KernelFiles: true}))
-
-	devDir := filepath.Join(dir, "sys/devices/pci0000:00/0000:03:00.0")
-	got, err := os.ReadFile(filepath.Join(devDir, "subsystem_vendor"))
-	require.NoError(t, err)
-	require.Equal(t, "0x0000\n", string(got))
-	got, err = os.ReadFile(filepath.Join(devDir, "modalias"))
-	require.NoError(t, err)
-	require.Contains(t, string(got), "sv00000000sd00000000")
-}

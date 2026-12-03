@@ -31,9 +31,10 @@ functions in the node's PCI tree, next to the GPUs, with the IDs, class,
 driver and NUMA node the NIC declaration resolves. On every node, it also gives
 each PCI function the files the kernel adds (`modalias`, `uevent`, and the
 `subsystem` and `driver` links) and serves `/sys/bus/pci/drivers` to the
-containers it serves the PCI tree to. Turning the gate off puts every node
-back to how it ran before the gate existed, and removes what the gate
-rendered.
+containers it serves the PCI tree to. The gate covers these kernel files on
+every node, not only on nodes with NICs. Off, the PCI tree holds only GPUs and
+NVSwitches, without kernel files or driver links, containers see the host's
+`/sys/bus/pci/drivers`, and the agent removes what the gate rendered.
 
 ## Set gates
 

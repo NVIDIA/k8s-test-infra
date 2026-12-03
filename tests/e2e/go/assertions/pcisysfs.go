@@ -90,7 +90,8 @@ const KernelPCIDevicesDir = "/sys/bus/pci/devices"
 
 // PCISysfsAtKernelPaths asserts, from inside a container the mock serves, that
 // the rendered tree is readable at the kernel paths: gpuCount GPUs,
-// bridgeCount NVSwitches and nicCount NIC functions.
+// bridgeCount NVSwitches and nicCount NIC functions, with driver links when
+// kernelFiles is set.
 //
 // The overlay path the standalone scenario checks proves the renderer ran; it
 // says nothing about whether anything reaches a consumer. libmockfs.so covers
@@ -99,7 +100,7 @@ const KernelPCIDevicesDir = "/sys/bus/pci/devices"
 // which is how GPU Feature Discovery came to label a mock node
 // nvidia.com/gpu.mode=unknown (#673).
 func PCISysfsAtKernelPaths(
-	ctx context.Context, k *kube.Client, pod kube.PodRef, gpuCount, bridgeCount, nicCount int,
+	ctx context.Context, k *kube.Client, pod kube.PodRef, gpuCount, bridgeCount, nicCount int, kernelFiles bool,
 ) {
 	ginkgo.GinkgoHelper()
 
@@ -136,6 +137,49 @@ func PCISysfsAtKernelPaths(
 	gomega.Expect(err).NotTo(gomega.HaveOccurred(), "reading class for %s", dev)
 	gomega.Expect(strings.TrimSpace(class.Stdout)).To(gomega.Equal(pciClass3DController),
 		"class for %s", dev)
+
+	PCIDriverLinks(ctx, k, pod, KernelPCIDevicesDir, nicCount, kernelFiles)
+}
+
+// PCIDriverLinks asserts the driver links lspci -k and Topograph read in dir:
+// with kernelFiles set, the first GPU is bound to nvidia and, when the node
+// renders NIC functions, the first ConnectX network function to mlx5_core.
+// Without kernelFiles, no GPU has a driver link.
+func PCIDriverLinks(ctx context.Context, k *kube.Client, pod kube.PodRef, dir string, nicCount int, kernelFiles bool) {
+	ginkgo.GinkgoHelper()
+
+	gpu := firstDeviceOfClass(ctx, k, pod, dir, pciClass3DController)
+	if !kernelFiles {
+		ginkgo.By("no GPU driver link without kernel files")
+		res, err := k.ExecSh(ctx, pod, "test -L "+dir+"/"+gpu+"/driver && echo linked || echo none")
+		gomega.Expect(err).NotTo(gomega.HaveOccurred(), "checking %s/driver: %s", gpu, res.Combined())
+		gomega.Expect(strings.TrimSpace(res.Stdout)).To(gomega.Equal("none"), "%s has a driver link", gpu)
+		return
+	}
+
+	ginkgo.By("the first GPU is bound to nvidia")
+	gomega.Expect(driverOf(ctx, k, pod, dir, gpu)).To(gomega.Equal("nvidia"), "driver of %s", gpu)
+	if nicCount == 0 {
+		return
+	}
+	ginkgo.By("the first ConnectX network function is bound to mlx5_core")
+	res, err := k.ExecSh(ctx, pod,
+		"for d in "+dir+"/*; do "+
+			"if [ \"$(cat \"$d/vendor\")\" = 0x15b3 ] && case \"$(cat \"$d/class\")\" in 0x02*) true;; *) false;; esac; "+
+			"then echo \"${d##*/}\"; break; fi; done")
+	gomega.Expect(err).NotTo(gomega.HaveOccurred(), "scanning %s: %s", dir, res.Combined())
+	nic := strings.TrimSpace(res.Stdout)
+	gomega.Expect(nic).NotTo(gomega.BeEmpty(), "no ConnectX network function under %s", dir)
+	gomega.Expect(driverOf(ctx, k, pod, dir, nic)).To(gomega.Equal("mlx5_core"), "driver of %s", nic)
+}
+
+// driverOf is the name of the driver dev's driver link points to.
+func driverOf(ctx context.Context, k *kube.Client, pod kube.PodRef, dir, dev string) string {
+	ginkgo.GinkgoHelper()
+	res, err := k.ExecSh(ctx, pod, "readlink "+dir+"/"+dev+"/driver")
+	gomega.Expect(err).NotTo(gomega.HaveOccurred(), "readlink %s/driver: %s", dev, res.Combined())
+	target := strings.TrimSpace(res.Stdout)
+	return target[strings.LastIndex(target, "/")+1:]
 }
 
 // The two sysfs class words the mock renders. An NVIDIA GPU enumerates as a 3D

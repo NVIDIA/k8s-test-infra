@@ -282,7 +282,7 @@ func TestBuildIdentities_SwitchIsABridge(t *testing.T) {
 
 func TestStageSysfs_NilTopologyIsNop(t *testing.T) {
 	h := testHost(t)
-	require.NoError(t, stageSysfs(h, &agent.State{}, false, nil))
+	require.NoError(t, stageSysfs(h, &agent.State{}, false, false, nil))
 
 	_, err := os.Stat(h.RootPath("sys"))
 	require.True(t, os.IsNotExist(err), "sys/ must not be created when state has no root complexes")
@@ -292,7 +292,7 @@ func TestStageSysfs_WritesSysfsUnderRoot(t *testing.T) {
 	h := testHost(t)
 	state := stateWithTopology()
 
-	require.NoError(t, stageSysfs(h, state, false, nil))
+	require.NoError(t, stageSysfs(h, state, false, false, nil))
 
 	symlink := h.RootPath("sys/bus/pci/devices/0000:07:00.0")
 	_, err := os.Lstat(symlink)
@@ -301,7 +301,7 @@ func TestStageSysfs_WritesSysfsUnderRoot(t *testing.T) {
 
 func TestStageSysfs_RendersSubsystemAttrs(t *testing.T) {
 	h := testHost(t)
-	require.NoError(t, stageSysfs(h, stateWithTopology(), false, nil))
+	require.NoError(t, stageSysfs(h, stateWithTopology(), false, false, nil))
 
 	devDir := h.RootPath("sys/bus/pci/devices/0000:07:00.0")
 	for _, tc := range []struct{ file, want string }{
@@ -325,7 +325,7 @@ func TestStageSysfs_UnplacedDeviceRendersUnknownNUMA(t *testing.T) {
 	state.Devices = append(state.Devices,
 		agent.DeviceSpec{Index: 1, PCIBusID: "0000:8A:00.0", PCIDeviceID: 0x233010DE})
 
-	require.NoError(t, stageSysfs(h, state, false, nil))
+	require.NoError(t, stageSysfs(h, state, false, false, nil))
 
 	numa, err := os.ReadFile(filepath.Join(h.Root, "sys/bus/pci/devices/0000:8a:00.0/numa_node"))
 	require.NoError(t, err, "the forgotten device must still be rendered")
@@ -340,7 +340,7 @@ func TestStageSysfs_RendersFlatDefault(t *testing.T) {
 		},
 	}
 
-	require.NoError(t, stageSysfs(h, state, false, nil))
+	require.NoError(t, stageSysfs(h, state, false, false, nil))
 
 	target, err := os.Readlink(h.RootPath("sys/bus/pci/devices/0000:1a:00.0"))
 	require.NoError(t, err, "device must be rendered under the synthesized root")
@@ -424,7 +424,7 @@ func TestStageSysfs_NoDMIWithoutTopology(t *testing.T) {
 	h := testHost(t)
 	writeKernelDMI(t, h, map[string]string{"product_name": "NVIDIA DGX A100\n"})
 
-	require.NoError(t, stageSysfs(h, &agent.State{}, false, nil))
+	require.NoError(t, stageSysfs(h, &agent.State{}, false, false, nil))
 
 	_, err := os.Stat(filepath.Join(h.Root, "sys"))
 	require.True(t, os.IsNotExist(err), "sys/ must not be created when state has no root complexes")
@@ -434,7 +434,7 @@ func TestStageSysfs_StagesDMIAlongsideTheTree(t *testing.T) {
 	h := testHost(t)
 	writeKernelDMI(t, h, map[string]string{"product_name": "NVIDIA DGX A100\n"})
 
-	require.NoError(t, stageSysfs(h, stateWithTopology(), false, nil))
+	require.NoError(t, stageSysfs(h, stateWithTopology(), false, false, nil))
 
 	require.FileExists(t, filepath.Join(h.Root, mockDMIRelPath, "product_name"))
 }
@@ -445,8 +445,8 @@ func TestStageSysfs_DMISurvivesARerender(t *testing.T) {
 	h := testHost(t)
 	writeKernelDMI(t, h, map[string]string{"product_name": "NVIDIA DGX A100\n"})
 
-	require.NoError(t, stageSysfs(h, stateWithTopology(), false, nil))
-	require.NoError(t, stageSysfs(h, stateWithTopology(), false, nil))
+	require.NoError(t, stageSysfs(h, stateWithTopology(), false, false, nil))
+	require.NoError(t, stageSysfs(h, stateWithTopology(), false, false, nil))
 
 	require.FileExists(t, filepath.Join(h.Root, mockDMIRelPath, "product_name"))
 }
@@ -518,7 +518,7 @@ func nicState() *agent.State {
 // the function's NUMA node.
 func TestStageSysfs_NICFunctionInItsOwnRootComplex(t *testing.T) {
 	h := testHost(t)
-	require.NoError(t, stageSysfs(h, nicState(), true, nil))
+	require.NoError(t, stageSysfs(h, nicState(), true, true, nil))
 
 	link, err := os.Readlink(h.RootPath(pcisysfs.PCIDevicesRelPath, "0002:03:00.0"))
 	require.NoError(t, err)
@@ -533,7 +533,7 @@ func TestStageSysfs_NICTreeThatDoesNotFitFailsOpen(t *testing.T) {
 	h := testHost(t)
 	state := nicState()
 	state.NICs.Functions[0].Address = state.Devices[0].PCIBusID
-	require.NoError(t, stageSysfs(h, state, true, nil))
+	require.NoError(t, stageSysfs(h, state, true, true, nil))
 
 	entries, err := os.ReadDir(h.RootPath(pcisysfs.PCIDevicesRelPath))
 	require.NoError(t, err)
@@ -550,11 +550,40 @@ func TestStageSysfs_NICRootComplexTakesDeclaredAffinity(t *testing.T) {
 	state := nicState()
 	state.NodeShape.Topology.RootComplexes = append(state.NodeShape.Topology.RootComplexes,
 		agent.RootComplex{ID: "pci0002:00", NUMANode: 1, CPUAffinity: "8-9"})
-	require.NoError(t, stageSysfs(h, state, true, nil))
+	require.NoError(t, stageSysfs(h, state, true, true, nil))
 
 	cpus, err := os.ReadFile(h.RootPath(pcisysfs.PCIDevicesRelPath, "0002:03:00.0", "local_cpulist"))
 	require.NoError(t, err)
 	require.Equal(t, "8-9\n", string(cpus))
+}
+
+// A NIC function without a declared subsystem keeps 0000:0000, as on real
+// hardware, rather than taking a GPU's NVIDIA default.
+func TestStageSysfs_NICWithoutSubsystemKeepsZeros(t *testing.T) {
+	h := testHost(t)
+	state := nicState()
+	state.NICs.Functions[0].Subsystem = nicstate.PCIID{}
+	require.NoError(t, stageSysfs(h, state, true, true, nil))
+
+	for _, name := range []string{"subsystem_vendor", "subsystem_device"} {
+		got, err := os.ReadFile(h.RootPath(pcisysfs.PCIDevicesRelPath, "0002:03:00.0", name))
+		require.NoError(t, err)
+		require.Equal(t, "0x0000\n", string(got), name)
+	}
+}
+
+// A NIC tree that doesn't fit shows on the simulator's readiness, which stays
+// up, until a tree that fits clears it.
+func TestSimulator_ReasonWhileNICsDoNotFit(t *testing.T) {
+	h := testHost(t)
+	sim := New(h, Options{NICs: true, KernelFiles: true})
+	state := nicState()
+	state.NICs.Functions[0].Address = state.Devices[0].PCIBusID
+	require.NoError(t, sim.Stage(t.Context(), state))
+	require.Contains(t, sim.Reason(), "NIC PCI functions not rendered; the GPUs render without them: ")
+
+	require.NoError(t, sim.Stage(t.Context(), nicState()))
+	require.Empty(t, sim.Reason())
 }
 
 // An address the GPUs' tree holds without an identity can't be claimed by a
@@ -579,7 +608,7 @@ func TestStageSysfs_NICsWithoutGPUsRenderNoTree(t *testing.T) {
 	state := nicState()
 	state.Devices = nil
 	state.NodeShape.Topology = agent.PCIeTopology{}
-	require.NoError(t, stageSysfs(h, state, true, nil))
+	require.NoError(t, stageSysfs(h, state, true, true, nil))
 
 	entries, err := os.ReadDir(h.RootPath(pcisysfs.PCIDevicesRelPath))
 	if err == nil {

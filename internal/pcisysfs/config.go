@@ -32,8 +32,9 @@ type PCI struct {
 	// Driver is the kernel driver bound to the function. Empty binds a GPU
 	// (class 0 or PCIClass3DController) to nvidia and anything else to none.
 	Driver string `json:"-" yaml:"-"`
-	// NUMANode, when set, replaces the root complex's NUMA node: a NIC can
-	// share a root complex with functions on another node.
+	// NUMANode, when set, replaces the root complex's NUMA node: a NIC
+	// declared without proximity information (-1) shows -1 even in a root
+	// complex whose GPU knows its node.
 	NUMANode *int `json:"-" yaml:"-"`
 	// Declared renders the IDs and class as given, zeros included. Without
 	// it a zero takes a GPU's default (NVIDIA, the vendor as subsystem

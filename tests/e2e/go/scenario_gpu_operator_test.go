@@ -81,9 +81,10 @@ var _ = Describe("nvml-mock GPU Operator", Label("gpu-operator"), Ordered, Conti
 				// class from sysfs. Reading the tree from inside its own
 				// container is what pins delivery, independently of the label
 				// below, which the operator could publish for other reasons.
-				nicFunctions, _ := nicPCI(renderedNICs(ctx, h))
+				nicFunctions, _ := nicPCI(renderedNICs(ctx, h, name))
 				assertions.PCISysfsAtKernelPaths(ctx, h.Kube,
-					gfdPodRef(ctx, h, node), p.ExpectedGPUs(), p.ExpectedPCIBridges(), nicFunctions)
+					gfdPodRef(ctx, h, node), p.ExpectedGPUs(), p.ExpectedPCIBridges(), nicFunctions,
+					config.NodeNetworkSurfaces())
 			})
 
 			It("labels gpu.mode from the served PCI class", Label("device-plugin"), func(ctx SpecContext) {

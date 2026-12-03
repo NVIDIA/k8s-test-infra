@@ -30,7 +30,7 @@ func stageNode(t *testing.T, profile, configurations string, nics bool) (*agent.
 	require.NoError(t, err)
 	require.Empty(t, state.NICError)
 	h := host.New(t.TempDir())
-	require.NoError(t, pcibus.New(h, pcibus.Options{NICs: nics}).Stage(t.Context(), state))
+	require.NoError(t, pcibus.New(h, pcibus.Options{NICs: nics, KernelFiles: nics}).Stage(t.Context(), state))
 	return state, h
 }
 
@@ -80,7 +80,7 @@ func TestNICFunctionsRenderOnEverySlottedProfile(t *testing.T) {
 					"%s sits in the root complex the state names", f.Address)
 			}
 
-			// GPUs render as before, now bound to nvidia in their own directory.
+			// GPUs are bound to nvidia in their own directory.
 			for _, d := range state.Devices {
 				bdf := strings.ToLower(d.PCIBusID)
 				driver, err := os.Readlink(filepath.Join(root, "sys/bus/pci/devices", bdf, "driver"))
@@ -91,8 +91,52 @@ func TestNICFunctionsRenderOnEverySlottedProfile(t *testing.T) {
 	}
 }
 
+// gb300's NIC functions read as its capture
+// (tests/hardware-captures/gb300-ib/node-a/pci-nic-sysfs.txt) shows them: one
+// row per kind, written out rather than taken from the resolver, so a wrong
+// value in a NIC profile fails here.
+func TestGB300NICFunctionsMatchTheCapture(t *testing.T) {
+	_, h := stageNode(t, "gb300", "[]", true)
+	for _, row := range []struct {
+		kind, address string
+		files         map[string]string
+		driver        string
+	}{
+		{"ConnectX-8 PF", "0000:03:00.0", map[string]string{
+			"vendor": "0x15b3", "device": "0x1023", "subsystem_vendor": "0x15b3", "subsystem_device": "0x0208",
+			"class": "0x020700", "revision": "0x00", "numa_node": "0",
+			"modalias": "pci:v000015B3d00001023sv000015B3sd00000208bc02sc07i00",
+		}, "mlx5_core"},
+		{"Data Direct", "0008:03:00.0", map[string]string{
+			"vendor": "0x15b3", "device": "0x2100", "subsystem_vendor": "0x15b3", "subsystem_device": "0x0208",
+			"class": "0x080100", "revision": "0x00", "numa_node": "0",
+			"modalias": "pci:v000015B3d00002100sv000015B3sd00000208bc08sc01i00",
+		}, "mlx5_ib"},
+		{"BlueField-3 PF", "0016:01:00.0", map[string]string{
+			"vendor": "0x15b3", "device": "0xa2dc", "subsystem_vendor": "0x15b3", "subsystem_device": "0x0041",
+			"class": "0x020000", "revision": "0x01", "numa_node": "1",
+			"modalias": "pci:v000015B3d0000A2DCsv000015B3sd00000041bc02sc00i00",
+		}, "mlx5_core"},
+		{"BlueField-3 SoC management", "0016:01:00.2", map[string]string{
+			"vendor": "0x15b3", "device": "0xc2d5", "subsystem_vendor": "0x15b3", "subsystem_device": "0x0041",
+			"class": "0x080100", "revision": "0x01", "numa_node": "1",
+			"modalias": "pci:v000015B3d0000C2D5sv000015B3sd00000041bc08sc01i00",
+		}, "vfio-pci"},
+	} {
+		dev := filepath.Join(h.Root, "sys/bus/pci/devices", row.address)
+		for name, want := range row.files {
+			b, err := os.ReadFile(filepath.Join(dev, name))
+			require.NoError(t, err, "%s %s", row.kind, name)
+			require.Equal(t, want, strings.TrimSpace(string(b)), "%s %s", row.kind, name)
+		}
+		driver, err := os.Readlink(filepath.Join(dev, "driver"))
+		require.NoError(t, err, row.kind)
+		require.Equal(t, row.driver, filepath.Base(driver), row.kind)
+	}
+}
+
 // With the NodeNetworkSurfaces gate off, a slotted profile's tree holds its
-// GPUs and NVSwitches alone, as before the gate existed.
+// GPUs and NVSwitches alone, without the files the kernel adds.
 func TestNICFunctionsStayOutWithTheGateOff(t *testing.T) {
 	state, h := stageNode(t, "gb300", "[]", false)
 	root := h.Root
@@ -105,6 +149,14 @@ func TestNICFunctionsStayOutWithTheGateOff(t *testing.T) {
 		require.NoFileExists(t, filepath.Join(root, "sys/bus/pci/devices", f.Address))
 	}
 	require.NoDirExists(t, filepath.Join(root, "sys/bus/pci/drivers/mlx5_core"))
+	for _, d := range state.Devices {
+		dev := filepath.Join(root, "sys/bus/pci/devices", strings.ToLower(d.PCIBusID))
+		require.FileExists(t, filepath.Join(dev, "vendor"))
+		for _, name := range []string{"modalias", "uevent", "subsystem", "driver"} {
+			_, err := os.Lstat(filepath.Join(dev, name))
+			require.True(t, os.IsNotExist(err), "%s has %s with the gate off", d.PCIBusID, name)
+		}
+	}
 }
 
 // Turning the gate off on a node that rendered NICs puts its PCI tree back as

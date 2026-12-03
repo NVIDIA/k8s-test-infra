@@ -35,6 +35,7 @@ var nfdFeatures = nfd.Features{"pci-10de.present": "true"}
 var (
 	_ agent.Simulator = (*Simulator)(nil)
 	_ agent.Applier   = (*Simulator)(nil)
+	_ agent.Reasoner  = (*Simulator)(nil)
 )
 
 // Options configures a pcibus Simulator.
@@ -43,6 +44,10 @@ type Options struct {
 	// PCI tree, next to the GPUs. The NodeNetworkSurfaces feature gate sets
 	// it.
 	NICs bool
+	// KernelFiles gives every function in the tree the files the kernel adds:
+	// modalias, uevent, and the subsystem and driver links. The
+	// NodeNetworkSurfaces feature gate sets it.
+	KernelFiles bool
 }
 
 // Simulator implements agent.Simulator and agent.Applier.
@@ -62,13 +67,17 @@ func (s *Simulator) Name() string { return name }
 // Ready reports whether the PCI surfaces and NFD feature file are published.
 func (s *Simulator) Ready() bool { return s.ready.Load() }
 
+// Reason says why the tree holds the GPUs without the NIC functions, or
+// nothing while they render or none are declared.
+func (s *Simulator) Reason() string { return s.nicLog.reason() }
+
 // Stage renders the PCI sysfs tree under host.Root and stages libmockfs.so.
 // When the state carries no topology the render is a no-op.
 func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 	s.ready.Store(false)
 	zap.L().Info("staging simulator", zap.String("simulator", name))
 
-	if err := stageSysfs(s.host, state, s.opts.NICs, &s.nicLog); err != nil {
+	if err := stageSysfs(s.host, state, s.opts.NICs, s.opts.KernelFiles, &s.nicLog); err != nil {
 		return fmt.Errorf("render pci sysfs: %w", err)
 	}
 

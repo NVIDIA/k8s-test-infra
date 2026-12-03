@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/health"
 	"github.com/NVIDIA/k8s-test-infra/internal/staginggate"
 )
 
@@ -682,6 +683,24 @@ func TestReadinessReportsAnIgnoredNICDeclaration(t *testing.T) {
 
 	cancel()
 	require.NoError(t, <-done)
+}
+
+// reasonSim is a ready Simulator that serves less than its state asks for.
+type reasonSim struct{ readySim }
+
+func (reasonSim) Reason() string { return "NIC functions left out" }
+
+// A Simulator that reports a reason keeps its readiness and shows the reason.
+func TestReadinessShowsASimulatorsReason(t *testing.T) {
+	t.Parallel()
+	a := New(Config{
+		Simulators: []Simulator{reasonSim{readySim{"pcibus", true}}, readySim{"gpudriver", true}},
+		Source:     newChanSource(), Log: zap.NewNop(),
+	})
+	probe := a.Readiness()
+	require.True(t, probe.OK)
+	require.Equal(t, health.Probe{OK: true, Reason: "NIC functions left out"}, probe.Components["pcibus"])
+	require.Equal(t, health.Probe{OK: true}, probe.Components["gpudriver"])
 }
 
 // recordedEvents keeps the Events an agent records.

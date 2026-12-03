@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"go.uber.org/zap"
 
@@ -78,11 +79,11 @@ func stageDMI(h *host.Host) error {
 
 // stageSysfs renders the PCI sysfs tree under h.Root, plus the DMI mount
 // targets a container served that tree needs. With nics set, the tree holds
-// the node's NIC functions next to its GPUs, and the kernel files of every
-// function. A state with no PCI topology empties the tree and stages no DMI,
+// the node's NIC functions next to its GPUs; with kernel set, every function
+// has the files the kernel adds. A state with no PCI topology empties the tree and stages no DMI,
 // since nothing is served. log, when set, reports NIC functions that don't
 // fit.
-func stageSysfs(h *host.Host, state *agent.State, nics bool, log *nicLog) error {
+func stageSysfs(h *host.Host, state *agent.State, nics, kernel bool, log *nicLog) error {
 	online := cpulocality.Online(h)
 	topo, ids := buildTopology(state, online), buildIdentities(state)
 	if nics {
@@ -102,7 +103,7 @@ func stageSysfs(h *host.Host, state *agent.State, nics bool, log *nicLog) error 
 		Topology:    topo,
 		Identities:  ids,
 		OverlayRoot: h.Root,
-		KernelFiles: nics,
+		KernelFiles: kernel,
 	}); err != nil {
 		return err
 	}
@@ -180,12 +181,17 @@ func declaredOr(state *agent.State, rc agent.RootComplex) agent.RootComplex {
 
 // nicLog logs NIC functions that don't fit the GPUs' tree once per error,
 // rather than on every reconcile, and logs when they fit again.
-type nicLog struct{ last string }
+type nicLog struct {
+	mu   sync.Mutex
+	last string
+}
 
 func (l *nicLog) report(err error) {
 	if l == nil {
 		return
 	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	switch {
 	case err != nil && err.Error() != l.last:
 		zap.L().Error("NIC PCI functions not rendered; the GPUs render without them", zap.Error(err))
@@ -194,6 +200,16 @@ func (l *nicLog) report(err error) {
 		zap.L().Info("NIC PCI functions rendered again")
 		l.last = ""
 	}
+}
+
+// reason is what /readyz shows while the NIC functions don't render.
+func (l *nicLog) reason() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.last == "" {
+		return ""
+	}
+	return "NIC PCI functions not rendered; the GPUs render without them: " + l.last
 }
 
 // localCPUList is the CPU list local to rc, or empty when the profile

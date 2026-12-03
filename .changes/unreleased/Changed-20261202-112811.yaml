@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  node-agent: every PCI function now carries modalias, uevent and subsystem and driver links, and served containers see the agent's /sys/bus/pci/drivers instead of the host's. Set featureGates.NodeNetworkSurfaces=false to keep the host's drivers and the previous tree.
+time: 2026-12-02T18:28:11Z
+custom:
+  Issue: "1430"

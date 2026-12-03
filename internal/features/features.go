@@ -43,8 +43,8 @@ const (
 	// on every node whose profile declares NIC slots: their PCI functions in
 	// the rendered PCI tree, among the other network surfaces. On every node,
 	// every PCI function gets the files the kernel adds to it, and served
-	// containers get /sys/bus/pci/drivers. Off, every node runs as before the
-	// network simulation's first milestone.
+	// containers get /sys/bus/pci/drivers. Off, the PCI tree holds only GPUs
+	// and NVSwitches, without kernel files or driver links.
 	NodeNetworkSurfaces featuregate.Feature = "NodeNetworkSurfaces"
 )
 
