@@ -36,6 +36,16 @@ const (
 	// a node cache when no archive is provided. To be deprecated once Mokka
 	// publishes the IMEX binaries image.
 	IMEXDownload featuregate.Feature = "IMEXDownload"
+
+	// issue: https://github.com/NVIDIA/k8s-test-infra/issues/1313
+	//
+	// Shows the NICs a node's profile declares to the software on the node,
+	// on every node whose profile declares NIC slots: their PCI functions in
+	// the rendered PCI tree, among the other network surfaces. On every node,
+	// every PCI function gets the files the kernel adds to it, and served
+	// containers get /sys/bus/pci/drivers. Off, the PCI tree holds only GPUs
+	// and NVSwitches, without kernel files or driver links.
+	NodeNetworkSurfaces featuregate.Feature = "NodeNetworkSurfaces"
 )
 
 // versionedSpecs records each gate's stage per Mokka minor release. Entries
@@ -44,6 +54,10 @@ const (
 var versionedSpecs = map[featuregate.Feature]featuregate.VersionedSpecs{
 	IMEXDownload: {
 		{Version: version.MajorMinor(0, 6), Default: true, PreRelease: featuregate.Beta},
+	},
+
+	NodeNetworkSurfaces: {
+		{Version: version.MajorMinor(0, 9), Default: true, PreRelease: featuregate.Beta},
 	},
 }
 

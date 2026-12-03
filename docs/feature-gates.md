@@ -11,6 +11,7 @@ effect when the service restarts.
 | Gate | Stage | Default | Since | Read by | Issue |
 |------|-------|---------|-------|---------|-------|
 | `IMEXDownload` | Beta | On | 0.6 | node agent | [#821](https://github.com/NVIDIA/k8s-test-infra/issues/821) |
+| `NodeNetworkSurfaces` | Beta | On | 0.9 | node agent | [#1313](https://github.com/NVIDIA/k8s-test-infra/issues/1313) |
 
 `IMEXDownload` lets the node agent on a multi-node NVLink profile, such as
 gb200, download the IMEX archive it pins from NVIDIA into a node cache under
@@ -22,6 +23,18 @@ real node without the IMEX package. The download needs HTTPS access to
 `developer.download.nvidia.com`; turn the gate off where nodes must not reach
 the internet.
 It is to be deprecated once Mokka publishes the IMEX binaries image.
+
+`NodeNetworkSurfaces` shows the NICs a node's profile declares to the
+software on that node, on every node whose profile declares NIC slots, such as
+`gb300` and `vrnvl72`. With the gate on, the node agent renders each NIC's PCI
+functions in the node's PCI tree, next to the GPUs, with the IDs, class,
+driver and NUMA node the NIC declaration resolves. On every node, it also gives
+each PCI function the files the kernel adds (`modalias`, `uevent`, and the
+`subsystem` and `driver` links) and serves `/sys/bus/pci/drivers` to the
+containers it serves the PCI tree to. The gate covers these kernel files on
+every node, not only on nodes with NICs. Off, the PCI tree holds only GPUs and
+NVSwitches, without kernel files or driver links, containers see the host's
+`/sys/bus/pci/drivers`, and the agent removes what the gate rendered.
 
 ## Set gates
 

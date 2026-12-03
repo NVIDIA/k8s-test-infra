@@ -653,9 +653,10 @@ pcie_topology:
 # tree below the root ports. The same slots, root ports and GPU parents are in
 # internal/nic/testdata/rackprofiles/vrnvl72.yaml, and a test keeps them equal.
 #
-# The node agent resolves these slots into its NIC state, which it reports but
-# doesn't render yet: the infiniband block above still drives what the node
-# shows until the ib simulator renders the NIC state (#1355).
+# The node agent resolves these slots into its NIC state and, with the
+# NodeNetworkSurfaces feature gate on, renders their PCI functions in the
+# node's PCI tree. The infiniband block above still drives the RDMA devices
+# the node shows until the ib simulator renders the NIC state (#1355).
 # =============================================================================
 # The node image's RDMA stack: whether ib_umad and ib_ipoib load, and the
 # version the NIC driver module reports.

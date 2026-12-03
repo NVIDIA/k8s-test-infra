@@ -73,8 +73,10 @@ type cdiDevice struct {
 
 // buildNvidiaSpec returns the nvidia.com/gpu CDI spec consumed by nvidia-container-runtime.
 // It includes library mounts, an ldcache hook, and per-GPU + "all" device entries.
-// imexStaged says whether the IMEX node software is staged to mount.
-func buildNvidiaSpec(state *agent.State, imexStaged bool) cdiSpec {
+// imexStaged says whether the IMEX node software is staged to mount, and
+// pciDrivers whether the PCI drivers' directories are served; see
+// pciSysfsMounts.
+func buildNvidiaSpec(state *agent.State, imexStaged, pciDrivers bool) cdiSpec {
 	devRoot := overlayHostRoot + "/driver/dev"
 
 	edits := &cdiEdits{
@@ -138,7 +140,7 @@ func buildNvidiaSpec(state *agent.State, imexStaged bool) cdiSpec {
 		},
 	}
 
-	edits.Mounts = append(edits.Mounts, pciSysfsMounts(state)...)
+	edits.Mounts = append(edits.Mounts, pciSysfsMounts(state, pciDrivers)...)
 	edits.Mounts = append(edits.Mounts, kernelModuleMounts()...)
 	edits.Mounts = append(edits.Mounts, imexMounts(imexStaged)...)
 
@@ -255,20 +257,29 @@ func migDevices(state *agent.State, devRoot string) []cdiDevice {
 // ../../../devices/pciDDDD:BB, so serving it alone yields entries whose every
 // attribute read returns ENOENT.
 //
+// With drivers, /sys/bus/pci/drivers goes with them: each function's driver
+// link points there, and a consumer lists a driver's directory to find what it
+// binds. It hides the host's PCI drivers, as the lookup directory hides its
+// devices. pcibus renders the functions' driver links under the same gate.
+//
 // /sys/devices goes whole, hiding the host's other device classes from served
 // containers (#689): narrowing it needs mountpoints the runtime cannot create
 // on a read-only sysfs, and profiles declare root complexes the node lacks.
 //
 // Gated on the same condition pcibus renders under, since a mount with a
 // missing source fails container creation for the whole pod.
-func pciSysfsMounts(state *agent.State) []cdiMount {
+func pciSysfsMounts(state *agent.State, drivers bool) []cdiMount {
 	if !state.HasPCITopology() {
 		return nil
 	}
 
-	mounts := make([]cdiMount, 0, 2)
+	relPaths := []string{pcisysfs.SysDevicesRelPath, pcisysfs.PCIDevicesRelPath}
+	if drivers {
+		relPaths = append(relPaths, pcisysfs.PCIDriversRelPath)
+	}
+	mounts := make([]cdiMount, 0, len(relPaths))
 	// The renderer's rel-paths are the kernel paths minus the leading slash.
-	for _, relPath := range []string{pcisysfs.SysDevicesRelPath, pcisysfs.PCIDevicesRelPath} {
+	for _, relPath := range relPaths {
 		mounts = append(mounts, cdiMount{
 			HostPath:      filepath.Join(overlayHostRoot, relPath),
 			ContainerPath: "/" + relPath,

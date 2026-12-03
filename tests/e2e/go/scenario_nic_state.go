@@ -15,6 +15,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/source"
+	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/config"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/harness"
 )
@@ -45,6 +47,45 @@ func nodeAgentReadyz(ctx context.Context, h *harness.Harness, pod string) (agent
 		return agentReadyz{}, fmt.Errorf("parse /readyz on %s: %w: %s", pod, err, body)
 	}
 	return r, nil
+}
+
+// nicFunctionsByProfile pins how many NIC functions each slotted profile's
+// default configuration renders, as its capture shows, so a resolver bug
+// can't move the expectation with it.
+var nicFunctionsByProfile = map[string]int{"gb300": 11, "vrnvl72": 12}
+
+// renderedNICs is the NIC state node agents render for profile: what the
+// deployed config document resolves to, or none with the NodeNetworkSurfaces
+// gate off. Addresses and counts don't depend on the node, so any name serves.
+func renderedNICs(ctx context.Context, h *harness.Harness, profile string) nicstate.NICs {
+	GinkgoHelper()
+	if !config.NodeNetworkSurfaces() {
+		return nicstate.NICs{}
+	}
+	doc, err := h.Kube.ConfigMapData(ctx, nvmlMockNamespace, "nvml-mock-config", "config.yaml")
+	Expect(err).NotTo(HaveOccurred(), "read the nvml-mock config document")
+	nics, err := source.ResolveNICs([]byte(doc), "e2e")
+	Expect(err).NotTo(HaveOccurred(), "resolve the deployed NIC declaration")
+	if want, ok := nicFunctionsByProfile[profile]; ok {
+		Expect(nics.Functions).To(HaveLen(want), "NIC functions of profile %s", profile)
+	}
+	return nics
+}
+
+// nicPCI is what the NIC functions add to the rendered PCI tree: how many
+// there are, and how many root complexes they are in that no GPU is.
+func nicPCI(nics nicstate.NICs) (functions, roots int) {
+	gpuRoots := map[string]bool{}
+	for _, g := range nics.GPUs {
+		gpuRoots[g.RootComplex] = true
+	}
+	nicRoots := map[string]bool{}
+	for _, f := range nics.Functions {
+		if !gpuRoots[f.RootComplex] {
+			nicRoots[f.RootComplex] = true
+		}
+	}
+	return len(nics.Functions), len(nicRoots)
 }
 
 // waitNoNICError waits until every node agent's /readyz is OK and names no

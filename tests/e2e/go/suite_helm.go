@@ -31,6 +31,9 @@ func withSuiteFeatureGates(set map[string]string) map[string]string {
 	if !config.IMEXDownload() {
 		set["featureGates.IMEXDownload"] = "false"
 	}
+	if !config.NodeNetworkSurfaces() {
+		set["featureGates.NodeNetworkSurfaces"] = "false"
+	}
 	return set
 }
 

@@ -273,7 +273,8 @@
       "properties": {
         "AllAlpha": { "type": "boolean" },
         "AllBeta": { "type": "boolean" },
-        "IMEXDownload": { "type": "boolean" }
+        "IMEXDownload": { "type": "boolean" },
+        "NodeNetworkSurfaces": { "type": "boolean" }
       }
     },
     "driverVersion": { "type": "string" },

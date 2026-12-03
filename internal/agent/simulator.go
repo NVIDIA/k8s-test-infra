@@ -20,6 +20,13 @@ type Simulator interface {
 	Ready() bool
 }
 
+// Reasoner is an optional Simulator that serves less than its state asks for
+// without failing: Readiness keeps the component's OK and shows the reason.
+// Empty means nothing to report.
+type Reasoner interface {
+	Reason() string
+}
+
 // StagePreparer is an optional host transition that must finish before any
 // simulator stages files. Calls run in order under the staging lock.
 // State enrichment remains read-only; this step may restore previous host state.

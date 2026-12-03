@@ -127,6 +127,7 @@ func validateGPUSlots(pr *problems, slots []v1alpha1.GPUSlot, place *nodePlaceme
 		pr.check(inDomain(bdf, g.PCIAddress, domainOf(g.RootComplex)),
 			"GPU slot %d: pciAddress %q is not a PCI address in %s", g.Index, g.PCIAddress, g.RootComplex)
 		place.claim(g.PCIAddress, fmt.Sprintf("GPU %d", g.Index))
+		place.numaNode(g.RootComplex, g.NumaNode, fmt.Sprintf("GPU slot %d", g.Index))
 		if i := strings.LastIndex(g.PCIAddress, "."); i > 0 {
 			place.claimDevice(g.PCIAddress[:i], fmt.Sprintf("GPU %d", g.Index))
 		}
@@ -235,6 +236,7 @@ func validatePlacement(pr *problems, where string, d v1alpha1.NICDevicePlacement
 		place.addParent(where, d.Parent, d.RootComplex, d.Address)
 	}
 	pr.check(d.NUMANode >= -1, "%s: numaNode %d is below -1", where, d.NUMANode)
+	place.numaNode(d.RootComplex, d.NUMANode, where)
 }
 
 func hasRDMADevice(c *v1alpha1.NICConfiguration, id string) bool {

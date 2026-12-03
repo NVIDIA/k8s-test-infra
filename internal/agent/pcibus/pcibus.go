@@ -3,7 +3,8 @@
 
 // Package pcibus implements the PCI bus simulator: it renders a fake
 // /sys/bus/pci/devices tree and stages libmockfs.so so that lspci and
-// topology-aware schedulers see mock GPU BDFs. It also writes the NFD
+// topology-aware schedulers see mock GPU BDFs and, on a node whose profile
+// declares NIC slots, its NIC functions. It also writes the NFD
 // local-source feature file so NFD can label the node with
 // feature.node.kubernetes.io/pci-10de.present=true.
 package pcibus
@@ -34,16 +35,31 @@ var nfdFeatures = nfd.Features{"pci-10de.present": "true"}
 var (
 	_ agent.Simulator = (*Simulator)(nil)
 	_ agent.Applier   = (*Simulator)(nil)
+	_ agent.Reasoner  = (*Simulator)(nil)
 )
+
+// Options configures a pcibus Simulator.
+type Options struct {
+	// NICs renders the NIC functions of the node's resolved NIC state in the
+	// PCI tree, next to the GPUs. The NodeNetworkSurfaces feature gate sets
+	// it.
+	NICs bool
+	// KernelFiles gives every function in the tree the files the kernel adds:
+	// modalias, uevent, and the subsystem and driver links. The
+	// NodeNetworkSurfaces feature gate sets it.
+	KernelFiles bool
+}
 
 // Simulator implements agent.Simulator and agent.Applier.
 type Simulator struct {
-	host  *host.Host
-	ready atomic.Bool
+	host   *host.Host
+	opts   Options
+	ready  atomic.Bool
+	nicLog nicLog
 }
 
 // New returns a pcibus Simulator.
-func New(h *host.Host) *Simulator { return &Simulator{host: h} }
+func New(h *host.Host, opts Options) *Simulator { return &Simulator{host: h, opts: opts} }
 
 // Name returns the simulator's stable identifier.
 func (s *Simulator) Name() string { return name }
@@ -51,13 +67,17 @@ func (s *Simulator) Name() string { return name }
 // Ready reports whether the PCI surfaces and NFD feature file are published.
 func (s *Simulator) Ready() bool { return s.ready.Load() }
 
+// Reason says why the tree holds the GPUs without the NIC functions, or
+// nothing while they render or none are declared.
+func (s *Simulator) Reason() string { return s.nicLog.reason() }
+
 // Stage renders the PCI sysfs tree under host.Root and stages libmockfs.so.
 // When the state carries no topology the render is a no-op.
 func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 	s.ready.Store(false)
 	zap.L().Info("staging simulator", zap.String("simulator", name))
 
-	if err := stageSysfs(s.host, state); err != nil {
+	if err := stageSysfs(s.host, state, s.opts.NICs, s.opts.KernelFiles, &s.nicLog); err != nil {
 		return fmt.Errorf("render pci sysfs: %w", err)
 	}
 

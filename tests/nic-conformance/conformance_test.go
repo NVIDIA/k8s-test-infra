@@ -394,7 +394,16 @@ func TestMutationsAreCaught(t *testing.T) {
 		{
 			name: "GPU on the other NUMA node", fixture: gb300IB, profile: "cx8-c8280z",
 			mutate: func(_ *v1alpha1.SNICProfile, r *v1alpha1.SGPURackProfile) {
-				r.Spec.Node.Topology.GPUSlots[0].NumaNode = 1
+				// A root complex has one NUMA node, so the NICs below the GPU move too.
+				topo := r.Spec.Node.Topology
+				topo.GPUSlots[0].NumaNode = 1
+				for i := range topo.NICs {
+					for j := range topo.NICs[i].Devices {
+						if d := &topo.NICs[i].Devices[j]; d.RootComplex == topo.GPUSlots[0].RootComplex {
+							d.NUMANode = 1
+						}
+					}
+				}
 			},
 			want: []string{"gpu.numa_node gpu/0008:06:00.0", "topo.GPU0 topo/0000:03:00.0/dev"},
 		},

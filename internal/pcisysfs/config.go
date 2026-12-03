@@ -23,6 +23,24 @@ type PCI struct {
 	// Feature Discovery detects a vGPU. It comes from the virtualization
 	// block, not the PCI identity, so it is never read from YAML.
 	VGPUHostDriver *VGPUHostDriver `json:"-" yaml:"-"`
+
+	// The fields below describe functions other than GPUs and NVSwitches,
+	// such as NIC functions. None is read from YAML.
+
+	// Revision is the PCI revision ID.
+	Revision uint8 `json:"-" yaml:"-"`
+	// Driver is the kernel driver bound to the function. Empty binds a GPU
+	// (class 0 or PCIClass3DController) to nvidia and anything else to none.
+	Driver string `json:"-" yaml:"-"`
+	// NUMANode, when set, replaces the root complex's NUMA node: a NIC
+	// declared without proximity information (-1) shows -1 even in a root
+	// complex whose GPU knows its node.
+	NUMANode *int `json:"-" yaml:"-"`
+	// Declared renders the IDs and class as given, zeros included. Without
+	// it a zero takes a GPU's default (NVIDIA, the vendor as subsystem
+	// vendor, a 3D controller); a NIC function declares all of them, and an
+	// undeclared subsystem is 0000:0000 on real hardware too.
+	Declared bool `json:"-" yaml:"-"`
 }
 
 // VGPUHostDriver is the host driver a vGPU guest's config space advertises.

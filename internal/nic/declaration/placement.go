@@ -21,6 +21,13 @@ type nodePlacement struct {
 	rootPorts   map[string]string // address -> root complex
 	switchPorts map[string]switchPort
 	parents     []parentRef
+	numa        map[string]numaRef // root complex -> the NUMA node its first device names
+}
+
+// numaRef is the NUMA node a device in a root complex names, and the device.
+type numaRef struct {
+	node int32
+	who  string
 }
 
 type switchPort struct{ rootComplex, parent string }
@@ -31,7 +38,24 @@ type parentRef struct{ who, parent, rootComplex, child string }
 
 func newNodePlacement(pr *problems) *nodePlacement {
 	return &nodePlacement{pr: pr, owners: map[string]string{}, devices: map[string]string{}, rootPorts: map[string]string{},
-		switchPorts: map[string]switchPort{}}
+		switchPorts: map[string]switchPort{}, numa: map[string]numaRef{}}
+}
+
+// numaNode records the NUMA node who names for its root complex rc. A root
+// complex sits on one NUMA node, so every device in it that knows its node
+// names the same one, or the node's numa_node and local_cpulist files would
+// disagree. -1, no proximity information, as a VM's devices often have,
+// conflicts with nothing.
+func (n *nodePlacement) numaNode(rc string, node int32, who string) {
+	if node < 0 {
+		return
+	}
+	prev, seen := n.numa[rc]
+	if !seen {
+		n.numa[rc] = numaRef{node: node, who: who}
+		return
+	}
+	n.pr.check(prev.node == node, "%s: numaNode %d differs from %s's %d in %s", who, node, prev.who, prev.node, rc)
 }
 
 func (n *nodePlacement) claim(addr, owner string) {

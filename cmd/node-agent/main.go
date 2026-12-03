@@ -253,6 +253,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	pciOpts := networkSurfaces(features.Enabled(features.NodeNetworkSurfaces), &criOpts)
 
 	// TODO: we should consider keeping runtime state in /var/ dir so it naturally gets reset on container restart
 	if err := resetRuntimeOverrides(h, log); err != nil {
@@ -310,7 +311,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		Simulators: []agent.Simulator{
 			numaSimulator,
 			gpudriver.New(h),
-			pcibus.New(h),
+			pcibus.New(h, pciOpts),
 			crisim.New(h, criOpts),
 			imex.New(h, imex.Options{
 				ProvidedDir:     cmd.String("imex-provided-dir"),
@@ -346,6 +347,14 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	g.Go(func() error { return healthSrv.Run(gctx) })
 	g.Go(func() error { return a.Run(gctx) })
 	return g.Wait()
+}
+
+// networkSurfaces applies the NodeNetworkSurfaces feature gate: the NIC
+// functions and kernel files in the PCI tree, and the drivers directory served
+// beside it. It returns the pcibus options and sets cri's.
+func networkSurfaces(on bool, cri *crisim.Options) pcibus.Options {
+	cri.PCIDrivers = on
+	return pcibus.Options{NICs: on, KernelFiles: on}
 }
 
 // criOptions builds the cri simulator's options: without --container-runtime

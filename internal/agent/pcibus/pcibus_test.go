@@ -47,7 +47,7 @@ func stateWithTopology() *agent.State {
 
 func TestStage_RendersTopology(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Stage(t.Context(), stateWithTopology()))
 	require.False(t, sim.Ready(), "Stage does not publish the NFD feature file")
@@ -60,7 +60,7 @@ func TestStage_RendersTopology(t *testing.T) {
 
 func TestStage_NopWhenNoTopology(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 	state := &agent.State{} // no topology, no devices
 
 	require.NoError(t, sim.Stage(t.Context(), state))
@@ -73,7 +73,7 @@ func TestStage_NopWhenNoTopology(t *testing.T) {
 
 func TestStage_Idempotent(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 	state := stateWithTopology()
 
 	require.NoError(t, sim.Stage(t.Context(), state))
@@ -84,14 +84,14 @@ func TestStage_Idempotent(t *testing.T) {
 
 func TestDiscard_NopWhenNotReady(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Discard(t.Context()))
 }
 
 func TestDiscard_EmptiesSysTree(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Stage(t.Context(), stateWithTopology()))
 	require.NoError(t, sim.Discard(t.Context()))
@@ -109,7 +109,7 @@ func TestDiscard_EmptiesSysTree(t *testing.T) {
 // empty tree no restage can reach.
 func TestDiscard_KeepsTheDirectoriesTheCDISpecMounts(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Stage(t.Context(), stateWithTopology()))
 
@@ -128,7 +128,7 @@ func TestDiscard_KeepsTheDirectoriesTheCDISpecMounts(t *testing.T) {
 
 func TestDiscard_SysGoneIsNotError(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Stage(t.Context(), stateWithTopology()))
 
@@ -142,7 +142,7 @@ func TestDiscard_SysGoneIsNotError(t *testing.T) {
 
 func TestApply_WritesNFDFeatureFile(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Apply(t.Context(), nil))
 	require.True(t, sim.Ready())
@@ -154,7 +154,7 @@ func TestApply_WritesNFDFeatureFile(t *testing.T) {
 
 func TestRevoke_RemovesNFDFile(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Apply(t.Context(), nil))
 	require.NoError(t, sim.Revoke(t.Context()))
@@ -165,14 +165,14 @@ func TestRevoke_RemovesNFDFile(t *testing.T) {
 
 func TestRevoke_IdempotentWhenFileAbsent(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Revoke(t.Context()), "Revoke on absent file must not error")
 }
 
 func TestApply_Idempotent(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Apply(t.Context(), nil))
 	require.NoError(t, sim.Apply(t.Context(), nil), "second Apply must not error")
@@ -181,13 +181,13 @@ func TestApply_Idempotent(t *testing.T) {
 // ─── Ready ───────────────────────────────────────────────────────────────────
 
 func TestReady_FalseBeforeStage(t *testing.T) {
-	sim := New(testHost(t))
+	sim := New(testHost(t), Options{})
 	require.False(t, sim.Ready())
 }
 
 func TestReady_TrueAfterApply(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Stage(t.Context(), stateWithTopology()))
 	require.False(t, sim.Ready())
@@ -197,7 +197,7 @@ func TestReady_TrueAfterApply(t *testing.T) {
 
 func TestReady_SurvivesDiscard(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Stage(t.Context(), stateWithTopology()))
 	require.NoError(t, sim.Apply(t.Context(), nil))

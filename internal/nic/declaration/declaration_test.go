@@ -191,6 +191,10 @@ func TestNodeValidate(t *testing.T) {
 	t.Parallel()
 	profiles := Profiles{"nic": validProfile()}
 	require.NoError(t, ValidateNode(singleSlot(), nil, profiles))
+	unknown := singleSlot()
+	unknown.GPUSlots = []v1alpha1.GPUSlot{{Index: 0, RootComplex: "pci0003:00", PCIAddress: "0003:02:00.0", Parent: "0003:00:00.0", NumaNode: 1}}
+	setDevice(unknown, 0, "network", func(d *v1alpha1.NICDevicePlacement) { d.NUMANode = -1 })
+	require.NoError(t, ValidateNode(unknown, nil, profiles), "an unknown NUMA node conflicts with none")
 
 	for _, tc := range []struct {
 		name   string
@@ -258,6 +262,9 @@ func TestNodeValidate(t *testing.T) {
 		{"NUMA node below unknown", func(r *v1alpha1.SGPUTopology) {
 			setDevice(r, 0, "network", func(d *v1alpha1.NICDevicePlacement) { d.NUMANode = -2 })
 		}, "numaNode -2"},
+		{"NUMA node other than its root complex's", func(r *v1alpha1.SGPUTopology) {
+			r.GPUSlots = []v1alpha1.GPUSlot{{Index: 0, RootComplex: "pci0003:00", PCIAddress: "0003:02:00.0", Parent: "0003:00:00.0", NumaNode: 1}}
+		}, "numaNode 0 differs from GPU slot 0's 1 in pci0003:00"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

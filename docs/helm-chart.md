@@ -242,11 +242,11 @@ RPATH can redirect that.
 ### NIC slots
 
 A profile with a captured NIC layout, `gb300` or `vrnvl72`, also declares its
-NICs as data (MEP-0016). The node agent resolves them into its NIC state and
-reports it, but doesn't render it yet: until the `ib` simulator renders that
-state ([#1355](https://github.com/NVIDIA/k8s-test-infra/issues/1355)), the
-`infiniband:` block still decides what a node shows, and changing the NIC
-declaration changes nothing a workload sees. Each NIC model is an
+NICs as data (MEP-0016). The node agent resolves them into its NIC state and,
+with the `NodeNetworkSurfaces` [feature gate](feature-gates.md) on, renders
+each NIC's PCI functions in the node's PCI tree. Until the `ib` simulator
+renders that state ([#1355](https://github.com/NVIDIA/k8s-test-infra/issues/1355)),
+the `infiniband:` block still decides the node's RDMA devices. Each NIC model is an
 `SNICProfile` in the chart's `profiles/nics/` directory: its PCI identity, firmware, and every firmware configuration it can
 run, each declared as the ports, PCI functions and RDMA devices it produces.
 The GPU profile's `nics.slots` places NIC instances on the node, each naming a
@@ -500,10 +500,14 @@ read-only at the kernel paths:
 |---|---|
 | `/var/lib/nvml-mock/sys/devices` | `/sys/devices` |
 | `/var/lib/nvml-mock/sys/bus/pci/devices` | `/sys/bus/pci/devices` |
+| `/var/lib/nvml-mock/sys/bus/pci/drivers` | `/sys/bus/pci/drivers`, with the `NodeNetworkSurfaces` [feature gate](feature-gates.md) on |
 
-Both, always together. The entries under `sys/bus/pci/devices` are relative
-symlinks into `../../../devices/pciDDDD:BB`, so mounting that directory alone
-yields entries that list but whose every attribute read fails with `ENOENT`.
+Mount the first two together. The entries under `sys/bus/pci/devices` are relative symlinks
+into `../../../devices/pciDDDD:BB`, so mounting that directory alone yields
+entries that list but whose every attribute read fails with `ENOENT`. With the
+gate on, each function's `driver` link points into `sys/bus/pci/drivers`, which
+lists the functions each driver binds; it hides the host's PCI drivers the same
+way the lookup directory hides its devices.
 
 **Trade-off:** `/sys/devices` is mounted whole, which hides the host's other
 device classes — CPU topology among them — from served containers. Narrowing it
