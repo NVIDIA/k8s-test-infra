@@ -351,6 +351,9 @@ func run(ctx context.Context, cmd *cli.Command) error {
 		zap.String("host_sys_label", cfg.Inject.HostSysLabel),
 		zap.String("node_sysfs_path", cfg.Inject.NodeSysfsPath),
 	)
+	if cfg.Inject.NodeNetworkSurfaces && cfg.Inject.NodeSysfsPath == "" {
+		logger.Warn("--node-sysfs-path is empty, so selected containers get no simulated port; the chart sets it")
+	}
 
 	signalCtx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()

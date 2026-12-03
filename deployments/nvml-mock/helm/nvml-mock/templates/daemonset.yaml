@@ -525,7 +525,9 @@ spec:
             - --imex-channel-host-path={{ .Values.nri.overlay.hostPath }}/driver/dev/nvidia-caps-imex-channels
             - --infiniband-annotation={{ .Values.nri.infinibandAnnotation }}
             - --excluded-namespaces={{ .Release.Namespace }},kube-system{{- range .Values.nri.excludedNamespaces }},{{ . }}{{- end }}
+            {{- if include "nvml-mock.nodeNetworkSurfaces" . }}
             - --node-sysfs-path=/host/sys
+            {{- end }}
             - --node-name=$(NODE_NAME)
             - --health-addr=:{{ .Values.nri.healthPort }}
             - --agent-staged-url=http://127.0.0.1:9091/stagedz
@@ -572,12 +574,14 @@ spec:
             - name: {{ $nriCDIVolume }}
               mountPath: {{ .Values.nri.cdiSpecDir }}
               readOnly: true
+            {{- if include "nvml-mock.nodeNetworkSurfaces" . }}
             # The node's /sys, where the plugin checks that a simulated port's
             # interface exists before it mounts over the kernel's entry for
             # it; the container's own /sys shows the pod's network namespace.
             - name: node-sysfs
               mountPath: /host/sys
               readOnly: true
+            {{- end }}
         {{- end }}
         {{- if .Values.allocationWatcher.enabled }}
         # #506: mirrors each pod's nvidia.com/gpu claim into the same runtime

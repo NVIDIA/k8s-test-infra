@@ -956,7 +956,11 @@ That is a limit of how NFD is deployed, not of the rendered tree. Pointed at
 exactly `pci-10de.present` on its own. The rendered devices already carry all
 five attributes its PCI source treats as mandatory. Only visibility is missing,
 and nothing nvml-mock can do supplies it without editing a third party's
-DaemonSet, which is why the local source is the route the chart uses.
+DaemonSet, which is why the local source is the route the chart uses. The
+exception is a selected node daemon on a profile with NIC slots: an NFD worker
+that carries the `nvml-mock.nvidia.com/host-sys` label, or matches
+`nri.hostSys.podSelectors`, gets the simulated functions in the
+`bus/pci/devices` it mounts; see [the merged `/sys`](components/nri-plugin.md#the-merged-sys).
 
 Writing a feature file rather than the label is why the DaemonSet needs no
 cluster RBAC: the only API call in the pod is the node agent recording Events

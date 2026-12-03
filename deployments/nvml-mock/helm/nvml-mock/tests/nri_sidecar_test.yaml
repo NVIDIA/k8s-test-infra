@@ -813,3 +813,37 @@ tests:
             name: node-sysfs
             mountPath: /host/sys
             readOnly: true
+
+  - it: should not give the plugin the node's /sys while NodeNetworkSurfaces is off
+    set:
+      featureGates:
+        NodeNetworkSurfaces: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --node-sysfs-path=/host/sys
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: node-sysfs
+            mountPath: /host/sys
+            readOnly: true
+
+  - it: should not give the plugin the node's /sys with AllBeta off
+    set:
+      featureGates:
+        AllBeta: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --node-sysfs-path=/host/sys
+
+  - it: should give the plugin the node's /sys when the gate is on by name, over AllBeta
+    set:
+      featureGates:
+        AllBeta: false
+        NodeNetworkSurfaces: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --node-sysfs-path=/host/sys

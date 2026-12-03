@@ -1,23 +1,32 @@
 // Copyright 2026 NVIDIA CORPORATION
 // SPDX-License-Identifier: Apache-2.0
 
-// Package hostsys keeps Mokka's sysfs layer, which the NRI plugin stacks over
-// the hostPath /sys of the node daemons it selects (MEP-0014, "ports" mode):
-// the simulated PCI tree beside the node's own devices, and a device link for
-// each live simulated port, so a node daemon finds each simulated interface's
-// NIC while the node's own entries stay the kernel's live ones.
+// Package sysoverlay keeps the layer of the merged /sys: the directory the
+// NRI plugin stacks, as an overlay, over the hostPath /sys of the node daemons
+// it selects (MEP-0014, "ports" mode). The layer holds the simulated PCI tree
+// beside the node's own devices, and a device link for each live simulated
+// port, so a node daemon finds each simulated interface's PCI function while
+// the node's own entries stay the kernel's live ones. The feature, its
+// /readyz component and its Events are named after the overlay (sys-overlay);
+// the directory and the layout package (syslayer) after the layer it stacks.
+// See package syslayer for the layout.
 //
-// It probes that the kernel accepts sysfs as an overlay lower layer before
-// the plugin may emit any overlay, lists a port only while its interface
-// exists on the node, and changes the layer in place, because a running
-// consumer's overlay keeps serving the old content of anything deleted and
-// created again. See package syslayer for the layout.
+// Before the plugin may emit any overlay, the agent probes, in a child
+// process with a private mount namespace, that the kernel accepts sysfs as an
+// overlay lower layer; a refused probe is retried with a backoff from 10
+// seconds to 15 minutes. A port is listed only while its interface exists on
+// the node, because the plugin mounts over the kernel's entry for it.
+//
+// Every change to the layer is made in place: a running consumer's overlay
+// keeps serving the old content of an entry that was deleted and created
+// again, so files are rewritten through their inode (fsutil.WriteInPlace) and
+// an entry is removed only when the rendered tree no longer has it.
 //
 // Everything here is on only for a node whose profile declares NIC slots,
 // with the NodeNetworkSurfaces gate on. It works in Apply, after the Stage
 // barrier, because it copies the PCI tree pcibus renders and reads the ports
 // the netdev simulator creates, both during Stage.
-package hostsys
+package sysoverlay
 
 import (
 	"context"
@@ -36,6 +45,7 @@ import (
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
+	"github.com/NVIDIA/k8s-test-infra/internal/fsutil"
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
 	"github.com/NVIDIA/k8s-test-infra/internal/liveports"
 	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
@@ -74,9 +84,10 @@ type Options struct {
 	StagingLockPath string
 }
 
-// Retry delays for a refused probe. A kernel that refuses the overlay will
-// keep refusing it, so the retries slow down to a few an hour; one that
-// failed for a passing reason, such as the probe's timeout, is served soon.
+// Retry delays for a node that cannot serve the layer. A kernel that refuses
+// the overlay will keep refusing it, so the retries slow down to a few an
+// hour; one that failed for a passing reason, such as the probe's timeout or
+// a failed copy, is served soon.
 const (
 	defaultProbeRetry = 10 * time.Second
 	maxProbeRetry     = 15 * time.Minute
@@ -91,12 +102,14 @@ type Simulator struct {
 	mu sync.Mutex
 	// off says why the node serves no merged /sys, empty when it does.
 	off string
-	// refused says why the kernel refused the overlay, empty once accepted.
-	refused  string
-	accepted bool
+	// unavailable says why the node cannot serve the layer: the kernel
+	// refused the overlay, or the layer could not be written. Empty while
+	// it serves. accepted says the kernel accepted the overlay once.
+	unavailable string
+	accepted    bool
 	// unlinked lists the live ports whose PCI function the rendered tree lacks.
 	unlinked []string
-	// retry is the delay before the next retry of a refused probe; retrying
+	// retry is the delay before the next retry of an unavailable layer; retrying
 	// says one is scheduled, and stopped that the agent stopped. staged says
 	// the latest Stage wave succeeded: the agent applies only after one, and
 	// a failed one can leave the rendered tree half written.
@@ -141,8 +154,8 @@ func (s *Simulator) Ready() bool { return true }
 
 // publish sets the sys-overlay component of /readyz on the Board. It is up
 // while the node serves the merged /sys, or serves none by design, with the
-// reason; it is down, without failing /readyz, while the kernel refuses the
-// overlay.
+// reason; it is down, without failing /readyz, while the node cannot serve
+// the layer.
 func (s *Simulator) publish() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -150,8 +163,8 @@ func (s *Simulator) publish() {
 	switch {
 	case s.off != "":
 		probe = health.Probe{OK: true, Reason: "off: " + s.off}
-	case s.refused != "":
-		probe = health.Probe{Reason: s.refused}
+	case s.unavailable != "":
+		probe = health.Probe{Reason: s.unavailable}
 	case len(s.unlinked) > 0:
 		probe = health.Probe{Reason: unlinkedReason(s.unlinked)}
 	}
@@ -191,61 +204,74 @@ func (s *Simulator) Apply(_ context.Context, state *agent.State) error {
 	return nil
 }
 
+// serve keeps the layer and its marker. A node that cannot serve it loses
+// the marker, so the plugin emits no overlay over a half-written layer, and
+// tries again later.
 func (s *Simulator) serve() {
 	s.setOff("")
 	layer := syslayer.Dir(s.host.Root)
 	if err := makeTopDirs(layer); err != nil {
-		zap.L().Error("creating the sysfs layer failed; selected containers get the node's /sys", zap.Error(err))
-		s.setRefused(fmt.Errorf("create the layer: %w", err))
+		s.unserved(fmt.Errorf("create the layer: %w", err))
 		return
 	}
-	if !s.probed(layer) {
+	if err := s.probe(layer); err != nil {
+		s.unserved(err)
 		return
 	}
 	complete, err := s.render(layer)
-	if err != nil {
-		// Whatever was written still serves; the next pass retries.
-		zap.L().Warn("updating the sysfs layer", zap.Error(err))
-	}
 	if !complete {
+		s.unserved(err)
 		return
 	}
-	if err := markReady(s.host.Root); err != nil {
-		zap.L().Error("marking the sysfs layer ready failed; selected containers get the node's /sys", zap.Error(err))
+	if err != nil {
+		// The root complexes are whole, so the layer serves without what
+		// failed; the next pass retries it.
+		zap.L().Warn("updating the sysfs layer", zap.Error(err))
 	}
+	if err := markReady(s.host.Root); err != nil {
+		s.unserved(fmt.Errorf("mark the layer ready: %w", err))
+		return
+	}
+	s.setUnavailable(nil)
+	s.mu.Lock()
+	s.retry = s.opts.ProbeRetry
+	s.mu.Unlock()
 }
 
-// probed probes the kernel until it accepts the overlay once.
-func (s *Simulator) probed(layer string) bool {
+// probe probes the kernel until it accepts the overlay once.
+func (s *Simulator) probe(layer string) error {
 	s.mu.Lock()
 	accepted := s.accepted
 	s.mu.Unlock()
 	if accepted {
-		return true
+		return nil
 	}
-	err := s.opts.Probe(filepath.Join(layer, syslayer.DevicesRelPath), s.host.SysPath("devices"))
-	s.setRefused(err)
-	if err != nil {
-		// Without the marker the plugin emits no overlay.
-		if rerr := os.Remove(syslayer.ReadyPath(s.host.Root)); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-			zap.L().Warn("removing the sysfs layer marker", zap.Error(rerr))
-		}
-		s.scheduleRetry(true)
-		return false
+	if err := s.opts.Probe(filepath.Join(layer, syslayer.DevicesRelPath), s.host.SysPath("devices")); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	s.accepted = true
-	s.retry = s.opts.ProbeRetry
 	s.mu.Unlock()
-	return true
+	return nil
 }
 
-// scheduleRetry probes again after the current delay, which doubles after a
-// refusal; a busy staging gate is no answer from the kernel. Nothing else would: the agent applies again only on a profile change or a
+// unserved removes the marker, so the plugin emits no overlay, reports why,
+// and schedules a retry.
+func (s *Simulator) unserved(err error) {
+	if rerr := os.Remove(syslayer.ReadyPath(s.host.Root)); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+		zap.L().Warn("removing the sysfs layer marker", zap.Error(rerr))
+	}
+	s.setUnavailable(err)
+	s.scheduleRetry(true)
+}
+
+// scheduleRetry serves the layer again after the current delay, which
+// doubles after each failure; a busy staging gate is not a failure. Nothing
+// else retries it: the agent applies again only on a profile change or a
 // restart. The retry serves the layer itself rather than asking the agent to
 // reconcile, because a reconcile restages every simulator and closes the
 // staging gate to the containers created meanwhile.
-func (s *Simulator) scheduleRetry(refused bool) {
+func (s *Simulator) scheduleRetry(failed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.retrying || s.stopped {
@@ -253,18 +279,18 @@ func (s *Simulator) scheduleRetry(refused bool) {
 	}
 	s.retrying = true
 	delay := s.retry
-	if refused {
+	if failed {
 		s.retry = min(2*s.retry, maxProbeRetry)
 	}
-	zap.L().Info("retrying the sysfs overlay probe", zap.Duration("after", delay))
-	s.timer = time.AfterFunc(delay, s.retryProbe)
+	zap.L().Info("retrying the sysfs layer", zap.Duration("after", delay))
+	s.timer = time.AfterFunc(delay, s.retryServe)
 }
 
-// retryProbe serves the layer if the node still should, holding the shared
+// retry serves the layer if the node still should, holding the shared
 // side of the staging lock, so it never copies the rendered tree while the
 // agent restages it. While the agent stages, it tries again later; after a
-// Stage wave that failed, it leaves the probe to the next Apply.
-func (s *Simulator) retryProbe() {
+// Stage wave that failed, it leaves the layer to the next Apply.
+func (s *Simulator) retryServe() {
 	s.mu.Lock()
 	s.retrying = false
 	s.mu.Unlock()
@@ -272,7 +298,7 @@ func (s *Simulator) retryProbe() {
 		lock, acquired, err := staginggate.Shared(s.opts.StagingLockPath)
 		if err != nil || !acquired {
 			if err != nil {
-				zap.L().Warn("taking the staging lock to retry the sysfs overlay probe", zap.Error(err))
+				zap.L().Warn("taking the staging lock to retry the sysfs layer", zap.Error(err))
 			}
 			s.scheduleRetry(false)
 			return
@@ -283,7 +309,7 @@ func (s *Simulator) retryProbe() {
 	s.work.Lock()
 	defer s.work.Unlock()
 	s.mu.Lock()
-	skip := s.stopped || !s.staged || s.off != "" || s.accepted
+	skip := s.stopped || !s.staged || s.off != "" || s.unavailable == ""
 	s.mu.Unlock()
 	if skip {
 		return
@@ -350,7 +376,7 @@ func (s *Simulator) linkPorts(layer string) error {
 		keep[p.Name] = true
 	}
 	s.setUnlinked(unlinked)
-	errs = append(errs, prune(netDir, func(name string) bool { return keep[name] }))
+	errs = append(errs, fsutil.PruneDir(netDir, func(name string) bool { return keep[name] }))
 	return errors.Join(errs...)
 }
 
@@ -359,7 +385,7 @@ func (s *Simulator) linkPorts(layer string) error {
 // tree puts it, found through its lookup link bus/pci/devices/<bdf>.
 func (s *Simulator) deviceLink(function string) (string, error) {
 	bdf := strings.ToLower(function)
-	if !syslayer.ValidPortName(bdf) {
+	if !agent.ValidBDF(bdf) {
 		return "", fmt.Errorf("function %q is not a PCI address", function)
 	}
 	lookup := filepath.Join(s.host.Root, pcisysfs.PCIDevicesRelPath, bdf)
@@ -396,10 +422,10 @@ func (s *Simulator) withdraw(reason string) {
 func (s *Simulator) Revoke(context.Context) error { return nil }
 
 // Discard runs on every stop of the agent, which cannot tell an uninstall
-// from a restart. The ports go with the agent, so their directories go too;
-// the rest of the layer stays as it is, because emptying it and filling it
-// again would leave running consumers with the old content. The next start
-// updates it in place.
+// from a restart. It leaves the layer as it is: emptying it and filling it
+// again would leave running consumers with the old content, and the plugin
+// may be mounting a port's directory right now. The plugin checks each port's
+// interface on the node, and the next start relinks or prunes the ports.
 func (s *Simulator) Discard(_ context.Context) error {
 	zap.L().Info("discarding simulator", zap.String("simulator", name))
 	s.mu.Lock()
@@ -408,9 +434,10 @@ func (s *Simulator) Discard(_ context.Context) error {
 		s.timer.Stop()
 	}
 	s.mu.Unlock()
+	// Wait out a retry already running.
 	s.work.Lock()
 	defer s.work.Unlock()
-	return prune(filepath.Join(syslayer.Dir(s.host.Root), syslayer.NetRelPath), func(string) bool { return false })
+	return nil
 }
 
 // setUnlinked records the live ports left without a device link, with an
@@ -443,7 +470,7 @@ func markReady(root string) error {
 	if _, err := os.Stat(path); err == nil {
 		return nil
 	}
-	return writeInPlace(path, []byte("sysfs accepted as an overlay lower layer\n"), 0o644)
+	return fsutil.WriteInPlace(path, []byte("sysfs accepted as an overlay lower layer\n"), 0o644)
 }
 
 func clearLayer(root string) error {
@@ -454,8 +481,8 @@ func clearLayer(root string) error {
 	}
 	none := func(string) bool { return false }
 	errs = append(errs,
-		prune(filepath.Join(layer, syslayer.DevicesRelPath), none),
-		prune(filepath.Join(layer, syslayer.PCIDevicesRelPath), none),
+		fsutil.PruneDir(filepath.Join(layer, syslayer.DevicesRelPath), none),
+		fsutil.PruneDir(filepath.Join(layer, syslayer.PCIDevicesRelPath), none),
 	)
 	return errors.Join(errs...)
 }
@@ -473,22 +500,23 @@ func (s *Simulator) setOff(reason string) bool {
 	return changed
 }
 
-// setRefused records the outcome of a probe, with an Event when it changes.
-func (s *Simulator) setRefused(err error) {
+// setUnavailable records whether the node serves the layer, with an Event
+// when that changes.
+func (s *Simulator) setUnavailable(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	prev := s.refused
-	s.refused = ""
+	prev := s.unavailable
+	s.unavailable = ""
 	if err != nil {
-		s.refused = err.Error()
+		s.unavailable = err.Error()
 	}
 	switch {
-	case s.refused == prev:
-	case s.refused != "":
-		zap.L().Error("selected containers get the node's /sys, without the simulated NICs", zap.Error(err))
-		s.opts.Events.Warning(ReasonUnavailable, "selected containers get the node's /sys, without the simulated NICs: "+s.refused)
-	default:
-		zap.L().Info("the kernel accepts sysfs as an overlay lower layer")
+	case s.unavailable == prev:
+	case s.unavailable != "":
+		zap.L().Error("selected containers get the node's /sys, without the simulated PCI tree", zap.Error(err))
+		s.opts.Events.Warning(ReasonUnavailable, "selected containers get the node's /sys, without the simulated PCI tree: "+s.unavailable)
+	case prev != "":
+		zap.L().Info("serving the merged /sys")
 		s.opts.Events.Normal(ReasonAvailable, "selected containers get the merged /sys")
 	}
 }

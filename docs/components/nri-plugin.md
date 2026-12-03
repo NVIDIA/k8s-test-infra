@@ -263,50 +263,38 @@ Limitations:
 
 ### The merged `/sys`
 
-A selected container also finds the simulated node in the `/sys` it mounts:
-the simulated GPUs and NICs beside the host's own devices under `devices` and
-`bus/pci/devices`, and a `device` link on each simulated network port, so
-`class/net/<port>/device` leads to the port's NIC function as on a real node.
-The host's own entries are still the kernel's; see the limitations below for
-the ones the overlay can leave stale.
+A selected container also finds the simulated PCI tree in the `/sys` it
+mounts: the simulated root complexes and their functions beside the host's own
+devices under `devices`, and their lookup links under `bus/pci/devices`. The
+host's own entries are still the kernel's; see the limitations below for the
+ones the overlay can leave stale.
 
-The node agent keeps the simulated entries in a layer under
-`/var/lib/nvml-mock/sys-layer`, rendered from its PCI tree, and the plugin
-adds these read-only mounts at each path where the container mounts the
-node's `/sys`, unless that mount is shared with the node
-(`mountPropagation: Bidirectional`), because a mount made under it would
-cover the node's own `/sys`. Such a container keeps the node's `/sys` and
-still gets `/proc/driver`.
+The plugin adds these read-only mounts at each path where the container mounts
+the node's `/sys`, unless that mount is shared with the node
+(`mountPropagation: Bidirectional`), because a mount made under it would cover
+the node's own `/sys`. Such a container keeps the node's `/sys` and still gets
+`/proc/driver`.
 
 | Mount | At | Shows |
 |---|---|---|
-| Overlay | `devices` | The layer's root complexes beside the node's own |
+| Overlay | `devices` | The simulated root complexes beside the node's own |
 | Bind | `devices/virtual` | The node's own, so its network and other virtual devices stay live |
-| Overlay, one per simulated port | `devices/virtual/net/<port>` | The kernel's entry for the port plus its `device` link |
-| Overlay | `bus/pci/devices` | The layer's PCI functions beside the node's own |
+| Overlay | `bus/pci/devices` | The simulated PCI functions beside the node's own |
+| Overlay, one per simulated port | `devices/virtual/net/<port>` | The kernel's entry for the port plus a `device` link to its NIC function |
 
-A port appears only while its interface exists on the node. The agent lists
-it after the interface is created, and the plugin checks the node's `/sys`
-again before it adds the port's mount, because the runtime fails a container
-whose mount has nothing under it. For that check, the plugin's container
-mounts the node's `/sys` read-only. The `device` link targets the port's NIC
-function wherever the rendered tree puts it under `bus/pci/devices`.
+The per-port mounts need the agent to render NIC functions and to list the
+live simulated ports; until both land, the plugin adds none. It adds a port's
+mount only while the port's interface exists on the node, because the runtime
+fails a container whose mount point is missing, so the plugin's container
+mounts the node's `/sys` read-only while the `NodeNetworkSurfaces` gate is
+on.
 
-A mount the runtime rejects would fail the container, so before the plugin
-adds any overlay, the agent mounts the layer over the node's sysfs once in a
-namespace of its own, to check that the kernel accepts sysfs as an overlay
-lower layer. Until it does, the plugin adds none of these mounts and the
-container reads the node's own `/sys`. The agent retries a refused probe after
-10 seconds, then at doubling intervals up to every 15 minutes, without
-restaging anything else.
-
-An overlay keeps serving the old content of a lower entry that was deleted
-and created again, so the agent changes the layer only in place: a file is
-rewritten with a single write, never replaced. When the agent stops, it keeps
-the layer for the containers that still have it, removing only the ports, and
-the next start brings the layer up to date. It empties the layer, keeping its
-top-level directories, only when the node stops serving the merged `/sys`:
-the gate is turned off, or the profile no longer declares NIC slots.
+Until the agent has checked that the kernel accepts sysfs as an overlay lower
+layer, and has written the simulated tree whole, the plugin adds none of these
+mounts and the container reads the node's own `/sys`. The agent keeps the
+simulated entries in `/var/lib/nvml-mock/sys-layer` and changes them only in
+place, because a running container's overlay keeps the old content of an
+entry that was replaced.
 
 The node agent reports the merged `/sys` as the `sys-overlay` component of its
 `/readyz`, which never fails the probe:
@@ -316,14 +304,12 @@ The node agent reports the merged `/sys` as the `sys-overlay` component of its
 | `ok: true`, no reason | The node serves the merged `/sys` to selected containers |
 | `ok: true`, reason `off: …` | The node serves none, because its profile declares no NIC slots or the gate is off |
 | `ok: false`, reason `no device link for …` | The named ports have no `device` link, because the rendered tree lacks their NIC function. A Warning Event `SysOverlayPortUnlinked` names them |
-| `ok: false`, reason `the kernel refuses …` | The kernel does not accept sysfs as an overlay lower layer, so selected containers get the node's own `/sys`. A Warning Event `SysOverlayUnavailable` on the agent's pod says why |
+| `ok: false`, any other reason | The node cannot serve the merged `/sys`, for example because the kernel does not accept sysfs as an overlay lower layer or the simulated tree could not be copied, so selected containers get the node's own `/sys`. A Warning Event `SysOverlayUnavailable` on the agent's pod says why, and the agent tries again at growing intervals |
 
 Limitations:
 
 - A port created after a container started is not in that container's
-  `/sys` until the container restarts. The agent creates the ports again
-  when it restarts, so a running container loses their `device` links until
-  it restarts too.
+  `/sys` until the container restarts.
 - The host's own PCI devices sit under the `devices` and `bus/pci/devices`
   overlays. A file that stays in place reads its live value, but an entry
   deleted and created again while the container runs, such as an SR-IOV VF
