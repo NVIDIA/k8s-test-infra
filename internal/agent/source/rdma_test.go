@@ -532,3 +532,38 @@ func TestRestartAfterTeardownKeepsTheSource(t *testing.T) {
 	require.NoError(t, boot(prefix, true).source.Enrich(t.Context(), rejected))
 	require.Equal(t, agent.RDMASourceNICSlots, rejected.RDMASource)
 }
+
+// The node image decides whether ib_umad loads: gb300's does, so each device
+// gets its umad and issm entries and rdma-ndd's node_desc; vrnvl72's doesn't,
+// so the node has no infiniband_mad class and every node_desc is empty, as the
+// captures show.
+func TestUMADFollowsTheNodeImage(t *testing.T) {
+	for _, tc := range []struct {
+		profile string
+		umad    bool
+	}{{"gb300", true}, {"vrnvl72", false}} {
+		t.Run(tc.profile, func(t *testing.T) {
+			state := profileState(t, tc.profile)
+			require.Empty(t, state.NICError)
+			require.NotEmpty(t, state.NICs.Devices)
+			require.Equal(t, tc.umad, state.NICs.RDMA.UMAD, "the profile's software.rdma.umad")
+			n := boot(t.TempDir(), true)
+			n.reconcile(t, state, true)
+			root := n.h.Root
+
+			mad := filepath.Join(root, "sys/class/infiniband_mad")
+			if !tc.umad {
+				require.NoDirExists(t, mad)
+			} else {
+				require.NotEmpty(t, classNames(t, root, "sys/class/infiniband_mad"))
+			}
+			for _, d := range state.NICs.Devices {
+				want := ""
+				if tc.umad {
+					want = "node-a " + d.Name
+				}
+				require.Equal(t, want, strings.TrimSpace(read(t, filepath.Join(root, nicsysfs.ClassInfiniband, d.Name, "node_desc"))), d.Name)
+			}
+		})
+	}
+}
