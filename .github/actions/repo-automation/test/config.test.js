@@ -194,6 +194,10 @@ test("declares the required CI that merge-ci.js hard-coded at 809294d", () => {
         path: ".github/workflows/deploy-pages.yaml",
         files: ["docs/**", "enhancements/**", "hack/mkdocs_meps.py", "hack/test_mkdocs_meps.py", "mkdocs.yml", "requirements-docs.txt", "Makefile", ".github/workflows/deploy-pages.yaml"],
       },
+      {
+        path: ".github/workflows/security-insights.yaml",
+        files: [".github/security-insights.yml", ".github/workflows/security-insights.yaml", "hack/verify-security-insights.sh"],
+      },
     ],
     checks: [{ name: "DCO", appId: 1861 }],
   });
