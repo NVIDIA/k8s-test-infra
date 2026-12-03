@@ -515,7 +515,7 @@ func nodeName() string {
 // createPluginLock creates the NRI plugin's lifetime lock beside the staging
 // lock and returns its path, or "" when the node runs no plugin. The plugin
 // mounts the gate directory read-only and holds this lock for as long as it
-// runs, so it must exist before the plugin starts. A lock that cannot be
+// runs; until the file exists the plugin injects no hooks. A lock that cannot be
 // created fails open: the plugin, unable to hold it, injects no procfs hook,
 // so the agent may remove the hook whenever it likes.
 func createPluginLock(stagingLock string, log *zap.Logger) string {

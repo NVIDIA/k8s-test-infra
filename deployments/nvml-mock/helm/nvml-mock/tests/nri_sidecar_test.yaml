@@ -826,3 +826,26 @@ tests:
             - {}
     asserts:
       - failedTemplate: {}
+
+  - it: should refuse In without values, which the plugin would reject at startup
+    set:
+      nri:
+        hostSys:
+          podSelectors:
+            - matchExpressions:
+                - key: tier
+                  operator: In
+    asserts:
+      - failedTemplate: {}
+
+  - it: should refuse Exists with values, which the plugin would reject at startup
+    set:
+      nri:
+        hostSys:
+          podSelectors:
+            - matchExpressions:
+                - key: tier
+                  operator: Exists
+                  values: [node-daemons]
+    asserts:
+      - failedTemplate: {}

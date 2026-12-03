@@ -43,6 +43,7 @@ const (
 	ReasonUnavailable = "ProcfsHookUnavailable"
 	ReasonAvailable   = "ProcfsHookAvailable"
 	ReasonTimedOut    = "ProcfsHookTimedOut"
+	ReasonSkipped     = "ProcfsHookSkipped"
 )
 
 // Defaults for Options.
@@ -96,9 +97,10 @@ type Simulator struct {
 	off string
 	// unavailable says why the hook could not be installed, empty when it is.
 	unavailable string
-	// lastRun is the hook run last read; timedOut is set when it timed out.
-	lastRun  time.Time
-	timedOut string
+	// lastRun is the hook run last read; failed says why it left its
+	// container with the node's own /proc/driver, empty when it did not.
+	lastRun time.Time
+	failed  string
 }
 
 var (
@@ -123,7 +125,8 @@ func New(h *host.Host, opts Options) *Simulator {
 	if opts.Board == nil {
 		opts.Board = health.NewBoard()
 	}
-	return &Simulator{host: h, opts: opts, off: "not staged yet"}
+	// A report from before this agent started was handled by the one before.
+	return &Simulator{host: h, opts: opts, off: "not staged yet", lastRun: time.Now()}
 }
 
 // Name implements agent.Simulator.
@@ -136,7 +139,8 @@ func (s *Simulator) Ready() bool { return true }
 // publish sets the procfs-hook component of /readyz on the Board. It is up
 // while the node serves /proc/driver to selected containers, or serves none
 // by design, with the reason; it is down, without failing /readyz, while the
-// hook is not installed or last timed out on a container. Callers hold mu.
+// hook is not installed or last left a container with the node's own
+// /proc/driver. Callers hold mu.
 func (s *Simulator) publish() {
 	probe := health.OK()
 	switch {
@@ -144,8 +148,8 @@ func (s *Simulator) publish() {
 		probe = health.Probe{OK: true, Reason: "off: " + s.off}
 	case s.unavailable != "":
 		probe = health.Probe{Reason: "hook not installed: " + s.unavailable}
-	case s.timedOut != "":
-		probe = health.Probe{Reason: s.timedOut}
+	case s.failed != "":
+		probe = health.Probe{Reason: s.failed}
 	}
 	s.opts.Board.Set(name, probe)
 }
@@ -177,6 +181,10 @@ func (s *Simulator) serve() {
 	if err == nil {
 		// The plugin injects the hook only while this marker is there.
 		err = fsutil.Write(procfshook.ServingPath(s.host.Root), nil, 0o644)
+	} else if rerr := removeIfPresent(procfshook.ServingPath(s.host.Root)); rerr != nil {
+		// A binary from an earlier install may still be there; without the
+		// marker the plugin stops injecting it, as the report says.
+		err = errors.Join(err, rerr)
 	}
 	s.setUnavailable(err)
 }
@@ -214,6 +222,11 @@ func (s *Simulator) clear() error {
 	)
 }
 
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
 func removeIfPresent(path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -229,6 +242,9 @@ func removeIfPresent(path string) error {
 // again. On a pod that stops, the plugin stops first and the agent then
 // removes both.
 func (s *Simulator) removeHook() error {
+	if !exists(procfshook.ServingPath(s.host.Root)) && !exists(procfshook.BinaryPath(s.host.Root)) {
+		return nil // never installed here, as on a GPU-only node
+	}
 	if s.opts.PluginLockPath != "" {
 		running, err := staginggate.PluginRunning(s.opts.PluginLockPath)
 		if err != nil {
@@ -277,18 +293,22 @@ func (s *Simulator) readReport() {
 	}
 	s.lastRun = r.Time
 	defer s.publish()
+	// Every skip has a cause that recurs, such as a kernel without openat2
+	// or the mount API, so a skip degrades the surface just as a timeout
+	// does, until a later run mounts.
 	switch r.Outcome {
 	case procfshook.OutcomeTimedOut:
-		s.timedOut = fmt.Sprintf("timed out on container %s at %s: %s", r.Container, r.Time.Format(time.RFC3339), r.Detail)
+		s.failed = fmt.Sprintf("timed out on container %s at %s: %s", r.Container, r.Time.Format(time.RFC3339), r.Detail)
 		zap.L().Warn("procfs hook timed out; the container keeps its own /proc/driver",
 			zap.String("container", r.Container), zap.String("detail", r.Detail))
-		s.opts.Events.Warning(ReasonTimedOut, "the procfs hook "+s.timedOut)
+		s.opts.Events.Warning(ReasonTimedOut, "the procfs hook "+s.failed)
 	case procfshook.OutcomeSkipped:
-		s.timedOut = ""
+		s.failed = fmt.Sprintf("skipped container %s at %s: %s", r.Container, r.Time.Format(time.RFC3339), r.Detail)
 		zap.L().Warn("procfs hook skipped a container; it keeps its own /proc/driver",
 			zap.String("container", r.Container), zap.String("detail", r.Detail))
+		s.opts.Events.Warning(ReasonSkipped, "the procfs hook "+s.failed)
 	default:
-		s.timedOut = ""
+		s.failed = ""
 		zap.L().Debug("procfs hook served a container", zap.String("container", r.Container), zap.String("detail", r.Detail))
 	}
 }

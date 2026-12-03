@@ -165,7 +165,13 @@ func TestDeliverBindsTheStagedTreeReadOnly(t *testing.T) { //nolint:paralleltest
 	driver := filepath.Join(proc, "driver")
 	t.Cleanup(func() { _ = unix.Unmount(driver, unix.MNT_DETACH) })
 
-	outcome, detail := deliver(ociState{ID: "c1", Bundle: bundle}, Options{Source: staged}, time.Now())
+	var timedOut settle
+	require.True(t, timedOut.claim())
+	outcome, _ := deliver(ociState{ID: "c1", Bundle: bundle}, Options{Source: staged}, time.Now(), &timedOut)
+	require.Equal(t, OutcomeTimedOut, outcome, "a run the watchdog settled attaches nothing")
+	require.NoFileExists(t, filepath.Join(driver, info))
+
+	outcome, detail := deliver(ociState{ID: "c1", Bundle: bundle}, Options{Source: staged}, time.Now(), &settle{})
 	require.Equal(t, OutcomeMounted, outcome, detail)
 	require.Empty(t, detail)
 

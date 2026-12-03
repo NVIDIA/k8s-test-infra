@@ -147,17 +147,21 @@ func TestReportsAHookItCannotInstall(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	sim := f.simulator(true)
+	require.NoError(t, sim.Stage(t.Context(), nicNode()))
+	require.FileExists(t, procfshook.ServingPath(f.host.Root))
 	require.NoError(t, os.Remove(f.hookSource))
 
 	require.NoError(t, sim.Stage(t.Context(), nicNode()), "a missing hook never fails staging")
 	report := component(sim)
 	require.False(t, report.OK, "degraded")
 	require.Contains(t, report.Reason, "hook not installed")
+	require.NoFileExists(t, procfshook.ServingPath(f.host.Root), "an earlier install is no longer injected, as the report says")
 	require.NoError(t, sim.Stage(t.Context(), nicNode()))
 
 	write(t, f.hookSource, "hook v1")
 	require.NoError(t, sim.Stage(t.Context(), nicNode()))
 	require.Equal(t, health.OK(), component(sim))
+	require.FileExists(t, procfshook.ServingPath(f.host.Root))
 	require.Len(t, f.events.list(), 2, "one Event per change")
 	require.Contains(t, f.events.list()[0], "Warning "+ReasonUnavailable)
 	require.Equal(t, "Normal "+ReasonAvailable+": the procfs hook is installed", f.events.list()[1])
@@ -187,29 +191,72 @@ func TestDiscardKeepsTheHookWhileThePluginRuns(t *testing.T) {
 	require.NoFileExists(t, procfshook.ServingPath(f.host.Root))
 }
 
-func TestReportsAHookThatTimedOut(t *testing.T) {
+// A run that leaves its container with the node's own /proc/driver degrades
+// the component, with one Event per run, until a later run mounts.
+func TestReportsAHookThatTimedOutOrSkipped(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		outcome procfshook.Outcome
+		verb    string
+		event   string
+		detail  string
+	}{
+		{procfshook.OutcomeTimedOut, "timed out on", ReasonTimedOut, "gave up after 2s"},
+		{procfshook.OutcomeSkipped, "skipped", ReasonSkipped, "openat2 is unavailable on this kernel; not resolving unsafely"},
+	} {
+		t.Run(string(tc.outcome), func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			sim := f.simulator(true)
+			require.NoError(t, sim.Stage(t.Context(), nicNode()))
+			reportPath := procfshook.ReportPath(f.host.Root)
+			at := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+
+			require.NoError(t, procfshook.WriteReport(reportPath, procfshook.Report{
+				Time: at, Container: "c1", Outcome: tc.outcome, Detail: tc.detail,
+			}))
+			sim.readReport()
+			sim.readReport()
+			reason := tc.verb + " container c1 at " + at.Format(time.RFC3339) + ": " + tc.detail
+			require.Equal(t, health.Probe{Reason: reason}, component(sim))
+			require.Equal(t, []string{"Warning " + tc.event + ": the procfs hook " + reason}, f.events.list(), "one Event per run")
+
+			require.NoError(t, procfshook.WriteReport(reportPath, procfshook.Report{
+				Time: at.Add(time.Second), Container: "c2", Outcome: procfshook.OutcomeMounted,
+			}))
+			sim.readReport()
+			require.Equal(t, health.OK(), component(sim), "a later run that mounts clears it")
+		})
+	}
+}
+
+// A run from before the agent started was reported by the agent before it,
+// even one that stopped without removing the report.
+func TestIgnoresARunFromBeforeTheAgentStarted(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	require.NoError(t, procfshook.WriteReport(procfshook.ReportPath(f.host.Root), procfshook.Report{
+		Time: time.Now().Add(-time.Minute), Container: "c1", Outcome: procfshook.OutcomeTimedOut, Detail: "gave up after 2s",
+	}))
 	sim := f.simulator(true)
 	require.NoError(t, sim.Stage(t.Context(), nicNode()))
-	reportPath := procfshook.ReportPath(f.host.Root)
-	at := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	sim.readReport()
+	require.Equal(t, health.OK(), component(sim))
+	require.NotContains(t, f.events.list(), "Warning "+ReasonTimedOut)
+}
 
-	require.NoError(t, procfshook.WriteReport(reportPath, procfshook.Report{
-		Time: at, Container: "c1", Outcome: procfshook.OutcomeTimedOut, Detail: "gave up after 2s",
-	}))
-	sim.readReport()
-	sim.readReport()
-	require.Equal(t, health.Probe{Reason: "timed out on container c1 at 2026-12-02T10:00:00Z: gave up after 2s"}, component(sim))
-	require.Equal(t, []string{
-		"Warning " + ReasonTimedOut + ": the procfs hook timed out on container c1 at 2026-12-02T10:00:00Z: gave up after 2s",
-	}, f.events.list(), "one Event per run")
-
-	require.NoError(t, procfshook.WriteReport(reportPath, procfshook.Report{
-		Time: at.Add(time.Second), Container: "c2", Outcome: procfshook.OutcomeMounted,
-	}))
-	sim.readReport()
-	require.Equal(t, health.OK(), component(sim), "a later run that mounts clears it")
+// A node that never installed the hook, such as a GPU-only one, has nothing
+// to remove and does not ask the plugin.
+func TestNothingToRemoveWhereNothingWasInstalled(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	sim := New(f.host, Options{
+		HookSource: f.hookSource, ProcDriver: f.procDriver, Events: f.events,
+		// A lock that cannot be probed: asking would fail.
+		PluginLockPath: filepath.Join(f.hookSource, "not-a-directory", "lock"),
+	})
+	require.NoError(t, sim.Stage(t.Context(), &agent.State{}))
+	require.NoError(t, sim.Discard(t.Context()))
 }
 
 // component is the procfs-hook entry the simulator put on its Board.

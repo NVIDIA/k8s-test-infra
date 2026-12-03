@@ -109,18 +109,22 @@ func (p *Plugin) agentAccess(ctx context.Context) (lock *staginggate.Lock, reaso
 }
 
 // takePluginLock takes the plugin's lifetime lock once its file exists. The
-// node agent creates it before the plugin starts; until then the plugin
-// injects no hooks.
-func (p *Plugin) takePluginLock() {
+// node agent creates it when it starts; until then the plugin injects no
+// hooks. Without native sidecars the plugin can start first, so each
+// container decision tries again, quietly: the container's own warning says
+// what it missed.
+func (p *Plugin) takePluginLock(log func(string, ...zap.Field)) {
 	if p.cfg.StagingLockPath == "" || p.pluginLock.Load() != nil {
 		return
 	}
 	lock, err := staginggate.HoldPlugin(staginggate.PluginLockPath(p.cfg.StagingLockPath))
 	if err != nil {
-		zap.L().Warn("NRI plugin lock unavailable; injecting no hooks until it is", zap.Error(err))
+		log("NRI plugin lock unavailable; injecting no hooks until it is", zap.Error(err))
 		return
 	}
-	p.pluginLock.Store(lock)
+	if !p.pluginLock.CompareAndSwap(nil, lock) {
+		_ = lock.Close() // another decision took it first
+	}
 }
 
 // holdsPluginLock reports whether the node agent knows this plugin runs. A
@@ -150,7 +154,7 @@ func (p *Plugin) Run(ctx context.Context) error {
 	defer p.releasePluginLock()
 	var warnings throttle
 	for {
-		p.takePluginLock()
+		p.takePluginLock(zap.L().Warn)
 		err := p.register(ctx)
 		if ctx.Err() != nil {
 			return nil
@@ -292,6 +296,9 @@ func (p *Plugin) createContainer(ctx context.Context, pod *api.PodSandbox, conta
 		}
 	}
 
+	// Before the decision, so the agent sees this plugin before it could
+	// remove a hook binary the decision points the runtime at.
+	p.takePluginLock(zap.L().Debug)
 	adjustment, ok := inject.Adjust(p.cfg.Inject, candidate)
 	if !ok {
 		zap.L().Debug("container left unmodified", zap.String("pod", pod.GetName()), zap.String("container", container.GetName()))
