@@ -91,8 +91,9 @@ var _ = Describe("nvml-mock DRA", Label("dra"), Ordered, func() {
 			})
 
 			// #1373. The kubelet plugin reads the PCI tree through the driver
-			// root only, so these attributes prove the node agent renders it
-			// there and the install points NVIDIA_DRA_SYSFS_ROOT at it.
+			// root only, so these attributes prove the node agent mirrors it
+			// there. The install points NVIDIA_DRA_SYSFS_ROOT at it through the
+			// interim local/dra/dra-driver.sysfs-root.values.yaml.
 			It("publishes pcieRoot and numaNode for every profile GPU", Label("dra-topology"), func(ctx SpecContext) {
 				assertions.WaitResourceSliceTopology(ctx, h.Kube, draGPUDriver, p.GPUNUMANodes(), config.ReadyTimeout(), config.PollInterval())
 			})

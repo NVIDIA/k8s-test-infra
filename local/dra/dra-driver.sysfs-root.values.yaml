@@ -1,0 +1,18 @@
+# Copyright 2026 NVIDIA CORPORATION
+# SPDX-License-Identifier: Apache-2.0
+
+# Interim override, layered on dra-driver.values.yaml by dra.tiltfile so the
+# dra-topology e2e spec sees each GPU's pcieRoot and numaNode (#1373). It is
+# kept apart because a real node does not set it: the base file stays close to
+# what users deploy.
+#
+# The GPU kubelet plugin reads its own /sys, which lists the node's real
+# devices and none of the mock GPUs. The node agent mirrors its PCI tree into
+# the driver root, as a node root holds /sys, and this points the plugin at
+# that copy. Drop this file once the plugin sees the tree at its own /sys.
+kubeletPlugin:
+  containers:
+    gpus:
+      env:
+        - name: NVIDIA_DRA_SYSFS_ROOT
+          value: /driver-root/sys
