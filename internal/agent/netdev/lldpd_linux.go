@@ -227,7 +227,6 @@ func (l *execLLDPD) Neighbors(ctx context.Context) (map[string][]neighbor, error
 	return parseNeighbors(out)
 }
 
-// lldpcli runs lldpcli on lldpd's socket and returns its output.
 func (l *execLLDPD) lldpcli(ctx context.Context, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, lldpcliTimeout)
 	defer cancel()
