@@ -87,12 +87,12 @@ func TestRender_BridgeHeadersAndMultiFunctionDevices(t *testing.T) {
 	}
 
 	for bdf, buses := range map[string][3]byte{
-		"0008:00:00.0": {0x00, 0x01, 0x07}, // primary, secondary, subordinate
-		"0008:01:00.0": {0x01, 0x02, 0x07},
+		"0008:00:00.0": {0x00, 0x01, 0x06}, // primary, secondary, subordinate
+		"0008:01:00.0": {0x01, 0x02, 0x06},
 		"0008:02:00.0": {0x02, 0x03, 0x03},
 		"0008:02:03.0": {0x02, 0x06, 0x06},
-		// Nothing below it: the bus after the highest the root complex uses.
-		"0008:02:04.0": {0x02, 0x07, 0x07},
+		// Nothing below it: a bus its parent's range holds and no one uses.
+		"0008:02:04.0": {0x02, 0x04, 0x04},
 	} {
 		c := config(bdf)
 		require.Equal(t, byte(0x01), c[0x0e], "%s: type 1 header", bdf)
@@ -105,6 +105,42 @@ func TestRender_BridgeHeadersAndMultiFunctionDevices(t *testing.T) {
 	require.Equal(t, byte(0x80), config("0008:03:00.0")[0x0e], "multi-function, type 0")
 	require.Equal(t, byte(0x80), config("0008:03:00.1")[0x0e])
 	require.Equal(t, byte(0x00), config("0008:06:00.0")[0x0e])
+}
+
+// An empty port takes the bus after the highest only where its bridges can
+// widen to it without taking a sibling's bus: otherwise it keeps 00, and no
+// two sibling ranges overlap.
+func TestRender_EmptyPortNeverOverlapsASibling(t *testing.T) {
+	t.Parallel()
+
+	topo := &PCIeTopology{RootComplexes: []RootComplex{{ID: "pci0009:00", Devices: []string{
+		"0009:00:00.0", "0009:01:00.0", "0009:02:00.0", "0009:02:01.0", "0009:03:00.0", "0009:04:00.0",
+	}}}}
+	bridge := func(bdf, parent string) PCI {
+		return PCI{BusID: bdf, DeviceID: 0x197c<<16 | 0x15b3, Class: 0x060400, Bridge: true,
+			Driver: "pcieport", Parent: parent, Declared: true}
+	}
+	ids := map[string]PCI{
+		"0009:00:00.0": bridge("0009:00:00.0", ""),
+		"0009:01:00.0": bridge("0009:01:00.0", "0009:00:00.0"),
+		"0009:02:00.0": bridge("0009:02:00.0", "0009:01:00.0"),
+		"0009:02:01.0": bridge("0009:02:01.0", "0009:01:00.0"),
+		// Empty, below 02:00.0, whose sibling 02:01.0 holds bus 04.
+		"0009:03:00.0": bridge("0009:03:00.0", "0009:02:00.0"),
+		"0009:04:00.0": {BusID: "0009:04:00.0", DeviceID: 0x2100<<16 | 0x15b3, Class: 0x020000,
+			Driver: "mlx5_core", Parent: "0009:02:01.0", Declared: true},
+	}
+	dir := t.TempDir()
+	require.NoError(t, Render(Options{Topology: topo, Identities: ids, OverlayRoot: dir, KernelFiles: true}))
+	for bdf, buses := range map[string][3]byte{
+		"0009:02:00.0": {0x02, 0x03, 0x03},
+		"0009:02:01.0": {0x02, 0x04, 0x04},
+		"0009:03:00.0": {0x03, 0x00, 0x00},
+	} {
+		b, err := os.ReadFile(filepath.Join(dir, PCIDevicesRelPath, bdf, "config"))
+		require.NoError(t, err)
+		require.Equal(t, buses[:], b[0x18:0x1b], "%s: bus numbers", bdf)
+	}
 }
 
 // A root port whose children sit on two buses, as the platform bridges

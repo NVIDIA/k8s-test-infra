@@ -99,10 +99,13 @@ func (l *layout) bridgeBuses(bdf string, chain []string) error {
 	return nil
 }
 
-// childlessBridges gives each bridge with nothing below it the bus after the
-// highest its root complex uses, in address order, and widens the bridges
-// above it to that bus. Its range then nests in theirs, as a consumer that
-// builds the tree from bus numbers expects. Past bus ff it keeps 00.
+// childlessBridges gives each bridge with nothing below it, in address
+// order, a bus no other function or bridge range holds, so its range nests in
+// its parent's and overlaps no sibling's, as a consumer that builds the tree
+// from bus numbers expects. That is a free bus inside its parent's range, or
+// else the bus after the highest its root complex uses, when every bridge
+// above it already ends at that highest bus and can widen to it. A bridge
+// with neither keeps bus 00.
 func (l *layout) childlessBridges(rcOf map[string]string, chains map[string][]string, ids map[string]PCI) {
 	top := map[string]int{}
 	for bdf, rc := range rcOf {
@@ -114,18 +117,67 @@ func (l *layout) childlessBridges(rcOf map[string]string, chains map[string][]st
 		if _, ok := l.secondary[bdf]; ok || !ids[bdf].Bridge {
 			continue
 		}
-		rc := rcOf[bdf]
-		if top[rc] >= 0xff {
-			continue
+		rc, above := rcOf[bdf], chains[bdf][:len(chains[bdf])-1]
+		bus, ok := l.freeBusBelow(above, rc, rcOf)
+		if !ok {
+			if bus, ok = l.busAfter(above, top[rc]); !ok {
+				continue
+			}
+			top[rc] = int(bus)
 		}
-		top[rc]++
-		bus := uint8(top[rc])
 		l.secondary[bdf], l.subordinate[bdf] = bus, bus
-		chain := chains[bdf]
-		for _, bridge := range chain[:len(chain)-1] {
+		for _, bridge := range above {
 			l.subordinate[bridge] = max(l.subordinate[bridge], bus)
 		}
 	}
+}
+
+// freeBusBelow is the lowest bus inside the range of the bridge directly
+// above a childless bridge that no function of rc sits on and no other
+// bridge's range holds.
+func (l *layout) freeBusBelow(above []string, rc string, rcOf map[string]string) (uint8, bool) {
+	if len(above) == 0 {
+		return 0, false
+	}
+	parent := above[len(above)-1]
+	for b := int(l.secondary[parent]) + 1; b <= int(l.subordinate[parent]); b++ {
+		if l.busFree(uint8(b), rc, rcOf, above) {
+			return uint8(b), true
+		}
+	}
+	return 0, false
+}
+
+// busFree reports whether no function of rc sits on bus b and no bridge but
+// those above holds it in its range.
+func (l *layout) busFree(b uint8, rc string, rcOf map[string]string, above []string) bool {
+	for bdf, r := range rcOf {
+		if r != rc {
+			continue
+		}
+		if bus, err := busOf(bdf); err == nil && bus == b {
+			return false
+		}
+		if sec, ok := l.secondary[bdf]; ok && sec <= b && b <= l.subordinate[bdf] && !slices.Contains(above, bdf) {
+			return false
+		}
+	}
+	return true
+}
+
+// busAfter is the bus after top, the highest rc uses, when every bridge
+// above a childless bridge ends at top: widening them to it then overlaps
+// nothing. Past bus ff there is none.
+func (l *layout) busAfter(above []string, top int) (uint8, bool) {
+	if top >= 0xff {
+		return 0, false
+	}
+	for _, bridge := range above {
+		if int(l.subordinate[bridge]) != top {
+			return 0, false
+		}
+	}
+	return uint8(top + 1), true
 }
 
 // parentChain is bdf's bridges from the root bus down, then bdf itself.
