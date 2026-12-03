@@ -35,11 +35,11 @@ const (
 )
 
 const (
-	chassisIDMAC     = 4 // chassis ID subtype: MAC address
-	portIDIfName     = 5 // port ID subtype: interface name
-	capBridge        = 1 << 2
-	capRouter        = 1 << 4
-	standInSystemDsc = "Mokka stand-in switch"
+	chassisIDMAC             = 4 // chassis ID subtype: MAC address
+	portIDIfName             = 5 // port ID subtype: interface name
+	capBridge                = 1 << 2
+	capRouter                = 1 << 4
+	standInSystemDescription = "Mokka stand-in switch"
 )
 
 // switchChassis is a stand-in switch's chassis ID: a locally administered
@@ -63,7 +63,7 @@ func lldpdu(switchName, switchPort string, ttl uint16) []byte {
 	if ttl > 0 {
 		b = appendTLV(b, tlvPortDesc, []byte(switchPort))
 		b = appendTLV(b, tlvSystemName, []byte(switchName))
-		b = appendTLV(b, tlvSystemDesc, []byte(standInSystemDsc))
+		b = appendTLV(b, tlvSystemDesc, []byte(standInSystemDescription))
 		// System capabilities, then enabled capabilities: a bridge and
 		// router that routes, as a leaf switch is.
 		caps := binary.BigEndian.AppendUint16(nil, capBridge|capRouter)

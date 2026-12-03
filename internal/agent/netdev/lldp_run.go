@@ -68,8 +68,8 @@ type lldpStatus struct {
 	reported string
 }
 
-// lldpLoop runs the node's lldpd and the switches' announcements; only Run's
-// goroutine uses it.
+// lldpLoop runs the node's lldpd and the switches' announcements; only
+// runLLDP's goroutine uses it.
 type lldpLoop struct {
 	s *Simulator
 	// ifaces are the ports the running lldpd listens on; exited gets its
@@ -82,30 +82,24 @@ type lldpLoop struct {
 	backoff time.Duration
 }
 
-// Run keeps the ports and their LLDP until ctx ends. A port whose veth
-// something else deletes, or a link that kept a port from being created goes,
-// is created on a reconcile it requests; so is every declared port the
-// periodic check finds missing. Run also keeps the node's lldpd on the live
-// ports, sends each scale-out port's switch announcement every interval and
-// as soon as its far end comes up, and reads lldpd's neighbors for the lldp
-// component. On a clean stop each switch says goodbye (TTL 0) before lldpd
-// stops.
-func (s *Simulator) Run(ctx context.Context) error {
+// runLLDP keeps the node's lldpd on the live scale-out ports, sends each
+// scale-out port's switch announcement every interval, and reads lldpd's
+// neighbors for the lldp component, until ctx ends. On a clean stop each
+// switch says goodbye (TTL 0) before lldpd stops. It runs apart from the
+// ports' own loop, so an lldpd that is slow to start, stop or answer never
+// delays a port that has to be created again.
+func (s *Simulator) runLLDP(ctx context.Context) {
 	l := &lldpLoop{s: s, backoff: s.timing.restartMin}
 	announce := time.NewTicker(s.timing.interval)
 	defer announce.Stop()
 	check := time.NewTimer(s.timing.checkPending)
 	defer check.Stop()
-	ports := time.NewTicker(s.check)
-	defer ports.Stop()
 	l.sync(ctx)
 	for {
 		select {
 		case <-ctx.Done():
 			l.shutdown()
-			return nil
-		case ev := <-s.linkEvents:
-			s.onLinkEvent(ctx, ev)
+			return
 		// A new or stopped lldpd has to be read soon, whatever the last
 		// check found: frames sent before it resumed are lost.
 		case <-s.portsChanged:
@@ -118,8 +112,6 @@ func (s *Simulator) Run(ctx context.Context) error {
 			l.retry = nil
 			l.sync(ctx)
 			check.Reset(s.timing.checkPending)
-		case <-ports.C:
-			s.checkPorts(ctx)
 		case <-announce.C:
 			s.announceAll(lldpTTL)
 		case <-check.C:
@@ -128,10 +120,11 @@ func (s *Simulator) Run(ctx context.Context) error {
 	}
 }
 
-// sync runs lldpd on the live ports: it starts lldpd, or starts it again
-// when the ports changed, and stops it when there are none.
+// sync runs lldpd on the live scale-out ports: it starts lldpd, or starts it
+// again when those ports changed, and stops it when there are none. A
+// front-end port has no switch to hear, so it gets no lldpd.
 func (l *lldpLoop) sync(ctx context.Context) {
-	names := l.s.liveNames()
+	names := l.s.scaleOutNames()
 	if l.exited != nil && slices.Equal(names, l.ifaces) {
 		return
 	}
@@ -184,7 +177,7 @@ func (l *lldpLoop) check(ctx context.Context) time.Duration {
 		l.s.mu.Lock()
 		defer l.s.mu.Unlock()
 		l.s.reportLLDP()
-		if len(l.s.live) == 0 {
+		if scaleOut(l.s.live) == 0 {
 			return l.s.timing.checkReady
 		}
 		return l.s.timing.checkPending
@@ -205,11 +198,12 @@ func (l *lldpLoop) check(ctx context.Context) time.Duration {
 	return l.s.timing.checkReady
 }
 
-// liveNames returns the names of the live ports, which lldpd listens on.
-func (s *Simulator) liveNames() []string {
+// scaleOutNames returns the names of the live scale-out ports, which lldpd
+// listens on.
+func (s *Simulator) scaleOutNames() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return portNames(s.live)
+	return portNames(slices.DeleteFunc(slices.Clone(s.live), func(p liveports.Port) bool { return p.Switch == "" }))
 }
 
 func portNames(ports []liveports.Port) []string {
@@ -220,13 +214,15 @@ func portNames(ports []liveports.Port) []string {
 	return names
 }
 
-// announce sends the switch announcement of one live scale-out port.
+// announce sends the switch announcement of one scale-out port, live or
+// away: a port moved into a pod still hears its switch, as a real one does.
 func (s *Simulator) announce(port string, ttl uint16) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	i := slices.IndexFunc(s.live, func(p liveports.Port) bool { return p.Name == port })
-	if i >= 0 {
-		s.sendLLDP(s.live[i], ttl)
+	for _, p := range slices.Concat(s.live, s.away) {
+		if p.Name == port {
+			s.sendLLDP(p, ttl)
+		}
 	}
 }
 
@@ -234,7 +230,7 @@ func (s *Simulator) announceAll(ttl uint16) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sent := 0
-	for _, p := range s.live {
+	for _, p := range slices.Concat(s.live, s.away) {
 		if s.sendLLDP(p, ttl) {
 			sent++
 		}
@@ -310,7 +306,7 @@ func (s *Simulator) lldpProbe() health.Probe {
 	case scaleOut(s.want) == 0:
 		return health.Probe{OK: true, Reason: "off: no port has a switch"}
 	case n == 0:
-		return health.Probe{OK: true, Reason: "off: no scale-out port exists; the netdev component says why"}
+		return health.Probe{OK: true, Reason: "off: no scale-out port is in the node's network namespace; the netdev component says why"}
 	case s.lldp.down != "":
 		return health.Probe{Reason: "lldpd isn't running: " + s.lldp.down}
 	case !s.lldp.checked:

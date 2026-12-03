@@ -129,8 +129,8 @@ func startRun(t *testing.T, s *Simulator) (cancel func()) {
 
 func lldpReason(s *Simulator) string { return component(s, lldpName).Reason }
 
-// The node's lldpd listens on every port, the switch announces itself on
-// the scale-out port only, and the component is ready once lldpd lists it.
+// The node's lldpd listens on the scale-out port, its switch announces itself
+// there, and the component is ready once lldpd lists it.
 // A clean stop sends the shutdown LLDPDU before lldpd stops.
 func TestLLDPNeighborsMakeTheNodeReady(t *testing.T) {
 	t.Parallel()
@@ -142,7 +142,7 @@ func TestLLDPNeighborsMakeTheNodeReady(t *testing.T) {
 	stop := startRun(t, s)
 	require.Eventually(t, func() bool { return component(s, lldpName).OK }, time.Second, time.Millisecond)
 	require.Equal(t, "1 scale-out ports have an LLDP neighbor", lldpReason(s))
-	require.Equal(t, [][]string{{"enp3s0f0np0", "enP22p1s0f0np0"}}, fakeD.startList())
+	require.Equal(t, [][]string{{"enp3s0f0np0"}}, fakeD.startList())
 	n, _ := fake.heardOn("enp3s0f0np0")
 	require.Equal(t, neighbor{Switch: "leaf-plane0", Port: "swp1"}, n)
 	_, ok := fake.heardOn("enP22p1s0f0np0")
@@ -221,7 +221,8 @@ func TestLLDPDThatCantStartIsReported(t *testing.T) {
 	require.False(t, component(s, lldpName).OK)
 }
 
-// lldpd restarts on the new ports when the ports change.
+// lldpd restarts on the new scale-out ports when they change, keeps running
+// when only a front-end port changes, and stops when none is left.
 func TestLLDPDFollowsThePorts(t *testing.T) {
 	t.Parallel()
 	s, _, _ := newSim(t, true)
@@ -234,11 +235,19 @@ func TestLLDPDFollowsThePorts(t *testing.T) {
 	st := ethernetState()
 	st.NICs.Netdevs = st.NICs.Netdevs[:2]
 	require.NoError(t, s.Stage(t.Context(), st))
-	require.Eventually(t, func() bool { return len(fakeD.startList()) == 2 }, time.Second, time.Millisecond)
-	require.Equal(t, []string{"enp3s0f0np0"}, fakeD.startList()[1])
+	require.Never(t, func() bool { return len(fakeD.startList()) > 1 }, 30*time.Millisecond, time.Millisecond,
+		"the same scale-out ports keep the same lldpd")
+
+	st.NICs.Netdevs = append(st.NICs.Netdevs, nicstate.Netdev{Name: "enp3s0f1np1", Function: "0000:03:00.1",
+		Slot: "nic0", LinkLayer: nicstate.LinkLayerEthernet, Address: "02:00:00:00:00:02",
+		Peer: nicstate.Peer{Switch: "leaf-plane1", Port: "swp1"}})
 	require.NoError(t, s.Stage(t.Context(), st))
-	require.Never(t, func() bool { return len(fakeD.startList()) > 2 }, 30*time.Millisecond, time.Millisecond,
-		"the same ports keep the same lldpd")
+	require.Eventually(t, func() bool { return len(fakeD.startList()) == 2 }, time.Second, time.Millisecond)
+	require.Equal(t, []string{"enp3s0f0np0", "enp3s0f1np1"}, fakeD.startList()[1])
+
+	st.NICs.Netdevs = st.NICs.Netdevs[1:2]
+	require.NoError(t, s.Stage(t.Context(), st))
+	require.Eventually(t, func() bool { return !fakeD.running() }, time.Second, time.Millisecond)
 }
 
 // A far end that comes up gets its switch's announcement at once.
@@ -258,7 +267,8 @@ func TestAFarEndThatComesUpAnnounces(t *testing.T) {
 	require.Never(t, func() bool { return fake.sentCount() > 2 }, 30*time.Millisecond, time.Millisecond)
 }
 
-// Nodes without scale-out ports are LLDP-ready without lldpd.
+// Nodes without scale-out ports, the default gb300's included, are
+// LLDP-ready without lldpd.
 func TestLLDPOnNodesWithoutScaleOutPorts(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -274,7 +284,7 @@ func TestLLDPOnNodesWithoutScaleOutPorts(t *testing.T) {
 			Instances: []nicstate.Instance{{Slot: "frontend0"}},
 			Netdevs: []nicstate.Netdev{{Name: "enP22p1s0f0np0", Function: "0016:01:00.0", Slot: "frontend0",
 				LinkLayer: nicstate.LinkLayerEthernet, Address: "02:00:00:00:00:03"}},
-		}}, "off: no port has a switch", true},
+		}}, "off: no port has a switch", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -359,7 +369,7 @@ func TestLLDPLeavesAMissingPortToNetdev(t *testing.T) {
 	defer stop()
 
 	require.Eventually(t, func() bool {
-		return lldpReason(s) == "off: no scale-out port exists; the netdev component says why"
+		return lldpReason(s) == "off: no scale-out port is in the node's network namespace; the netdev component says why"
 	}, time.Second, time.Millisecond)
 	require.True(t, component(s, lldpName).OK)
 	for _, e := range ev.list() {
@@ -374,6 +384,40 @@ func TestLLDPCheckIdlesWithoutPorts(t *testing.T) {
 	require.NoError(t, s.Stage(t.Context(), &agent.State{}))
 	l := &lldpLoop{s: s}
 	require.Equal(t, s.timing.checkReady, l.check(t.Context()))
+}
+
+// A check that reads lldpd's neighbors resets the wait before the next
+// restart, so an lldpd that ran well isn't held back by old failures.
+func TestLLDPCheckResetsTheRestartBackoff(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newSim(t, true)
+	require.NoError(t, s.Stage(t.Context(), ethernetState()))
+	l := &lldpLoop{s: s, backoff: s.timing.restartMin}
+	l.failed(errors.New("boom"))
+	l.failed(errors.New("boom"))
+	require.Equal(t, 4*s.timing.restartMin, l.backoff)
+
+	exited, err := s.lldpd.Start(t.Context(), []string{"enp3s0f0np0"})
+	require.NoError(t, err)
+	l.exited = exited
+	l.check(t.Context())
+	require.Equal(t, s.timing.restartMin, l.backoff)
+}
+
+// A port moved into a pod still hears its switch, though the node's lldpd
+// no longer lists it.
+func TestAnAwayPortStillHearsItsSwitch(t *testing.T) {
+	t.Parallel()
+	s, fake, _ := newSim(t, true)
+	require.NoError(t, s.Stage(t.Context(), ethernetState()))
+	fake.set("enp3s0f0np0", &link{Paired: true, Away: true})
+	require.NoError(t, s.Stage(t.Context(), ethernetState()))
+	sent := fake.sentCount()
+
+	s.announceAll(lldpTTL)
+	require.Equal(t, sent+1, fake.sentCount())
+	require.Equal(t, "off: no scale-out port is in the node's network namespace; the netdev component says why",
+		lldpReason(s))
 }
 
 // A clean exit is reported as one, not as a missing error.

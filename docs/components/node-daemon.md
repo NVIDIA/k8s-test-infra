@@ -123,20 +123,16 @@ too. The
 ### LLDP neighbors
 
 Each port with a switch, a scale-out port, hears that switch over LLDP, as a
-cabled port would. The daemon writes the switch's LLDP frames on the port's
-far end itself, through an `AF_PACKET` socket in the far ends' namespace: every
-30 seconds with a TTL of 120 seconds, again as soon as the far end comes up,
-and a shutdown frame (TTL 0) for every port when the daemon stops cleanly, so
-listeners drop the neighbors at once. A frame carries the switch's chassis ID
-(a locally administered MAC derived from the switch's name, the same on every
-port of the switch), the switch port as port ID and port description, the TTL,
-the switch's name as system name, `Mokka stand-in switch` as system
-description, and bridge and router capabilities. Front-end ports get no
-frames.
+cabled port would: the daemon sends the switch's frames on the port's far end
+every 30 seconds, and a shutdown frame when it stops cleanly, so listeners drop
+the neighbor at once. A frame names the switch as system name and the switch
+port as port ID and description, with the system description
+`Mokka stand-in switch`. A port moved into a pod keeps hearing its switch.
+Front-end ports get no frames.
 
-`netdev` also runs one `lldpd` in the node's network namespace, limited with
-`-I` to the simulated ports, so a node daemon asks it which switch each port
-is on:
+On a node with a scale-out port, `netdev` also runs one `lldpd` in the node's
+network namespace, limited to the scale-out ports, so a node daemon can ask it
+which switch each port is on:
 
 ```shell
 lldpcli -u /run/nvml-mock/lldpd/lldpd.socket show neighbors
@@ -147,12 +143,9 @@ The socket lives in a directory of Mokka's own, so it never meets a node's own
 hears the stand-in switches too. The chart mounts the host's
 `/run/nvml-mock/lldpd` into the daemon at the same path. The socket has mode
 0660 and the group `nodeAgent.lldp.socketGroup` (root by default), so a
-non-root reader adds that group to its `supplementalGroups`. The daemon sets
-them once `lldpd` answers, after `lldpd` has set its own. `lldpd` runs with
-only `PATH` in its environment, so none of the daemon's device shims reach it,
-and stops with the daemon, `SIGKILL` included. A stale socket goes when it
-starts again; a socket another `lldpd` still serves is left, and that start
-fails. `netdev` starts `lldpd` again when it exits, and when the ports change.
+non-root reader adds that group to its `supplementalGroups`. Anyone who can use
+the socket can also reconfigure this `lldpd`. `lldpd` stops with the daemon,
+and `netdev` starts it again when it exits.
 
 The daemon's image ships `lldpd` 1.0.18, built from Debian trixie's source
 package without SNMP or XML. Its `lldpcli` protocol is part of Mokka's
@@ -162,12 +155,13 @@ against 1.0.16, Debian bookworm's, it fails to decode. Ubuntu 24.04 ships
 1.0.18; use the daemon's own, `/usr/sbin/lldpcli` in its image, when in doubt.
 
 The `lldp` component of `/readyz` is `ok` once `lldpd` lists a neighbor from
-its switch on every scale-out port that exists, and on nodes without one; a
-port that couldn't be created is the `netdev` component's to report. Until
-then it says what is missing: `lldpd` not running, or the ports without a neighbor,
-which the daemon announces again every second. It never fails the probe, and
-a degradation that lasts a minute is recorded as an `LLDPNeighborsMissing`
-Warning Event on the daemon's pod, with `LLDPNeighborsReady` on recovery.
+its switch on every scale-out port in the node's network namespace, and on
+nodes without one, such as the default `gb300`, whose only Ethernet ports are
+front-end ones; a port that couldn't be created is the `netdev` component's to
+report. Until then it says what is missing: `lldpd` not running, or the ports
+without a neighbor. It never fails the probe, and a degradation that lasts a
+minute is recorded as an `LLDPNeighborsMissing` Warning Event on the daemon's
+pod, with `LLDPNeighborsReady` on recovery.
 
 ## The reconcile lifecycle
 
