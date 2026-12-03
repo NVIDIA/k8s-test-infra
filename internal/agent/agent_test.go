@@ -741,6 +741,8 @@ func TestReadinessReportsPCIDomains(t *testing.T) {
 	require.Eventually(t, func() bool { return component().Reason == want.Reason }, time.Second, time.Millisecond)
 	require.Equal(t, want, component())
 	require.True(t, a.Readiness().OK, "a clash never fails readiness")
+	// The component is set before the Events are recorded.
+	require.Eventually(t, func() bool { return len(events.list()) == 3 }, time.Second, time.Millisecond)
 	require.Equal(t, []string{
 		"Normal " + ReasonPCIDomainRemapped + ": PCI domain 0000 renders as 0001: the host uses it (3 functions, first 0000:00:00.0)",
 		"Warning " + ReasonHostNICVisible + ": " + nic.Message,
