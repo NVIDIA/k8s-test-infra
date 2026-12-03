@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"go.uber.org/zap"
 )
 
 // bdfPattern matches a PCI function's sysfs name. Inside a device directory it
@@ -121,6 +123,10 @@ func (l *layout) childlessBridges(rcOf map[string]string, chains map[string][]st
 		bus, ok := l.freeBusBelow(above, rc, rcOf)
 		if !ok {
 			if bus, ok = l.busAfter(above, top[rc]); !ok {
+				// A known gap: secondary and subordinate 00 below a higher
+				// primary is no valid type 1 header. No shipped profile has a
+				// port this tight.
+				zap.L().Warn("empty PCIe port has no free bus; it keeps bus 00", zap.String("bdf", bdf))
 				continue
 			}
 			top[rc] = int(bus)

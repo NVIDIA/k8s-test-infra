@@ -16,11 +16,14 @@ import (
 )
 
 // Each network function pairs with the GPU its slot serves the way Topograph
-// and rdma_topo pair them on a real node: by the V3 its VPD shares with a
-// Data Direct function, then by the GPU below the same PCIe switch as that
-// function. On gb300 that pairing is crosswise, a NIC in one GPU's domain
-// serving the other GPU, and the expectation comes from the state's slot
-// table, never from addresses written here.
+// and rdma_topo pair them on a real node. On a slot with Data Direct, by the
+// V3 its VPD shares with a Data Direct function, then by the GPU below the
+// same PCIe switch as that function; on gb300 that pairing is crosswise, a NIC
+// in one GPU's domain serving the other GPU. A slot without Data Direct, as
+// on vrnvl72, whose capture puts each GPU and NIC in a root complex of its
+// own, shares no switch with a GPU: it is local to its GPUs' NUMA node only.
+// The expectation comes from the state's slot table, never from addresses
+// written here.
 func TestNICsPairWithTheirGPUsByV3(t *testing.T) {
 	for _, tc := range []struct{ profile, configurations string }{
 		{"gb300", "[]"},
@@ -52,9 +55,11 @@ func TestNICsPairWithTheirGPUsByV3(t *testing.T) {
 			}
 
 			dataDirect := map[string]string{} // V3 -> Data Direct function
+			hasDataDirect := map[string]bool{} // slot -> it has one
 			for _, f := range state.NICs.Functions {
 				if f.Type == "dataDirect" {
 					dataDirect[vpdOf(f.Address)["V3"]] = f.Address
+					hasDataDirect[f.Slot] = true
 				}
 			}
 			slotGPUs := map[string][]int32{}
@@ -62,24 +67,47 @@ func TestNICsPairWithTheirGPUsByV3(t *testing.T) {
 				slotGPUs[in.Slot] = in.GPUs
 			}
 
-			paired := 0
+
+			byV3, byNUMA := 0, 0
 			for _, f := range state.NICs.Functions {
 				if f.Type != "network" || len(slotGPUs[f.Slot]) == 0 {
 					continue
 				}
-				dd, ok := dataDirect[vpdOf(f.Address)["V3"]]
-				if !ok {
-					continue // a NIC that serves its GPUs without Data Direct
+				if !hasDataDirect[f.Slot] {
+					requireSharesNUMA(t, devices, state.NICs.GPUs, f, slotGPUs[f.Slot])
+					byNUMA++
+					continue
 				}
+				dd, ok := dataDirect[vpdOf(f.Address)["V3"]]
+				require.True(t, ok, "%s (slot %s) shares its V3 with no Data Direct function", f.Address, f.Slot)
 				gpu := gpuBelowTheSwitchOf(realPath(dd), state.NICs.GPUs, realPath)
 				require.NotNil(t, gpu, "%s pairs by V3 with %s, which shares a switch with no GPU", f.Address, dd)
 				require.Contains(t, slotGPUs[f.Slot], gpu.Index, "%s (slot %s) pairs with GPU %d", f.Address, f.Slot, gpu.Index)
-				paired++
+				byV3++
 			}
 			if tc.profile == "gb300" {
-				require.NotZero(t, paired, "gb300 pairs its ConnectX-8s through Data Direct")
+				require.NotZero(t, byV3, "gb300 pairs its ConnectX-8s through Data Direct")
+			} else {
+				require.NotZero(t, byNUMA, "%s's NICs share their GPUs' NUMA node", tc.profile)
 			}
 		})
+	}
+}
+
+// requireSharesNUMA checks the function f shows the NUMA node of each GPU its
+// slot serves, in the tree rendered at devices.
+func requireSharesNUMA(t *testing.T, devices string, gpus []nicstate.GPU, f nicstate.Function, serves []int32) {
+	t.Helper()
+	numaOf := func(bdf string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(devices, strings.ToLower(bdf), "numa_node"))
+		require.NoError(t, err, bdf)
+		return strings.TrimSpace(string(b))
+	}
+	for _, g := range gpus {
+		if slices.Contains(serves, g.Index) {
+			require.Equal(t, numaOf(g.Address), numaOf(f.Address), "%s (slot %s) and GPU %d", f.Address, f.Slot, g.Index)
+		}
 	}
 }
 

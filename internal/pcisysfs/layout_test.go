@@ -108,8 +108,10 @@ func TestRender_BridgeHeadersAndMultiFunctionDevices(t *testing.T) {
 }
 
 // An empty port takes the bus after the highest only where its bridges can
-// widen to it without taking a sibling's bus: otherwise it keeps 00, and no
-// two sibling ranges overlap.
+// widen to it without taking a sibling's bus, so no two sibling ranges
+// overlap. Otherwise it keeps 00, which is a known gap, not the wanted
+// result: 00 below a higher primary is no valid type 1 header, and the render
+// logs it. No shipped profile has such a port (TestNICTreeBusRangesNest).
 func TestRender_EmptyPortNeverOverlapsASibling(t *testing.T) {
 	t.Parallel()
 

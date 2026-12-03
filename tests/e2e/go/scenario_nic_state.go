@@ -238,7 +238,7 @@ func pciDomainRecord(ctx context.Context, h *harness.Harness, pod kube.PodRef) p
 // root can read. The unit tests decode the VPD; the pod may not read it.
 func requireNICsBelowTheirParents(ctx context.Context, h *harness.Harness, pod kube.PodRef) {
 	GinkgoHelper()
-	nics := renderedNICs(ctx, h)
+	nics := renderedNICs(ctx, h, "")
 	if len(nics.Functions) == 0 {
 		Skip("the node renders no NIC functions")
 	}
