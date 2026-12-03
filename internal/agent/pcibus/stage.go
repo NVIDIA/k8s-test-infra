@@ -27,11 +27,11 @@ const (
 	kernelDMIRelPath = "devices/virtual/dmi/id"
 	// mockDMIRelPath is the same directory inside the rendered tree.
 	mockDMIRelPath = pcisysfs.SysDevicesRelPath + "/virtual/dmi/id"
-	// driverRootRelPath is the driver root the NVIDIA DRA driver is pointed
-	// at. Its GPU kubelet plugin mounts that directory and nothing else of the
-	// node's, so the PCI tree is rendered a second time inside it, where
-	// NVIDIA_DRA_SYSFS_ROOT=/driver-root/sys finds it. Without it the plugin
-	// reads the node's real sysfs and publishes no pcieRoot or numaNode.
+	// driverRootRelPath is the driver root. It mirrors a node root, so the PCI
+	// tree is rendered a second time under it, at driver/sys, for consumers
+	// that see the node only through the driver root. The NVIDIA DRA driver's
+	// GPU kubelet plugin is one when PassthroughSupport is off, and
+	// NVIDIA_DRA_SYSFS_ROOT=/driver-root/sys is one way to point it there.
 	driverRootRelPath = "driver"
 )
 
