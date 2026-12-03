@@ -34,6 +34,7 @@ import (
 	sgpuprojection "github.com/NVIDIA/k8s-test-infra/internal/sgpu/projection"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/rackrender"
 	sgpurelease "github.com/NVIDIA/k8s-test-infra/internal/sgpu/release"
+	sgpustatus "github.com/NVIDIA/k8s-test-infra/internal/sgpu/status"
 	mokkalisters "github.com/NVIDIA/k8s-test-infra/pkg/generated/listers/api/v1alpha1"
 	"github.com/stretchr/testify/require"
 )
@@ -731,7 +732,10 @@ func TestRackUpdateIgnoresStatusAndFinalizerOnlyChanges(t *testing.T) {
 	t.Cleanup(queues.shutdown)
 	router := newEventRouter(inventories, racks, nodecatalog.New(), newPlacementRegistry(), queues)
 	var observed *mokkav1alpha1.SGPURack
-	router.observeRackStatus = func(rack *mokkav1alpha1.SGPURack) { observed = rack }
+	router.observeRackStatus = func(rack *mokkav1alpha1.SGPURack) bool {
+		observed = rack
+		return false
+	}
 
 	rack := testRack(testNode())
 	updated := rack.DeepCopy()
@@ -1121,7 +1125,9 @@ func TestProcessNextLogsReconciliationFailureToGlobalLogger(t *testing.T) {
 
 func TestProcessNextLogsRoutineCacheRetriesAtDebug(t *testing.T) {
 	// Replacing the process-wide logger precludes parallel execution.
-	for _, routine := range []error{sgpuinventory.ErrRackCacheStale, sgpuinventory.ErrAllocationInputChanged} {
+	for _, routine := range []error{
+		sgpuinventory.ErrRackCacheStale, sgpuinventory.ErrAllocationInputChanged, sgpustatus.ErrManifestBehind,
+	} {
 		core, logs := observer.New(zap.DebugLevel)
 		restore := zap.ReplaceGlobals(zap.New(core))
 		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())

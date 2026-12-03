@@ -1169,7 +1169,7 @@ type acceptanceNodeClient struct {
 	ownedAnnotations   map[string]map[string]struct{}
 	foreignLabels      map[string]map[string]struct{}
 	foreignAnnotations map[string]map[string]struct{}
-	watcher            *watch.RaceFreeFakeWatcher
+	watchers           []*watch.RaceFreeFakeWatcher
 	nextRV             int64
 	patches            int
 	nextPatchBarrier   *acceptancePatchBarrier
@@ -1204,33 +1204,35 @@ func (c *acceptanceNodeClient) List(context.Context, metav1.ListOptions) (*corev
 	return list, nil
 }
 
+// Watch opens a stream of its own for each call, as the API server does, so
+// controllers that overlap during a leader change each see every event. Events
+// are sent while the client is locked, so each stream receives the writes in
+// the order they happened. The initial events are sent before Watch returns,
+// into a fake watcher that holds 100 events and panics when one does not fit,
+// so a stream starts with at most 99 eligible Nodes and the bookmark.
 func (c *acceptanceNodeClient) Watch(_ context.Context, options metav1.ListOptions) (watch.Interface, error) {
 	c.mu.Lock()
-	// A controller that replaces a stopped one watches anew.
-	if c.watcher == nil || c.watcher.IsStopped() {
-		c.watcher = watch.NewRaceFreeFake()
-	}
-	watcher := c.watcher
-	initial := make([]*corev1.Node, 0, len(c.nodes))
+	defer c.mu.Unlock()
+	watcher := watch.NewRaceFreeFake()
+	c.watchers = append(slices.DeleteFunc(c.watchers, (*watch.RaceFreeFakeWatcher).IsStopped), watcher)
 	if options.SendInitialEvents != nil && *options.SendInitialEvents {
 		for _, node := range c.nodes {
 			if node.Labels[allocate.EligibleNodeLabel] == "true" {
-				initial = append(initial, node.DeepCopy())
+				watcher.Add(node.DeepCopy())
 			}
 		}
-	}
-	c.mu.Unlock()
-	if options.SendInitialEvents != nil && *options.SendInitialEvents {
-		go func() {
-			for _, node := range initial {
-				watcher.Add(node)
-			}
-			watcher.Action(watch.Bookmark, &corev1.Node{ObjectMeta: metav1.ObjectMeta{
-				ResourceVersion: "1", Annotations: map[string]string{metav1.InitialEventsAnnotationKey: "true"},
-			}})
-		}()
+		watcher.Action(watch.Bookmark, &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+			ResourceVersion: "1", Annotations: map[string]string{metav1.InitialEventsAnnotationKey: "true"},
+		}})
 	}
 	return watcher, nil
+}
+
+// notify sends an event to every open watch. The caller holds c.mu.
+func (c *acceptanceNodeClient) notify(event watch.EventType, node *corev1.Node) {
+	for _, watcher := range c.watchers {
+		watcher.Action(event, node.DeepCopy())
+	}
 }
 
 func (c *acceptanceNodeClient) Get(_ context.Context, name string, _ metav1.GetOptions) (*corev1.Node, error) {
@@ -1294,11 +1296,8 @@ func (c *acceptanceNodeClient) Patch(
 	c.patches++
 	updated.ResourceVersion = strconv.FormatInt(c.nextRV, 10)
 	c.nodes[name] = updated
-	watcher := c.watcher
+	c.notify(watch.Modified, updated)
 	c.mu.Unlock()
-	if watcher != nil {
-		watcher.Modify(updated.DeepCopy())
-	}
 	return updated.DeepCopy(), nil
 }
 
@@ -1319,22 +1318,20 @@ func (c *acceptanceNodeClient) create(node *corev1.Node) {
 		c.ownedAnnotations[node.Name] = map[string]struct{}{sgpumetadata.AssignmentAnnotation: {}}
 	}
 	setAcceptanceManagedFields(c.nodes[node.Name], c.ownedLabels[node.Name], c.ownedAnnotations[node.Name])
-	watcher := c.watcher
-	c.mu.Unlock()
-	if watcher != nil && node.Labels[allocate.EligibleNodeLabel] == "true" {
-		watcher.Add(node.DeepCopy())
+	if node.Labels[allocate.EligibleNodeLabel] == "true" {
+		c.notify(watch.Added, node)
 	}
+	c.mu.Unlock()
 }
 
 func (c *acceptanceNodeClient) replace(name string, replacement *corev1.Node) {
 	c.mu.Lock()
 	old := c.nodes[name]
 	delete(c.nodes, name)
-	watcher := c.watcher
-	c.mu.Unlock()
-	if watcher != nil && old != nil && old.Labels[allocate.EligibleNodeLabel] == "true" {
-		watcher.Delete(old.DeepCopy())
+	if old != nil && old.Labels[allocate.EligibleNodeLabel] == "true" {
+		c.notify(watch.Deleted, old)
 	}
+	c.mu.Unlock()
 	c.create(replacement)
 }
 
@@ -1350,11 +1347,8 @@ func (c *acceptanceNodeClient) update(name string, mutate func(*corev1.Node)) {
 	c.nextRV++
 	updated.ResourceVersion = strconv.FormatInt(c.nextRV, 10)
 	c.nodes[name] = updated
-	watcher := c.watcher
+	c.notify(watch.Modified, updated)
 	c.mu.Unlock()
-	if watcher != nil {
-		watcher.Modify(updated.DeepCopy())
-	}
 }
 
 func (c *acceptanceNodeClient) delete(name string) {
@@ -1365,11 +1359,10 @@ func (c *acceptanceNodeClient) delete(name string) {
 	delete(c.ownedAnnotations, name)
 	delete(c.foreignLabels, name)
 	delete(c.foreignAnnotations, name)
-	watcher := c.watcher
-	c.mu.Unlock()
-	if watcher != nil && old != nil && old.Labels[allocate.EligibleNodeLabel] == "true" {
-		watcher.Delete(old.DeepCopy())
+	if old != nil && old.Labels[allocate.EligibleNodeLabel] == "true" {
+		c.notify(watch.Deleted, old)
 	}
+	c.mu.Unlock()
 }
 
 func (c *acceptanceNodeClient) snapshot(name string) *corev1.Node {
@@ -1409,11 +1402,8 @@ func (c *acceptanceNodeClient) coOwn(name string, labelKeys, annotationKeys []st
 	c.nextRV++
 	updated.ResourceVersion = strconv.FormatInt(c.nextRV, 10)
 	c.nodes[name] = updated
-	watcher := c.watcher
+	c.notify(watch.Modified, updated)
 	c.mu.Unlock()
-	if watcher != nil {
-		watcher.Modify(updated.DeepCopy())
-	}
 }
 
 func findCondition(conditions []metav1.Condition, conditionType string) *metav1.Condition {

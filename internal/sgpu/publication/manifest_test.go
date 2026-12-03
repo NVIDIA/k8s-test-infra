@@ -317,6 +317,97 @@ func TestChangedSinceComparesEveryRecordedRevision(t *testing.T) {
 	}
 }
 
+func TestBehindWhenTheRecordNamesANewerRevisionOfAnInput(t *testing.T) {
+	t.Parallel()
+
+	manifest := Manifest{
+		RackSpecGeneration: 7,
+		InventoryRef:       mokkav1alpha1.SGPURackDependency{UID: "dev-uid", Generation: 3},
+		ProfileRef: mokkav1alpha1.SGPURackProfileDependency{
+			UID: "large-uid", Generation: 2, Revision: "large-revision-2",
+		},
+		AcceptedPolicies: []mokkav1alpha1.SGPURackDependency{
+			{UID: "inventory-warm-uid", Generation: 5},
+			{UID: "rack-hot-uid", Generation: 1},
+		},
+	}
+	require.False(t, manifest.Behind(nil), "a rack that was never published has no newer record")
+
+	tests := []struct {
+		name   string
+		record func(published *mokkav1alpha1.SGPURackPublication)
+		behind bool
+	}{
+		{name: "the same revisions", record: func(*mokkav1alpha1.SGPURackPublication) {}},
+		{
+			name: "older revisions of every input",
+			record: func(p *mokkav1alpha1.SGPURackPublication) {
+				p.RackSpecGeneration, p.InventoryRef.Generation, p.ProfileRef.Generation = 6, 2, 1
+				p.AcceptedPolicies[0].Generation = 4
+			},
+		},
+		{
+			name:   "a later rack spec",
+			record: func(p *mokkav1alpha1.SGPURackPublication) { p.RackSpecGeneration = 8 },
+			behind: true,
+		},
+		{
+			name:   "a later inventory generation",
+			record: func(p *mokkav1alpha1.SGPURackPublication) { p.InventoryRef.Generation = 4 },
+			behind: true,
+		},
+		{
+			name:   "a later profile generation",
+			record: func(p *mokkav1alpha1.SGPURackPublication) { p.ProfileRef.Generation = 3 },
+			behind: true,
+		},
+		{
+			name:   "a later policy generation",
+			record: func(p *mokkav1alpha1.SGPURackPublication) { p.AcceptedPolicies[1].Generation = 2 },
+			behind: true,
+		},
+		{
+			name: "a later inventory generation beside an older rack spec",
+			record: func(p *mokkav1alpha1.SGPURackPublication) {
+				p.RackSpecGeneration, p.InventoryRef.Generation = 6, 4
+			},
+			behind: true,
+		},
+		{
+			name: "another inventory at a later generation",
+			record: func(p *mokkav1alpha1.SGPURackPublication) {
+				p.InventoryRef = mokkav1alpha1.SGPURackDependency{UID: "dev-uid-0", Generation: 9}
+			},
+		},
+		{
+			name: "another profile at a later generation",
+			record: func(p *mokkav1alpha1.SGPURackPublication) {
+				p.ProfileRef.UID, p.ProfileRef.Generation = "large-uid-0", 9
+			},
+		},
+		{
+			name: "a policy only the record lists",
+			record: func(p *mokkav1alpha1.SGPURackPublication) {
+				p.AcceptedPolicies = append(p.AcceptedPolicies, mokkav1alpha1.SGPURackDependency{UID: "new-uid", Generation: 9})
+			},
+		},
+		{
+			name:   "a policy only the manifest lists",
+			record: func(p *mokkav1alpha1.SGPURackPublication) { p.AcceptedPolicies = p.AcceptedPolicies[:1] },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			published := manifest.Publication(1)
+			tt.record(published)
+
+			require.Equal(t, tt.behind, manifest.Behind(published))
+		})
+	}
+}
+
 func TestNextPublishesOnlyAChangedManifestUnderTheNextGeneration(t *testing.T) {
 	t.Parallel()
 
@@ -333,6 +424,11 @@ func TestNextPublishesOnlyAChangedManifestUnderTheNextGeneration(t *testing.T) {
 	require.NotSame(t, published, next)
 
 	require.Equal(t, changed.Publication(5), changed.Next(published))
+
+	behind := changed
+	behind.InventoryRef.Generation--
+	require.Equal(t, published, behind.Next(published),
+		"a manifest that names an older inventory never replaces the record, even beside a newer rack spec")
 }
 
 // world holds the cached inputs of one rack's runtime state.
