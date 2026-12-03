@@ -3,7 +3,10 @@
 
 package netdev
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // DefaultLLDPSocket is where the node's lldpd listens for lldpcli: a
 // directory of Mokka's own, so it never meets a node's own lldpd at
@@ -12,9 +15,9 @@ const DefaultLLDPSocket = "/run/nvml-mock/lldpd/lldpd.socket"
 
 // lldpdRunner runs the node's lldpd; tests replace it.
 type lldpdRunner interface {
-	// Start runs lldpd on ifaces and returns once its socket answers. The
-	// returned channel gets lldpd's exit.
-	Start(ifaces []string) (<-chan error, error)
+	// Start runs lldpd on ifaces and returns once its socket answers, or
+	// ctx ends. The returned channel gets lldpd's exit.
+	Start(ctx context.Context, ifaces []string) (<-chan error, error)
 	// Stop ends the running lldpd, if any, and removes its socket.
 	Stop()
 	// Neighbors lists the neighbors lldpd holds, by the node's port.
@@ -31,4 +34,16 @@ type lldpdOptions struct {
 	SocketGroup int
 	// SystemName is the name lldpd announces for the node.
 	SystemName string
+}
+
+// errCleanExit stands for lldpd's exit with status 0, which it only takes
+// when told to stop.
+var errCleanExit = errors.New("exit status 0")
+
+// exitError is lldpd's exit as an error, a clean exit included.
+func exitError(err error) error {
+	if err == nil {
+		return errCleanExit
+	}
+	return err
 }

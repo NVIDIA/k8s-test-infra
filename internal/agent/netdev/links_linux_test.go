@@ -178,6 +178,7 @@ func TestKernelLinksGoWithTheFarNamespace(t *testing.T) {
 // An LLDPDU sent on the far end arrives on the node end as a frame from the
 // far end's MAC to the LLDP multicast address.
 func TestKernelLinksSendLLDPToTheNodeEnd(t *testing.T) {
+	t.Parallel()
 	k, node, _ := openTestLinks(t)
 	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01"))
 	l, err := node.LinkByName("enp3s0f0np0")

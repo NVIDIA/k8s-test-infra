@@ -494,6 +494,10 @@ func nodeName() string {
 	if n := os.Getenv("NODE_NAME"); n != "" {
 		return n
 	}
-	n, _ := os.Hostname()
+	n, err := os.Hostname()
+	if err != nil {
+		// lldpd then announces its own host name.
+		zap.L().Warn("no node name for LLDP", zap.Error(err))
+	}
 	return n
 }

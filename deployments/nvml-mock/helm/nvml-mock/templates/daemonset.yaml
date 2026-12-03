@@ -226,7 +226,7 @@ spec:
             {{- end }}
             {{- if $nicSlots }}
             - --lldpd-socket={{ $lldpdSocketDir }}/lldpd.socket
-            - --lldpd-socket-group={{ dig "lldp" "socketGroup" 0 (.Values.nodeAgent | default dict) }}
+            - --lldpd-socket-group={{ dig "lldp" "socketGroup" 0 (.Values.nodeAgent | default dict) | int64 }}
             {{- end }}
             {{- if $runtime.enabled }}
             - --container-runtime={{ $runtime.type }}

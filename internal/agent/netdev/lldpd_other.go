@@ -16,8 +16,10 @@ func newLLDPD(lldpdOptions) lldpdRunner { return unsupportedLLDPD{} }
 
 type unsupportedLLDPD struct{}
 
-func (unsupportedLLDPD) Start([]string) (<-chan error, error) { return nil, errLLDPDUnsupported }
-func (unsupportedLLDPD) Stop()                                {}
+func (unsupportedLLDPD) Start(context.Context, []string) (<-chan error, error) {
+	return nil, errLLDPDUnsupported
+}
+func (unsupportedLLDPD) Stop() {}
 func (unsupportedLLDPD) Neighbors(context.Context) (map[string][]neighbor, error) {
 	return nil, errLLDPDUnsupported
 }

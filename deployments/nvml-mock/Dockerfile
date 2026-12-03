@@ -58,16 +58,18 @@ FROM nvcr.io/nvidia/k8s/container-toolkit:v1.20.2@sha256:58b5a82a618b531747e7c28
 # talk to the 1.0.18 that Ubuntu 24.04 ships, so the image builds 1.0.18 from
 # Debian trixie's source package, which apt verifies against trixie's signed
 # Release file, on the runtime's own bookworm base. No SNMP or XML: only
-# libevent, libcap and libbsd, about 2 MB.
+# libevent, libcap and libbsd, about 2 MB. It takes trixie's current
+# revision of 1.0.18, so a Debian update of the package doesn't break the
+# build, and fails if trixie moves to another release.
 FROM debian:trixie-slim AS lldpd-source
-ARG LLDPD_DEBIAN_VERSION=1.0.18-1
+ARG LLDPD_VERSION=1.0.18
 RUN set -eux; \
     sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources; \
     apt-get update; \
     apt-get install -y --no-install-recommends dpkg-dev; \
     mkdir /work; cd /work; \
-    apt-get source --only-source "lldpd=${LLDPD_DEBIAN_VERSION}"; \
-    mv "lldpd-${LLDPD_DEBIAN_VERSION%-*}" /src
+    apt-get source --only-source lldpd/trixie; \
+    mv "lldpd-${LLDPD_VERSION}" /src
 
 FROM debian:bookworm-slim AS lldpd
 RUN set -eux; \

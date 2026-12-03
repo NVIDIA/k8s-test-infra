@@ -1517,6 +1517,20 @@ tests:
               matchExpressions: [{key: mokka.nvidia.com/node-type, operator: NotIn, values: [KWOK]}]
             - {}
 
+  # Helm reads numbers as floats; a large group must still render as an
+  # integer the flag parses.
+  - it: should render a large lldpd socket group as an integer
+    set:
+      gpu:
+        profile: gb300
+      nodeAgent:
+        lldp:
+          socketGroup: 1000650000
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers[0].command
+          content: --lldpd-socket-group=1000650000
+
   - it: should mount the lldpd socket directory on a profile with NIC slots
     set:
       gpu:
