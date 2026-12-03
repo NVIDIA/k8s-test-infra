@@ -46,19 +46,9 @@ func (g *Graph) peerFirstHop(from Port, outPort uint8) (Port, bool) {
 func (g *Graph) peerNextHop(from Port, outPort uint8, hopIndex int) (Port, bool) {
 	var candidates []Port
 	for _, c := range g.ports {
-		if c.Local || !g.inSubnet(c) {
-			continue
+		if g.nextHop(from, c) {
+			candidates = append(candidates, c)
 		}
-		if c.PortGUID == from.PortGUID {
-			continue
-		}
-		if from.PodIP != "" && c.PodIP == from.PodIP {
-			continue
-		}
-		if from.CAName != "" && c.CAName != from.CAName {
-			continue
-		}
-		candidates = append(candidates, c)
 	}
 	if len(candidates) == 0 {
 		return Port{}, false
@@ -72,6 +62,18 @@ func (g *Graph) peerNextHop(from Port, outPort uint8, hopIndex int) (Port, bool)
 	}
 	idx %= len(candidates)
 	return candidates[idx], true
+}
+
+// nextHop reports whether c can be the port after from on a direct route: a
+// remote port in the subnet on another pod, of the same device name.
+func (g *Graph) nextHop(from, c Port) bool {
+	switch {
+	case c.Local || !g.inSubnet(c), c.PortGUID == from.PortGUID:
+		return false
+	case from.PodIP != "" && c.PodIP == from.PodIP:
+		return false
+	}
+	return from.CAName == "" || c.CAName == from.CAName
 }
 
 func (g *Graph) remotePorts(caName string) []Port {

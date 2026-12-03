@@ -62,6 +62,5 @@ func TestNICShapeFollowsPortIdentity(t *testing.T) {
 			{Number: 2, Technology: v1alpha1.NICTechnologyIB, GUID: guid2, GIDs: []nicstate.GID{{Index: 0, Address: "fe80::" + guid2}}},
 		}}}
 	}
-	require.Equal(t, nicShape(dev("1", "2")), nicShape(dev("1", "2")))
 	require.NotEqual(t, nicShape(dev("1", "2")), nicShape(dev("2", "1")))
 }

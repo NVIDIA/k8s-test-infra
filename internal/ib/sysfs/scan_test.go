@@ -120,7 +120,7 @@ func TestScan_AnyDeviceName(t *testing.T) {
 	}
 	ports, err := Scan(root)
 	require.NoError(t, err)
-	var names []string
+	names := make([]string, 0, len(ports))
 	for _, p := range ports {
 		names = append(names, p.CAName)
 	}

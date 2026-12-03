@@ -65,11 +65,7 @@ func (s *Simulator) stageNICSlots(state *agent.State) error {
 	}
 
 	s.recordShape(nicShape(state.NICs.Devices))
-	// Not simulating, no subnet manager sweeps.
-	var sweep []sweepPort
-	if simulating {
-		sweep = sweepPorts(state)
-	}
+	sweep := sweepPorts(state, simulating)
 	s.sweep.Store(&sweep)
 
 	if err := writeRDMASource(s.host, state.RDMASource); err != nil {
@@ -202,8 +198,12 @@ type sweepPort struct {
 }
 
 // sweepPorts are the node's InfiniBand ports, each with the LID the legacy
-// tree would give its HCA.
-func sweepPorts(state *agent.State) []sweepPort {
+// tree would give its HCA; none when the node isn't simulating, as no subnet
+// manager runs.
+func sweepPorts(state *agent.State, simulating bool) []sweepPort {
+	if !simulating {
+		return []sweepPort{}
+	}
 	var ports []sweepPort
 	for _, d := range state.NICs.Devices {
 		for _, p := range d.Ports {
