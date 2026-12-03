@@ -149,8 +149,8 @@ Kubernetes Node rebinding. Recreating an inventory with the same name produces
 a new identity because its UID changes.
 
 Logical Nodes may be unbound. A bound slot records the exact Kubernetes Node
-name and UID plus an assignment revision, so a same-name Node replacement is a
-different assignment. The revision is monotonic only within that exact Node
+name and UID plus an assignment generation, so a same-name Node replacement is a
+different assignment. The assignment generation is monotonic only within that exact Node
 UID. The controller preserves valid bindings and allocates free slots
 deterministically. It projects successful assignments onto the bound Node
 without forcing field ownership:
@@ -158,18 +158,18 @@ without forcing field ownership:
 - `mokka.nvidia.com/sgpu-assigned: "true"`
 - `nvidia.com/gpu.clique: <fabric UUID>.<clique ID>`
 - `mokka.nvidia.com/sgpu-assignment`: a versioned compact annotation containing
-  the Node UID, assignment revision, exact rack UID and logical coordinates,
-  and a rack delivery generation floor
+  the Node UID, assignment generation, exact rack UID and logical coordinates,
+  and a minimum rack published generation
 
 `SGPURack` remains the assignment authority. The assignment annotation is the
 publication and fencing record that makes an authoritative binding safe to
 serve; it is not a second assignment authority. Its rack generation is the
 minimum generation settled before that assignment was published, not a
-permanently exact generation. The leader increments the persisted revision with
+permanently exact generation. The leader increments the persisted assignment generation with
 a Kubernetes `resourceVersion`-guarded Node update for every assignment
 transition. On release it removes the assignment labels and binding details but
 retains a minimal unassigned annotation containing the exact Node UID and
-advanced revision. Thus a move, release, or later rebind cannot reuse an earlier
+advanced assignment generation. Thus a move, release, or later rebind cannot reuse an earlier
 fence.
 
 The controller does not overwrite incompatible values or fields owned by
@@ -178,7 +178,7 @@ ineligibility, inventory deletion, and rack deletion first remove compatible
 controller-owned Node metadata for the exact binding, while retaining the fence
 when the exact Node still exists. Finalizers keep the binding or rack until that
 cleanup is acknowledged. Missing Nodes and same-name replacements are treated
-as the exact old UID being absent; a replacement UID starts a new revision
+as the exact old UID being absent; a replacement UID starts a new assignment generation
 domain. Controller-owned racks use an inventory controller owner reference with
 `blockOwnerDeletion: false`; finalizers, rather than a blocking owner reference,
 coordinate projection cleanup. Racks owned by another object are not adopted.
@@ -269,27 +269,27 @@ Node name and UID. Any cache-synchronized ready control-plane replica may serve
 the request.
 
 Each response identifies the exact Kubernetes Node UID and carries its
-assignment revision plus the assigned rack's durable delivery generation. The
-elected leader advances the rack generation in `SGPURack.status.delivery`
+assignment generation plus the assigned rack's durable published generation. The
+elected leader advances the rack generation in `SGPURack.status.published`
 whenever an assignment or an accepted input to any effective runtime view in
 the rack changes. The status records the exact rack, inventory, profile, and
 accepted-policy revisions for that generation; it does not contain the
 effective runtime payload.
 
-The agent sends its last successfully applied Node UID, assignment revision,
-and rack delivery generation when polling. For the same Node UID it compares
-`(assignment revision, rack delivery generation)` lexicographically and accepts
-only a non-regressing pair. A higher assignment revision may therefore select a
-new rack whose delivery generation is numerically lower, while an equal
-assignment revision requires an equal or higher rack generation. Equal pairs
+The agent sends its last successfully applied Node UID, assignment generation,
+and rack published generation when polling. For the same Node UID it compares
+`(assignment generation, rack published generation)` lexicographically and accepts
+only a non-regressing pair. A higher assignment generation may therefore select a
+new rack whose published generation is numerically lower, while an equal
+assignment generation requires an equal or higher rack generation. Equal pairs
 are idempotent. An unassigned tombstone uses rack generation zero. A different
 Kubernetes Node UID starts a fresh ordering domain, but a response must still
 match the exact UID requested by that agent.
 
 A read replica serves assigned state only when its informer caches contain the
-exact Node UID, assignment revision, rack UID, logical coordinates, and
-authoritative binding. Its current cached rack delivery generation must be at
-least the floor in the assignment annotation, and its caches must contain the
+exact Node UID, assignment generation, rack UID, logical coordinates, and
+authoritative binding. Its current cached rack published generation must be at
+least the minimum in the assignment annotation, and its caches must contain the
 exact rack spec and complete dependency manifest for that current generation.
 The replica offers its current generation and requires the resulting pair not
 to precede the pair sent by the agent. Otherwise it returns retry/not-ready
@@ -328,7 +328,7 @@ before advancing either value. Kubernetes optimistic concurrency rejects a
 rack or Node update based on an older `resourceVersion`; the leader rereads and
 retries instead of publishing a locally chosen counter. Policy deletion and
 leadership changes therefore cannot reset or reuse a generation within a rack
-UID, and assignment transitions cannot reset or reuse a revision within a Node
+UID, and assignment transitions cannot reset or reuse an assignment generation within a Node
 UID. All cache-synchronized ready replicas may serve read-only agent requests
 from their local view while enforcing the publication and dependency checks
 described below.
@@ -870,7 +870,7 @@ spec:
       nodeRef:
         name: worker-06
         uid: 33427206-1021-4bd9-a6fb-c23737696e98
-        assignmentRevision: 7
+        assignmentGeneration: 7
       gpus:
         - index: 0
           uuid: GPU-18c43468-a120-56a8-acce-00213dc46934
@@ -883,7 +883,7 @@ spec:
 status:
   observedGeneration: 2
   assignedNodes: 1
-  delivery:
+  published:
     generation: 12
     rackSpecGeneration: 2
     inventoryRef:
@@ -906,7 +906,7 @@ status:
 ```
 
 The corresponding controller-owned Node projection is compact. It pins the
-assignment identity and publishes the rack generation floor established for
+assignment identity and records the minimum rack published generation established for
 that assignment:
 
 ```yaml
@@ -920,16 +920,16 @@ metadata:
     nvidia.com/gpu.clique: 612ee4ea-82ff-5045-bb7e-04c5f9617370.0
   annotations:
     mokka.nvidia.com/sgpu-assignment: >-
-      {"v":1,"nodeUID":"33427206-1021-4bd9-a6fb-c23737696e98","assignmentRevision":7,"assigned":true,"rack":{"name":"dev-training-0-cf4957078095","uid":"7f6db22d-f91b-4f98-a0d2-a408bc3b78a2"},"rackGroup":"training","rackIndex":0,"nodeIndex":0,"rackDeliveryGenerationFloor":12}
+      {"v":1,"nodeUID":"33427206-1021-4bd9-a6fb-c23737696e98","assignmentGeneration":7,"assigned":true,"rack":{"name":"dev-training-0-cf4957078095","uid":"7f6db22d-f91b-4f98-a0d2-a408bc3b78a2"},"rackGroup":"training","rackIndex":0,"nodeIndex":0,"minRackPublishedGeneration":12}
 ```
 
-`assignmentRevision` is allocated from this annotation and is monotonic only
+`assignmentGeneration` is allocated from this annotation and is monotonic only
 for its exact `nodeUID`. The matching `SGPURack.spec.nodes[].nodeRef` records
-the same revision so readers can verify that the publication describes the
-authoritative binding. `rackDeliveryGenerationFloor` is the generation whose
+the same generation so readers can verify that the publication describes the
+authoritative binding. `minRackPublishedGeneration` is the generation whose
 binding and dependency manifest were settled before publication. Later profile
-or policy revisions advance `SGPURack.status.delivery` without rewriting this
-annotation; those mutable revisions come from the current delivery manifest.
+or policy revisions advance `SGPURack.status.published` without rewriting this
+annotation; those mutable revisions come from the current published manifest.
 After release, the controller removes the assignment labels and retains only
 the fence:
 
@@ -937,13 +937,13 @@ the fence:
 metadata:
   annotations:
     mokka.nvidia.com/sgpu-assignment: >-
-      {"v":1,"nodeUID":"33427206-1021-4bd9-a6fb-c23737696e98","assignmentRevision":8,"assigned":false}
+      {"v":1,"nodeUID":"33427206-1021-4bd9-a6fb-c23737696e98","assignmentGeneration":8,"assigned":false}
 ```
 
 The absent rack generation in a tombstone is represented as zero on the wire.
-The tombstone prevents a cached response at revision 7 from restoring the old
+The tombstone prevents a cached response at assignment generation 7 from restoring the old
 binding. Deleting this Kubernetes Node ends the ordering domain; a Node later
-created with the same name has a different UID and starts its own revision
+created with the same name has a different UID and starts its own assignment generation
 sequence.
 
 ### SGPURuntimePolicy Apply Strategy
@@ -994,7 +994,7 @@ Conflicting policies are policies that:
 In this case, the oldest policy by Kubernetes `creationTimestamp` remains in
 force and all challenger policies are rejected as conflicting. Policy UID
 breaks a tie so the leader selects a deterministic winner and publishes the
-accepted set in each affected rack's delivery status. Policies are checked
+accepted set in each affected rack's `status.published`. Policies are checked
 oldest first and only against the policies already accepted, so a rejected
 challenger does not block a younger policy.
 
@@ -1013,6 +1013,8 @@ the exact Node UID's durable rack binding, selects the applicable accepted
 policies from its informer indexes, and computes the effective view using the
 precedence rules above.
 
+![Runtime view delivery](./img/runtime-view-delivery.svg)
+
 This lazy path scales with agent polling and the policies relevant to the
 requested coordinates instead of creating or rewriting an object for every
 possible target. Policy changes and deletions invalidate rebuildable indexes.
@@ -1021,7 +1023,7 @@ same specificity first: the oldest remaining policy at that level becomes
 effective, and only the absence of a same-level winner causes a field to fall
 back to a less-specific policy or profile default.
 
-`SGPURack.status.delivery` is the Kubernetes-authoritative ordering record for
+`SGPURack.status.published` is the Kubernetes-authoritative ordering record for
 this lazy computation. It contains a monotonically increasing generation, the
 observed rack spec generation, the inventory UID and generation, the profile
 UID, generation, and canonical revision, and the exact set of accepted policy
@@ -1033,7 +1035,7 @@ generation: a reader uses only those policies, so a stale policy-cache entry
 cannot reintroduce a deleted policy. A policy revision becomes effective for a
 rack only when the leader publishes it in this manifest.
 
-The leader updates the delivery record whenever the rack assignment, rendered
+The leader updates `status.published` whenever the rack assignment, rendered
 profile/default inputs, or accepted-policy set or content changes. A deletion
 that promotes a same-level challenger or exposes a less-specific value
 therefore advances the generation just like an addition or update. A profile
@@ -1053,27 +1055,29 @@ Assignment changes use two-phase publication because a rack binding and its
 Node projection cannot be changed in one Kubernetes transaction:
 
 1. The leader reads the exact Node UID and its persisted assignment annotation,
-   chooses the next assignment revision, and first changes the authoritative
+   chooses the next assignment generation, and first changes the authoritative
    `SGPURack` binding. A direct move removes the old binding before installing
-   the new one. An assigned `nodeRef` records the chosen revision. The leader
-   also advances each affected rack's delivery status with
+   the new one. An assigned `nodeRef` records the chosen assignment generation. The leader
+   also advances each affected rack's `status.published` with
    `resourceVersion`-guarded updates until the new binding and its dependency
    manifest are complete. A release ends this phase with no rack binding.
 2. Only after the authoritative binding, rack spec, and dependency manifest are
    settled, the leader publishes that completed state by updating the same
    exact Node with a fresh `resourceVersion`. An assignment annotation contains
-   the new revision, exact rack UID and coordinates, and the settled rack
-   delivery generation as its publication floor. A release publishes the new
-   revision as the minimal unassigned tombstone. Assignment labels are added or
+   the new assignment generation, exact rack UID and coordinates, and the settled rack
+   published generation as its `minRackPublishedGeneration`. A release publishes the new
+   assignment generation as the minimal unassigned tombstone. Assignment labels are added or
    removed with this projection update.
 
-The first assignment for a Node UID uses revision 1. Every subsequent move,
+![Two-phase publication](./img/two-phase-publication.svg)
+
+The first assignment for a Node UID uses assignment generation 1. Every subsequent move,
 release, and rebind advances it; a release followed later by a rebind therefore
-uses two distinct revisions. A failed Node update is reread and retried, so an
+uses two distinct assignment generations. A failed Node update is reread and retried, so an
 old writer cannot overwrite a newer fence. Reconciliation does not erase the
 annotation or reset the counter. After failover, a new leader reads the
 persisted rack and Node values: it completes an authoritative binding whose
-chosen next revision has not yet been published, recognizes an already matching
+chosen next assignment generation has not yet been published, recognizes an already matching
 publication as complete, or advances from the Node's greater persisted value
 when reconciling a superseding transition. An extra increment after ambiguous
 failure is harmless, but reuse or regression is not allowed.
@@ -1083,42 +1087,44 @@ all of the following:
 
 - the requested Kubernetes Node UID and its assignment annotation exactly;
 - an authoritative `SGPURack.spec.nodes[].nodeRef` with the same Node UID and
-  assignment revision at exactly the annotation's rack UID and logical
+  assignment generation at exactly the annotation's rack UID and logical
   coordinates;
-- the replica's current `SGPURack.status.delivery`, with a generation greater
-  than or equal to the annotation's `rackDeliveryGenerationFloor`, and the
+- the replica's current `SGPURack.status.published`, with a generation greater
+  than or equal to the annotation's `minRackPublishedGeneration`, and the
   exact current rack spec whose `metadata.generation` equals its
   `rackSpecGeneration`; and
 - every inventory, profile, and accepted-policy identity and revision in that
-  current delivery generation's complete dependency manifest.
+  current published generation's complete dependency manifest.
 
 The replica computes the payload from exactly that current manifest and offers
-`(assignmentRevision, currentRackDeliveryGeneration)`. Mutable profile and
+`(assignmentGeneration, currentRackPublishedGeneration)`. Mutable profile and
 policy revisions always come from the manifest, not from assignment-time Node
 metadata. For an unassigned response, the cached tombstone must match the
-requested Node UID and revision and the synchronized binding index must contain
+requested Node UID and assignment generation and the synchronized binding index must contain
 no rack binding for that UID. Any missing or unequal exact value, generation
-below the publication floor, partial publication phase, incomplete manifest, or
-offered pair older than the agent's last applied `(assignment revision, rack
-delivery generation)` yields retry/not-ready instead of replacement state. The
+below the annotation's minimum, partial publication phase, incomplete manifest, or
+offered pair older than the agent's last applied `(assignment generation, rack
+published generation)` yields retry/not-ready instead of replacement state. The
 effective per-node runtime payload itself remains lazy and is never written to
 Redis or Kubernetes.
 
+![Delivery pair order](./img/delivery-pair-order.svg)
+
 For example, an assignment published at `(7, 12)` remains valid after a profile
-or policy change advances that rack's delivery record to generation 13. A
+or policy change advances that rack's published generation to 13. A
 replica whose current complete view is generation 13 offers `(7, 13)`. A stale
 replica may still offer `(7, 12)` to an agent at `(7, 12)`, but after the agent
 applies `(7, 13)`, its last-applied pair makes that stale response regress and
 the replica returns retry/not-ready.
 
-If Node UID `N` moves from assignment `A` at revision 7 to `B` at revision 8,
-the new annotation's floor is published only after `B` and its current delivery
+If Node UID `N` moves from assignment `A` at assignment generation 7 to `B` at assignment generation 8,
+the new annotation's minimum is published only after `B` and its current published
 state are settled. A replica older than that transition cannot satisfy the
-floor and binding checks. Every cached response for `A` also sorts before the
+minimum and binding checks. Every cached response for `A` also sorts before the
 agent's applied `(8, G-B)` pair even when `A` and `B` use different rack UIDs and
 unrelated rack generation ranges. A lagging standby therefore cannot replay `A`
 after `B`. Deleting and recreating the Kubernetes Node ends `N`'s domain: the
-replacement UID may start again at revision 1, while responses for `N` fail the
+replacement UID may start again at assignment generation 1, while responses for `N` fail the
 exact-UID check.
 
 ## CRD Packaging
@@ -1376,7 +1382,7 @@ recomputation also conflicts with the simpler single-writer Kubernetes model.
 The selected design rejects eager fanout. All ready replicas index policy
 declarations and lazily compute only the exact Node view requested by an agent.
 Only the elected replica mutates Kubernetes resources; read replicas do not
-materialize views. Assignment-publication floors, current rack-scoped delivery
+materialize views. Assignment-time minimum generations, current rack-scoped published
 generations, and the agent's last-applied pair prevent a lagging read replica
 from rolling an agent back across either runtime changes or assignment
 transitions without per-Node policy fanout.

@@ -22,6 +22,10 @@ type YAMLConfig struct {
 	Devices        []DeviceOverride `json:"devices"`
 	NVLink         *NVLinkConfig    `json:"nvlink,omitempty"`
 
+	// ConfidentialCompute is the node-wide Confidential Computing state. CC is
+	// one switch per node on hardware, so it lives here rather than per device.
+	ConfidentialCompute *ConfidentialComputeConfig `json:"confidential_compute,omitempty"`
+
 	// PCIeTopology describes the root-complex / NUMA layout consumed by the
 	// pcibus simulator and the engine for NVLink topology, pairwise PCIe
 	// levels, and CPU/NUMA affinity. Optional; absent on PCIe-only profiles.
@@ -133,12 +137,22 @@ type DeviceConfig struct {
 	// Remapped rows
 	RemappedRows *RemappedRowsConfig `json:"remapped_rows,omitempty"`
 
+	// Bank remapper (Rubin and later)
+	BankRemapper *BankRemapperConfig `json:"bank_remapper,omitempty"`
+
 	// Display
 	Display *DisplayConfig `json:"display,omitempty"`
 
 	// Modes
 	PersistenceMode string `json:"persistence_mode,omitempty"`
 	ComputeMode     string `json:"compute_mode,omitempty"`
+
+	// BoardID is the board nvmlDeviceGetBoardId reports. Unset, it is derived
+	// from the PCI address, so every GPU is a board of its own. GPUs that share
+	// one, as the two GPUs behind a dual-GPU card's PLX switch do, answer
+	// nvmlDeviceOnSameBoard for each other and nvmlDeviceGetMultiGpuBoard 1:
+	// both follow from the shared ID, so neither can disagree with it.
+	BoardID *HexID `json:"board_id,omitempty"`
 
 	// AddressingMode is how the GPU reaches system-allocated memory: "hmm",
 	// "ats" or "none". It is a property of the host as much as the board —
@@ -230,11 +244,29 @@ type DeviceConfig struct {
 	// which falls back to the profile's nvlink.bw_mode.
 	NVLinkBwMode *uint8 `json:"nvlink_bw_mode,omitempty"`
 
+	// NVLinkBwModeSettleAtMs records when the last
+	// nvmlDeviceSetNvlinkBwModeAsync_v1 completes, in Unix milliseconds. Until
+	// then the device's fabric state reads IN_PROGRESS, which is how a caller
+	// of the asynchronous setter polls for completion. Zero means no
+	// asynchronous set is in flight.
+	NVLinkBwModeSettleAtMs int64 `json:"nvlink_bw_mode_settle_at_ms,omitzero"`
+
 	// NVLinkLowPowerThreshold records the threshold
 	// nvmlDeviceSetNvLinkDeviceLowPowerThreshold applied, in the 50us units
 	// the low-power field values report. Nil is the driver default, which is
 	// also what the reset sentinel restores.
 	NVLinkLowPowerThreshold *uint32 `json:"nvlink_low_power_threshold,omitempty"`
+
+	// CoCoGpusReady and CoCoAttackerAdvantage record the
+	// node-wide Confidential Compute writes. Only the `all:` bucket carries
+	// them, because the NVML setters take no device. Pointers so a recorded
+	// false or a value equal to the default still outranks the profile.
+	CoCoGpusReady *bool `json:"coco_gpus_ready,omitempty"`
+	// CoCoGpusRevoked records that the GPUs left the ready state on a
+	// driver that revokes CC work for good: until the driver reloads, which
+	// `nvml-mock-ctl reset` stands in for, no ready state can be set again.
+	CoCoGpusRevoked       *bool   `json:"coco_gpus_revoked,omitempty"`
+	CoCoAttackerAdvantage *uint64 `json:"coco_key_rotation_attacker_advantage,omitempty"`
 
 	// Platform describes where the board physically sits in a rack. When nil
 	// (default) nvmlDeviceGetPlatformInfo and nvmlDeviceGetModuleId report
@@ -774,6 +806,24 @@ type RowRemapHistogramConfig struct {
 	None    uint32 `json:"none,omitzero"`
 }
 
+// BankRemapperConfig describes the memory bank remapper Rubin and later GPUs
+// repair failing DRAM banks with: how many remappings are in use, whether one
+// waits for the next GPU reset, and how much spare capacity the bank groups
+// have left.
+type BankRemapperConfig struct {
+	ActiveRemappings   uint32                       `json:"active_remappings,omitzero"`
+	InactiveRemappings uint32                       `json:"inactive_remappings,omitzero"`
+	Pending            bool                         `json:"pending,omitzero"`
+	Histogram          *BankRemapperHistogramConfig `json:"histogram,omitempty"`
+}
+
+// BankRemapperHistogramConfig counts the bank groups that still have every
+// spare and those that have none left.
+type BankRemapperHistogramConfig struct {
+	MaxSpareGroups uint32 `json:"max_spare_groups,omitzero"`
+	NoSpareGroups  uint32 `json:"no_spare_groups,omitzero"`
+}
+
 // DisplayConfig defines display output settings
 type DisplayConfig struct {
 	Mode   string `json:"mode,omitempty"`
@@ -1141,7 +1191,8 @@ type XidErrorConfig struct {
 }
 
 // FabricConfig models the per-GPU NVLink fabric attributes that
-// nvmlDeviceGetGpuFabricInfo / nvmlDeviceGetGpuFabricInfoV expose for
+// nvmlDeviceGetGpuFabricInfo / nvmlDeviceGetGpuFabricInfoV /
+// nvmlDeviceGetGpuFabricInfo_v4 expose for
 // fabric-attached GPUs (Hopper+ / GB200 / GB300). All GPUs on the same
 // physical node share the same fabric config — the NVLink domain is a
 // node-level property.
@@ -1164,6 +1215,11 @@ type FabricConfig struct {
 	ClusterUUID string `json:"cluster_uuid,omitempty"`
 	// CliqueID is the clique within the cluster this GPU belongs to.
 	CliqueID uint32 `json:"clique_id,omitzero"`
+	// Cliques sets the per-type cliques nvmlDeviceGetGpuFabricInfo_v4
+	// reports where they differ from CliqueID, which every type the
+	// architecture reports follows by default. Entries of a type replace
+	// that type's default. The unicast-pointer clique is always CliqueID.
+	Cliques []FabricCliqueConfig `json:"cliques,omitempty"`
 	// State is the GPU registration state with the fabric manager.
 	// Defaults to "completed" (the healthy steady-state value). The
 	// special value "auto" couples the state to the fake fabricmanager's
@@ -1184,6 +1240,14 @@ type FabricConfig struct {
 	// A raw 0 means "the driver reported no health at all", which
 	// nvidia-smi renders as N/A for the whole Health block.
 	HealthMask *uint32 `json:"health_mask,omitempty"`
+}
+
+// FabricCliqueConfig is one clique of FabricConfig.Cliques.
+type FabricCliqueConfig struct {
+	// Type is "multicast_pointer", "unicast_logical_endpoint" or
+	// "multicast_logical_endpoint".
+	Type string `json:"type"`
+	ID   uint32 `json:"id"`
 }
 
 // FabricHealthConfig models the individual NVLink fabric health conditions

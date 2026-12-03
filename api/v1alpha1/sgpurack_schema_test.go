@@ -116,9 +116,13 @@ func TestSGPURackCRDDurableNodes(t *testing.T) {
 	node := nodes.Items.Schema
 	require.ElementsMatch(t, []string{"gpus", "index"}, node.Required)
 	nodeRef := schemaProperty(t, node, "nodeRef")
-	require.ElementsMatch(t, []string{"name", "uid"}, nodeRef.Required)
+	require.ElementsMatch(t, []string{"name", "uid"}, nodeRef.Required, "bindings without a generation stay valid")
 	require.NotEmpty(t, nodeRef.XValidations)
 	require.Equal(t, "size(self.uid) > 0", nodeRef.XValidations[0].Rule)
+	assignmentGeneration := schemaProperty(t, nodeRef, "assignmentGeneration")
+	require.Equal(t, "integer", assignmentGeneration.Type)
+	require.NotNil(t, assignmentGeneration.Minimum)
+	require.InDelta(t, 1, *assignmentGeneration.Minimum, 0)
 
 	gpus := schemaProperty(t, node, "gpus")
 	require.Equal(t, int64(1), *gpus.MinItems)
@@ -132,13 +136,48 @@ func TestSGPURackCRDObservedStatus(t *testing.T) {
 
 	schema := loadSGPURackCRD(t).Spec.Versions[0].Schema.OpenAPIV3Schema
 	status := schemaProperty(t, schema, "status")
-	require.Len(t, status.Properties, 3)
+	require.Len(t, status.Properties, 4)
 	require.Contains(t, status.Properties, "observedGeneration")
 	require.Contains(t, status.Properties, "assignedNodes")
+	require.Contains(t, status.Properties, "published")
+	require.Empty(t, status.Required, "racks without published state stay valid")
 
 	conditions := schemaProperty(t, status, "conditions")
 	require.Equal(t, "map", *conditions.XListType)
 	require.Equal(t, []string{"type"}, conditions.XListMapKeys)
+}
+
+func TestSGPURackCRDPublishedManifest(t *testing.T) {
+	t.Parallel()
+
+	status := schemaProperty(t, loadSGPURackCRD(t).Spec.Versions[0].Schema.OpenAPIV3Schema, "status")
+	published := schemaProperty(t, status, "published")
+	require.ElementsMatch(t, []string{"generation", "inventoryRef", "profileRef", "rackSpecGeneration"}, published.Required)
+	for _, counter := range []string{"generation", "rackSpecGeneration"} {
+		minimum := schemaProperty(t, published, counter).Minimum
+		require.NotNil(t, minimum, counter)
+		require.InDelta(t, 1, *minimum, 0, counter)
+	}
+
+	inventoryRef := schemaProperty(t, published, "inventoryRef")
+	require.ElementsMatch(t, []string{"generation", "uid"}, inventoryRef.Required)
+	require.NotEmpty(t, inventoryRef.XValidations)
+	require.Equal(t, "size(self.uid) > 0", inventoryRef.XValidations[0].Rule)
+
+	profileRef := schemaProperty(t, published, "profileRef")
+	require.ElementsMatch(t, []string{"generation", "revision", "uid"}, profileRef.Required)
+	require.Equal(t, "^[0-9a-f]{64}$", schemaProperty(t, profileRef, "revision").Pattern)
+	require.NotEmpty(t, profileRef.XValidations)
+	require.Equal(t, "size(self.uid) > 0", profileRef.XValidations[0].Rule)
+
+	policies := schemaProperty(t, published, "acceptedPolicies")
+	require.Equal(t, "map", *policies.XListType)
+	require.Equal(t, []string{"uid"}, policies.XListMapKeys)
+	require.NotNil(t, policies.Items)
+	require.NotNil(t, policies.Items.Schema)
+	require.ElementsMatch(t, []string{"generation", "uid"}, policies.Items.Schema.Required)
+	require.NotEmpty(t, policies.Items.Schema.XValidations)
+	require.Equal(t, "size(self.uid) > 0", policies.Items.Schema.XValidations[0].Rule)
 }
 
 func loadSGPURackCRD(t *testing.T) *apixv1.CustomResourceDefinition {

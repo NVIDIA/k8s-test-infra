@@ -30,35 +30,73 @@ type ProfileReference struct {
 	Revision string    `json:"revision"`
 }
 
-// Assignment is the versioned Node annotation derived from one exact logical rack Node.
+// Assignment is the versioned Node annotation derived from one exact logical
+// rack Node or, when Assigned is false, the tombstone a released Node keeps,
+// which EncodeTombstone writes. The field order is part of the format: the
+// projection controller compares annotations byte for byte.
 type Assignment struct {
-	Version   int              `json:"v"`
-	Inventory ObjectReference  `json:"inventory"`
-	Rack      ObjectReference  `json:"rack"`
-	Profile   ProfileReference `json:"profile"`
-	RackGroup string           `json:"rackGroup"`
-	RackIndex int32            `json:"rackIndex"`
-	NodeIndex int32            `json:"nodeIndex"`
-	NodeUID   types.UID        `json:"nodeUID"`
+	Version int       `json:"v"`
+	NodeUID types.UID `json:"nodeUID"`
+
+	// Generation is the Node UID's assignment generation. It grows each time
+	// the Node is bound, moved, or released.
+	Generation int64 `json:"assignmentGeneration,omitempty"`
+
+	Assigned  bool            `json:"assigned"`
+	Rack      ObjectReference `json:"rack"`
+	RackGroup string          `json:"rackGroup"`
+	RackIndex int32           `json:"rackIndex"`
+	NodeIndex int32           `json:"nodeIndex"`
+
+	// MinRackPublishedGeneration is the lowest rack published generation a
+	// replica may serve with this assignment.
+	MinRackPublishedGeneration int64 `json:"minRackPublishedGeneration,omitempty"`
+
+	// Inventory and Profile are optional: MEP0001's annotation names neither.
+	Inventory ObjectReference  `json:"inventory,omitzero"`
+	Profile   ProfileReference `json:"profile,omitzero"`
 }
 
-// EncodeAssignment serializes the compact annotation without whitespace.
+// tombstone names only the Node UID and its latest assignment generation.
+type tombstone struct {
+	Version    int       `json:"v"`
+	NodeUID    types.UID `json:"nodeUID"`
+	Generation int64     `json:"assignmentGeneration"`
+	Assigned   bool      `json:"assigned"`
+}
+
+// EncodeAssignment serializes the compact annotation without whitespace. It
+// carries no assignment generation or minimum rack published generation.
 func EncodeAssignment(rack *mokkav1alpha1.SGPURack, slot *mokkav1alpha1.SGPURackNode) (string, error) {
 	if rack == nil || rack.Name == "" || rack.UID == "" || slot == nil || slot.NodeRef == nil || slot.NodeRef.UID == "" {
 		return "", errors.New("assignment requires exact rack, logical Node, and Kubernetes Node identities")
 	}
 	encoded, err := json.Marshal(Assignment{
 		Version:   AssignmentVersion,
-		Inventory: ObjectReference{Name: rack.Spec.InventoryRef.Name, UID: rack.Spec.InventoryRef.UID},
+		NodeUID:   slot.NodeRef.UID,
+		Assigned:  true,
 		Rack:      ObjectReference{Name: rack.Name, UID: rack.UID},
-		Profile:   ProfileReference{Name: rack.Spec.ProfileRef.Name, UID: rack.Spec.ProfileRef.UID, Revision: rack.Spec.ProfileRef.Revision},
 		RackGroup: rack.Spec.Identity.RackGroup,
 		RackIndex: rack.Spec.Identity.RackIndex,
 		NodeIndex: slot.Index,
-		NodeUID:   slot.NodeRef.UID,
+		Inventory: ObjectReference{Name: rack.Spec.InventoryRef.Name, UID: rack.Spec.InventoryRef.UID},
+		Profile:   ProfileReference{Name: rack.Spec.ProfileRef.Name, UID: rack.Spec.ProfileRef.UID, Revision: rack.Spec.ProfileRef.Revision},
 	})
 	if err != nil {
 		return "", fmt.Errorf("encode Node assignment: %w", err)
+	}
+	return string(encoded), nil
+}
+
+// EncodeTombstone serializes the unassigned annotation a released Node keeps
+// with its latest assignment generation.
+func EncodeTombstone(nodeUID types.UID, generation int64) (string, error) {
+	if nodeUID == "" || generation < 1 {
+		return "", errors.New("tombstone requires an exact Node UID and an assignment generation of at least 1")
+	}
+	encoded, err := json.Marshal(tombstone{Version: AssignmentVersion, NodeUID: nodeUID, Generation: generation})
+	if err != nil {
+		return "", fmt.Errorf("encode Node assignment tombstone: %w", err)
 	}
 	return string(encoded), nil
 }

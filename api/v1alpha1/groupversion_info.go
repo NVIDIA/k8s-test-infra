@@ -41,6 +41,10 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&SGPURuntimePolicyList{},
 		&SGPURack{},
 		&SGPURackList{},
+		&SNICProfile{},
+		&SNICProfileList{},
+		&SGPURackAllocation{},
+		&SGPURackAllocationList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil

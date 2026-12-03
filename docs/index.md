@@ -73,10 +73,14 @@ topology, counters and failures are synthesised.
   firmware interfaces.
 - Reproducing hardware faults, race conditions and timing with physical
   fidelity.
-- Running a workload *on* a MIG slice, and Confidential Computing. Creating,
-  destroying and enumerating partitions is simulated — see
-  [MIG partitioning](guides/mig/README.md) — but there is no CUDA, so a slice admits a
-  pod without running kernels for it.
+- Running a workload *on* a MIG slice. Creating, destroying and enumerating
+  partitions is simulated — see [MIG partitioning](guides/mig/README.md) — but
+  there is no CUDA, so a slice admits a pod without running kernels for it.
+- Confidential Computing protection and attestation. The CC mode, ready state
+  and memory split are simulated — see
+  [Confidential Computing](configuration.md#confidential-computing) — but
+  nothing is firewalled or encrypted, and the attestation report and
+  certificates are placeholders that no verifier accepts.
 
 ## Tested consumers
 
@@ -89,6 +93,7 @@ topology, counters and failures are synthesised.
 | NVIDIA GPU Operator      | The full operand stack installs and its validator starts                                  |
 | DCGM / dcgm-exporter     | Telemetry, time-varying power, and injected Xid errors                                    |
 | Run:ai fake-gpu-operator | Profile ConfigMaps published in the shape its discovery expects                           |
+| HAMi                     | Pods share a GPU through `nvidia.com/gpumem`, and each sees its own cap in `nvidia-smi`   |
 | Slurm via Slinky         | `slurmd` autodetects the GPUs as GRES, and `srun --gres=gpu:N` jobs schedule against them |
 | Topograph                | NVLink cliques become per-node accelerator-domain labels for topology-aware schedulers    |
 

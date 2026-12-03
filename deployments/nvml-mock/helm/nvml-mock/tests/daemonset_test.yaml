@@ -275,6 +275,34 @@ tests:
               fieldRef:
                 fieldPath: spec.nodeName
 
+  # The node agent records Events on its own pod: it needs the pod's identity
+  # and, alone in the pod, an API token.
+  - it: should give the node agent its pod and a token of its own
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: POD_UID
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.uid
+      - contains:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          content:
+            name: node-agent-token
+            mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+            readOnly: true
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: node-agent-token
+            mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+            readOnly: true
+          any: true
+
   - it: should point MOCK_NVML_CONFIG at the mounted ConfigMap
     # Without this env var, nvidia-smi run inside the daemonset pod (e.g.
     # `kubectl exec ds/nvml-mock -- nvidia-smi`) cannot locate the GPU
@@ -1203,8 +1231,8 @@ tests:
   # The agent reads the node's DMI attributes and reproduces them inside the
   # rendered PCI tree, because serving that tree at /sys/devices replaces the
   # directory /sys/class/dmi/id resolves into and the runtime's bind-mount
-  # targets have to survive it. Read-only: the agent never writes to /sys.
-  - it: should mount the node's sysfs read-only in the agent alone
+  # targets have to survive it. Propagation also publishes the NUMA mounts.
+  - it: should propagate the node sysfs mounts in the agent alone
     set:
       allocationWatcher:
         enabled: true
@@ -1214,7 +1242,7 @@ tests:
           content:
             name: node-sysfs
             mountPath: /host/sys
-            readOnly: true
+            mountPropagation: Bidirectional
       # The watcher reads the kubelet's pod-resources socket, not the node's
       # sysfs, and the volume is the whole of /sys.
       - notContains:
@@ -1222,7 +1250,7 @@ tests:
           content:
             name: node-sysfs
             mountPath: /host/sys
-            readOnly: true
+            mountPropagation: Bidirectional
       - contains:
           path: spec.template.spec.volumes
           content:
@@ -1462,3 +1490,22 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: "values don't meet the specifications of the schema(s) in the following chart(s):\nnvml-mock:\n- at '/nodeAgent/kernelLog': additional properties 'enable' not allowed\n"
+
+  - it: keeps all alternative placement terms off labeled KWOK nodes
+    set:
+      kwok.enabled: true
+      controlPlane.enabled: true
+      affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms:
+        - matchExpressions: [{key: pool, operator: In, values: [blue]}]
+        - matchFields: [{key: metadata.name, operator: In, values: [worker]}]
+        - {}
+    asserts:
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms
+          value:
+            - matchExpressions:
+                - {key: pool, operator: In, values: [blue]}
+                - {key: mokka.nvidia.com/node-type, operator: NotIn, values: [KWOK]}
+            - matchFields: [{key: metadata.name, operator: In, values: [worker]}]
+              matchExpressions: [{key: mokka.nvidia.com/node-type, operator: NotIn, values: [KWOK]}]
+            - {}

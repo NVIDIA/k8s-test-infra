@@ -26,13 +26,18 @@ import (
 // Agent is the reconciler and supervisor for all simulators.
 type Agent struct {
 	simulators      []Simulator
+	enrichers       []Enricher
 	source          StateSource
 	log             *zap.Logger
 	shutdownTimeout time.Duration
 	stagingLockPath string
-	live            atomic.Pointer[health.Probe] // last Stage wave outcome, served on /healthz
-	staged          atomic.Bool                  // latest Stage wave completed; false while restaging and during teardown
-	applied         atomic.Bool                  // an Apply wave has returned, successfully or not
+	// enrichRetryFirst is the first delay before a failed enrichment is retried.
+	enrichRetryFirst time.Duration
+	live             atomic.Pointer[health.Probe] // last Stage wave outcome, served on /healthz
+	staged           atomic.Bool                  // latest Stage wave completed; false while restaging and during teardown
+	applied          atomic.Bool                  // an Apply wave has returned, successfully or not
+	nicStatus        atomic.Pointer[string]       // what the node does about an ignored NIC declaration, if one was
+	events           Events
 
 	// Daemons launch into this group from reconcile but bind to supervisorCtx,
 	// so they outlive the reconcile that started them.
@@ -44,12 +49,34 @@ type Agent struct {
 
 // Config carries Agent constructor arguments.
 type Config struct {
-	Simulators      []Simulator
+	Simulators []Simulator
+	// Enrichers run in this order on each new State, before Stage.
+	Enrichers       []Enricher
 	Source          StateSource
 	Log             *zap.Logger
 	ShutdownTimeout time.Duration
 	StagingLockPath string
+	// Events records what an operator should see on the node agent's pod.
+	// Nil records nothing.
+	Events Events
 }
+
+// Events records Kubernetes Events on the node agent's pod.
+type Events interface {
+	Warning(reason, message string)
+	Normal(reason, message string)
+}
+
+// Event reasons the agent records.
+const (
+	ReasonNICDeclarationIgnored  = "NICDeclarationIgnored"
+	ReasonNICDeclarationResolved = "NICDeclarationResolved"
+)
+
+type noEvents struct{}
+
+func (noEvents) Warning(string, string) {}
+func (noEvents) Normal(string, string)  {}
 
 // New returns an Agent from cfg.
 func New(cfg Config) *Agent {
@@ -57,12 +84,18 @@ func New(cfg Config) *Agent {
 		cfg.ShutdownTimeout = 30 * time.Second
 	}
 	a := &Agent{
-		simulators:      cfg.Simulators,
-		source:          cfg.Source,
-		log:             cfg.Log,
-		shutdownTimeout: cfg.ShutdownTimeout,
-		stagingLockPath: cfg.StagingLockPath,
-		started:         make(map[string]bool),
+		simulators:       cfg.Simulators,
+		enrichers:        cfg.Enrichers,
+		source:           cfg.Source,
+		log:              cfg.Log,
+		shutdownTimeout:  cfg.ShutdownTimeout,
+		stagingLockPath:  cfg.StagingLockPath,
+		enrichRetryFirst: enrichRetryFirst,
+		events:           cfg.Events,
+		started:          make(map[string]bool),
+	}
+	if a.events == nil {
+		a.events = noEvents{}
 	}
 	a.setLive(health.OK())
 	return a
@@ -107,6 +140,11 @@ func (a *Agent) Readiness() health.Probe {
 			probe.OK = false
 		}
 		probe.Components[sim.Name()] = health.Probe{OK: ready}
+	}
+	// A bad NIC declaration degrades the node rather than failing it: its GPUs
+	// still serve, so readiness stays up and says what the node does instead.
+	if status := a.nicStatus.Load(); status != nil && *status != "" {
+		probe.Components["nics"] = health.Probe{OK: true, Reason: *status}
 	}
 	return probe
 }
@@ -159,7 +197,8 @@ func (a *Agent) Run(ctx context.Context) error {
 func (a *Agent) reconcileLoop(ctx context.Context) error {
 	updates := a.source.Watch(ctx)
 	requeues := a.requeues(ctx)
-	var latest *State
+	var latest *State // the last fully enriched State
+	var pending pendingState
 	for {
 		select {
 		case <-ctx.Done():
@@ -170,6 +209,8 @@ func (a *Agent) reconcileLoop(ctx context.Context) error {
 			if latest != nil {
 				a.reconcileLogged(ctx, latest)
 			}
+		case <-pending.retry:
+			latest = a.enrichOrRetry(ctx, &pending, latest)
 		case u, ok := <-updates:
 			if !ok {
 				return nil // source closed
@@ -178,8 +219,11 @@ func (a *Agent) reconcileLoop(ctx context.Context) error {
 				a.log.Warn("state source error; keeping cached state", zap.Error(u.Err))
 				continue
 			}
-			latest = u.State
-			a.reconcileLogged(ctx, u.State)
+			// Enrich once per new State: a requeue reuses the result, so a
+			// node change alone never produces a different layout. A new
+			// State replaces one that is still waiting to be enriched.
+			pending = pendingState{state: u.State}
+			latest = a.enrichOrRetry(ctx, &pending, latest)
 		}
 	}
 }
@@ -218,13 +262,16 @@ func (a *Agent) requeues(ctx context.Context) <-chan struct{} {
 	return merged
 }
 
-// reconcile runs Stage on all simulators in parallel, waits for the barrier,
+// reconcile prepares host transitions, runs Stage in parallel, waits for the barrier,
 // starts (or reloads) the daemons, then runs Apply on all appliers in parallel.
 //
-// Only the Stage wave holds the staging lock: it rewrites the tree NRI injects,
+// Stage holds the staging lock while replacing the tree NRI injects,
 // while the daemons and Apply publish nothing NRI reads when it decides.
 func (a *Agent) reconcile(ctx context.Context, state *State) error {
-	if err := a.withStagingLock(ctx, func() error { return a.stage(ctx, state) }); err != nil {
+	a.reportNICs(state)
+	if err := a.withStagingLock(ctx, func() error {
+		return a.stage(ctx, state)
+	}); err != nil {
 		return err
 	}
 	// Open the gate only after the lock is released, so NRI can always take its
@@ -286,6 +333,16 @@ func (a *Agent) withStagingLock(ctx context.Context, fn func() error) (err error
 // fails liveness, so kubelet restarts the agent into a fresh reconcile.
 func (a *Agent) stage(ctx context.Context, state *State) error {
 	a.staged.Store(false)
+	for _, sim := range a.simulators {
+		prep, ok := sim.(StagePreparer)
+		if !ok {
+			continue
+		}
+		if err := prep.PrepareStage(ctx, state); err != nil {
+			a.setLive(health.Unhealthy("prepare stage failed: %s", sim.Name()))
+			return fmt.Errorf("prepare stage %s: %w", sim.Name(), err)
+		}
+	}
 	// Stage wave: all simulators run concurrently and are fully isolated from
 	// each other — a failure never cancels sibling goroutines. All errors are
 	// collected; if any Stage failed the Apply wave is skipped entirely, because
@@ -391,4 +448,21 @@ func applierName(a Applier) string {
 		return n.Name()
 	}
 	return fmt.Sprintf("%T", a)
+}
+
+// reportNICs publishes what the node does about its NIC declaration on
+// /readyz, and logs and records an Event when that changes, so a bad edit is
+// reported once rather than on every reconcile.
+func (a *Agent) reportNICs(state *State) {
+	status := state.NICStatus()
+	prev := a.nicStatus.Swap(&status)
+	switch {
+	case prev != nil && *prev == status:
+	case status != "":
+		a.log.Error(status)
+		a.events.Warning(ReasonNICDeclarationIgnored, status)
+	case prev != nil && *prev != "":
+		a.log.Info("NIC declaration resolved")
+		a.events.Normal(ReasonNICDeclarationResolved, "NIC declaration resolved")
+	}
 }

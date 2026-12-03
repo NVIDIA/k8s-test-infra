@@ -168,6 +168,7 @@ func (e *Engine) createDevicesFromYAML(server *MockServer, base *mockserver.Serv
 	// (read-only) by every device, replacing the single shared *NVLinkConfig
 	// pointer that previously made every GPU report identical links.
 	fabric := BuildNodeFabric(e.config)
+	coco := e.cocoProfile()
 	for _, w := range fabric.Validate() {
 		warnLog("[ENGINE] NVLink topology: %s\n", w)
 	}
@@ -202,8 +203,27 @@ func (e *Engine) createDevicesFromYAML(server *MockServer, base *mockserver.Serv
 		)
 		server.configurableDevices[i].absentNotSupported = absentNotSupported
 		server.configurableDevices[i].driverVersion = configuredDriver(e.config)
+		server.configurableDevices[i].setCoCo(coco)
 
 		debugLog("[ENGINE] Created device %d: uuid=%s pci=%s\n", i, uuid, pciBusID)
+	}
+	markSharedBoards(server.configurableDevices[:])
+}
+
+// markSharedBoards flags every GPU whose board ID another GPU also reports,
+// which is what GetMultiGpuBoard answers. It runs once all devices exist, since
+// whether a board is shared is a property of the node, not of one profile entry.
+func markSharedBoards(devices []*ConfigurableDevice) {
+	onBoard := make(map[uint32]int, len(devices))
+	for _, dev := range devices {
+		if dev != nil {
+			onBoard[dev.boardID]++
+		}
+	}
+	for _, dev := range devices {
+		if dev != nil {
+			dev.multiGPUBoard = onBoard[dev.boardID] > 1
+		}
 	}
 }
 

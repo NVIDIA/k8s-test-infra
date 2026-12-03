@@ -9,10 +9,12 @@ import (
 	"time"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/migcaps"
+	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 )
 
 // State is the compiled desired simulation state the agent reconciles toward.
-// It maps 1:1 to what MEP-0001's Control Plane will emit.
+// It maps 1:1 to what MEP-0001's Control Plane will emit, except for the
+// fields an Enricher fills from this node.
 type State struct {
 	Generation int64
 	Node       NodeMeta
@@ -23,6 +25,18 @@ type State struct {
 	Fabric     FabricState
 	IMEX       IMEXState
 	MIG        MIGState
+	// NICs is the node's resolved NIC state (MEP-0016): empty for a profile
+	// without NIC slots. It is reported, not rendered, until the ib simulator
+	// renders it (#1355); NodeShape.Network drives what the node shows. When
+	// the NIC declaration is invalid, it is the state last accepted, if that
+	// still fits the node's GPUs, or no NICs, with the GPUs and root ports.
+	NICs nicstate.NICs
+	// NICError says why the NIC declaration was ignored; empty when it
+	// resolved. A bad NIC declaration never stops the GPUs from rendering.
+	NICError string
+	// NICsKept is set when NICs is the state last resolved, kept in place of
+	// the declaration NICError names.
+	NICsKept bool
 	// ConfigRaw holds the raw YAML profile bytes so gpudriver can write the
 	// engine config without re-deriving it from the narrower State fields.
 	// TODO(https://github.com/NVIDIA/k8s-test-infra/issues/717): replace with Profile/Runtime *config.YAMLConfig split — Profile carries
@@ -287,6 +301,30 @@ type NodeShape struct {
 	NumGPUs     int
 	Topology    PCIeTopology
 	Network     NetworkShape
+	// NUMA is set by the NUMA enricher, never by a source. It is nil when
+	// NUMA simulation is disabled or the layout could not be resolved.
+	NUMA *NUMATopology
+}
+
+// NUMATopology is the shared host-resolved layout. Simulators must treat it as
+// read-only; CPU IDs and memory amounts come from the node, not invented capacity.
+type NUMATopology struct {
+	Zones []NUMAZone `json:"zones"`
+	GPUs  []NUMAGPU  `json:"gpus,omitempty"`
+}
+
+// NUMAGPU records the locality published for an active GPU's PCI function.
+// A NUMANode of -1 preserves the PCI renderer's unknown locality.
+type NUMAGPU struct {
+	PCIBusID string `json:"pciBusID"`
+	NUMANode int    `json:"numaNode"`
+}
+
+// NUMAZone describes one simulated zone using real online CPU IDs.
+type NUMAZone struct {
+	ID       int    `json:"id"`
+	CPUs     []int  `json:"cpus"`
+	MemoryKB uint64 `json:"memoryKB"`
 }
 
 // NetworkShape describes the simulated InfiniBand HCAs attached to the node.
@@ -377,7 +415,13 @@ type FabricState struct {
 
 // IMEXState describes the IMEX capability surface for the DRA compute-domain plugin.
 type IMEXState struct {
-	Enabled   bool
+	// Enabled stages what the NVIDIA kernel module registers on every node it
+	// loads on: the IMEX device numbers in /proc/devices and the
+	// fabric-imex-mgmt capability.
+	Enabled bool
+	// MultiNode also stages channel0 and the IMEX node software, which only a
+	// board whose NVLink domain spans nodes uses.
+	MultiNode bool
 	IMEXMajor int
 	CapsMajor int
 }
@@ -467,4 +511,18 @@ type Update struct {
 	State *State
 	Err   error
 	At    time.Time
+}
+
+// NICStatus says what the node does about an ignored NIC declaration, for
+// the log, the node agent's Event and /readyz; empty when the declaration
+// resolved.
+func (s *State) NICStatus() string {
+	switch {
+	case s.NICError == "":
+		return ""
+	case s.NICsKept:
+		return "NIC declaration ignored, keeping the NICs last resolved: " + s.NICError
+	default:
+		return "NIC declaration ignored, the node has no NICs until it resolves: " + s.NICError
+	}
 }

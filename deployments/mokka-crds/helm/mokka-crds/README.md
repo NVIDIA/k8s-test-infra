@@ -2,9 +2,12 @@
 
 CRDs for the `mokka.nvidia.com/v1alpha1` API group:
 
-- `SGPUProfile`
+- `SGPURackProfile`
 - `SGPUInventory`
 - `SGPURuntimePolicy`
+- `SGPURack`
+- `SGPURackAllocation`
+- `SNICProfile`
 
 ## Install
 

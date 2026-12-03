@@ -345,7 +345,7 @@ func TestReconcileRejectsAggregateCapacityBeforeAllocationOrWrites(t *testing.T)
 		h.mokka.MokkaV1alpha1().SGPUInventories(),
 		h.mokka.MokkaV1alpha1().SGPURacks(),
 		sgpurelease.GateFunc(func(sgpurelease.Cleanup) bool { return false }),
-		allocation,
+		allocation, DefaultKWOKShardName,
 	)
 	h.mokka.Fake.ClearActions()
 
@@ -381,7 +381,7 @@ func TestReconcileRejectsAdmittedMaximumPerGroupBeforeProfileResolution(t *testi
 		h.mokka.MokkaV1alpha1().SGPUInventories(),
 		h.mokka.MokkaV1alpha1().SGPURacks(),
 		sgpurelease.GateFunc(func(sgpurelease.Cleanup) bool { return false }),
-		allocation,
+		allocation, DefaultKWOKShardName,
 	)
 	h.mokka.Fake.ClearActions()
 
@@ -686,7 +686,7 @@ func TestReconcileProjectedLabelSelectorRetainsBindingWithoutWrites(t *testing.T
 
 	invalid, err := h.mokka.MokkaV1alpha1().SGPUInventories().Get(ctx, inventory.Name, metav1.GetOptions{})
 	require.NoError(t, err)
-	invalid.Spec.RackGroups[0].Placement.NodeSelector = &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
+	invalid.Spec.RackGroups[0].Placement.NodeSelector = &mokkav1alpha1.RackNodeSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
 		Key: sgpumetadata.CliqueLabel, Operator: metav1.LabelSelectorOpExists,
 	}}}
 	invalid.Generation++
@@ -699,7 +699,7 @@ func TestReconcileProjectedLabelSelectorRetainsBindingWithoutWrites(t *testing.T
 	require.NoError(t, err)
 	require.False(t, result.Accepted)
 	require.Equal(t,
-		`rack group "group" selector: selector must not reference controller-owned label "`+sgpumetadata.CliqueLabel+`"`,
+		`rack group "group" selector: rack-group placement selector cannot use reserved label "`+sgpumetadata.CliqueLabel+`"`,
 		result.ValidationError,
 	)
 	require.Empty(t, result.CleanupNeeded)
@@ -751,7 +751,7 @@ func TestReconcileUsesCurrentInventoryOverStaleListSnapshot(t *testing.T) {
 
 	current := inventory.DeepCopy()
 	current.Finalizers = []string{InventoryFinalizer}
-	current.Spec.RackGroups[0].Placement.NodeSelector = &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
+	current.Spec.RackGroups[0].Placement.NodeSelector = &mokkav1alpha1.RackNodeSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
 		Key: sgpumetadata.AssignedLabel, Operator: metav1.LabelSelectorOpExists,
 	}}}
 	h.mokka.Fake.ClearActions()
@@ -795,6 +795,45 @@ func TestReconcileRendersRecreatedProfileWithoutMovingBindings(t *testing.T) {
 	require.Equal(t, recreated.UID, got.Spec.ProfileRef.UID)
 	require.Equal(t, "0000:03:00.0", got.Spec.Nodes[0].GPUs[1].PCIAddress)
 	require.Equal(t, node.UID, got.Spec.Nodes[0].NodeRef.UID)
+}
+
+func TestReconcileKeepsAssignmentGenerationOfRetainedBinding(t *testing.T) {
+	ctx := t.Context()
+	profile := testProfile("p", "old-profile-uid", 1, 2, 1)
+	inventory := testInventory("inventory", "inventory-uid", "p", 1)
+	node := testNode("node", "node-uid", 1, map[string]string{"pool": "gpu"})
+	h := newHarness(t, []runtime.Object{profile, inventory}, []*corev1.Node{node})
+	_, err := h.reconcile(ctx, inventory.Name)
+	require.NoError(t, err)
+
+	name := rackrender.RackName(inventory.Name, inventory.UID, "group", 0)
+	rack, err := h.mokka.MokkaV1alpha1().SGPURacks().Get(ctx, name, metav1.GetOptions{})
+	require.NoError(t, err)
+	rack.Spec.Nodes[0].NodeRef.AssignmentGeneration = 7
+	_, err = h.mokka.MokkaV1alpha1().SGPURacks().Update(ctx, rack, metav1.UpdateOptions{FieldManager: RackFieldManager})
+	require.NoError(t, err)
+	h.sync(t)
+	h.mokka.Fake.ClearActions()
+
+	_, err = h.reconcile(ctx, inventory.Name)
+	require.NoError(t, err)
+	for _, action := range h.mokka.Actions() {
+		require.False(t, action.Matches("update", "sgpuracks"), "an unchanged binding must not rewrite its rack")
+	}
+
+	recreated := testProfile("p", "new-profile-uid", 1, 2, 2)
+	recreated.Spec.Node.Topology.GPUSlots[1].PCIAddress = "0000:03:00.0"
+	require.NoError(t, h.mokka.Tracker().Delete(mokkav1alpha1.SchemeGroupVersion.WithResource("sgpurackprofiles"), "", profile.Name))
+	require.NoError(t, h.mokka.Tracker().Add(recreated))
+	h.sync(t)
+	_, err = h.reconcile(ctx, inventory.Name)
+	require.NoError(t, err)
+
+	got, err := h.mokka.MokkaV1alpha1().SGPURacks().Get(ctx, name, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, "0000:03:00.0", got.Spec.Nodes[0].GPUs[1].PCIAddress, "the rack is re-rendered")
+	require.Equal(t, node.UID, got.Spec.Nodes[0].NodeRef.UID)
+	require.Equal(t, int64(7), got.Spec.Nodes[0].NodeRef.AssignmentGeneration)
 }
 
 func TestReconcileShrinkWaitsForCleanupThenRetires(t *testing.T) {
@@ -1469,7 +1508,7 @@ func testInventory(name string, uid types.UID, profileName string, count int32) 
 		Spec: mokkav1alpha1.SGPUInventorySpec{RackGroups: []mokkav1alpha1.RackGroup{{
 			ID: "group", Count: count,
 			ProfileRef: mokkav1alpha1.ProfileReference{Name: profileName},
-			Placement: &mokkav1alpha1.RackPlacement{NodeSelector: &metav1.LabelSelector{
+			Placement: &mokkav1alpha1.RackPlacement{NodeSelector: &mokkav1alpha1.RackNodeSelector{
 				MatchLabels: map[string]string{"pool": "gpu"},
 			}},
 		}}},
@@ -1513,4 +1552,8 @@ func testNode(name string, uid types.UID, creationSeconds int64, extraLabels map
 		Name: name, UID: uid, Labels: labels,
 		CreationTimestamp: metav1.NewTime(time.Unix(creationSeconds, 0)),
 	}}
+}
+
+func newRack(inventory *mokkav1alpha1.SGPUInventory, name string, spec mokkav1alpha1.SGPURackSpec) *mokkav1alpha1.SGPURack {
+	return (&Reconciler{kwokShardName: DefaultKWOKShardName}).newRack(inventory, name, spec)
 }

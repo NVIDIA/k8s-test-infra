@@ -14,8 +14,10 @@ go build -o bin/mokka-capture ./cmd/mokka-capture
 | [`collect`](#collect) | Captures nodes and the cluster through `kubectl` |
 | [`scrub`](#scrub) | Replaces identifiers in a capture, or checks that none are left |
 | [`profile`](#profile) | Writes a mock NVML profile from a scrubbed capture |
+| [`nic-surfaces`](#nic-surfaces) | Lists a captured node's NIC surfaces as one normalized list |
 | [`diff smi`](#diff-smi) | Compares two `nvidia-smi -q -x` documents |
 | [`diff nvml`](#diff-nvml) | Compares two NVML recordings |
+| [`diff nic`](#diff-nic) | Compares two captured nodes' NIC surfaces, one check per surface |
 | [`dump`](#dump) | Records the NVML library on the loader path; `collect` runs it in the driver container |
 
 `mokka-capture <command> --help` lists a command's flags and arguments. A flag
@@ -32,23 +34,62 @@ mokka-capture collect [flags] build-dump
 
 | Command | Runs | Takes |
 | --- | --- | --- |
-| `driver <node>...` | in the GPU Operator driver container, or with `-mock` a stand-in pod | `nvidia-smi`, the NVML dump, `/proc/driver/nvidia` |
+| `driver <node>...` | in the GPU Operator driver container; with `-host-driver` or `-mock`, a stand-in pod | `nvidia-smi`, the NVML dump, `/proc/driver/nvidia` |
 | `host <node>...` | in a temporary privileged pod | PCI, NUMA, device files, NICs, CDI specs |
-| `network <node>...` | in the same pod | only the NIC, interface and RDMA surfaces, plus the cluster's network objects |
+| `network <node>...` | in the same pod | only the NIC, interface and RDMA surfaces (below), plus the cluster's network objects and the nodes' NFD `NodeFeature`s |
 | `cluster` | on your machine | node labels, ResourceSlices, `ClusterPolicy`, DCGM metrics |
 | `all <node>...` | all of the above | `driver` and `host` for each node, then `cluster` |
 | `build-dump` | Docker, on your machine | a Linux `mokka-capture` for the NVML dump (below) |
 
 Every command runs in the cluster and every output is written on your machine,
 one file per command under `-out`/`<node>/` or `-out`/`cluster/`. A command that
-fails does not stop the run: its error goes to `errors.log` beside the output.
+fails does not stop the run: its error goes to `errors.log` beside the output,
+under a `--- <file>, try <n>` heading for each try that failed or printed an
+error, and a failure ends with `FAILED: <file>`. A later run into the same
+directory that captures a file marked `FAILED` adds `CAPTURED: <file>`, so the
+failure no longer counts.
 The cluster connection is checked before each node, since a dropped connection
-leaves empty files that look like answers; the run ends by listing any empty
+leaves empty files that look like answers, and a command whose connection drops
+is run again, up to three times in all; the run ends by listing any empty
 files.
 
 The host pod is named `capture-<node>-<pid>` and is deleted when the command
 finishes, is interrupted, or fails. It is privileged, mounts the node's root
-filesystem, and installs `pciutils`, `rdma-core` and other tools with `apt`.
+filesystem, and installs `pciutils`, `rdma-core`, `mstflint` and other tools
+with `apt`.
+
+`network`, and `host` with it, takes each NIC surface a workload or operator
+can read, as plain text, one file per source:
+
+- PCI: every function with its config space (`host-lspci-mellanox-vv.txt`),
+  each NIC function's sysfs attributes and the bridges above it
+  (`pci-nic-sysfs.txt`), and its vital product data decoded from sysfs, as
+  `lspci` prints it (`pci-vpd-fields.txt`).
+- RDMA: devices and ports with GIDs, partition keys and counter names
+  (`rdma-sysfs.txt`), `/dev/infiniband` with each node's type and number and
+  the verbs and MAD classes behind it (`rdma-char-devices.txt`), `rdma dev`,
+  `link` and `system`, `ibstat`, `ibv_devinfo -v`, and the RDMA kernel
+  modules with their parameters (`sys-module-rdma.txt`).
+- Interfaces: `ip -d link`, sysfs (`net-sysfs.txt`), ECN and QoS settings
+  (`net-ecn-qos.txt`), `ethtool` with `-i` and `-m` (`net-ethtool*.txt`).
+- The NIC itself: `devlink` dev info, ports, eswitch mode and health reporters
+  (`devlink-*.txt`), and where MFT or mstflint is present the firmware
+  configuration (`fw-mlxconfig.txt`), firmware image (`fw-flint.txt`) and each
+  port's link and cable (`cable-mlxlink.txt`).
+
+A file whose tool the pod lacks is marked `FAILED` in `errors.log`.
+
+On a cluster where a new privileged pod is not welcome, `-exec-in
+namespace/name-part[/container]` runs the `host` and `network` commands in a pod
+the cluster already runs on each node instead: the first pod on the node, in
+that namespace, whose name contains `name-part`. Nothing is created, installed
+or deleted. The pod should be privileged and on the host network to see the
+node's `/sys` and interfaces, and commands whose tools it lacks fail into
+`errors.log`. A node with no matching pod is skipped.
+
+```bash
+mokka-capture collect -exec-in nvidia-network-operator/nic-configuration-daemon -out real network <node>
+```
 
 The NVML dump has to run inside the driver container, which holds the driver's
 `libnvidia-ml.so.1`. `build-dump` builds `mokka-capture` for Linux in a `golang`
@@ -58,6 +99,32 @@ time, so the binary is linked dynamically and built natively). `collect` copies
 the file given with `-dump-binary` into the driver container, runs
 `mokka-capture dump` there, and removes it. Without `-dump-binary` the dump is
 skipped.
+
+### A driver installed on the host
+
+On some nodes the driver is installed on the host rather than by the GPU
+Operator, such as the EKS GPU AMIs. Such a node has no driver container, so
+`driver` finds no driver pod, says so, and skips the node. `-host-driver`
+captures it instead:
+
+```bash
+mokka-capture collect -host-driver -dump-binary <linux binary> all <node>
+```
+
+`collect` then starts a stand-in pod, `capture-driver-<node>-<pid>`, with the
+host pod's spec (privileged, host PID namespace, the node's root mounted at
+`/host`), and runs every driver command as `chroot /host <command>`. The
+commands therefore use the node's own `nvidia-smi`, NVML library, `modinfo` and
+`/proc`, and the outputs have the same names as from a driver container. The
+NVML dump binary is copied to the node's `/tmp` for the run and removed after
+it; it runs against the node's own C library. The stand-in installs nothing and
+is deleted like the host pod. A tool the node lacks, such as `nm`, leaves its
+file empty and its error in `errors.log`.
+
+`-host-driver` excludes `-mock`, and `-exec-in`, which creates nothing on the node.
+`-exec-in` also excludes `-mock`: a borrowed pod lacks the annotations that
+give the `-mock` host pod the node's mocks, so the run would capture the bare
+node.
 
 ### A Mokka node
 
@@ -99,6 +166,7 @@ is a gap in the mock.
 | --- | --- | --- |
 | `-out` | `./capture` | Output directory |
 | `-mock` | off | The nodes are Mokka nodes: run the driver commands in a stand-in pod and opt both pods into the mock |
+| `-host-driver` | off | The driver is installed on the nodes, not by the GPU Operator: run the driver commands in a stand-in pod, chrooted into the node's root |
 | `-dump-binary` | none | Linux `mokka-capture` to run `dump` with in the driver container |
 | `-operator-namespace` | `gpu-operator` | GPU Operator namespace |
 | `-driver-container` | `nvidia-driver-ctr` | Driver container name |
@@ -106,6 +174,7 @@ is a gap in the mock.
 | `-toolkit-ctk` | `/usr/local/nvidia/toolkit/nvidia-ctk` | `nvidia-ctk` in the toolkit container |
 | `-host-pod-namespace` | `default` | Namespace for the host pod |
 | `-host-pod-image` | `ubuntu:24.04` pinned by digest | Image for the host pod; pin it by digest |
+| `-exec-in` | none | Run the host commands in an existing pod, `namespace/name-part[/container]`, instead of a host pod |
 
 `kubectl` uses its own configuration (`KUBECONFIG`, the current context).
 
@@ -129,12 +198,14 @@ every source directory.
 | --- | --- |
 | GPU UUID, MIG UUID | `GPU-0000000N-0000-0000-0000-00000000000N`, `MIG-…` |
 | Other UUIDs (fabric cluster, Kubernetes object UIDs) | `0000000N-0000-0000-0000-00000000000N` |
-| 32-digit machine IDs, and the unit fields of PCI vital product data | 32 hex digits ending in `N` |
+| 32-digit machine IDs, the unit fields of PCI vital product data (`V3`, and up to 64 digits of `VU`), and a NIC's switch and port IDs (`switchid` in `ip -d link`, `phys_switch_id`, `phys_port_id`) | 32 hex digits ending in `N` |
 | Serial numbers: `<serial>`, `<chassis_serial_number>`, `Serial Number` lines, VPD `[SN]` | `1650000000NNN` and `1820000000NNN` |
 | PDIs, fabric GUIDs and other 16-digit hex values (except the masks below) | `0x000000000000000N` |
 | Colon-separated GUIDs (`cc30:8903:00cb:be0e`) | `0000:0000:0000:000N`, the same `N` as the `0x` form of that GUID |
-| IPv6 addresses in any notation (`fd00::12`, `::ffff:10.0.0.7`), such as node addresses and RDMA GIDs | `fe80:0000:…:000N` |
+| Link-local IPv6 addresses (`fe80::…`), such as RDMA GIDs, whose interface ID is a GUID or a MAC | Built from that GUID's or MAC's placeholder: `fe80:0000:0000:0000:0000:0000:0000:000N` or `fe80:0000:0000:0000:0000:00ff:fe00:000N` |
+| Other IPv6 addresses in any notation (`fd00::12`, `::ffff:10.0.0.7`), such as node addresses and RoCE GIDs of IP addresses | `2001:0db8:0000:…:000N` |
 | MAC addresses, and `enx<mac>` interface names | `02:00:00:00:00:0N` |
+| IPoIB hardware addresses (20 bytes, ending in the port GUID), whatever their subnet prefix | The first 12 bytes, then the GUID's placeholder: `…:fe:80:00:00:00:00:00:00:00:00:00:00:00:0N` |
 | IPv4 addresses | `192.0.2.N` |
 | Anything given with `-replace old=new` | `new` |
 
@@ -151,13 +222,24 @@ Rules that follow from keeping the data useful:
 - **A serial number is scrubbed everywhere once it is found in a context that
   names it.** The same value in an NVML dump or a kernel log line carries nothing
   around it that says "serial".
+- **Relations inside a value survive.** GID 0 of an InfiniBand port carries the
+  port GUID, a RoCE link-local GID carries its interface's MAC, and an IPoIB
+  address carries the port GUID, so their placeholders carry that GUID's or
+  MAC's placeholder. An ID with `ff:fe` in its middle is a MAC's EUI-64, as a
+  RoCE port's GUID is, wherever it appears: as a GUID, inside a GID or inside an
+  IPoIB address, it takes the EUI-64 of that MAC's placeholder
+  (`0000:00ff:fe00:000N`, `0x000000fffe00000N`), so the MAC, the port GUID and
+  the GID stay related.
 - **Absent values stay.** Empty, `N/A` and all-zero values are not rewritten.
 - **Things that look like identifiers but are not stay.** Version numbers
   (`99.00.16.55`), netmasks, the unspecified, loopback and broadcast addresses,
   16-digit hex values below 2^32 or all ones in their low bits, such as clock
-  event and timestamp masks (no ID is either), kernel virtual addresses
+  event and timestamp masks (no ID is either), 16-digit hex values on a line
+  whose field names flags or a mask, such as `device_cap_flags_ex` in
+  `ibv_devinfo -v`, kernel virtual addresses
   (`0xffff…`) and the link-local prefix `fe80::` of a GID; IPv6 loopback,
-  multicast and the unspecified address; and colon-separated text that is not an
+  multicast and the unspecified address, and IPoIB addresses of multicast GIDs,
+  such as the broadcast address; and colon-separated text that is not an
   address on its own: times, `std::vector`, or `a::b`, which has no digit.
 - **File and directory names are scrubbed too**, so `-replace worker-7=node-a`
   renames a `worker-7/` directory.
@@ -233,7 +315,7 @@ profile key and its source; the verb says how GPUs that disagree are handled:
 | --- | --- | --- |
 | Property of the board | limits, maximum clocks, PCI IDs, ECC mode, MIG table | From the capture. Once in `device_defaults` when every GPU agrees, otherwise under each `devices[]` entry. The engine replaces a `devices[]` block such as `memory` or `power` whole, so that block repeats the values the GPUs share. GPUs that disagree on a key the engine reads only from `device_defaults`, such as `pcie`, stop the generator |
 | Derived | thermal thresholds, the largest MIG instance count | Computed from several capture values; the comment shows the working on each GPU |
-| Reading | temperature, power draw, current clocks and PCIe link, utilisation, and counts of faults: ECC and SRAM errors, PCIe replays, retired pages, remapped rows | The capture's idle reading, never `-base`'s: GPU 0's for the temperature, the lower median for the rest when GPUs differ, so one faulty GPU neither stops the generator nor gives the mock its errors |
+| Reading | temperature, power draw, current clocks and PCIe link, utilisation, and counts of faults: ECC and SRAM errors, PCIe replays, retired pages, remapped rows, bank remaps and the bank remapper's spare capacity | The capture's idle reading, never `-base`'s: GPU 0's for the temperature, the lower median for the rest when GPUs differ, so one faulty GPU neither stops the generator nor gives the mock its errors |
 | Rest of a total | free memory, free BAR1 | The total less the reserved and used values written, so they add up; the comment gives the capture's reading beside it. Worked out per GPU: on a GPU that reserves more than its siblings, a used reading it has no room for is lowered to what it has |
 | Identifier | UUID, serial, chassis serial, fabric cluster UUID | From `-base`; otherwise the placeholder the scrubbed capture holds |
 | Host CPU | `cpu` | Written only when the GPUs reach the CPU over NVLink-C2C, so the CPU is part of the board: the family and cores per socket from `host-lscpu.txt`, `memory_gb` from the first NUMA node with CPUs in `host-numactl.txt`, as other values are GPU 0's |
@@ -251,6 +333,7 @@ The NVML dump supplies most values. The other files fill what it cannot record:
 | `host-ib-sysfs.txt`, `host-ibstat.txt` | the NIC block |
 | `rdma-sysfs.txt`, `pci-nic-functions.txt` | each RDMA device's PCI function, and which functions are SR-IOV virtual functions |
 | `host-pci-hierarchy.txt`, `host-pci-nvidia.txt` | PCIe root complexes and each GPU's NUMA node |
+| `host-proc-devices.txt`, `proc-nvidia-params.txt` | the `imex` block |
 
 The thermal values are GPU 0's readings, so they add up in the mock. The
 T.Limit view is read, and the absolute thresholds follow from it:
@@ -286,6 +369,34 @@ tie in any other NIC value. With MIG disabled, the
 capture lists no compute instance profiles; each MIG table row assumes one
 compute instance spanning its GPU instance.
 
+The `imex` block records the driver's IMEX (Internode Memory Exchange) kernel
+surface, which the NVIDIA DRA driver's compute-domain kubelet plugin reads at
+startup:
+
+```yaml
+imex:
+  enabled: true                     # host-proc-devices.txt = 504 nvidia-caps-imex-channels, 503 nvidia-caps
+  create_channel0: false            # proc-nvidia-params.txt CreateImexChannel0 = 0
+```
+
+`enabled` is `true` when `/proc/devices` lists both `nvidia-caps-imex-channels`
+and `nvidia-caps`, and `false` when it does not. A driver registers them on
+boards without an NVLink fabric too, such as an H100 node, so the block does
+not follow `nvlink.multi_node`. The majors are the ones the kernel assigned on
+the captured node, so they appear only in the comment. `create_channel0` is the
+driver's `NVreg_CreateImexChannel0` parameter: whether the driver creates
+`/dev/nvidia-caps-imex-channels/channel0` when it loads. Without
+`host-proc-devices.txt`, from `collect host`, the block is left out, and so it
+is when that file lists no `nvidia` device: every GPU node lists one, so the
+command that wrote it failed.
+
+!!! note
+    The mock engine and the node agent do not read the `imex` block yet. The
+    node agent stages the `/proc/devices` entries and the `fabric-imex-mgmt`
+    capability on every profile, with the majors from the chart's
+    `imex.deviceNumbers`, and stages `channel0` only on `nvlink.multi_node`
+    profiles.
+
 ### Output
 
 | Flag | Default | Description |
@@ -298,7 +409,44 @@ The output depends only on the capture and `-base`, so regenerating gives the
 same bytes. `internal/capture/profile/testdata/` holds the profile generated
 from each committed capture; the tests fail when a rule change alters it, check
 that it loads in the mock engine, and check that every key is one the engine
-reads. `go test ./internal/capture/profile -update` rewrites it.
+reads, apart from the keys the engine does not read yet, such as `imex`. `go test ./internal/capture/profile -update` rewrites it.
+
+## nic-surfaces
+
+```bash
+mokka-capture nic-surfaces <capture node directory>
+```
+
+Reads the files `collect network` wrote for one node (and `smi-topo-m.txt`
+from `collect driver`) and prints every NIC surface in them as one record per
+line: object, attribute, value and the file it came from (or, for a record
+derived from several files, all of them joined by `+`), separated by tabs.
+Objects are keyed by what the hardware fixes, not by names cluster software or
+probe order chooses, so a renamed device keeps its key and two nodes' lists
+compare record by record:
+
+| Object | Key | From |
+| --- | --- | --- |
+| `pci/<bus ID>`, `bridge/<bus ID>` | a NIC function, a bridge of its PCIe switch | `pci-nic-sysfs.txt`, `pci-vpd-fields.txt`, `host-lspci-mellanox-vv.txt` |
+| `gpu/<bus ID>` | a GPU, for pairing it with a NIC | `pci-all-functions.txt` |
+| `rdma/<bus ID>/<role>`, `port/<bus ID>/<role>/<port>` | an RDMA device by its function, `smi` for a plane sub-device and `dev` otherwise | `rdma-sysfs.txt` |
+| `uverbs/…`, `mad/…`, `devnode/<name>` | a device file, by the RDMA device and port it serves | `rdma-char-devices.txt` |
+| `net/<bus ID>/<port name>` | an interface on a NIC function, by the driver's port name or its device port, and an IPoIB interface also by its partition key | `net-sysfs.txt`, `net-ecn-qos.txt`, `net-ethtool*.txt` |
+| `module/<name>` | a kernel module | `sys-module-rdma.txt` |
+| `ibv/…`, `ibstat/…`, `rdmalink/…`, `topo/…` | a tool's view of an RDMA device, keyed like `rdma` | `host-ibv-devinfo.txt`, `host-ibstat.txt`, `rdma-link.txt`, `smi-topo-m.txt` |
+| `devlink/<bus ID>`, `fw/<bus ID>`, `cable/<bus ID>` | a NIC function's devlink view, firmware and cable | `devlink-*.txt`, `fw-*.txt`, `cable-mlxlink.txt` |
+
+An RDMA device that is no PCI function, as on a Mokka node, is keyed
+`unbound/<name>/<role>`. Identifiers are kept as captured, but three relations
+inside a value are added as records, because a scrub keeps them:
+`gid0_is_node_guid` (an InfiniBand port's GID 0 carries the port GUID),
+`link_local_gid_from_mac` (a RoCE link-local GID carries its interface's MAC)
+and `address_has_node_guid` (an IPoIB address ends in the port GUID). A first
+comment line names the files the capture lacks, absent or marked `FAILED` in
+`errors.log` without a later `CAPTURED`. An `ibv_devinfo -v` field inside a
+section, such as `tso_caps`, is named after it (`tso_caps.supported_qp`), since
+different sections' fields share names. A line of its own, such as
+`tag matching not supported`, is a record with the value `yes`.
 
 ## diff smi
 
@@ -325,7 +473,7 @@ the captured node cannot be expected to reproduce it:
 | --- | --- |
 | Readings that move with load | `gpu_temp`, `gpu_temp_tlimit`, `memory_temp`, `utilization`, power draw (`power_draw`, `average_power_draw`, `instant_power_draw`), `power_state`, `performance_state`, the clocks in use (`clocks`, `dla_cur_engine_clock`), `graphics_volt`, `fan_speed`, memory `used` and `free`, clock event reasons and their counters, PCIe `tx_util` and `rx_util`, processes |
 | Readings that move with time | `timestamp`, `time_run`, `inforom_bbx_flush` |
-| Identifiers | `uuid`, `serial`, `pdi`, `gpu_fabric_guid`, `clusterUuid`, `minor_number`, the PCI bus location |
+| Identifiers | `uuid`, `serial`, `pdi`, `gpu_fabric_guid`, `clusterUuid`, the clique IDs (`cliqueId`, `clique_id`), `minor_number`, the PCI bus location |
 
 Everything else is compared, including the temperature thresholds and T.Limit
 offsets, `max_clocks` and the supported clocks. An element name is matched
@@ -378,7 +526,7 @@ is excluded from the value rate and counted separately:
 
 | Left out | Calls |
 | --- | --- |
-| Readings that move with load | temperatures, power draw and energy, utilisation (including `GetDynamicPstatesInfo`), the clocks in use (`GetClockInfo`, `GetClock` with clock ID 0, `GetCurrentClockFreqs`), clock event reasons, fan speed, processes, PCIe and NVLink throughput and error counters, ECC, retired-page and remapped-row counts |
+| Readings that move with load | temperatures, power draw and energy, utilisation (including `GetDynamicPstatesInfo`), the clocks in use (`GetClockInfo`, `GetClock` with clock ID 0, `GetCurrentClockFreqs`), clock event reasons, fan speed, processes, PCIe and NVLink throughput and error counters, ECC, retired-page, remapped-row and remapped-bank counts |
 | Readings that move with time | `GetBBXTimeData` (how long the GPU has run), `GetLastBBXFlushTime`, `GetSamples`, `GetViolationStatus` |
 | What the host decides | `GetCpuAffinity`, `GetCpuAffinityWithinScope`: a Kind node has its own CPUs |
 | Identifiers | UUID, serial, PDI, platform and fabric information |
@@ -391,6 +539,9 @@ the readings are left out of those:
   driver's `Reserved` are compared. The same holds for `GetBAR1MemoryInfo` and
   `GetConfComputeProtectedMemoryUsage`.
 - `GetThermalSettings`: each sensor's `CurrentTemp`.
+- `GetBankRemapperStatus_v1`: `ActiveRemappings`, `InactiveRemappings` and
+  `BPending`, the banks remapped so far. The `Histogram` of spare capacity is
+  compared, as `GetRowRemapperHistogram` is.
 - Every answer's `Version`, the struct version the call carries back, which
   belongs to the API and not to the GPU.
 - `GetFieldValues`: the fields that are counters, energy, power draw or
@@ -407,6 +558,101 @@ entries listed per kind (`-max 100000` lists every value left out); a listed
 difference shows only the parts that were compared. Devices pair by index, which holds when both sides expose the same
 GPUs in the same order. Gzipped recordings (`.json.gz`) are read directly, which
 is how a committed capture is stored.
+
+## diff nic
+
+```bash
+mokka-capture diff nic [-causes file] [-failed] [-json | -report] <real node directory> <mock node directory>
+```
+
+Reads both capture node directories through [`nic-surfaces`](#nic-surfaces)
+and reports one check per object and attribute, so the result reads like a
+test run. Either side can also be a listing `nic-surfaces` wrote, such as one
+saved from an earlier capture or one Mokka's NIC conformance tests generate
+from a declared node:
+
+```text
+PASS  port.state  port/0000:03:00.0/dev/1  = 4: ACTIVE
+FAIL  port.rate  port/0000:03:00.0/dev/1  real="800 Gb/sec (2X XDR)" simulated="400 Gb/sec (4X NDR)"  [schema gap: …]
+SKIP  rdma.name  rdma/0000:03:00.0/smi  only on the real node (smi0)  [by design: …]
+SKIP  rdma.node_guid  rdma/0000:03:00.0/dev  [by design: an identifier; compared through relations]
+SKIP  fw.NUM_OF_PLANES_P1  fw/0000:03:00.0  [capture blind spot: fw-mlxconfig.txt was not captured on the simulated node: the capturing pod lacks the tool]
+```
+
+There is one check per attribute either side has. An attribute only one side
+has fails, so an object Mokka doesn't render fails once per attribute, and
+rendering it can only lower the failures. Otherwise each attribute is
+compared by its rule (`internal/capture/nicdiff/rules.go`): exactly by
+default; as a set for lists of files, counters and GID types, with the
+probe numbers of auxiliary devices (`mlx5_core.rdma.0`) dropped from a PCI
+function's files; by count for
+lists of identifiers such as GIDs and partition keys; by major number and mode
+for device numbers, whose minor follows probe order; and by its `MLNX` marker
+for a VPD `VU` field. A Mokka RDMA device that is no PCI function is compared
+with the real device of the same name, and its `pci_function` attribute
+records the difference.
+
+**Identifiers are compared as relations, never as values.** GUIDs, MACs, LIDs,
+serials, VPD IDs and switch IDs are not compared. What they relate is: the
+relations inside one value that `nic-surfaces` records, and these, as
+`rel/<relation>/<subject>` checks:
+
+| Relation | Holds when |
+| --- | --- |
+| `smi_node_guid`, `smi_lid` | an SMI plane device shares its parent's node GUID, and each of its ports the parent port's LID |
+| `sys_image_guid` | whose node GUID a device's system image GUID is: its own (`self`), another device's (its PCI address), or no device's (`none`) |
+| `node_guids` | no two devices share a node GUID |
+| `vf_sys_image_guid` | a VF shares its PF's system image GUID |
+| `vu_serial` | a function's VPD `VU` field starts with its serial number, as a BlueField's does |
+| `board` | which ASICs share a board serial number |
+| `data_direct` | the Data Direct function each network PF shares its VPD `V3` UUID with (`by_v3`, as rdma-core's `rdma_topo` pairs them), the GPU under it (`gpu`), and the pairing by the `VU` field (`by_vu`) |
+| `switch_id` | which functions' interfaces share a switch ID |
+| `devnode` | each device file in `/dev/infiniband` carries the number its sysfs entry gives |
+
+A scrub gives equal values equal placeholders and keeps the relations inside a
+value, so the relations hold in scrubbed captures too.
+
+**Every failure and every check not made is counted by cause:**
+
+| Cause | Meaning | Assigned by |
+| --- | --- | --- |
+| schema gap | Mokka cannot show the surface yet | the causes file |
+| rule bug | `diff nic` compares it wrongly | the causes file |
+| capture blind spot | one side could not capture it: a file it comes from or is derived from is absent or marked `FAILED` in that side's `errors.log` (its pod lacked the tool, or the connection dropped), `rdma-sysfs.txt`, which keys everything per RDMA device, is missing, or the pod could not see `/dev/infiniband` | `diff nic` |
+| by design | out of scope, so not a failure: a value that is not comparable (an identifier, a name cluster software chooses, the host's CPUs), or a difference the causes file says Mokka does not aim to show, such as a DPU it does not simulate. Listed as `SKIP` with what differed, and counted as not compared | `diff nic`, or the causes file |
+| unclassified | nothing explains it yet | — |
+
+The causes file is a YAML list. Each entry's `match` is a regular expression
+over the check's rule and object, `"<rule> <object>"`; the first entry that
+matches a difference gives its cause and note:
+
+```yaml
+- match: '^\S+ \S*/smi(/|$)|^rel\.smi_'
+  cause: by design
+  note: SMI plane devices come from the cluster's rdma-smi-sub-device DaemonSet
+```
+
+`-failed` lists only the failures; `-json` writes one JSON object per check and
+then the summary. `-report` writes a Markdown page to review instead of a line
+per check: the checks by surface (PCI functions, RDMA ports, device files and
+so on), then every failure and every check not made grouped by cause, with the
+rules each group covers, then the rules that pass. The command exits `1` when
+a failure is unclassified, so a new difference fails it until it has a cause.
+An entry that matches no difference, because its gap was fixed or an earlier
+entry takes its matches, is named on standard error.
+
+To measure a Mokka profile against a committed capture, such as
+[`gb300-ib`](https://github.com/NVIDIA/k8s-test-infra/blob/main/tests/hardware-captures/gb300-ib/README.md),
+capture a Mokka node running it and compare the two:
+
+```bash
+mokka-capture collect -mock -out mock network <node>
+mokka-capture collect -mock -out mock driver <node>
+mokka-capture diff nic -report tests/hardware-captures/gb300-ib/node-a mock/<node>
+```
+
+A committed capture leaves out `errors.log`, which names the machine, and the
+files its pod could not take, so `nic-surfaces` reads them as not captured.
 
 ## dump
 
@@ -435,6 +681,15 @@ call is named in `skipped`.
 - A getter with any other kind of argument (a struct, a handle, a string) is
   listed under `skipped` and not called, so the coverage of a dump is visible in
   the dump.
+- A getter the library does not export is not called. go-nvml declares every
+  function of the NVML headers it was built from, and an older driver's library
+  lacks the newer ones (driver 580.105.08 has no
+  `nvmlDeviceGetAccountingStats_v2`): calling one ends the process. Before each
+  getter the dump looks up its C function, `nvmlDevice<Name>`, and records a
+  missing one under the keys a call would have, as `ERROR_FUNCTION_NOT_FOUND`,
+  which is what an application that looks the function up gets from that
+  driver. Where NVML has several versions of a function, go-nvml calls the
+  newest the library has, so an older library still answers that getter.
 
 Each call is recorded with its NVML return code, as a fixed name such as
 `ERROR_NOT_SUPPORTED`, and its value. A getter the library answers with

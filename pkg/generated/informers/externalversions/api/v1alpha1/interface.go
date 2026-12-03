@@ -15,10 +15,14 @@ type Interface interface {
 	SGPUInventories() TypedSGPUInventoryInformer
 	// SGPURacks returns a SGPURackInformer.
 	SGPURacks() TypedSGPURackInformer
+	// SGPURackAllocations returns a SGPURackAllocationInformer.
+	SGPURackAllocations() TypedSGPURackAllocationInformer
 	// SGPURackProfiles returns a SGPURackProfileInformer.
 	SGPURackProfiles() TypedSGPURackProfileInformer
 	// SGPURuntimePolicies returns a SGPURuntimePolicyInformer.
 	SGPURuntimePolicies() TypedSGPURuntimePolicyInformer
+	// SNICProfiles returns a SNICProfileInformer.
+	SNICProfiles() TypedSNICProfileInformer
 }
 
 type version struct {
@@ -42,6 +46,11 @@ func (v *version) SGPURacks() TypedSGPURackInformer {
 	return &sGPURackInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
+// SGPURackAllocations returns a TypedSGPURackAllocationInformer.
+func (v *version) SGPURackAllocations() TypedSGPURackAllocationInformer {
+	return &sGPURackAllocationInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
+}
+
 // SGPURackProfiles returns a TypedSGPURackProfileInformer.
 func (v *version) SGPURackProfiles() TypedSGPURackProfileInformer {
 	return &sGPURackProfileInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
@@ -50,4 +59,9 @@ func (v *version) SGPURackProfiles() TypedSGPURackProfileInformer {
 // SGPURuntimePolicies returns a TypedSGPURuntimePolicyInformer.
 func (v *version) SGPURuntimePolicies() TypedSGPURuntimePolicyInformer {
 	return &sGPURuntimePolicyInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
+}
+
+// SNICProfiles returns a TypedSNICProfileInformer.
+func (v *version) SNICProfiles() TypedSNICProfileInformer {
+	return &sNICProfileInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }

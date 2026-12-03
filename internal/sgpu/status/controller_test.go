@@ -528,6 +528,30 @@ func TestConvergedRackStatusEventsAvoidLiveRequestsAtScale(t *testing.T) {
 	require.Zero(t, writer.updates)
 }
 
+func TestRackStatusUpdateKeepsPublishedRecord(t *testing.T) {
+	now := metav1.NewTime(time.Unix(200, 0))
+	input := singleProjectedRackInput(t)
+	published := &mokkav1alpha1.SGPURackPublication{
+		Generation:         12,
+		RackSpecGeneration: 2,
+		InventoryRef:       mokkav1alpha1.SGPURackDependency{UID: input.Rack.Spec.InventoryRef.UID, Generation: 3},
+		ProfileRef: mokkav1alpha1.SGPURackProfileDependency{
+			UID: input.Rack.Spec.ProfileRef.UID, Generation: 3, Revision: input.Rack.Spec.ProfileRef.Revision,
+		},
+		AcceptedPolicies: []mokkav1alpha1.SGPURackDependency{{UID: "policy-uid", Generation: 4}},
+	}
+	input.Rack.Status.Published = published.DeepCopy()
+	writer := &fakeRackWriter{object: input.Rack.DeepCopy()}
+
+	changed, err := NewReconciler(nil, writer, func() metav1.Time { return now }).
+		ReconcileRack(t.Context(), input)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, 1, writer.updates)
+	require.Equal(t, published, writer.object.Status.Published,
+		"a status update that dropped the record would let the published generation restart")
+}
+
 func TestRackStatusRechecksLiveObjectWhenInformerCacheIsStale(t *testing.T) {
 	now := metav1.NewTime(time.Unix(200, 0))
 	input := singleProjectedRackInput(t)
@@ -658,7 +682,7 @@ func TestProjectionErrorsRemainRetryableStatusInputs(t *testing.T) {
 func TestInvalidInventoryStatusSurfacesStableValidationError(t *testing.T) {
 	input := aggregateInput(t)
 	input.RackResult.Accepted = false
-	input.RackResult.ValidationError = `rack group "a" selector: selector must not reference controller-owned label "mokka.nvidia.com/sgpu-assigned"`
+	input.RackResult.ValidationError = `rack group "a" selector: rack-group placement selector cannot use reserved label "mokka.nvidia.com/sgpu-assigned"`
 
 	got := ComputeInventory(input, metav1.Now())
 	accepted := condition(got.Conditions, mokkav1alpha1.InventoryConditionAccepted)
@@ -868,7 +892,7 @@ func encodeStatusAssignment(assignment sgpuassignment.Assignment) string {
 }
 
 func placement(values ...string) *mokkav1alpha1.RackPlacement {
-	return &mokkav1alpha1.RackPlacement{NodeSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
+	return &mokkav1alpha1.RackPlacement{NodeSelector: &mokkav1alpha1.RackNodeSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
 		Key: "pool", Operator: metav1.LabelSelectorOpIn, Values: values,
 	}}}}
 }

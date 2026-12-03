@@ -8,8 +8,8 @@ load('ext://k8s_attach', 'k8s_attach')
 # the JoinConfiguration patches in local/kind/default.kind.yaml.
 FLEET_PROFILES = ['a100', 't4']
 
-_IMAGE = 'ghcr.io/nvidia/nvml-mock'
-_CONTROL_PLANE_IMAGE = 'ghcr.io/nvidia/mokka-control-plane'
+NVML_MOCK_IMAGE = 'ghcr.io/nvidia/nvml-mock'
+CONTROL_PLANE_IMAGE = 'ghcr.io/nvidia/mokka-control-plane'
 _CHART = 'deployments/nvml-mock/helm/nvml-mock'
 _CRDS_CHART = 'deployments/mokka-crds/helm/mokka-crds'
 _CRDS_RESOURCE = 'mokka-crds'
@@ -42,7 +42,7 @@ def build_nvml_mock_image(nvmlmock_image=''):
     # top-level tree COPYed by the Dockerfile does, or its COPY fails on a path the
     # context omits.
     docker_build(
-        _IMAGE,
+        NVML_MOCK_IMAGE,
         context='.',
         dockerfile='deployments/nvml-mock/Dockerfile',
         only=[
@@ -58,9 +58,11 @@ def build_nvml_mock_image(nvmlmock_image=''):
         ],
     )
 
-def build_control_plane_image():
+def build_control_plane_image(build_args={}, secrets=[]):
     docker_build(
-      _CONTROL_PLANE_IMAGE,
+        CONTROL_PLANE_IMAGE,
+        build_args=build_args,
+        secret=secrets,
         context='.',
         dockerfile='deployments/control-plane/Dockerfile',
         only=[
@@ -78,6 +80,8 @@ def install_control_plane_crds():
     helm_resource(
         _CRDS_RESOURCE,
         _CRDS_CHART,
+        # This chart creates only CRDs. There is no Pod for Tilt to wait for.
+        pod_readiness='ignore',
         namespace=_NAMESPACE,
         flags=['--create-namespace'],
         labels=['mokka-core'],
@@ -127,10 +131,10 @@ def _install(release, profile, active_consumers, extra_set, nvmlmock_image='', c
     image_deps = []
     image_keys = []
     if not nvmlmock_image:
-        image_deps.append(_IMAGE)
+        image_deps.append(NVML_MOCK_IMAGE)
         image_keys.append(('image.repository', 'image.tag'))
     if control_plane:
-        image_deps.append(_CONTROL_PLANE_IMAGE)
+        image_deps.append(CONTROL_PLANE_IMAGE)
         image_keys.append(('controlPlane.image.repository', 'controlPlane.image.tag'))
 
     if image_deps:
@@ -174,16 +178,25 @@ def install_single(profile, active_consumers, nvmlmock_image='', control_plane=F
 def install_fleet(active_consumers, profiles = FLEET_PROFILES, nvmlmock_image='', control_plane=False):
     """The chart's fullname collapses to the release name when it contains the chart
     name, so 'nvml-mock-a100' and 'nvml-mock-t4' own distinct DaemonSets,
-    ConfigMaps and RBAC.
+    ConfigMaps and RBAC. The fake-gpu-operator profile ConfigMaps are the
+    exception: their names are fixed by FGO's lookup contract.
     """
     for i in range(len(profiles)):
+        # helm --set reads '.' as a path separator, so the dot in
+        # kubernetes.io is escaped to keep the label key in one piece.
+        extra_set = ['nodeSelector.kubernetes\\.io/hostname=worker-%d' % i]
+        if i > 0:
+            # Every release renders the same gpu-profile-<name> ConfigMaps for
+            # all profiles, and Helm refuses to adopt one another release owns.
+            # The releases install concurrently, so a second owner fails the
+            # fleet only when it loses that race. The first release publishes
+            # the full set on its own.
+            extra_set.append('integrations.fakeGpuOperator.enabled=false')
         _install(
             'nvml-mock-' + profiles[i],
             profiles[i],
             active_consumers,
-            # helm --set reads '.' as a path separator, so the dot in
-            # kubernetes.io is escaped to keep the label key in one piece.
-            extra_set=['nodeSelector.kubernetes\\.io/hostname=worker-%d' % i],
+            extra_set=extra_set,
             nvmlmock_image=nvmlmock_image,
             control_plane=control_plane and i == 0,
         )

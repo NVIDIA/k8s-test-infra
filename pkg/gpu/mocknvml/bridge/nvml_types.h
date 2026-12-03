@@ -380,11 +380,37 @@ typedef struct nvmlComputeInstanceInfo_st
     unsigned int                   profileId;
     nvmlComputeInstancePlacement_t placement;
 } nvmlComputeInstanceInfo_t;
-typedef struct nvmlConfComputeGetKeyRotationThresholdInfo_st nvmlConfComputeGetKeyRotationThresholdInfo_t;
-typedef struct nvmlConfComputeGpuAttestationReport_st       nvmlConfComputeGpuAttestationReport_t;
-typedef struct nvmlConfComputeGpuCertificate_st             nvmlConfComputeGpuCertificate_t;
+/* Confidential Compute structs — full definitions, copied from upstream
+ * nvml.h, so coco.go can read and fill the caller's buffers. Callers
+ * allocate them from go-nvml's types, so each size is pinned: a drifted field
+ * would make the bridge read or write past the caller's allocation. */
+typedef struct nvmlConfComputeGetKeyRotationThresholdInfo_st {
+    unsigned int version;
+    unsigned long long attackerAdvantage;
+} nvmlConfComputeGetKeyRotationThresholdInfo_v1_t;
+typedef nvmlConfComputeGetKeyRotationThresholdInfo_v1_t nvmlConfComputeGetKeyRotationThresholdInfo_t;
+_Static_assert(sizeof(nvmlConfComputeGetKeyRotationThresholdInfo_t) == 16,
+               "nvmlConfComputeGetKeyRotationThresholdInfo_t must stay 16 bytes to match the go-nvml ABI");
+typedef struct nvmlConfComputeGpuAttestationReport_st {
+    unsigned int isCecAttestationReportPresent;
+    unsigned int attestationReportSize;
+    unsigned int cecAttestationReportSize;
+    unsigned char nonce[0x20];
+    unsigned char attestationReport[0x2000];
+    unsigned char cecAttestationReport[0x1000];
+} nvmlConfComputeGpuAttestationReport_t;
+_Static_assert(sizeof(nvmlConfComputeGpuAttestationReport_t) == 12332,
+               "nvmlConfComputeGpuAttestationReport_t must stay 12332 bytes to match the go-nvml ABI");
+typedef struct nvmlConfComputeGpuCertificate_st {
+    unsigned int certChainSize;
+    unsigned int attestationCertChainSize;
+    unsigned char certChain[0x1000];
+    unsigned char attestationCertChain[0x1400];
+} nvmlConfComputeGpuCertificate_t;
+_Static_assert(sizeof(nvmlConfComputeGpuCertificate_t) == 9224,
+               "nvmlConfComputeGpuCertificate_t must stay 9224 bytes to match the go-nvml ABI");
 /* How device memory splits across a Confidential Compute partition. Full
- * definition needed by bridge so conf_compute.go can fill the caller's buffer. */
+ * definition needed by bridge so coco.go can fill the caller's buffer. */
 typedef struct nvmlConfComputeMemSizeInfo_st
 {
     unsigned long long protectedMemSizeKib;
@@ -394,9 +420,26 @@ typedef struct nvmlConfComputeMemSizeInfo_st
  * field added here would make the bridge write past the caller's allocation. */
 _Static_assert(sizeof(nvmlConfComputeMemSizeInfo_t) == 16,
                "nvmlConfComputeMemSizeInfo_t must stay two unsigned long longs to match the go-nvml ABI");
-typedef struct nvmlConfComputeSetKeyRotationThresholdInfo_st nvmlConfComputeSetKeyRotationThresholdInfo_t;
-typedef struct nvmlConfComputeSystemCaps_st                 nvmlConfComputeSystemCaps_t;
-typedef struct nvmlConfComputeSystemState_st                nvmlConfComputeSystemState_t;
+typedef struct nvmlConfComputeSetKeyRotationThresholdInfo_st {
+    unsigned int version;
+    unsigned long long maxAttackerAdvantage;
+} nvmlConfComputeSetKeyRotationThresholdInfo_v1_t;
+typedef nvmlConfComputeSetKeyRotationThresholdInfo_v1_t nvmlConfComputeSetKeyRotationThresholdInfo_t;
+_Static_assert(sizeof(nvmlConfComputeSetKeyRotationThresholdInfo_t) == 16,
+               "nvmlConfComputeSetKeyRotationThresholdInfo_t must stay 16 bytes to match the go-nvml ABI");
+typedef struct nvmlConfComputeSystemCaps_st {
+    unsigned int cpuCaps;
+    unsigned int gpusCaps;
+} nvmlConfComputeSystemCaps_t;
+_Static_assert(sizeof(nvmlConfComputeSystemCaps_t) == 8,
+               "nvmlConfComputeSystemCaps_t must stay 8 bytes to match the go-nvml ABI");
+typedef struct nvmlConfComputeSystemState_st {
+    unsigned int environment;
+    unsigned int ccFeature;
+    unsigned int devToolsMode;
+} nvmlConfComputeSystemState_t;
+_Static_assert(sizeof(nvmlConfComputeSystemState_t) == 12,
+               "nvmlConfComputeSystemState_t must stay 12 bytes to match the go-nvml ABI");
 /* What one cooler drives and how — full definition so
  * nvmlDeviceGetCoolerInfo can populate the caller's buffer. version and index
  * are inputs: the caller stamps the NVML_STRUCT_VERSION tag and names the
@@ -504,7 +547,19 @@ typedef struct nvmlEccSramErrorStatus_st
     unsigned int       bThresholdExceeded;
 } nvmlEccSramErrorStatus_t;
 typedef struct nvmlEccSramUniqueUncorrectedErrorCounts_st   nvmlEccSramUniqueUncorrectedErrorCounts_t;
-typedef struct nvmlEncoderSessionInfo_st                    nvmlEncoderSessionInfo_t;
+/* Encoder session info — full definition so nvmlDeviceGetEncoderSessions can
+ * populate the caller's buffer. Layout matches the upstream NVML header. */
+typedef struct nvmlEncoderSessionInfo_st
+{
+    unsigned int       sessionId;
+    unsigned int       pid;
+    nvmlVgpuInstance_t vgpuInstance;
+    nvmlEncoderType_t  codecType;
+    unsigned int       hResolution;
+    unsigned int       vResolution;
+    unsigned int       averageFps;
+    unsigned int       averageLatency;
+} nvmlEncoderSessionInfo_t;
 /* Event data - full definition needed by bridge so the failure-injection
  * Xid event surfaced via nvmlEventSetWait_v1/_v2 can populate the eventType
  * and eventData fields (see bridge/events.go). Layout matches the
@@ -535,9 +590,24 @@ typedef struct nvmlExcludedDeviceInfo_st {
     nvmlPciInfo_t pciInfo;                   //!< The PCI information for the excluded GPU
     char uuid[NVML_DEVICE_UUID_BUFFER_SIZE]; //!< The ASCII string UUID for the excluded GPU
 } nvmlExcludedDeviceInfo_t;
-/* FBC session info stays opaque: ConfigurableDevice.GetFBCSessions currently
- * always returns an empty list, so the bridge only ever writes sessionCount. */
-typedef struct nvmlFBCSessionInfo_st                        nvmlFBCSessionInfo_t;
+/* FBC session info — full definition so nvmlDeviceGetFBCSessions can populate
+ * the caller's buffer. Layout matches the upstream NVML header
+ * (nvmlFBCSessionType_t is an enum, 4 bytes). */
+typedef struct nvmlFBCSessionInfo_st
+{
+    unsigned int       sessionId;
+    unsigned int       pid;
+    nvmlVgpuInstance_t vgpuInstance;
+    unsigned int       displayOrdinal;
+    unsigned int       sessionType;
+    unsigned int       sessionFlags;
+    unsigned int       hMaxResolution;
+    unsigned int       vMaxResolution;
+    unsigned int       hResolution;
+    unsigned int       vResolution;
+    unsigned int       averageFPS;
+    unsigned int       averageLatency;
+} nvmlFBCSessionInfo_t;
 /* FBC stats — full definition so nvmlDeviceGetFBCStats can populate the
  * caller's buffer (issue #636). Layout matches the upstream NVML header. */
 typedef struct nvmlFBCStats_st
@@ -631,9 +701,10 @@ typedef struct nvmlGpuDynamicPstatesInfo_st
 } nvmlGpuDynamicPstatesInfo_t;
 
 /* GPU Fabric information — full definitions needed by the bridge so
- * nvmlDeviceGetGpuFabricInfo / nvmlDeviceGetGpuFabricInfoV can populate
- * the caller's struct. Layout matches the upstream NVML public header
- * (versions v1 / v2 / v3); see go-nvml's pkg/nvml/nvml.h. */
+ * nvmlDeviceGetGpuFabricInfo / nvmlDeviceGetGpuFabricInfoV /
+ * nvmlDeviceGetGpuFabricInfo_v4 can populate the caller's struct. Layout
+ * matches the upstream NVML public header (versions v1 to v4); see go-nvml's
+ * pkg/nvml/nvml.h. */
 #define NVML_GPU_FABRIC_UUID_LEN 16
 
 #define NVML_GPU_FABRIC_STATE_NOT_SUPPORTED 0
@@ -670,6 +741,26 @@ typedef struct nvmlGpuFabricInfo_v3_st {
 } nvmlGpuFabricInfo_v3_t;
 
 typedef nvmlGpuFabricInfo_v3_t nvmlGpuFabricInfoV_t;
+
+/* v4 replaces cliqueId with one clique per fabric operation type. It also
+ * drops the version field: the entry point carries the version in its name,
+ * so the bridge has no tag to dispatch on and writes the whole struct. */
+#define NVML_GPU_FABRIC_CLIQUE_MAX 64
+
+typedef struct nvmlGpuFabricClique_v1_st {
+    unsigned char type;
+    unsigned int  id;
+} nvmlGpuFabricClique_v1_t;
+
+typedef struct nvmlGpuFabricInfo_v4_st {
+    unsigned char            clusterUuid[NVML_GPU_FABRIC_UUID_LEN];
+    nvmlReturn_t             status;
+    nvmlGpuFabricClique_v1_t cliques[NVML_GPU_FABRIC_CLIQUE_MAX];
+    unsigned int             numCliques;
+    nvmlGpuFabricState_t     state;
+    unsigned int             healthMask;
+    unsigned char            healthSummary;
+} nvmlGpuFabricInfo_v4_t;
 /* --- MIG GPU instances ---
  * Full definitions needed by bridge so mig.go can fill the caller's buffers.
  * Note v3 drops isP2pSupported and appends capabilities, so it is not a
@@ -954,6 +1045,59 @@ _Static_assert(offsetof(nvmlNvlinkSetBwMode_v1_t, bSetBest) == 4 && offsetof(nvm
                "nvmlNvlinkSetBwMode_v1_t field order must stay version/bSetBest/bwMode: swapping the last two keeps sizeof at 12");
 
 /**
+ * Asynchronous NVLink Reduced Bandwidth Mode request (Rubin or newer). Unlike
+ * the synchronous struct it carries no version field, and bwMode is a full
+ * unsigned int. asyncPollTimeoutMs is an output: how long the caller should
+ * poll nvmlDeviceGetGpuFabricInfoV for NVML_GPU_FABRIC_STATE_COMPLETED.
+ */
+typedef struct nvmlNvlinkSetBwModeAsync_v1_st
+{
+    unsigned int bSetBest;
+    unsigned int bwMode;
+    unsigned int asyncPollTimeoutMs;
+} nvmlNvlinkSetBwModeAsync_v1_t;
+_Static_assert(sizeof(nvmlNvlinkSetBwModeAsync_v1_t) == 12,
+               "nvmlNvlinkSetBwModeAsync_v1_t must stay 12 bytes: bSetBest(4) + bwMode(4) + asyncPollTimeoutMs(4)");
+_Static_assert(offsetof(nvmlNvlinkSetBwModeAsync_v1_t, bwMode) == 4 &&
+                   offsetof(nvmlNvlinkSetBwModeAsync_v1_t, asyncPollTimeoutMs) == 8,
+               "nvmlNvlinkSetBwModeAsync_v1_t field order must stay bSetBest/bwMode/asyncPollTimeoutMs");
+
+typedef enum
+{
+    NVML_NVLINK_TELEMETRY_SAMPLE_TYPE_THROUGHPUT_RAW_TX = 0,
+    NVML_NVLINK_TELEMETRY_SAMPLE_TYPE_THROUGHPUT_RAW_RX = 1,
+    NVML_NVLINK_TELEMETRY_SAMPLE_TYPE_COUNT             = 2
+} nvmlNvlinkTelemetrySampleType_t;
+
+/**
+ * One (link, metric) slot of a batched NVLink telemetry request (Rubin or
+ * newer). sampleCount is in/out: 0 asks for the supported count without
+ * touching samples. nvmlReturn is the per-slot status.
+ */
+typedef struct
+{
+    unsigned int        linkId;
+    unsigned int        sampleType;
+    unsigned int        sampleCount;
+    unsigned long long *samples;
+    nvmlReturn_t        nvmlReturn;
+} nvmlNvlinkTelemetrySample_v1_t;
+_Static_assert(sizeof(nvmlNvlinkTelemetrySample_v1_t) == 32,
+               "nvmlNvlinkTelemetrySample_v1_t must stay 32 bytes: 3x uint(12) + 4 pad + samples(8) + nvmlReturn(4) + 4 tail pad");
+_Static_assert(offsetof(nvmlNvlinkTelemetrySample_v1_t, samples) == 16 &&
+                   offsetof(nvmlNvlinkTelemetrySample_v1_t, nvmlReturn) == 24,
+               "nvmlNvlinkTelemetrySample_v1_t samples/nvmlReturn must stay at offsets 16/24");
+
+typedef struct nvmlNvlinkTelemetrySamples_v1_st
+{
+    unsigned int                    telemetryCount;
+    nvmlNvlinkTelemetrySample_v1_t *telemetrySamples;
+} nvmlNvlinkTelemetrySamples_v1_t;
+_Static_assert(sizeof(nvmlNvlinkTelemetrySamples_v1_t) == 16 &&
+                   offsetof(nvmlNvlinkTelemetrySamples_v1_t, telemetrySamples) == 8,
+               "nvmlNvlinkTelemetrySamples_v1_t must stay telemetryCount(4) + 4 pad + telemetrySamples(8)");
+
+/**
  * Per-device NVLink information. isNvleEnabled is NVLink encryption, which
  * `nvidia-smi nvlink --info` renders as its " NVLE:" row.
  *
@@ -1143,7 +1287,16 @@ typedef struct nvmlSample_st
 } nvmlSample_t;
 _Static_assert(sizeof(nvmlSample_t) == 16,
                "nvmlSample_t must stay 16 bytes to match the go-nvml ABI");
-typedef struct nvmlSystemConfComputeSettings_st             nvmlSystemConfComputeSettings_t;
+typedef struct nvmlSystemConfComputeSettings_st {
+    unsigned int version;
+    unsigned int environment;
+    unsigned int ccFeature;
+    unsigned int devToolsMode;
+    unsigned int multiGpuMode;
+} nvmlSystemConfComputeSettings_v1_t;
+typedef nvmlSystemConfComputeSettings_v1_t nvmlSystemConfComputeSettings_t;
+_Static_assert(sizeof(nvmlSystemConfComputeSettings_t) == 20,
+               "nvmlSystemConfComputeSettings_t must stay 20 bytes to match the go-nvml ABI");
 typedef struct nvmlSystemDriverBranchInfo_st                nvmlSystemDriverBranchInfo_t;
 typedef struct nvmlSystemEventSetCreateRequest_st           nvmlSystemEventSetCreateRequest_t;
 typedef struct nvmlSystemEventSetFreeRequest_st             nvmlSystemEventSetFreeRequest_t;
@@ -1314,6 +1467,25 @@ struct nvmlEccSramUniqueUncorrectedErrorCounts_st
     nvmlEccSramUniqueUncorrectedErrorEntry_v1_t *entries;  //!< caller-supplied buffer, or NULL to probe the size
 };
 
+/*
+ * Rubin's bank remapper. Upstream declares both structs as anonymous typedefs
+ * and gives the status no version field: the _v1 in the entry point carries
+ * it, so there is no tag for the bridge to check.
+ */
+typedef struct nvmlEccBankRemapperHistogram_v1_st
+{
+    unsigned int maxSpareGroupCount;     //!< OUT: bank groups with every spare left
+    unsigned int noSpareGroupCount;      //!< OUT: bank groups with no spare left
+} nvmlEccBankRemapperHistogram_v1_t;
+
+typedef struct nvmlEccBankRemapperStatus_v1_st
+{
+    unsigned int activeRemappings;                //!< OUT: remappings in use
+    unsigned int inactiveRemappings;              //!< OUT: remappings no longer in use
+    unsigned int bPending;                        //!< OUT: a bank remap waits for the next reset
+    nvmlEccBankRemapperHistogram_v1_t histogram;  //!< OUT: spare capacity per bank group
+} nvmlEccBankRemapperStatus_v1_t;
+
 _Static_assert(sizeof(struct nvmlRepairStatus_st) == 12, "nvmlRepairStatus_t must stay 12 bytes");
 _Static_assert(sizeof(struct nvmlUnrepairableMemoryStatus_v1_st) == 4, "nvmlUnrepairableMemoryStatus_v1_t must stay 4 bytes");
 _Static_assert(sizeof(struct nvmlDramEncryptionInfo_st) == 8, "nvmlDramEncryptionInfo_t must stay 8 bytes");
@@ -1321,6 +1493,10 @@ _Static_assert(sizeof(nvmlEccSramUniqueUncorrectedErrorEntry_v1_t) == 28, "the S
 _Static_assert(sizeof(struct nvmlEccSramUniqueUncorrectedErrorCounts_st) == 16 &&
                offsetof(struct nvmlEccSramUniqueUncorrectedErrorCounts_st, entries) == 8,
                "nvmlEccSramUniqueUncorrectedErrorCounts_t must stay 16 bytes with entries at offset 8");
+_Static_assert(sizeof(nvmlEccBankRemapperHistogram_v1_t) == 8, "nvmlEccBankRemapperHistogram_v1_t must stay 8 bytes");
+_Static_assert(sizeof(nvmlEccBankRemapperStatus_v1_t) == 20 &&
+               offsetof(nvmlEccBankRemapperStatus_v1_t, histogram) == 12,
+               "nvmlEccBankRemapperStatus_v1_t must stay 20 bytes with the histogram at offset 12");
 
 /*
  * powerScope is unsigned char upstream, so the trailing powerValueMw sits at
@@ -1482,17 +1658,13 @@ typedef struct
  * from go-nvml's pkg/nvml/nvml.h.
  */
 typedef struct nvmlAdaptiveTgpModeInfo_v1_st                            nvmlAdaptiveTgpModeInfo_v1_t;
-typedef struct nvmlEccBankRemapperStatus_v1_st                          nvmlEccBankRemapperStatus_v1_t;
 typedef struct nvmlEventSetGetContextCount_v1_st                        nvmlEventSetGetContextCount_v1_t;
 typedef struct nvmlEventSetGetContextData_v1_st                         nvmlEventSetGetContextData_v1_t;
 typedef struct nvmlEventSetGetContextInfo_v1_st                         nvmlEventSetGetContextInfo_v1_t;
 typedef struct nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1_st nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1_t;
 typedef struct nvmlEventSetWait_v3_st                                   nvmlEventSetWait_v3_t;
 typedef struct nvmlGetMemoryLimits_v1_st                                nvmlGetMemoryLimits_v1_t;
-typedef struct nvmlGpuFabricInfo_v4_st                                  nvmlGpuFabricInfo_v4_t;
 typedef struct nvmlGpuOperationalEventConfig_v1_st                      nvmlGpuOperationalEventConfig_v1_t;
-typedef struct nvmlNvlinkSetBwModeAsync_v1_st                           nvmlNvlinkSetBwModeAsync_v1_t;
-typedef struct nvmlNvlinkTelemetrySamples_v1_st                         nvmlNvlinkTelemetrySamples_v1_t;
 typedef struct nvmlPerfMetricsSamples_v1_st                             nvmlPerfMetricsSamples_v1_t;
 typedef struct nvmlSetMemoryLimits_v1_st                                nvmlSetMemoryLimits_v1_t;
 

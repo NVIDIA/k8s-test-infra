@@ -39,6 +39,7 @@ helm install nvml-mock oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock \
   --set 'gpu.mig.gpuInstances[0].profile=1g.10gb' \
   --set 'gpu.mig.gpuInstances[0].count=7' \
   --wait
+kubectl -n mokka rollout status ds/nvml-mock --timeout=5m
 ```
 
 That is two boards of seven slices each, so the node carries fourteen
@@ -205,8 +206,9 @@ on it.
 **`helm install` fails saying the profile is not a MIG-capable board.** The
 profile declares no `mig.max_gpu_instances`; `l40s` and `t4` cannot partition.
 
-**`nvidia-smi mig` answers `No MIG-enabled devices found`.** MIG is off on
-every GPU, which is how a board installs without a layout. Enable it first with
+**Instance commands answer `No MIG-enabled devices found`.** MIG is off on
+every GPU, which is how a board installs without a layout. Profile and placement
+listings (`mig -lgip` and `mig -lgipp`) still work. To create instances, enable MIG with
 `nvidia-smi -i 0 -mig 1`. Note that MIG state is per node: if the enable
 succeeded and the next command disagrees, the two calls reached different pods.
 

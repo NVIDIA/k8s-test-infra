@@ -207,6 +207,12 @@ gen-check: gen ## Check whether all generated code is up to date
 
 DIST_DIR ?= dist
 
+.PHONY: build-mokka-kwok
+build-mokka-kwok: ## Build Linux binaries for the multi-platform KWOK data-plane image
+	@for arch in amd64 arm64; do \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch $(GO_CMD) build -trimpath -o dist/kwok/linux/$$arch/mokka-kwok ./cmd/mokka-kwok || exit 1; \
+	done
+
 .PHONY: build
 build: ## Build all CLIs
 	@rm -rf $(DIST_DIR)
@@ -217,7 +223,11 @@ build: ## Build all CLIs
 	    parent=$$(basename $$(dirname $$pkg)); \
 	    if [ "$$parent" != "cmd" ]; then name=$$parent-$$name; fi; \
 	    echo "🔨 $$name"; \
-	    $(GO_CMD) build -o $(DIST_DIR)/$$name $$pkg || exit 1; \
+	    if [ "$$name" = "mokka-kubelet-helper" ]; then \
+	        CGO_ENABLED=0 $(GO_CMD) build -o $(DIST_DIR)/$$name $$pkg || exit 1; \
+	    else \
+	        $(GO_CMD) build -o $(DIST_DIR)/$$name $$pkg || exit 1; \
+	    fi; \
 	done
 	@echo "Building Golang shims.."
 	@for pkg in $$(find ./shims -type f -name main.go -exec dirname {} \; | sort -u); do \
@@ -235,11 +245,15 @@ build-mockfs: ## Build mockfs
 # (tests/e2e/go/framework/config/config.go), so a built image is what `make e2e` expects.
 MOKKA_IMAGE ?= nvml-mock:e2e
 MOKKA_IMAGE_PLATFORM ?=
+ifdef MOKKA_IMAGE_GOAUTH_FILE
+MOKKA_IMAGE_PROXY_ARGS := --build-arg GOPROXY --secret "id=goauth,src=$(MOKKA_IMAGE_GOAUTH_FILE)"
+endif
 
 .PHONY: mokka-image
 mokka-image: ## Build the main Mokka image (node daemon and mock libraries): make mokka-image [MOKKA_IMAGE=repo:tag] [MOKKA_IMAGE_PLATFORM=linux/amd64]
 	docker build $(if $(MOKKA_IMAGE_PLATFORM),--platform "$(MOKKA_IMAGE_PLATFORM)") \
 		--file deployments/nvml-mock/Dockerfile \
+		$(MOKKA_IMAGE_PROXY_ARGS) \
 		--build-arg GOLANG_VERSION=$(shell ./hack/golang-version.sh) \
 		--tag "$(MOKKA_IMAGE)" \
 		.
@@ -738,7 +752,7 @@ image-load:
 # scope with E2E_PROFILES / E2E_GINKGO_FLAGS. Examples:
 #   make e2e                       # gb200
 #   make e2e E2E_PROFILES=a100     # fast inner loop, single profile
-#   make e2e E2E_GINKGO_FLAGS='--label-filter="(nvidia-smi || nvlink) && !dra && !gpu-operator && !multi-node && !nri && !nfd && !mig && !dra-compute-domain && !vgpu"'
+#   make e2e E2E_GINKGO_FLAGS='--label-filter="(nvidia-smi || nvlink) && !dra && !gpu-operator && !multi-node && !nri && !nfd && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok"'
 #   make e2e-dra                   # DRA scenario
 #   make e2e-compute-domain        # ComputeDomains through the DRA driver (two-rack cluster)
 #   make e2e-gpu-operator          # GPU Operator scenario
@@ -747,6 +761,7 @@ image-load:
 #   make e2e-nfd                   # NFD label-provenance scenario
 #   make e2e-mig                   # MIG scenario, device plugin in migStrategy=single
 #   make e2e-vgpu                  # vGPU host and guest scenario
+#   make e2e-cc                    # Confidential Computing scenario (h100)
 # E2E_GINKGO_FLAGS replaces the default filter. Shared check labels span
 # scenarios; keep the exclusions above for a standalone subset.
 # CI builds the image once per run. Every leg loads it into Kind and sets
@@ -761,10 +776,10 @@ image-load:
 # ---------------------------------------------------------------------------
 GINKGO ?= $(GO_CMD) run github.com/onsi/ginkgo/v2/ginkgo
 E2E_TIMEOUT ?= 90m
-E2E_DEFAULT_LABEL_FILTER ?= !dra && !gpu-operator && !multi-node && !nri && !nfd && !mig && !dra-compute-domain && !vgpu
+E2E_DEFAULT_LABEL_FILTER ?= !dra && !gpu-operator && !multi-node && !nri && !nfd && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok
 E2E_GINKGO_FLAGS ?= --label-filter='$(E2E_DEFAULT_LABEL_FILTER)'
 
-.PHONY: e2e e2e-dra e2e-compute-domain e2e-gpu-operator e2e-multi-node e2e-nri e2e-nfd e2e-mig e2e-vgpu
+.PHONY: e2e e2e-dra e2e-compute-domain e2e-gpu-operator e2e-multi-node e2e-nri e2e-nfd e2e-numa e2e-mig e2e-vgpu e2e-cc
 
 # `set -o pipefail` is inline on purpose; do not drop it as redundant with
 # .SHELLFLAGS. GNU Make ignores .SHELLFLAGS before 3.82 and macOS ships 3.81,
@@ -772,6 +787,15 @@ E2E_GINKGO_FLAGS ?= --label-filter='$(E2E_DEFAULT_LABEL_FILTER)'
 # failed suite exits 0 — see issue #560 and tests/makefile/makefile_test.go.
 e2e: ## Run the Ginkgo e2e suite against E2E_CLUSTER_NAME/E2E_KUBE_CONTEXT (default mokka/kind-mokka); scope with E2E_PROFILES / E2E_GINKGO_FLAGS
 	set -o pipefail; $(GINKGO) --tags=e2e -v --timeout=$(E2E_TIMEOUT) --fail-on-empty $(E2E_GINKGO_FLAGS) ./tests/e2e/go | tee e2e.log
+
+.PHONY: e2e-kwok-setup e2e-kwok
+KWOK_E2E_CLUSTER ?= mokka-kwok-e2e
+KWOK_E2E_IMAGE ?=
+e2e-kwok-setup: ## Install KWOK and both Mokka services into the KWOK e2e kind cluster
+	tilt ci --context "kind-$(KWOK_E2E_CLUSTER)" -- --kwok $(if $(KWOK_E2E_IMAGE),--nvmlmock-image="$(KWOK_E2E_IMAGE)")
+
+e2e-kwok: ## Check KWOK rack binding and node daemon placement
+	E2E_CLUSTER_NAME="$(KWOK_E2E_CLUSTER)" E2E_KUBE_CONTEXT="kind-$(KWOK_E2E_CLUSTER)" $(MAKE) e2e E2E_GINKGO_FLAGS='--label-filter=kwok'
 
 e2e-dra: ## e2e — DRA scenario
 	$(MAKE) e2e E2E_GINKGO_FLAGS='--label-filter=dra'
@@ -799,6 +823,10 @@ e2e-nri: ## e2e — NRI injection scenario
 e2e-nfd: ## e2e — NFD label-provenance scenario (pinned to a100)
 	$(MAKE) e2e E2E_PROFILES=a100 E2E_GINKGO_FLAGS='--label-filter=nfd'
 
+# NUMA uses one explicit two-zone fixture; CPU counts come from the worker.
+e2e-numa: ## e2e — real NFD publishes NUMA resources and tracks allocation
+	$(MAKE) e2e E2E_PROFILES=a100 E2E_GINKGO_FLAGS='--label-filter=numa'
+
 # E2E_PROFILES is the caller's, as for the sibling scenario targets. Pinning it
 # here would be a command-line assignment to the sub-make, which outranks the
 # environment: every CI matrix leg would run the pinned set rather than its own
@@ -810,6 +838,9 @@ e2e-mig: ## e2e — MIG scenario with the device plugin in migStrategy=single
 
 e2e-vgpu: ## e2e — vGPU host and guest scenario
 	$(MAKE) e2e E2E_GINKGO_FLAGS='--label-filter=vgpu'
+
+e2e-cc: ## e2e — Confidential Computing scenario (pins h100)
+	$(MAKE) e2e E2E_PROFILES=h100 E2E_GINKGO_FLAGS='--label-filter=cc'
 
 ##@ Documentation
 

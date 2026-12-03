@@ -227,6 +227,9 @@ config file is present — without this overlay an override would move the
 node labels but leave nvmlSystemGetDriverVersion, and every version-gated
 function with it, on the profile's own version.
 
+Non-empty .Values.gpu.confidentialCompute fields overlay the profile's
+`confidential_compute` block.
+
 If no overlay is enabled the base YAML is returned verbatim, which preserves
 comments and key order from the profile file.
 */}}
@@ -237,7 +240,9 @@ comments and key order from the profile file.
 {{- $migEnabled := and .Values.gpu.mig .Values.gpu.mig.enabled -}}
 {{- $vgpuEnabled := and .Values.gpu.vgpu .Values.gpu.vgpu.mode -}}
 {{- $sysEnabled := or .Values.driverVersion .Values.driverBranch .Values.hic -}}
-{{- if or $dynEnabled $failEnabled $migEnabled $vgpuEnabled $sysEnabled -}}
+{{- $ccValues := .Values.gpu.confidentialCompute | default (dict) -}}
+{{- $ccEnabled := or $ccValues.mode $ccValues.multiGpuMode $ccValues.cpuCaps -}}
+{{- if or $dynEnabled $failEnabled $migEnabled $vgpuEnabled $sysEnabled $ccEnabled -}}
 {{- $cfg := fromYaml $base -}}
 {{- if hasKey $cfg "Error" -}}
 {{- fail (printf "nvml-mock.gpuConfig: failed to parse base YAML for overlay injection: %s" (get $cfg "Error")) -}}
@@ -441,6 +446,20 @@ where an absent one loads as a guest that knows nothing about its host.
 {{- end -}}
 {{- $_ := set $cfg "system" $system -}}
 {{- end -}}
+{{- if $ccEnabled -}}
+{{- /*
+Confidential Computing is one switch per node, so it is the profile's top-level
+confidential_compute block rather than anything under device_defaults. The
+engine refuses a block the GPUs cannot honour; it checks every GPU's merged
+architecture, which a gpu.customConfig with per-device overrides makes
+impossible to judge from device_defaults here.
+*/ -}}
+{{- $cc := get $cfg "confidential_compute" | default (dict) -}}
+{{- with $ccValues.mode -}}{{- $_ := set $cc "mode" . -}}{{- end -}}
+{{- with $ccValues.multiGpuMode -}}{{- $_ := set $cc "multi_gpu_mode" . -}}{{- end -}}
+{{- with $ccValues.cpuCaps -}}{{- $_ := set $cc "cpu_caps" . -}}{{- end -}}
+{{- $_ := set $cfg "confidential_compute" $cc -}}
+{{- end -}}
 {{- if $defaults -}}
 {{- $_ := set $cfg "device_defaults" $defaults -}}
 {{- end -}}
@@ -495,9 +514,13 @@ and key order) or round-trip it through fromYaml/toYaml for overlays.
 {{/*
 Return "true" when the rendered GPU config enables InfiniBand.
 The chart uses the same config content that is mounted into the pod, so built-in
-profiles and gpu.customConfig follow one source of truth.
+profiles and gpu.customConfig follow one source of truth. Only the infiniband
+block counts: NIC slots (MEP-0016) are resolved but not rendered until the ib
+simulator renders them (#1355). The NIC declaration is still checked first, so
+a mistake the chart can see fails the render before any gate is computed.
 */}}
 {{- define "nvml-mock.infinibandEnabled" -}}
+{{- $_ := include "nvml-mock.nodeConfig" . -}}
 {{- $cfg := fromYaml (include "nvml-mock.gpuConfig" .) -}}
 {{- if hasKey $cfg "Error" -}}
 {{- fail (printf "nvml-mock.infinibandEnabled: failed to parse GPU config: %s" (get $cfg "Error")) -}}
@@ -507,6 +530,177 @@ profiles and gpu.customConfig follow one source of truth.
 true
 {{- else -}}
 false
+{{- end -}}
+{{- end }}
+
+{{/*
+The node's NIC slots (MEP-0016), as YAML under "slots": nics.slots from values
+when set, otherwise the GPU profile's.
+*/}}
+{{- define "nvml-mock.nicSlots" -}}
+{{- $nics := .Values.nics | default dict -}}
+{{- if $nics.slots -}}
+{{- toYaml (dict "slots" $nics.slots) -}}
+{{- else -}}
+{{- $cfg := fromYaml (include "nvml-mock.gpuConfig" .) -}}
+{{- if hasKey $cfg "Error" -}}
+{{- fail (printf "nvml-mock.nicSlots: failed to parse GPU config: %s" (get $cfg "Error")) -}}
+{{- end -}}
+{{- toYaml (dict "slots" (dig "nics" "slots" list $cfg)) -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Each NIC slot's profile and the configuration nics.configurations selects for
+it, as YAML under "slots"; an empty configuration means the profile's default.
+The node agent selects the same way. A choice naming a slot the node doesn't
+have, or a slot another choice already names, fails the render.
+*/}}
+{{- define "nvml-mock.nicSelection" -}}
+{{- $nics := .Values.nics | default dict -}}
+{{- $slots := get (fromYaml (include "nvml-mock.nicSlots" .)) "slots" | default list -}}
+{{- $names := list -}}
+{{- range $s := $slots -}}
+{{- $names = append $names $s.slot -}}
+{{- end -}}
+{{- $chosen := dict -}}
+{{- range $i, $c := $nics.configurations -}}
+{{- range $name := $c.slots | default list -}}
+{{- if and $names (not (has $name $names)) -}}
+{{- fail (printf "nics.configurations[%d] names NIC slot %q, which the node doesn't have. NIC slots: %s" $i $name (join ", " $names)) -}}
+{{- end -}}
+{{- if hasKey $chosen $name -}}
+{{- fail (printf "nics.configurations[%d] names NIC slot %s, which nics.configurations[%d] already names" $i $name (get (get $chosen $name) "choice")) -}}
+{{- end -}}
+{{- $_ := set $chosen $name (dict "choice" $i "configuration" $c.configuration) -}}
+{{- end -}}
+{{- end -}}
+{{- $selected := list -}}
+{{- range $s := $slots -}}
+{{- $sel := dict "slot" $s.slot "profile" $s.profile "configuration" "" -}}
+{{- with get $chosen $s.slot -}}
+{{- $_ := set $sel "configuration" .configuration -}}
+{{- $_ := set $sel "choice" .choice -}}
+{{- end -}}
+{{- $selected = append $selected $sel -}}
+{{- end -}}
+{{- toYaml (dict "slots" $selected) -}}
+{{- end }}
+
+{{/*
+Every NIC profile a slot may name, as YAML keyed by name: the chart's nics/
+files and nics.customProfiles. A custom profile can't reuse a shipped name, as
+an SNICProfile object couldn't in control-plane mode.
+*/}}
+{{- define "nvml-mock.nicProfiles" -}}
+{{- $nics := .Values.nics | default dict -}}
+{{- $profiles := dict -}}
+{{- range $path, $_ := .Files.Glob "profiles/nics/*.yaml" -}}
+{{- $p := $.Files.Get $path | fromYaml -}}
+{{- $_ := set $profiles $p.metadata.name $p -}}
+{{- end -}}
+{{- range $p := $nics.customProfiles -}}
+{{- if hasKey $profiles $p.metadata.name -}}
+{{- fail (printf "nics.customProfiles: %q is a NIC profile the chart ships; give the custom profile a name of its own" $p.metadata.name) -}}
+{{- end -}}
+{{- $configurations := list -}}
+{{- range $c := dig "spec" "configurations" list $p -}}
+{{- $configurations = append $configurations $c.name -}}
+{{- end -}}
+{{- $default := dig "spec" "defaultConfiguration" "" $p -}}
+{{- if not (has $default $configurations) -}}
+{{- fail (printf "nics.customProfiles: %s's defaultConfiguration %q is not one of its configurations: %s" $p.metadata.name $default (join ", " $configurations)) -}}
+{{- end -}}
+{{- $_ := set $profiles $p.metadata.name $p -}}
+{{- end -}}
+{{- toYaml $profiles -}}
+{{- end }}
+
+{{/*
+The NIC part of the node agent's config document, as YAML: nic_profiles, the
+NIC profiles the slots name, and nic_configurations, the configuration
+choices. Empty for a node without NIC slots. A slot naming a profile the
+chart doesn't have, or a choice of a configuration its profile doesn't have,
+fails the render with the ones it does.
+*/}}
+{{- define "nvml-mock.nicConfig" -}}
+{{- $nics := .Values.nics | default dict -}}
+{{- $slots := get (fromYaml (include "nvml-mock.nicSelection" .)) "slots" | default list -}}
+{{- if $slots -}}
+{{- $available := fromYaml (include "nvml-mock.nicProfiles" .) -}}
+{{- $names := list -}}
+{{- range $s := $slots -}}
+{{- if not (hasKey $available $s.profile) -}}
+{{- fail (printf "NIC slot %s names unknown NIC profile %q. Available NIC profiles: %s. Or add it to nics.customProfiles." $s.slot $s.profile (join ", " (keys $available | sortAlpha))) -}}
+{{- end -}}
+{{- if $s.configuration -}}
+{{- $configurations := list -}}
+{{- range $c := dig "spec" "configurations" list (get $available $s.profile) -}}
+{{- $configurations = append $configurations $c.name -}}
+{{- end -}}
+{{- if not (has $s.configuration $configurations) -}}
+{{- fail (printf "nics.configurations[%d]: NIC slot %s's profile %s has no configuration %q. Configurations: %s" (int $s.choice) $s.slot $s.profile $s.configuration (join ", " $configurations)) -}}
+{{- end -}}
+{{- end -}}
+{{- $names = append $names $s.profile -}}
+{{- end -}}
+{{- $profiles := list -}}
+{{- range $name := $names | uniq | sortAlpha -}}
+{{- $profiles = append $profiles (get $available $name) -}}
+{{- end -}}
+{{- toYaml (dict "nic_profiles" $profiles "nic_configurations" ($nics.configurations | default list)) -}}
+{{- else if $nics.configurations -}}
+{{- fail "nics.configurations is set, but the node has no NIC slots: the GPU profile declares none and nics.slots is empty" -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+The node agent's config document: the GPU config, then the NIC part. The GPU
+config stays as written unless values change its NIC part: nics.slots
+replaces the profile's NIC tree, its slots, root ports and GPU parents, which
+name each other's addresses, so they are replaced together; nics.rdma is
+merged over the profile's software.rdma, field by field.
+*/}}
+{{- define "nvml-mock.nodeConfig" -}}
+{{- $nics := .Values.nics | default dict -}}
+{{- if and (or $nics.rootPorts $nics.gpuParents) (not $nics.slots) -}}
+{{- fail "nics.rootPorts and nics.gpuParents place the root ports and GPUs for nics.slots; set nics.slots too, or leave them empty to keep the GPU profile's" -}}
+{{- end -}}
+{{- /* Converting the document to a map keeps the last of a repeated key, so a repeated top-level NIC key would be dropped silently. GPU overlays convert it, so the raw profile is checked. */ -}}
+{{- $base := include "nvml-mock.gpuConfigBase" . -}}
+{{- range $key := list "nics" "software" -}}
+{{- if gt (len (regexFindAll (printf "(?m)^%s:" $key) $base -1)) 1 -}}
+{{- fail (printf "the GPU profile document repeats the top-level key %q; merge the two" $key) -}}
+{{- end -}}
+{{- end -}}
+{{- /* The chart writes these two keys from values; one in the document too would appear twice, as in a rendered config passed back as gpu.customConfig. */ -}}
+{{- range $key := list "nic_profiles" "nic_configurations" -}}
+{{- if regexMatch (printf "(?m)^%s:" $key) $base -}}
+{{- fail (printf "the GPU profile document sets the top-level key %q, which the chart writes from values; set NIC profiles in nics.customProfiles and configuration choices in nics.configurations instead" $key) -}}
+{{- end -}}
+{{- end -}}
+{{- $nic := include "nvml-mock.nicConfig" . -}}
+{{- if not $nic -}}
+{{- include "nvml-mock.gpuConfig" . -}}
+{{- else if or $nics.slots $nics.rdma -}}
+{{- $cfg := fromYaml (include "nvml-mock.gpuConfig" .) -}}
+{{- if $nics.slots -}}
+{{- $tree := dict "slots" $nics.slots -}}
+{{- with $nics.rootPorts }}{{ $_ := set $tree "rootPorts" . }}{{ end -}}
+{{- with $nics.gpuParents }}{{ $_ := set $tree "gpuParents" . }}{{ end -}}
+{{- $_ := set $cfg "nics" $tree -}}
+{{- end -}}
+{{- if $nics.rdma -}}
+{{- $software := get $cfg "software" | default dict -}}
+{{- $rdma := deepCopy (get $software "rdma" | default dict) -}}
+{{- range $k, $v := $nics.rdma }}{{ $_ := set $rdma $k $v }}{{ end -}}
+{{- $_ := set $software "rdma" $rdma -}}
+{{- $_ := set $cfg "software" $software -}}
+{{- end -}}
+{{- toYaml (mergeOverwrite $cfg (fromYaml $nic)) -}}
+{{- else -}}
+{{- include "nvml-mock.gpuConfig" . | trimSuffix "\n" }}
+{{ $nic }}
 {{- end -}}
 {{- end }}
 
@@ -691,3 +885,29 @@ omit the flag and let every gate keep its default.
 {{- end -}}
 {{- join "," $pairs -}}
 {{- end }}
+
+{{/* TODO(#1331): Use the StatefulSet ordinal to name the sole replica until the chart supports multiple replicas. */}}
+{{- define "nvml-mock.kwokDataPlaneName" -}}mokka-kwok-data-plane{{- end -}}
+
+{{/* Kubernetes ORs required terms. Append the exclusion to each nonempty term.
+An explicitly empty term or term list matches no nodes and must stay empty. */}}
+{{- define "nvml-mock.realNodeAffinity" -}}
+{{- $affinity := deepCopy (.affinity | default dict) -}}
+{{- if .excludeKWOK -}}
+  {{- $node := get $affinity "nodeAffinity" | default dict -}}
+  {{- $required := get $node "requiredDuringSchedulingIgnoredDuringExecution" | default dict -}}
+  {{- $exclude := dict "key" "mokka.nvidia.com/node-type" "operator" "NotIn" "values" (list "KWOK") -}}
+  {{- if hasKey $node "requiredDuringSchedulingIgnoredDuringExecution" -}}
+    {{- range $term := $required.nodeSelectorTerms -}}
+      {{- if or $term.matchFields $term.matchExpressions -}}
+        {{- $_ := set $term "matchExpressions" (append ($term.matchExpressions | default list) $exclude) -}}
+      {{- end -}}
+    {{- end -}}
+  {{- else -}}
+    {{- $_ := set $required "nodeSelectorTerms" (list (dict "matchExpressions" (list $exclude))) -}}
+  {{- end -}}
+  {{- $_ := set $node "requiredDuringSchedulingIgnoredDuringExecution" $required -}}
+  {{- $_ := set $affinity "nodeAffinity" $node -}}
+{{- end -}}
+{{- if $affinity -}}{{ toYaml $affinity }}{{- end -}}
+{{- end -}}

@@ -59,6 +59,7 @@ func TestProjectAppliesOnlyOwnedMetadataWithExactAssignment(t *testing.T) {
 	var decoded sgpuassignment.Assignment
 	require.NoError(t, json.Unmarshal([]byte(annotations[sgpumetadata.AssignmentAnnotation].(string)), &decoded))
 	require.Equal(t, sgpuassignment.AssignmentVersion, decoded.Version)
+	require.True(t, decoded.Assigned, "an annotation without it reads as a released Node's tombstone")
 	require.Equal(t, sgpuassignment.ObjectReference{Name: "inventory", UID: "inventory-uid"}, decoded.Inventory)
 	require.Equal(t, sgpuassignment.ObjectReference{Name: rack.Name, UID: rack.UID}, decoded.Rack)
 	require.Equal(t, sgpuassignment.ProfileReference{Name: "profile", UID: "profile-uid", Revision: "revision"}, decoded.Profile)

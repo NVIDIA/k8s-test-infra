@@ -199,7 +199,7 @@ var _ = Describe("nvml-mock standalone", Ordered, func() {
 				// say whether any memory is protected. Every real board answers
 				// 0 MiB there, CC-capable or not, so the expectation is the same
 				// on every selected profile rather than derived from it.
-				nvidiasmi.ConfComputeMemory(ctx, h.Kube, pod)
+				nvidiasmi.CoCoMemory(ctx, h.Kube, pod)
 			})
 
 			It("reports no S-class units via nvidia-smi -q -u", Label("nvidia-smi"), func(ctx SpecContext) {
@@ -303,6 +303,10 @@ var _ = Describe("nvml-mock standalone", Ordered, func() {
 
 			It("renders the kernel-module surface", Label("kmod"), func(ctx SpecContext) {
 				assertions.KernelModules(ctx, h.Kube, pod, p.IBEnabled())
+			})
+
+			It("resolves the profile's NIC declaration on every node", Label("nic"), func(ctx SpecContext) {
+				waitNoNICError(ctx, h)
 			})
 
 			It("performs cross-node ibping + iblinkinfo", Label("ibping"), func(ctx SpecContext) {

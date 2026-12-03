@@ -57,8 +57,11 @@ func bridgeTests(deviceCount int) []testResult {
 	results = append(results, testInitShutdownCycles()...)
 	results = append(results, testInternalExportTable()...)
 	results = append(results, testFabricHealth(deviceCount)...)
+	results = append(results, testFabricCliques(deviceCount)...)
+	results = append(results, testBankRemapper(deviceCount)...)
 	results = append(results, testThrottleCounters(deviceCount)...)
-	results = append(results, testConfComputeMemory(deviceCount)...)
+	results = append(results, testCoCoMemory(deviceCount)...)
+	results = append(results, testCoCoOff(deviceCount)...)
 	results = append(results, testPowerLimitSetters(deviceCount)...)
 	results = append(results, testWorkloadPowerProfiles(deviceCount)...)
 	results = append(results, testPowerPolicy(deviceCount)...)
@@ -68,6 +71,7 @@ func bridgeTests(deviceCount int) []testResult {
 	results = append(results, testFans(deviceCount)...)
 	results = append(results, testAccountingAndProcesses(deviceCount)...)
 	results = append(results, testDrainLifecycle(deviceCount)...)
+	results = append(results, testSessionsAndBoard(deviceCount)...)
 	return results
 }
 
@@ -551,12 +555,15 @@ func testMIGRuntimeLifecycle() []testResult {
 		return []testResult{{name, false, fmt.Sprintf("GetHandleByIndex: %v", nvml.ErrorString(ret))}}
 	}
 
-	// The fixture leaves MIG off here, so creating an instance must be refused
-	// until the mode is turned on.
+	// Profiles are discoverable with MIG off; creation still requires enabled MIG.
 	giInfo, ret := device.GetGpuInstanceProfileInfo(nvml.GPU_INSTANCE_PROFILE_1_SLICE)
-	if ret != nvml.ERROR_NOT_SUPPORTED {
+	if ret != nvml.SUCCESS {
 		return []testResult{{name, false, fmt.Sprintf(
-			"GetGpuInstanceProfileInfo with MIG off -> %v; want ERROR_NOT_SUPPORTED", nvml.ErrorString(ret))}}
+			"GetGpuInstanceProfileInfo with MIG off -> %v; want SUCCESS", nvml.ErrorString(ret))}}
+	}
+	if _, ret := device.CreateGpuInstance(&giInfo); ret != nvml.ERROR_NOT_SUPPORTED {
+		return []testResult{{name, false, fmt.Sprintf(
+			"CreateGpuInstance with MIG off -> %v; want ERROR_NOT_SUPPORTED", nvml.ErrorString(ret))}}
 	}
 
 	if ret, _ := device.SetMigMode(nvml.DEVICE_MIG_ENABLE); ret != nvml.SUCCESS {
@@ -711,19 +718,19 @@ func collectMigDevices(device nvml.Device) ([]nvml.Device, error) {
 
 // --- Confidential Compute memory tests ---
 
-// testConfComputeMemory drives the two CC memory getters through the built
+// testCoCoMemory drives the two CC memory getters through the built
 // library. Both write caller-allocated C structs, so a field written at the
 // wrong offset or width only shows up here.
 //
-// CC mode is unmodelled, so every device must answer with zeros regardless of
-// what it configures — what nvidia-smi renders as 0 MiB, and what the reference
-// GB300 tray reports. The one direction that still declines is a driver older
-// than 525, which version_test.go covers.
-func testConfComputeMemory(deviceCount int) []testResult {
+// The fixture leaves CC mode off, so every device must answer with zeros —
+// what nvidia-smi renders as 0 MiB, and what the reference GB300 tray reports.
+// The one direction that still declines is a driver older than 525, which
+// version_test.go covers. cocoOnTests covers the split with CC on.
+func testCoCoMemory(deviceCount int) []testResult {
 	var results []testResult
 
 	for index := range min(2, deviceCount) {
-		name := fmt.Sprintf("confcompute/gpu%d", index)
+		name := fmt.Sprintf("coco/gpu%d", index)
 		device, ret := nvml.DeviceGetHandleByIndex(index)
 		if ret != nvml.SUCCESS {
 			results = append(results, testResult{name, false, fmt.Sprintf("GetHandleByIndex(%d) failed: %v", index, nvml.ErrorString(ret))})
@@ -1022,6 +1029,194 @@ func testFabricHealth(deviceCount int) []testResult {
 		}
 	}
 
+	return results
+}
+
+// --- Fabric clique tests ---
+
+// testFabricCliques drives nvmlDeviceGetGpuFabricInfo_v4 through the built
+// library. The struct carries no version tag, so the bridge writes all 548
+// bytes of it into whatever the caller passed: this is where a layout that
+// drifted from go-nvml's would show, as cliques read from the wrong offset.
+//
+// The fixture is an Ampere board, which reports a unicast-pointer clique only,
+// so device 0 pins the derived list and device 1, whose fabric block lists
+// cliques out of order, pins that the profile's entries arrive sorted. Either
+// way a consumer moving off v3 must find the same fabric in both structs.
+//
+// The call is newer than every 580 driver, so on an older configured driver
+// the right answer is that it does not exist; which branch runs is a property
+// of the fixture's driver_version. The Makefile runs this suite a second time
+// on a 615 copy of the fixture, so both branches run.
+func testFabricCliques(deviceCount int) []testResult {
+	var results []testResult
+
+	driver, ret := nvml.SystemGetDriverVersion()
+	if ret != nvml.SUCCESS {
+		return []testResult{{"fabric_v4", false, fmt.Sprintf("SystemGetDriverVersion: %v", nvml.ErrorString(ret))}}
+	}
+	var major int
+	if _, err := fmt.Sscanf(driver, "%d", &major); err != nil {
+		return []testResult{{"fabric_v4", false, fmt.Sprintf("driver version %q: %v", driver, err)}}
+	}
+
+	cases := []struct {
+		index int
+		label string
+		want  []nvml.GpuFabricClique_v1
+	}{
+		{0, "derived", []nvml.GpuFabricClique_v1{
+			{Type: nvml.GPU_FABRIC_CLIQUE_TYPE_UNICAST_POINTER, Id: 3},
+		}},
+		{1, "profile", []nvml.GpuFabricClique_v1{
+			{Type: nvml.GPU_FABRIC_CLIQUE_TYPE_UNICAST_POINTER, Id: 3},
+			{Type: nvml.GPU_FABRIC_CLIQUE_TYPE_MULTICAST_POINTER, Id: 5},
+			{Type: nvml.GPU_FABRIC_CLIQUE_TYPE_UNICAST_LOGICAL_ENDPOINT, Id: 2},
+			{Type: nvml.GPU_FABRIC_CLIQUE_TYPE_UNICAST_LOGICAL_ENDPOINT, Id: 9},
+		}},
+	}
+
+	for _, tc := range cases {
+		if tc.index >= deviceCount {
+			continue
+		}
+		name := "fabric_v4/" + tc.label
+		device, ret := nvml.DeviceGetHandleByIndex(tc.index)
+		if ret != nvml.SUCCESS {
+			results = append(results, testResult{name, false, fmt.Sprintf("GetHandleByIndex(%d) failed: %v", tc.index, nvml.ErrorString(ret))})
+			continue
+		}
+		v3, ret := device.GetGpuFabricInfoV().V3()
+		if ret != nvml.SUCCESS {
+			results = append(results, testResult{name, false, fmt.Sprintf("V3 failed: %v", nvml.ErrorString(ret))})
+			continue
+		}
+
+		v4, ret := device.GetGpuFabricInfo_v4()
+		if major < 615 {
+			results = append(results, testResult{name + "/absent_before_615", ret == nvml.ERROR_FUNCTION_NOT_FOUND,
+				fmt.Sprintf("on driver %s -> %v; want FUNCTION_NOT_FOUND, the call arrived with r615", driver, nvml.ErrorString(ret))})
+			continue
+		}
+		if ret != nvml.SUCCESS {
+			results = append(results, testResult{name, false, fmt.Sprintf("GetGpuFabricInfo_v4 failed: %v", nvml.ErrorString(ret))})
+			continue
+		}
+		count := int(v4.NumCliques)
+		var unused [nvml.GPU_FABRIC_CLIQUE_MAX]nvml.GpuFabricClique_v1
+		switch {
+		case count != len(tc.want) || !slices.Equal(v4.Cliques[:count], tc.want):
+			results = append(results, testResult{name + "/cliques", false, fmt.Sprintf("cliques = %v, want %v", v4.Cliques[:min(count, len(v4.Cliques))], tc.want)})
+		case !slices.Equal(v4.Cliques[count:], unused[count:]):
+			results = append(results, testResult{name + "/cliques", false, "entries past numCliques are not zero"})
+		default:
+			results = append(results, testResult{name + "/cliques", true, fmt.Sprintf("%v", v4.Cliques[:count])})
+		}
+
+		switch {
+		case v4.Cliques[0].Id != v3.CliqueId:
+			results = append(results, testResult{name + "/matches_v3", false, fmt.Sprintf("first unicast-pointer clique = %d, v3 cliqueId = %d", v4.Cliques[0].Id, v3.CliqueId)})
+		case v4.ClusterUuid != v3.ClusterUuid:
+			results = append(results, testResult{name + "/matches_v3", false, fmt.Sprintf("clusterUuid = %x, v3 = %x", v4.ClusterUuid, v3.ClusterUuid)})
+		case v4.Status != v3.Status || v4.State != v3.State:
+			results = append(results, testResult{name + "/matches_v3", false, fmt.Sprintf("status/state = %d/%d, v3 = %d/%d", v4.Status, v4.State, v3.Status, v3.State)})
+		case v4.HealthMask != v3.HealthMask || v4.HealthSummary != v3.HealthSummary:
+			results = append(results, testResult{name + "/matches_v3", false, fmt.Sprintf("health = 0x%x/%d, v3 = 0x%x/%d", v4.HealthMask, v4.HealthSummary, v3.HealthMask, v3.HealthSummary)})
+		default:
+			results = append(results, testResult{name + "/matches_v3", true, ""})
+		}
+	}
+
+	return results
+}
+
+// --- Bank remapper tests ---
+
+// testBankRemapper drives nvmlDeviceGetBankRemapperStatus_v1 and the field ids
+// that read the same state through the built library. The struct has no
+// version tag, so the bridge writes all 20 bytes of it: a histogram written at
+// the wrong offset only shows on this side of the C boundary.
+//
+// Device 7 is the fixture's one Rubin board, with a remap pending and a bank
+// group out of spares; every other device is an Ampere board and must decline.
+// As for fabric_v4, the call is newer than every 580 driver, so the fixture's
+// own driver must report it absent and the Makefile runs this suite again on
+// a 615 copy of the fixture.
+func testBankRemapper(deviceCount int) []testResult {
+	const rubin = 7
+	if deviceCount <= rubin {
+		return []testResult{skippedResult("bank_remapper", fmt.Sprintf("needs device %d, the fixture's Rubin board", rubin))}
+	}
+	driver, ret := nvml.SystemGetDriverVersion()
+	if ret != nvml.SUCCESS {
+		return []testResult{{"bank_remapper", false, fmt.Sprintf("SystemGetDriverVersion: %v", nvml.ErrorString(ret))}}
+	}
+	var major int
+	if _, err := fmt.Sscanf(driver, "%d", &major); err != nil {
+		return []testResult{{"bank_remapper", false, fmt.Sprintf("driver version %q: %v", driver, err)}}
+	}
+
+	var results []testResult
+	for _, index := range []int{0, rubin} {
+		name := fmt.Sprintf("bank_remapper/gpu%d", index)
+		device, ret := nvml.DeviceGetHandleByIndex(index)
+		if ret != nvml.SUCCESS {
+			results = append(results, testResult{name, false, fmt.Sprintf("GetHandleByIndex(%d) failed: %v", index, nvml.ErrorString(ret))})
+			continue
+		}
+		status, ret := device.GetBankRemapperStatus_v1()
+		switch {
+		case major < 615:
+			results = append(results, testResult{name + "/absent_before_615", ret == nvml.ERROR_FUNCTION_NOT_FOUND,
+				fmt.Sprintf("on driver %s -> %v; want FUNCTION_NOT_FOUND, the call arrived with r615", driver, nvml.ErrorString(ret))})
+			continue
+		case index != rubin:
+			results = append(results, testResult{name + "/before_rubin", ret == nvml.ERROR_NOT_SUPPORTED,
+				fmt.Sprintf("-> %v; want NOT_SUPPORTED, the bank remapper is Rubin and later", nvml.ErrorString(ret))})
+			continue
+		case ret != nvml.SUCCESS:
+			results = append(results, testResult{name, false, fmt.Sprintf("GetBankRemapperStatus_v1 failed: %v", nvml.ErrorString(ret))})
+			continue
+		}
+		want := nvml.EccBankRemapperStatus_v1{
+			ActiveRemappings:   3,
+			InactiveRemappings: 1,
+			BPending:           1,
+			Histogram:          nvml.EccBankRemapperHistogram_v1{MaxSpareGroupCount: 250, NoSpareGroupCount: 2},
+		}
+		results = append(results, testResult{name + "/status", status == want, fmt.Sprintf("%+v, want %+v", status, want)})
+
+		fields := []struct {
+			id   uint32
+			want uint64
+		}{
+			{nvml.FI_DEV_ACTIVE_BANK_REMAPPINGS, 3},
+			{nvml.FI_DEV_INACTIVE_BANK_REMAPPINGS, 1},
+			{nvml.FI_DEV_BANK_REMAPPER_HISTOGRAM_MAX, 250},
+			{nvml.FI_DEV_BANK_REMAPPER_HISTOGRAM_NONE, 2},
+			{nvml.FI_DEV_PENDING_BANK_REMAPPING, 1},
+		}
+		values := make([]nvml.FieldValue, len(fields))
+		for i, f := range fields {
+			values[i].FieldId = f.id
+		}
+		if ret := device.GetFieldValues(values); ret != nvml.SUCCESS {
+			results = append(results, testResult{name + "/fields", false, fmt.Sprintf("GetFieldValues failed: %v", nvml.ErrorString(ret))})
+			continue
+		}
+		for i, f := range fields {
+			fv := values[i]
+			fieldName := fmt.Sprintf("%s/field_%d", name, f.id)
+			switch {
+			case nvml.Return(fv.NvmlReturn) != nvml.SUCCESS:
+				results = append(results, testResult{fieldName, false, fmt.Sprintf("declined with %v", nvml.ErrorString(nvml.Return(fv.NvmlReturn)))})
+			case fv.ValueType != valueTypeUnsignedLongLong:
+				results = append(results, testResult{fieldName, false, fmt.Sprintf("valueType = %d, want UNSIGNED_LONG_LONG (%d)", fv.ValueType, valueTypeUnsignedLongLong)})
+			default:
+				results = append(results, testResult{fieldName, fieldValueULL(fv) == f.want, fmt.Sprintf("%d, want %d", fieldValueULL(fv), f.want)})
+			}
+		}
+	}
 	return results
 }
 
@@ -1394,8 +1589,21 @@ func testInitShutdownCycles() []testResult {
 // Returns the number of failures.
 func runBridgeTests(deviceCount int) int {
 	log.Println("\n=== Bridge Edge-Case Tests ===")
+	return report(bridgeTests(deviceCount))
+}
 
-	results := bridgeTests(deviceCount)
+// suites are the tests that can run alone, by the name given on the command
+// line.
+var suites = map[string]func(deviceCount int) []testResult{
+	"fabric_v4":     testFabricCliques,
+	"bank_remapper": testBankRemapper,
+	"coco":          cocoOnTests,
+	"ppcie":         protectedPCIeTests,
+	"nvlink_rubin":  nvlinkRubinTests,
+}
+
+// report logs each result and returns how many failed.
+func report(results []testResult) int {
 	failures, skips := 0, 0
 
 	for _, r := range results {

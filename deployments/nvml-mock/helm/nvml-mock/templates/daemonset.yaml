@@ -44,9 +44,20 @@ imex.binaries has none. */}}
 {{- /* Where the node agent looks for the IMEX archive (--imex-provided-dir). */}}
 {{- $imexProvidedDir := "/opt/mokka/imex" }}
 {{- $runtime := .Values.nodeAgent.containerRuntime | default dict }}
+{{- $numa := .Values.nodeAgent.numa | default dict }}
+{{- if not (has ($numa.cpuManagerPolicy | default "none") (list "none" "static")) }}
+{{- fail "nodeAgent.numa.cpuManagerPolicy must be none or static" }}
+{{- end }}
+{{- if and $numa.enabled (eq ($numa.memoryManagerPolicy | default "none") "static") (not .Values.nri.enabled) }}
+{{- fail "static simulated Memory Manager requires nri.enabled" }}
+{{- end }}
+{{- $numaHost := $numa.enabled | default false }}
 {{- /* A surge pod would set the runtime up next to the old pod, whose revert
 then removes the setup. Kubernetes reads 0 and "0%" alike as no surge. */}}
 {{- $maxSurge := dig "rollingUpdate" "maxSurge" 0 (.Values.updateStrategy | default dict) | toString | trimSuffix "%" | float64 }}
+{{- if and $numaHost (gt $maxSurge 0.0) }}
+{{- fail "updateStrategy.rollingUpdate.maxSurge cannot be used with nodeAgent.numa: only one pod may configure a node at a time" }}
+{{- end }}
 {{- if and $runtime.enabled (gt $maxSurge 0.0) }}
 {{- fail "updateStrategy.rollingUpdate.maxSurge cannot be used with nodeAgent.containerRuntime: the old node pod's revert would remove the new one's setup" }}
 {{- end }}
@@ -73,8 +84,8 @@ spec:
         {{- with omit (.Values.podAnnotations | default dict) "checksum/config" "checksum/mig-profiles" "kubectl.kubernetes.io/default-container" }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-        # Roll the DaemonSet on any config.yaml change.
-        checksum/config: {{ include "nvml-mock.gpuConfig" . | sha256sum }}
+        # Roll the DaemonSet on any config.yaml change, NIC part included.
+        checksum/config: {{ include "nvml-mock.nodeConfig" . | sha256sum }}
         {{- if $migProfiles }}
         # And on any change to the board's MIG table, which is a ConfigMap of
         # its own and so does not move the checksum above.
@@ -92,18 +103,16 @@ spec:
       {{- end }}
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
-      {{- if and $runtime.enabled (eq $runtime.restartMode "systemd") }}
-      # systemctl refuses a systemd it cannot see, so restarting containerd
-      # takes the host's PID namespace.
+      # Restoring saved NUMA state needs systemd access even when all setup
+      # options are disabled in the replacement pod.
       hostPID: true
-      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.affinity }}
+      {{- with include "nvml-mock.realNodeAffinity" (dict "affinity" .Values.affinity "excludeKWOK" (.Values.kwok | default dict).enabled) }}
       affinity:
-        {{- toYaml . | nindent 8 }}
+        {{- . | nindent 8 }}
       {{- end }}
       {{- with .Values.tolerations }}
       tolerations:
@@ -163,6 +172,25 @@ spec:
             - --topology=/etc/nvml-mock/topology/topology.yaml
             {{- end }}
             - --host-root=/host
+            {{- if $numa.enabled }}
+            - --numa-simulation
+            {{- end }}
+            {{- if $numaHost }}
+            - --numa-topology-manager-policy={{ $numa.topologyManagerPolicy | default "single-numa-node" }}
+            {{- if eq ($numa.memoryManagerPolicy | default "none") "static" }}
+            - --numa-memory-manager-policy=static
+            - --numa-system-reserved-memory={{ $numa.systemReservedMemory | default "256Mi" }}
+            {{- end }}
+            {{- if eq ($numa.cpuManagerPolicy | default "none") "static" }}
+            - --numa-cpu-manager-policy=static
+            {{- end }}
+            {{- with $numa.systemReservedCPU }}
+            - --numa-system-reserved-cpu={{ . }}
+            {{- end }}
+            {{- with $numa.reservedCPUs }}
+            - {{ printf "--numa-reserved-cpus=%s" (toString .) | quote }}
+            {{- end }}
+            {{- end }}
             - --health-addr=:9091
             - --log-level={{ .Values.nodeAgent.logging.level }}
             - --log-format={{ .Values.nodeAgent.logging.format }}
@@ -203,6 +231,20 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+            # The pod the agent records its Events on, such as an ignored NIC
+            # declaration.
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
             - name: GPU_COUNT
               value: "{{ include "nvml-mock.gpuCount" . }}"
             - name: DRIVER_VERSION
@@ -315,6 +357,11 @@ spec:
             # Where the simulators write. Every path they stage is rooted here.
             - name: mokka-root
               mountPath: /host/var/lib/nvml-mock
+            # API access for this container alone, which the pod doesn't
+            # automount: the Role allows recording Events and nothing else.
+            - name: node-agent-token
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
             # The same tree at the path its contents name. MOCK_PCI_ROOT and
             # MOCK_IB_ROOT are host-absolute, so the LD_PRELOAD shims and any
             # tool run via `kubectl exec` only resolve them through this mount.
@@ -368,25 +415,30 @@ spec:
             - name: fabric-state
               mountPath: {{ printf "/host%s" .Values.fabricmanager.stateDir }}
             {{- end }}
-            # Read only: the agent copies the node's DMI attributes into the
-            # rendered tree, which shadows them once served at /sys/devices,
-            # and limits each GPU's local_cpulist and NVML CPU affinity to the
-            # node's online CPUs.
+            # Keep propagation available after NUMA is disabled so a replacement
+            # pod can remove the node's mounts and restore saved state.
             - name: node-sysfs
               mountPath: /host/sys
-              readOnly: true
+              mountPropagation: Bidirectional
+            - name: numa-kubelet
+              mountPath: /host/var/lib/kubelet
+              mountPropagation: Bidirectional
+            - name: numa-systemd
+              mountPath: /host/etc/systemd/system
+            - name: numa-state
+              mountPath: /host/run/mokka
             {{- if .Values.nodeAgent.kernelLog.enabled }}
             # The node's kernel ring buffer, for the Xid announcement. Write
             # only in practice: nothing here reads it back.
             - name: kernel-log
               mountPath: /dev/kmsg
             {{- end }}
-            {{- if $runtime.enabled }}
-            # The host's root, read only, for systemctl to run chrooted into.
+            # Keep the host root available for disable-and-restore upgrades.
             - name: host-fs
               mountPath: /host
               readOnly: true
               mountPropagation: HostToContainer
+            {{- if $runtime.enabled }}
             - name: host-usr-bin
               mountPath: /host/usr/bin
             - name: container-toolkit
@@ -435,6 +487,9 @@ spec:
             - --socket-path={{ .Values.nri.socketPath }}
             - --plugin-name={{ .Values.nri.pluginName }}
             - --plugin-index={{ .Values.nri.pluginIndex }}
+            {{- if and $numa.enabled (eq ($numa.memoryManagerPolicy | default "none") "static") }}
+            - --numa-memory-simulation
+            {{- end }}
             - --overlay-host-path={{ .Values.nri.overlay.hostPath }}
             - --overlay-mount-path={{ .Values.nri.overlay.mountPath }}
             - --device-host-path={{ .Values.nri.overlay.hostPath }}/driver/dev
@@ -548,6 +603,23 @@ spec:
         - name: mokka-profile
           configMap:
             name: {{ include "nvml-mock.fullname" . }}-config
+        # What the API server would automount, for the node agent only.
+        - name: node-agent-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3607
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
         - name: cdi-specs
           hostPath:
             path: /var/run/cdi
@@ -594,6 +666,18 @@ spec:
           hostPath:
             path: /sys
             type: Directory
+        - name: numa-kubelet
+          hostPath:
+            path: /var/lib/kubelet
+            type: DirectoryOrCreate
+        - name: numa-systemd
+          hostPath:
+            path: /etc/systemd/system
+            type: DirectoryOrCreate
+        - name: numa-state
+          hostPath:
+            path: /run/mokka
+            type: DirectoryOrCreate
         {{- if .Values.nodeAgent.kernelLog.enabled }}
         # CharDevice, so a node that exposes no kernel ring buffer fails the
         # pod instead of silently swallowing announcements into a new file.
@@ -602,11 +686,11 @@ spec:
             path: /dev/kmsg
             type: CharDevice
         {{- end }}
-        {{- if $runtime.enabled }}
         - name: host-fs
           hostPath:
             path: /
             type: Directory
+        {{- if $runtime.enabled }}
         - name: host-usr-bin
           hostPath:
             path: /usr/bin

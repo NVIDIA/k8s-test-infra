@@ -52,9 +52,9 @@ RELEASE_NAME="nvml-mock-operator"
 OPERATOR_RELEASE="gpu-operator"
 : "${OPERATOR_NAMESPACE:=gpu-operator}"
 OPERATOR_VALUES="${DEMO_DIR}/gpu-operator-values.yaml"
-# v26.7.1 gates its operands on an `nvidia` line in /proc/modules, which the
-# mock cannot serve to them, so the operands never start on that release.
-: "${GPU_OPERATOR_VERSION:=v26.3.3}"
+# v26.7.1 and v26.7.2 operands never start on the mock: they gate on an
+# `nvidia` line in /proc/modules, which it cannot serve to them.
+: "${GPU_OPERATOR_VERSION:=v26.7.3}"
 # Pods carry app.kubernetes.io/name=<CHART name> and
 # app.kubernetes.io/instance=<RELEASE name> (nvml-mock.selectorLabels). The
 # name label is the same string for every release of this chart, so selecting
@@ -89,7 +89,7 @@ kubectl_ctx() { command kubectl --context "${KUBE_CONTEXT}" "$@"; }
 PROFILE_YAML="${CHART_PATH}/profiles/${GPU_PROFILE}.yaml"
 if [[ ! -f "${PROFILE_YAML}" ]]; then
   echo "ERROR: profile YAML not found: ${PROFILE_YAML}" >&2
-  echo "       set GPU_PROFILE to one of: $(ls "${CHART_PATH}/profiles/" | sed 's/\.yaml$//' | tr '\n' ' ')" >&2
+  echo "       set GPU_PROFILE to one of: $(for f in "${CHART_PATH}"/profiles/*.yaml; do basename "${f}" .yaml; done | tr '\n' ' ')" >&2
   exit 1
 fi
 if [[ ! -f "${OPERATOR_VALUES}" ]]; then
