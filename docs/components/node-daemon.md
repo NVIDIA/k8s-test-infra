@@ -251,7 +251,7 @@ Values that software writes at runtime, such as a LID, a GID or a counter,
 survive a re-render and an agent restart. The renderer records the values it
 seeded in `/var/lib/nvml-mock/state/nicsysfs-seeds.json` and keeps any file
 whose value differs from its seed while the device or interface keeps its
-identity. When the agent stops, it saves those values to
+identity, and a port's values while that port keeps its own. When the agent stops, it saves those values to
 `/var/lib/nvml-mock/state/nicsysfs-kept.json`, and its next start gives them
 back. Writers change a file in place, with one write that never leaves it
 empty, so a reader never sees it missing. An entry that moves to another PCI

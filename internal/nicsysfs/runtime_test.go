@@ -121,3 +121,41 @@ func TestRestartKeepsRuntimeValues(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, boot, v, "another device under the same name starts from boot")
 }
+
+// A runtime value under ports/N stays with the port: when a new
+// configuration numbers the device's ports the other way, each starts from
+// its boot values.
+func TestRuntimeValuesFollowThePort(t *testing.T) {
+	t.Parallel()
+	ports := func(first, second nicstate.Port) *nicstate.NICs {
+		n := fixtureNICs("0000:0000:0000:0001")
+		first.Number, second.Number = 1, 2
+		n.Devices[0].Ports = []nicstate.Port{first, second}
+		return n
+	}
+	a := nicstate.Port{ID: "a", Technology: v1alpha1.NICTechnologyIB, Width: 4, LaneSpeed: "NDR", CapMask: "0x0", GUID: "0000:0000:0000:0001"}
+	b := nicstate.Port{ID: "b", Technology: v1alpha1.NICTechnologyIB, Width: 4, LaneSpeed: "NDR", CapMask: "0x0", GUID: "0000:0000:0000:0011"}
+	root := fixture(t)
+	renderFixture(t, root, ports(a, b))
+	boot := map[string]string{}
+	for _, rel := range []string{"ports/1/lid", "ports/2/lid"} {
+		v, err := ReadRuntime(root, RDMA, "mlx5_0", rel)
+		require.NoError(t, err)
+		boot[rel] = v
+		require.NoError(t, WriteRuntime(root, RDMA, "mlx5_0", rel, "0x21"))
+	}
+
+	renderFixture(t, root, ports(a, b))
+	for rel := range boot {
+		v, err := ReadRuntime(root, RDMA, "mlx5_0", rel)
+		require.NoError(t, err)
+		require.Equal(t, "0x21", v, "%s: the same port keeps its value", rel)
+	}
+
+	renderFixture(t, root, ports(b, a))
+	for rel, want := range boot {
+		v, err := ReadRuntime(root, RDMA, "mlx5_0", rel)
+		require.NoError(t, err)
+		require.Equal(t, want, v, "%s: another port starts from boot", rel)
+	}
+}
