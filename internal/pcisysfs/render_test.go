@@ -636,7 +636,7 @@ func TestRender_FunctionIdentityAndDriverBinding(t *testing.T) {
 		"0000:07:00.0": {BusID: "0000:07:00.0", DeviceID: 0x2335<<16 | 0x10de, SubsystemID: 0x18be<<16 | 0x10de},
 		"0000:05:00.0": {BusID: "0000:05:00.0", Class: PCIClassBridge},
 	}
-	require.NoError(t, Render(Options{Topology: topo, Identities: ids, OverlayRoot: dir}))
+	require.NoError(t, Render(Options{Topology: topo, Identities: ids, OverlayRoot: dir, KernelFiles: true}))
 
 	read := func(bdf, name string) string {
 		t.Helper()
@@ -684,7 +684,7 @@ func TestRender_DeclaredIdentityKeepsItsZeros(t *testing.T) {
 	ids := map[string]PCI{"0000:03:00.0": {
 		BusID: "0000:03:00.0", DeviceID: 0x1023<<16 | 0x15b3, Class: 0x020000, Driver: "mlx5_core", Declared: true,
 	}}
-	require.NoError(t, Render(Options{Topology: topo, Identities: ids, OverlayRoot: dir}))
+	require.NoError(t, Render(Options{Topology: topo, Identities: ids, OverlayRoot: dir, KernelFiles: true}))
 
 	read := func(name string) string {
 		t.Helper()
@@ -707,7 +707,7 @@ func TestRender_CreatesTheDriversDirectory(t *testing.T) {
 	dir := t.TempDir()
 	topo := &PCIeTopology{RootComplexes: []RootComplex{{ID: "pci0000:00", Devices: []string{"0000:05:00.0"}}}}
 	ids := map[string]PCI{"0000:05:00.0": {BusID: "0000:05:00.0", Class: PCIClassBridge}}
-	require.NoError(t, Render(Options{Topology: topo, Identities: ids, OverlayRoot: dir}))
+	require.NoError(t, Render(Options{Topology: topo, Identities: ids, OverlayRoot: dir, KernelFiles: true}))
 	require.DirExists(t, filepath.Join(dir, PCIDriversRelPath))
 
 	require.NoError(t, Clear(dir))
@@ -724,7 +724,7 @@ func TestRender_RebindsAFunctionThatChangesDriver(t *testing.T) {
 	render := func(driver string) {
 		t.Helper()
 		ids := map[string]PCI{"0000:03:00.0": {BusID: "0000:03:00.0", Class: 0x020000, Driver: driver}}
-		require.NoError(t, Render(Options{Topology: topo, Identities: ids, OverlayRoot: dir}))
+		require.NoError(t, Render(Options{Topology: topo, Identities: ids, OverlayRoot: dir, KernelFiles: true}))
 	}
 
 	render("mlx5_core")
@@ -737,11 +737,58 @@ func TestRender_RebindsAFunctionThatChangesDriver(t *testing.T) {
 	_, err := os.Lstat(filepath.Join(dir, "sys/devices/pci0000:00/0000:03:00.0/driver"))
 	require.True(t, os.IsNotExist(err), "an unbound function has no driver link")
 
+	require.NoDirExists(t, filepath.Join(dir, PCIDriversRelPath, "mlx5_ib"), "a driver that binds nothing goes")
+
 	render("mlx5_core")
 	require.NoError(t, Clear(dir))
-	entries, err := os.ReadDir(filepath.Join(dir, PCIDriversRelPath, "mlx5_core"))
-	require.NoError(t, err)
-	require.Empty(t, entries, "Clear unbinds every function")
+	require.NoDirExists(t, filepath.Join(dir, PCIDriversRelPath, "mlx5_core"), "Clear unbinds every function")
+}
+
+// Without KernelFiles a render leaves the tree it left before they existed,
+// even over a tree rendered with them and a NIC: turning NodeNetworkSurfaces
+// off puts the node back as it was.
+func TestRender_WithoutKernelFilesUndoesThem(t *testing.T) {
+	t.Parallel()
+
+	gpu := &PCIeTopology{RootComplexes: []RootComplex{{ID: "pci0000:00", Devices: []string{"0000:07:00.0"}}}}
+	gpuIDs := map[string]PCI{"0000:07:00.0": {BusID: "0000:07:00.0"}}
+	withNIC := &PCIeTopology{RootComplexes: []RootComplex{{ID: "pci0000:00", Devices: []string{"0000:07:00.0", "0000:03:00.0"}}}}
+	nicIDs := map[string]PCI{
+		"0000:07:00.0": {BusID: "0000:07:00.0"},
+		"0000:03:00.0": {BusID: "0000:03:00.0", Class: 0x020000, Driver: "mlx5_core", Declared: true},
+	}
+
+	before := t.TempDir()
+	require.NoError(t, Render(Options{Topology: gpu, Identities: gpuIDs, OverlayRoot: before}))
+
+	after := t.TempDir()
+	require.NoError(t, Render(Options{Topology: withNIC, Identities: nicIDs, OverlayRoot: after, KernelFiles: true}))
+	require.FileExists(t, filepath.Join(after, "sys/devices/pci0000:00/0000:07:00.0/modalias"))
+	require.NoError(t, Render(Options{Topology: gpu, Identities: gpuIDs, OverlayRoot: after}))
+
+	require.Equal(t, treeOf(t, before), treeOf(t, after))
+}
+
+// treeOf lists every path under root with its symlink target, if any.
+func treeOf(t *testing.T, root string) []string {
+	t.Helper()
+	var paths []string
+	require.NoError(t, filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		if d.Type()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			rel += " -> " + target
+		}
+		paths = append(paths, rel)
+		return nil
+	}))
+	return paths
 }
 
 // A driver name becomes a directory, so one that escapes the tree is refused.
@@ -750,5 +797,20 @@ func TestRender_RejectsADriverThatEscapesTheTree(t *testing.T) {
 
 	topo := &PCIeTopology{RootComplexes: []RootComplex{{ID: "pci0000:00", Devices: []string{"0000:03:00.0"}}}}
 	ids := map[string]PCI{"0000:03:00.0": {BusID: "0000:03:00.0", Class: 0x020000, Driver: "../x"}}
-	require.Error(t, Render(Options{Topology: topo, Identities: ids, OverlayRoot: t.TempDir()}))
+	require.Error(t, Render(Options{Topology: topo, Identities: ids, OverlayRoot: t.TempDir(), KernelFiles: true}))
+}
+
+// A declared function binds to the driver it names alone: class 0 makes a
+// GPU only of a function that declares nothing.
+func TestRender_DeclaredClassZeroIsNoGPU(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	topo := &PCIeTopology{RootComplexes: []RootComplex{{ID: "pci0000:00", Devices: []string{"0000:03:00.0"}}}}
+	ids := map[string]PCI{"0000:03:00.0": {BusID: "0000:03:00.0", Declared: true}}
+	require.NoError(t, Render(Options{Topology: topo, Identities: ids, OverlayRoot: dir, KernelFiles: true}))
+
+	require.NoFileExists(t, filepath.Join(dir, PCIDriverNvidiaRelPath, "0000:03:00.0"))
+	_, err := os.Lstat(filepath.Join(dir, "sys/devices/pci0000:00/0000:03:00.0/driver"))
+	require.True(t, os.IsNotExist(err), "a declared function without a driver is unbound")
 }

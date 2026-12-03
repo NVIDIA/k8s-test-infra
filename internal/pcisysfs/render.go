@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/fsutil"
 )
@@ -35,10 +36,11 @@ const (
 const gpuDriver = "nvidia"
 
 // driverOf is the driver bound to a function: the one its identity names, or
-// nvidia for a GPU. Anything else, such as an NVSwitch, which binds to
-// nvidia-nvswitch on a real node, is rendered unbound.
+// nvidia for a GPU. A Declared function binds to its own driver alone, so a
+// NIC that declares class 0 is no GPU. Anything else, such as an NVSwitch,
+// which binds to nvidia-nvswitch on a real node, is rendered unbound.
 func driverOf(pci PCI) string {
-	if pci.Driver != "" {
+	if pci.Driver != "" || pci.Declared {
 		return pci.Driver
 	}
 	if pci.Class == 0 || pci.Class == PCIClass3DController {
@@ -65,6 +67,13 @@ type Options struct {
 	// An empty Topology empties the tree under OverlayRoot rather than
 	// leaving it alone.
 	OverlayRoot string
+
+	// KernelFiles renders what the kernel adds to every function beyond the
+	// attributes libpci reads: modalias, uevent, the subsystem link, the
+	// driver link, and a directory under sys/bus/pci/drivers for every bound
+	// driver. Without it a render removes them, and only GPUs are linked from
+	// the nvidia driver's directory, as before they were rendered.
+	KernelFiles bool
 }
 
 // Render writes the entire tree. It is idempotent and converging: existing
@@ -88,19 +97,12 @@ func Render(o Options) error {
 	}
 
 	root := o.OverlayRoot
-	if err := mkdirAll(root, PCIDevicesRelPath); err != nil {
-		return err
-	}
-	if err := mkdirAll(root, SysDevicesRelPath); err != nil {
-		return err
-	}
-	// Served whole beside the devices, so it exists even with nothing bound.
-	if err := mkdirAll(root, PCIDriversRelPath); err != nil {
+	if err := mkdirServed(root, o.KernelFiles); err != nil {
 		return err
 	}
 
 	for _, rc := range o.Topology.RootComplexes {
-		if err := renderRootComplex(root, rc, o.Identities); err != nil {
+		if err := renderRootComplex(root, rc, o.Identities, o.KernelFiles); err != nil {
 			return fmt.Errorf("rendering %s: %w", rc.ID, err)
 		}
 	}
@@ -108,6 +110,22 @@ func Render(o Options) error {
 	// Pruning last means a wanted device is never briefly absent: the window
 	// holds the union of the old and new trees rather than a gap.
 	return prune(root, o.Topology, o.Identities)
+}
+
+// mkdirServed creates the directories the CDI spec serves. With kernel that
+// includes the drivers' directory, served whole beside the devices, so it
+// exists even with nothing bound.
+func mkdirServed(root string, kernel bool) error {
+	dirs := []string{PCIDevicesRelPath, SysDevicesRelPath}
+	if kernel {
+		dirs = append(dirs, PCIDriversRelPath)
+	}
+	for _, d := range dirs {
+		if err := mkdirAll(root, d); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Clear tears the tree down for good, emptying the two served directories
@@ -201,13 +219,20 @@ func pruneDrivers(root string, bound map[string]string) error {
 	}
 	var errs []error
 	for _, d := range drivers {
-		errs = append(errs, fsutil.PruneDir(filepath.Join(driversDir, d.Name()),
-			func(name string) bool { return bound[name] == d.Name() }))
+		dir := filepath.Join(driversDir, d.Name())
+		errs = append(errs, fsutil.PruneDir(dir, func(name string) bool { return bound[name] == d.Name() }))
+		// A driver that binds nothing any more goes, but nvidia's directory
+		// stays, as it did before other drivers were rendered.
+		if d.Name() != gpuDriver {
+			if err := os.Remove(dir); err != nil && !os.IsNotExist(err) && !isNotEmpty(err) {
+				errs = append(errs, fmt.Errorf("remove %s: %w", dir, err))
+			}
+		}
 	}
 	return errors.Join(errs...)
 }
 
-func renderRootComplex(root string, rc RootComplex, ids map[string]PCI) error {
+func renderRootComplex(root string, rc RootComplex, ids map[string]PCI, kernel bool) error {
 	if !safeName(rc.ID) {
 		return fmt.Errorf("root complex id %q is not a path component", rc.ID)
 	}
@@ -236,7 +261,7 @@ func renderRootComplex(root string, rc RootComplex, ids map[string]PCI) error {
 			return err
 		}
 
-		if err := renderDeviceAttrs(root, devDir, bdfLC, pci); err != nil {
+		if err := renderDeviceAttrs(root, devDir, bdfLC, pci, kernel); err != nil {
 			return fmt.Errorf("attrs for %s: %w", bdfLC, err)
 		}
 
@@ -250,7 +275,7 @@ func renderRootComplex(root string, rc RootComplex, ids map[string]PCI) error {
 				filepath.Join(PCIDevicesRelPath, bdfLC), linkTarget, err)
 		}
 
-		if err := renderDriverBinding(root, devDir, bdfLC, driverOf(pci)); err != nil {
+		if err := renderDriverBinding(root, devDir, bdfLC, driverOf(pci), kernel); err != nil {
 			return err
 		}
 	}
@@ -279,15 +304,17 @@ func renderLocality(root, devDir string, rc RootComplex, pci PCI) error {
 }
 
 // renderDriverBinding binds a function to its driver both ways, as the kernel
-// does: the driver's directory links to the function and the function's driver
-// link names the driver. A function without a driver loses its driver link;
-// prune drops it from the driver directory it had.
-func renderDriverBinding(root, devDir, bdf, driver string) error {
+// does: the driver's directory links to the function and, with kernel, the
+// function's driver link names the driver. A function without a driver loses
+// its driver link; prune drops it from the driver directory it had.
+func renderDriverBinding(root, devDir, bdf, driver string, kernel bool) error {
 	driverLink := filepath.Join(root, devDir, "driver")
-	if driver == "" {
+	if driver == "" || !kernel {
 		if err := os.Remove(driverLink); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("unbind %s: %w", bdf, err)
 		}
+	}
+	if driver == "" {
 		return nil
 	}
 	if !safeName(driver) {
@@ -299,6 +326,9 @@ func renderDriverBinding(root, devDir, bdf, driver string) error {
 	if err := replaceSymlink(linkPath, linkTarget); err != nil {
 		return fmt.Errorf("symlink %s -> %s: %w",
 			filepath.Join(PCIDriversRelPath, driver, bdf), linkTarget, err)
+	}
+	if !kernel {
+		return nil
 	}
 	// Consumers such as Topograph keep only the GPUs whose own driver link
 	// names nvidia, and lspci -k reads it too.
@@ -352,7 +382,7 @@ var pciResource = strings.Repeat(
 // to NVIDIA and the class to a GPU's, so the mandatory `vendor`/`device`/
 // `class` files still exist for a BDF the topology names and nothing claims.
 // A Declared identity renders as given.
-func renderDeviceAttrs(root, devDir, bdf string, pci PCI) error {
+func renderDeviceAttrs(root, devDir, bdf string, pci PCI, kernel bool) error {
 	vendor := pci.DeviceID & 0xffff
 	device := (pci.DeviceID >> 16) & 0xffff
 	subVendor := pci.SubsystemID & 0xffff
@@ -391,19 +421,14 @@ func renderDeviceAttrs(root, devDir, bdf string, pci PCI) error {
 		// The kernel emits one "start end flags" line per resource;
 		// all-zero means "no BAR", which is truthful for a mock.
 		{"resource", pciResource},
-		// The kernel creates both for every function. Module loading and
-		// libibverbs match a device by its modalias, and rdma_topo and
-		// Topograph skip a function without one.
-		{"modalias", modalias + "\n"},
-		{"uevent", uevent},
 	}
 	for _, w := range writes {
 		if err := writeFile(root, filepath.Join(devDir, w.name), w.val); err != nil {
 			return err
 		}
 	}
-	if err := replaceSymlink(filepath.Join(root, devDir, "subsystem"), upToSys(devDir)+"bus/pci"); err != nil {
-		return fmt.Errorf("subsystem link: %w", err)
+	if err := renderKernelFiles(root, devDir, modalias, uevent, kernel); err != nil {
+		return err
 	}
 
 	// Providing a synthetic config space silences the
@@ -416,6 +441,34 @@ func renderDeviceAttrs(root, devDir, bdf string, pci PCI) error {
 		revision: pci.Revision,
 		vgpuHost: pci.VGPUHostDriver,
 	})
+}
+
+// kernelFiles are the files renderKernelFiles owns in a function's directory.
+var kernelFiles = []string{"modalias", "uevent", "subsystem"}
+
+// renderKernelFiles writes, with kernel, the modalias, uevent and subsystem
+// link the kernel creates for every function: module loading and libibverbs
+// match a device by its modalias, and rdma_topo and Topograph skip a function
+// without one. Without kernel it removes them.
+func renderKernelFiles(root, devDir, modalias, uevent string, kernel bool) error {
+	if !kernel {
+		for _, name := range kernelFiles {
+			if err := os.Remove(filepath.Join(root, devDir, name)); err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("remove %s: %w", name, err)
+			}
+		}
+		return nil
+	}
+	if err := writeFile(root, filepath.Join(devDir, "modalias"), modalias+"\n"); err != nil {
+		return err
+	}
+	if err := writeFile(root, filepath.Join(devDir, "uevent"), uevent); err != nil {
+		return err
+	}
+	if err := replaceSymlink(filepath.Join(root, devDir, "subsystem"), upToSys(devDir)+"bus/pci"); err != nil {
+		return fmt.Errorf("subsystem link: %w", err)
+	}
+	return nil
 }
 
 // configSpace is the identity a synthetic PCI config-space header carries.
@@ -524,4 +577,10 @@ func writeFile(root, rel, contents string) error {
 		return fmt.Errorf("write %s: %w", rel, err)
 	}
 	return nil
+}
+
+// isNotEmpty reports whether err is the error removing a non-empty directory
+// gives.
+func isNotEmpty(err error) bool {
+	return errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST)
 }

@@ -21,10 +21,10 @@ import (
 
 // compileNetworking fills the network shape the ib simulator renders, from
 // the profile's infiniband block, and the node's NIC state, from its NIC
-// declaration (MEP-0016). The NIC state is reported but not rendered until
-// the ib simulator renders it (#1355); until then the infiniband block decides
-// what the node shows, and NIC configuration choices change nothing a workload
-// sees.
+// declaration (MEP-0016). With the NodeNetworkSurfaces feature gate on,
+// pcibus renders the NIC state's PCI functions; the infiniband block still
+// decides the RDMA devices the node shows until the ib simulator renders the
+// NIC state (#1355).
 //
 // retained is the NIC declaration last accepted on this node, or nil; see
 // failOpen.
@@ -41,7 +41,9 @@ func compileNetworking(data []byte, cfg *engine.YAMLConfig, state *agent.State, 
 // ResolveNICs resolves the NIC declaration of a node agent's config document
 // for the node named node, as that node's agent does when it starts: the NIC
 // state it renders, or the error that makes it ignore the declaration. Tests
-// use it to expect what a deployed document renders.
+// use it to expect what a deployed document renders. It doesn't validate the
+// GPU configuration, which the NIC state doesn't depend on, so it resolves
+// NICs from a document whose GPUs the agent would reject.
 func ResolveNICs(data []byte, node string) (nicstate.NICs, error) {
 	var cfg engine.YAMLConfig
 	if err := yaml.Unmarshal(data, &cfg); err != nil {

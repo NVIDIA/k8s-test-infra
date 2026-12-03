@@ -28,9 +28,12 @@ It is to be deprecated once Mokka publishes the IMEX binaries image.
 software on that node, on every node whose profile declares NIC slots, such as
 `gb300` and `vrnvl72`. With the gate on, the node agent renders each NIC's PCI
 functions in the node's PCI tree, next to the GPUs, with the IDs, class,
-driver and NUMA node the NIC declaration resolves. Profiles without NIC slots
-are unaffected either way. Turning the gate off puts every node back to how
-it ran before the gate existed.
+driver and NUMA node the NIC declaration resolves. On every node, it also gives
+each PCI function the files the kernel adds (`modalias`, `uevent`, and the
+`subsystem` and `driver` links) and serves `/sys/bus/pci/drivers` to the
+containers it serves the PCI tree to. Turning the gate off puts every node
+back to how it ran before the gate existed, and removes what the gate
+rendered.
 
 ## Set gates
 

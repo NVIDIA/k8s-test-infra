@@ -27,13 +27,13 @@ func twoGPUState() *agent.State {
 // --- buildNvidiaSpec ---
 
 func TestNvidiaSpecHeader(t *testing.T) {
-	spec := buildNvidiaSpec(twoGPUState(), false)
+	spec := buildNvidiaSpec(twoGPUState(), false, true)
 	require.Equal(t, "0.6.0", spec.CDIVersion)
 	require.Equal(t, "nvidia.com/gpu", spec.Kind)
 }
 
 func TestNvidiaSpecSharedDeviceNodes(t *testing.T) {
-	spec := buildNvidiaSpec(twoGPUState(), false)
+	spec := buildNvidiaSpec(twoGPUState(), false, true)
 	require.NotNil(t, spec.ContainerEdits)
 
 	paths := make([]string, 0, len(spec.ContainerEdits.DeviceNodes))
@@ -46,7 +46,7 @@ func TestNvidiaSpecSharedDeviceNodes(t *testing.T) {
 }
 
 func TestNvidiaSpecMounts(t *testing.T) {
-	spec := buildNvidiaSpec(twoGPUState(), false)
+	spec := buildNvidiaSpec(twoGPUState(), false, true)
 	require.NotNil(t, spec.ContainerEdits)
 
 	containerPaths := make([]string, 0, len(spec.ContainerEdits.Mounts))
@@ -64,7 +64,7 @@ func TestNvidiaSpecMounts(t *testing.T) {
 }
 
 func TestNvidiaSpecServesTheModuleSurfaceReadOnly(t *testing.T) {
-	spec := buildNvidiaSpec(twoGPUState(), false)
+	spec := buildNvidiaSpec(twoGPUState(), false, true)
 
 	tree, ok := mountByContainerPath(spec, "/"+kmod.SysModuleRelPath)
 	require.True(t, ok, "the module tree must be served at its kernel path")
@@ -79,7 +79,7 @@ func TestNvidiaSpecServesTheModuleSurfaceReadOnly(t *testing.T) {
 }
 
 func TestNvidiaSpecServesModulesWithoutPCITopology(t *testing.T) {
-	spec := buildNvidiaSpec(twoGPUState(), false)
+	spec := buildNvidiaSpec(twoGPUState(), false, true)
 
 	_, ok := mountByContainerPath(spec, "/"+pcisysfs.SysDevicesRelPath)
 	require.False(t, ok, "twoGPUState declares no topology, so the PCI tree is absent")
@@ -95,7 +95,7 @@ func TestNvidiaSpecServesModulesWithoutPCITopology(t *testing.T) {
 // on the healthy ones that skip the write. The driver library and nvidia-smi
 // stay read-only; only the config directory is writable.
 func TestNvidiaSpecConfigDirIsWritable(t *testing.T) {
-	spec := buildNvidiaSpec(twoGPUState(), false)
+	spec := buildNvidiaSpec(twoGPUState(), false, true)
 	require.NotNil(t, spec.ContainerEdits)
 
 	for _, m := range spec.ContainerEdits.Mounts {
@@ -110,7 +110,7 @@ func TestNvidiaSpecConfigDirIsWritable(t *testing.T) {
 }
 
 func TestNvidiaSpecHookAndEnv(t *testing.T) {
-	spec := buildNvidiaSpec(twoGPUState(), false)
+	spec := buildNvidiaSpec(twoGPUState(), false, true)
 	require.NotNil(t, spec.ContainerEdits)
 
 	require.Len(t, spec.ContainerEdits.Hooks, 1)
@@ -123,7 +123,7 @@ func TestNvidiaSpecHookAndEnv(t *testing.T) {
 
 func TestNvidiaSpecPerGPUDevices(t *testing.T) {
 	// 2 GPUs × (index + UUID) + "all" = 5
-	spec := buildNvidiaSpec(twoGPUState(), false)
+	spec := buildNvidiaSpec(twoGPUState(), false, true)
 	require.Len(t, spec.Devices, 5)
 	require.Equal(t, "0", spec.Devices[0].Name)
 	require.Equal(t, "GPU-aaa", spec.Devices[1].Name)
@@ -141,7 +141,7 @@ func TestNvidiaSpecPerGPUDevices(t *testing.T) {
 }
 
 func TestNvidiaSpecAllDevice(t *testing.T) {
-	spec := buildNvidiaSpec(twoGPUState(), false)
+	spec := buildNvidiaSpec(twoGPUState(), false, true)
 	all := spec.Devices[len(spec.Devices)-1]
 	require.Equal(t, "all", all.Name)
 	// "all" aggregates the per-GPU nodes only (control nodes are in containerEdits).
@@ -150,7 +150,7 @@ func TestNvidiaSpecAllDevice(t *testing.T) {
 
 func TestNvidiaSpecNoUUIDEntry(t *testing.T) {
 	state := &agent.State{Devices: []agent.DeviceSpec{{Index: 0, UUID: ""}}}
-	spec := buildNvidiaSpec(state, false)
+	spec := buildNvidiaSpec(state, false, true)
 	// Only index entry + "all" — no UUID entry when UUID is empty.
 	require.Len(t, spec.Devices, 2)
 	require.Equal(t, "0", spec.Devices[0].Name)
@@ -163,7 +163,7 @@ func TestNvidiaSpecFabricManagerEnabled(t *testing.T) {
 	const stateDir = "/var/lib/custom/fabric-state"
 	state := twoGPUState()
 	state.Fabric.ManagerStateDir = stateDir
-	spec := buildNvidiaSpec(state, false)
+	spec := buildNvidiaSpec(state, false, true)
 
 	var hasFabricMount bool
 	for _, m := range spec.ContainerEdits.Mounts {
@@ -180,7 +180,7 @@ func TestNvidiaSpecFabricManagerEnabled(t *testing.T) {
 func TestNvidiaSpecFabricManagerDisabled(t *testing.T) {
 	state := twoGPUState()
 	state.Fabric.Enabled = true
-	spec := buildNvidiaSpec(state, false)
+	spec := buildNvidiaSpec(state, false, true)
 
 	for _, m := range spec.ContainerEdits.Mounts {
 		require.NotEqual(t, fabricmanager.DefaultStateDir, m.HostPath)
@@ -212,7 +212,7 @@ func TestSpecMountsArePrivate(t *testing.T) {
 	state := pciState()
 	state.Fabric.ManagerStateDir = "/var/lib/nvml-mock/fabric-state"
 
-	for _, spec := range []cdiSpec{buildNvidiaSpec(state, false), buildNRISpec(state)} {
+	for _, spec := range []cdiSpec{buildNvidiaSpec(state, false, true), buildNRISpec(state)} {
 		require.NotNil(t, spec.ContainerEdits)
 
 		for _, m := range spec.ContainerEdits.Mounts {
@@ -235,7 +235,7 @@ func mountByContainerPath(spec cdiSpec, path string) (cdiMount, bool) {
 func TestNvidiaSpecServesPCISysfsAtKernelPaths(t *testing.T) {
 	t.Parallel()
 
-	spec := buildNvidiaSpec(pciState(), false)
+	spec := buildNvidiaSpec(pciState(), false, true)
 
 	devices, ok := mountByContainerPath(spec, "/sys/bus/pci/devices")
 	require.True(t, ok, "/sys/bus/pci/devices must be served")
@@ -251,6 +251,11 @@ func TestNvidiaSpecServesPCISysfsAtKernelPaths(t *testing.T) {
 	require.True(t, ok, "/sys/bus/pci/drivers must be served: each function's driver link points there")
 	require.Equal(t, overlayHostRoot+"/"+pcisysfs.PCIDriversRelPath, drivers.HostPath)
 	require.Contains(t, drivers.Options, "ro")
+
+	// With NodeNetworkSurfaces off the host's drivers stay visible, as before
+	// the gate existed.
+	_, ok = mountByContainerPath(buildNvidiaSpec(pciState(), false, false), "/sys/bus/pci/drivers")
+	require.False(t, ok, "/sys/bus/pci/drivers is served only with the gate on")
 }
 
 // The two mounts are one feature: the entries are relative symlinks into
@@ -268,7 +273,7 @@ func TestNvidiaSpecPCISysfsMountsAreEmittedAsAPair(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			spec := buildNvidiaSpec(tc.state, false)
+			spec := buildNvidiaSpec(tc.state, false, true)
 
 			_, servesLookup := mountByContainerPath(spec, "/sys/bus/pci/devices")
 			require.Equal(t, tc.served, servesLookup, "the lookup directory of BDF symlinks")
@@ -287,7 +292,7 @@ func TestNvidiaSpecPCISysfsMountsAreEmittedAsAPair(t *testing.T) {
 func TestNvidiaSpecOmitsPCISysfsWithoutTopology(t *testing.T) {
 	t.Parallel()
 
-	spec := buildNvidiaSpec(twoGPUState(), false)
+	spec := buildNvidiaSpec(twoGPUState(), false, true)
 
 	_, ok := mountByContainerPath(spec, "/sys/bus/pci/devices")
 	require.False(t, ok, "nothing may be served when no tree is rendered")
@@ -320,7 +325,7 @@ func migState() *agent.State {
 func TestNvidiaSpecMigDeviceEntries(t *testing.T) {
 	t.Parallel()
 
-	spec := buildNvidiaSpec(migState(), false)
+	spec := buildNvidiaSpec(migState(), false, true)
 
 	for _, uuid := range []string{"MIG-aaa-0", "MIG-aaa-1"} {
 		dev, ok := deviceByName(spec, uuid)
@@ -338,7 +343,7 @@ func TestNvidiaSpecMigDeviceEntries(t *testing.T) {
 func TestNvidiaSpecMigCapNodes(t *testing.T) {
 	t.Parallel()
 
-	spec := buildNvidiaSpec(migState(), false)
+	spec := buildNvidiaSpec(migState(), false, true)
 
 	// config=1 and monitor=2 are reserved, so gi0 takes 3, its ci0 takes 4,
 	// then gi1 takes 5 and its ci0 takes 6.
@@ -370,8 +375,8 @@ func TestNvidiaSpecMigCapNodes(t *testing.T) {
 func TestNvidiaSpecMigDoesNotDisturbWholeGPUEntries(t *testing.T) {
 	t.Parallel()
 
-	plain := buildNvidiaSpec(twoGPUState(), false)
-	partitioned := buildNvidiaSpec(migState(), false)
+	plain := buildNvidiaSpec(twoGPUState(), false, true)
+	partitioned := buildNvidiaSpec(migState(), false, true)
 
 	for _, name := range []string{"0", "GPU-aaa", "1", "GPU-bbb", "all"} {
 		want, ok := deviceByName(plain, name)
@@ -388,7 +393,7 @@ func TestNvidiaSpecMigDoesNotDisturbWholeGPUEntries(t *testing.T) {
 func TestNvidiaSpecNoMigEntriesWhenUnpartitioned(t *testing.T) {
 	t.Parallel()
 
-	spec := buildNvidiaSpec(twoGPUState(), false)
+	spec := buildNvidiaSpec(twoGPUState(), false, true)
 
 	for _, dev := range spec.Devices {
 		for _, path := range nodePaths(dev) {
@@ -483,7 +488,7 @@ func TestNRISpecHostPathsUseOverlayRoot(t *testing.T) {
 // differ.
 func TestNvidiaSpecPerGPUDevicesFollowMinorNumbers(t *testing.T) {
 	state := &agent.State{Devices: []agent.DeviceSpec{{Index: 1, UUID: "GPU-bbb", MinorNumber: 3}}}
-	spec := buildNvidiaSpec(state, false)
+	spec := buildNvidiaSpec(state, false, true)
 
 	require.Equal(t, "/dev/nvidia3", spec.Devices[0].ContainerEdits.DeviceNodes[0].Path)
 	// The index and UUID entries address the same GPU, so they share the node.
@@ -500,7 +505,7 @@ func TestNRISpecPerGPUDevicesFollowMinorNumbers(t *testing.T) {
 // A real GB200 or GB300 node's CDI spec gives GPU containers the IMEX daemon
 // and control tool; Mokka's daemon is a shim that needs the real one beside it.
 func TestNvidiaSpecMountsIMEXWhenStaged(t *testing.T) {
-	spec := buildNvidiaSpec(twoGPUState(), true)
+	spec := buildNvidiaSpec(twoGPUState(), true, true)
 
 	var imex []cdiMount
 	for _, m := range spec.ContainerEdits.Mounts {
@@ -518,7 +523,7 @@ func TestNvidiaSpecMountsIMEXWhenStaged(t *testing.T) {
 // Without staged IMEX the spec must not name it: a mount with a missing source
 // fails container creation for the whole pod.
 func TestNvidiaSpecOmitsIMEXWhenNotStaged(t *testing.T) {
-	spec := buildNvidiaSpec(twoGPUState(), false)
+	spec := buildNvidiaSpec(twoGPUState(), false, true)
 
 	for _, m := range spec.ContainerEdits.Mounts {
 		require.NotContains(t, m.ContainerPath, "nvidia-imex")

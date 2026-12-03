@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  node-agent: on a profile with NIC slots, such as gb300 and vrnvl72, the PCI tree now lists each NIC function with its IDs, class, NUMA node and mlx5_core binding, and every function carries modalias, uevent and a driver link; the NodeNetworkSurfaces feature gate turns NICs off.
+  node-agent: on a profile with NIC slots, such as gb300 and vrnvl72, the PCI tree now lists each NIC function with its IDs, class, NUMA node and mlx5_core binding, every function carries modalias, uevent and a driver link, and served containers see /sys/bus/pci/drivers; turning the NodeNetworkSurfaces feature gate off undoes all of it.
 time: 2026-12-02T18:28:10Z
 custom:
   Issue: "1430"

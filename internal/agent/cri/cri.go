@@ -56,6 +56,10 @@ type Options struct {
 	Runtime cri.Runtime
 	// ToolkitSource is where the image ships the toolkit binaries.
 	ToolkitSource string
+	// PCIDrivers serves the rendered sys/bus/pci/drivers beside the PCI
+	// devices. The NodeNetworkSurfaces feature gate sets it, as it has pcibus
+	// render the drivers' directories.
+	PCIDrivers bool
 }
 
 // New returns a container runtime Simulator.
@@ -232,7 +236,7 @@ func (s *Simulator) revert(ctx context.Context) error {
 // publishSpecs writes both CDI specs. The IMEX simulator stages in the same
 // Stage wave, so by Apply its node software is on disk or it is not.
 func (s *Simulator) publishSpecs(state *agent.State) error {
-	if err := writeSpec(s.host.RunPath(nvidiaSpecFile), buildNvidiaSpec(state, imex.Staged(s.host.Root))); err != nil {
+	if err := writeSpec(s.host.RunPath(nvidiaSpecFile), buildNvidiaSpec(state, imex.Staged(s.host.Root), s.opts.PCIDrivers)); err != nil {
 		return fmt.Errorf("nvidia.yaml: %w", err)
 	}
 

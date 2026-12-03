@@ -41,8 +41,10 @@ const (
 	//
 	// Shows the NICs a node's profile declares to the software on the node,
 	// on every node whose profile declares NIC slots: their PCI functions in
-	// the rendered PCI tree, among the other network surfaces. Off, every node
-	// runs as before the network simulation's first milestone.
+	// the rendered PCI tree, among the other network surfaces. On every node,
+	// every PCI function gets the files the kernel adds to it, and served
+	// containers get /sys/bus/pci/drivers. Off, every node runs as before the
+	// network simulation's first milestone.
 	NodeNetworkSurfaces featuregate.Feature = "NodeNetworkSurfaces"
 )
 

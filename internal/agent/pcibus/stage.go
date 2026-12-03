@@ -78,9 +78,11 @@ func stageDMI(h *host.Host) error {
 
 // stageSysfs renders the PCI sysfs tree under h.Root, plus the DMI mount
 // targets a container served that tree needs. With nics set, the tree holds
-// the node's NIC functions next to its GPUs. A state with no PCI topology
-// empties the tree and stages no DMI, since nothing is served.
-func stageSysfs(h *host.Host, state *agent.State, nics bool) error {
+// the node's NIC functions next to its GPUs, and the kernel files of every
+// function. A state with no PCI topology empties the tree and stages no DMI,
+// since nothing is served. log, when set, reports NIC functions that don't
+// fit.
+func stageSysfs(h *host.Host, state *agent.State, nics bool, log *nicLog) error {
 	online := cpulocality.Online(h)
 	topo, ids := buildTopology(state, online), buildIdentities(state)
 	if nics {
@@ -88,11 +90,10 @@ func stageSysfs(h *host.Host, state *agent.State, nics bool) error {
 		// so a NIC tree that doesn't fit here is a bug, and the GPUs render
 		// as they would without NICs rather than not at all.
 		t, i, err := withNICs(topo, ids, &state.NICs, func(rc agent.RootComplex) string {
-			return localCPUList(state, rc, online)
+			return localCPUList(state, declaredOr(state, rc), online)
 		})
-		if err != nil {
-			zap.L().Error("NIC PCI functions not rendered; the GPUs render without them", zap.Error(err))
-		} else {
+		log.report(err)
+		if err == nil {
 			topo, ids = t, i
 		}
 	}
@@ -101,6 +102,7 @@ func stageSysfs(h *host.Host, state *agent.State, nics bool) error {
 		Topology:    topo,
 		Identities:  ids,
 		OverlayRoot: h.Root,
+		KernelFiles: nics,
 	}); err != nil {
 		return err
 	}
@@ -163,6 +165,35 @@ func buildTopology(state *agent.State, online []int) *pcisysfs.PCIeTopology {
 	}
 
 	return topo
+}
+
+// declaredOr is the root complex the profile declares with rc's ID, which
+// carries its CPU affinity, or rc when the profile declares none.
+func declaredOr(state *agent.State, rc agent.RootComplex) agent.RootComplex {
+	for _, d := range state.NodeShape.Topology.RootComplexes {
+		if d.ID == rc.ID {
+			return d
+		}
+	}
+	return rc
+}
+
+// nicLog logs NIC functions that don't fit the GPUs' tree once per error,
+// rather than on every reconcile, and logs when they fit again.
+type nicLog struct{ last string }
+
+func (l *nicLog) report(err error) {
+	if l == nil {
+		return
+	}
+	switch {
+	case err != nil && err.Error() != l.last:
+		zap.L().Error("NIC PCI functions not rendered; the GPUs render without them", zap.Error(err))
+		l.last = err.Error()
+	case err == nil && l.last != "":
+		zap.L().Info("NIC PCI functions rendered again")
+		l.last = ""
+	}
 }
 
 // localCPUList is the CPU list local to rc, or empty when the profile

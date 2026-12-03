@@ -107,19 +107,39 @@ func TestNICFunctionsStayOutWithTheGateOff(t *testing.T) {
 	require.NoDirExists(t, filepath.Join(root, "sys/bus/pci/drivers/mlx5_core"))
 }
 
-// Turning the gate off on a node that rendered NICs takes them out of the
-// tree and unbinds them, leaving the GPUs.
+// Turning the gate off on a node that rendered NICs puts its PCI tree back as
+// a node that never turned it on renders it: no NIC functions, drivers or
+// kernel files.
 func TestNICFunctionsLeaveWhenTheGateTurnsOff(t *testing.T) {
 	state, h := stageNode(t, "gb300", "[]", true)
-	root := h.Root
 	require.NoError(t, pcibus.New(h, pcibus.Options{}).Stage(t.Context(), state))
+	_, never := stageNode(t, "gb300", "[]", false)
 
-	entries, err := os.ReadDir(filepath.Join(root, "sys/bus/pci/devices"))
-	require.NoError(t, err)
-	require.Len(t, entries, len(state.Devices))
-	entries, err = os.ReadDir(filepath.Join(root, "sys/bus/pci/drivers/mlx5_core"))
-	require.NoError(t, err)
-	require.Empty(t, entries)
+	require.Equal(t, sysTree(t, never.Root), sysTree(t, h.Root))
+	require.NoDirExists(t, filepath.Join(h.Root, "sys/bus/pci/drivers/mlx5_core"))
+}
+
+// sysTree lists every path under root/sys with its symlink target, if any.
+func sysTree(t *testing.T, root string) []string {
+	t.Helper()
+	var paths []string
+	sys := filepath.Join(root, "sys")
+	require.NoError(t, filepath.WalkDir(sys, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(sys, path)
+		if d.Type()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			rel += " -> " + target
+		}
+		paths = append(paths, rel)
+		return nil
+	}))
+	return paths
 }
 
 // ResolveNICs gives what the node agent resolves from the same document.

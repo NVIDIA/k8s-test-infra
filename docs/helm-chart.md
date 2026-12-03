@@ -500,14 +500,14 @@ read-only at the kernel paths:
 |---|---|
 | `/var/lib/nvml-mock/sys/devices` | `/sys/devices` |
 | `/var/lib/nvml-mock/sys/bus/pci/devices` | `/sys/bus/pci/devices` |
-| `/var/lib/nvml-mock/sys/bus/pci/drivers` | `/sys/bus/pci/drivers` |
+| `/var/lib/nvml-mock/sys/bus/pci/drivers` | `/sys/bus/pci/drivers`, with the `NodeNetworkSurfaces` [feature gate](feature-gates.md) on |
 
-All three, always together. The entries under `sys/bus/pci/devices` are
-relative symlinks into `../../../devices/pciDDDD:BB`, so mounting that
-directory alone yields entries that list but whose every attribute read fails
-with `ENOENT`. Each function's `driver` link points into `sys/bus/pci/drivers`,
-which lists the functions each driver binds; it hides the host's PCI drivers
-the same way the lookup directory hides its devices.
+Always together. The entries under `sys/bus/pci/devices` are relative symlinks
+into `../../../devices/pciDDDD:BB`, so mounting that directory alone yields
+entries that list but whose every attribute read fails with `ENOENT`. With the
+gate on, each function's `driver` link points into `sys/bus/pci/drivers`, which
+lists the functions each driver binds; it hides the host's PCI drivers the same
+way the lookup directory hides its devices.
 
 **Trade-off:** `/sys/devices` is mounted whole, which hides the host's other
 device classes — CPU topology among them — from served containers. Narrowing it

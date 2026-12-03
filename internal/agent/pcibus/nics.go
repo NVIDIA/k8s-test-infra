@@ -20,25 +20,16 @@ import (
 // function joins the root complex the state names, creating it when no GPU
 // is in it; localCPUs gives the CPU list of such a root complex.
 //
-// The inputs are not modified. An error means the NIC functions don't fit
-// the GPUs' tree, and the caller renders the GPUs alone.
+// A node with no GPU tree renders no NICs: the tree is served only with its
+// GPUs. The inputs are not modified. An error means the NIC functions don't
+// fit the GPUs' tree, and the caller renders the GPUs alone.
 func withNICs(topo *pcisysfs.PCIeTopology, ids map[string]pcisysfs.PCI, nics *nicstate.NICs,
 	localCPUs func(agent.RootComplex) string) (*pcisysfs.PCIeTopology, map[string]pcisysfs.PCI, error) {
-	if len(nics.Functions) == 0 {
+	if len(nics.Functions) == 0 || topo == nil || len(topo.RootComplexes) == 0 {
 		return topo, ids, nil
 	}
 
-	out := &pcisysfs.PCIeTopology{}
-	if topo != nil {
-		for _, rc := range topo.RootComplexes {
-			rc.Devices = slices.Clone(rc.Devices)
-			out.RootComplexes = append(out.RootComplexes, rc)
-		}
-	}
-	outIDs := maps.Clone(ids)
-	if outIDs == nil {
-		outIDs = map[string]pcisysfs.PCI{}
-	}
+	out, outIDs, taken := cloneTree(topo, ids)
 
 	for i := range nics.Functions {
 		f := &nics.Functions[i]
@@ -47,13 +38,33 @@ func withNICs(topo *pcisysfs.PCIeTopology, ids map[string]pcisysfs.PCI, nics *ni
 			return nil, nil, fmt.Errorf("NIC function %s: %w", f.Address, err)
 		}
 		bdf := strings.ToLower(f.Address)
-		if _, dup := outIDs[bdf]; dup {
+		if _, dup := outIDs[bdf]; dup || taken[bdf] {
 			return nil, nil, fmt.Errorf("PCI address %s is claimed twice", bdf)
 		}
+		taken[bdf] = true
 		outIDs[bdf] = id
 		addToRootComplex(out, f.RootComplex, int(f.NUMANode), bdf, localCPUs)
 	}
 	return out, outIDs, nil
+}
+
+// cloneTree copies topo and ids, and lists every address topo holds, with an
+// identity or without one.
+func cloneTree(topo *pcisysfs.PCIeTopology, ids map[string]pcisysfs.PCI) (*pcisysfs.PCIeTopology, map[string]pcisysfs.PCI, map[string]bool) {
+	out := &pcisysfs.PCIeTopology{}
+	taken := map[string]bool{}
+	for _, rc := range topo.RootComplexes {
+		rc.Devices = slices.Clone(rc.Devices)
+		out.RootComplexes = append(out.RootComplexes, rc)
+		for _, bdf := range rc.Devices {
+			taken[strings.ToLower(bdf)] = true
+		}
+	}
+	outIDs := maps.Clone(ids)
+	if outIDs == nil {
+		outIDs = map[string]pcisysfs.PCI{}
+	}
+	return out, outIDs, taken
 }
 
 // addToRootComplex puts bdf in the root complex rcID, creating it, on numa,

@@ -47,9 +47,10 @@ type Options struct {
 
 // Simulator implements agent.Simulator and agent.Applier.
 type Simulator struct {
-	host  *host.Host
-	opts  Options
-	ready atomic.Bool
+	host   *host.Host
+	opts   Options
+	ready  atomic.Bool
+	nicLog nicLog
 }
 
 // New returns a pcibus Simulator.
@@ -67,7 +68,7 @@ func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 	s.ready.Store(false)
 	zap.L().Info("staging simulator", zap.String("simulator", name))
 
-	if err := stageSysfs(s.host, state, s.opts.NICs); err != nil {
+	if err := stageSysfs(s.host, state, s.opts.NICs, &s.nicLog); err != nil {
 		return fmt.Errorf("render pci sysfs: %w", err)
 	}
 
