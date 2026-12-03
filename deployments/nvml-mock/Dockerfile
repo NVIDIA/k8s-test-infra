@@ -58,7 +58,7 @@ FROM nvcr.io/nvidia/k8s/container-toolkit:v1.19.1@sha256:c927adbc9b7755c5cb90022
 # nvidia-smi always comes with its driver, and the NVML field ids and NVLink
 # count it reads changed between branches, so the node agent stages the one
 # matching the profile's driver (internal/agent/gpudriver/nvidia_smi.go).
-FROM debian:bookworm-slim AS nvidia-smi
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS nvidia-smi
 ARG TARGETARCH
 # 580 from NVIDIA's CUDA repository (Ubuntu 22.04: glibc 2.35, runs on
 # bookworm). It renders the full GB200/GB300 NVLink5 surface (`nvlink
@@ -121,7 +121,7 @@ RUN set -eux; \
     # CDI-injected /usr/bin/.
     for smi in /out/*/nvidia-smi; do patchelf --set-rpath '$ORIGIN/../lib64' "${smi}"; done
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG TARGETARCH
 COPY --from=nvidia-smi /out/ /usr/local/libexec/nvml-mock/nvidia-smi/
 COPY --from=container-toolkit \

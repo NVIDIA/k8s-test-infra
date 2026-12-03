@@ -86,9 +86,16 @@ func runAgainstTag(t *testing.T, tag string) string {
 	return string(out)
 }
 
+// pinnedDigest is a syntactically valid image digest. Scorecard's
+// Pinned-Dependencies check wants base images referenced as
+// `image:tag@sha256:<digest>`, so the devel Dockerfile carries one.
+const pinnedDigest = "sha256:5d1f6a2b7c3e8d4f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f"
+
 // TestGolangVersionParsesTag pins the exact output for each tag shape the
 // golang image publishes. The prerelease cases are the regression guard: they
 // fail with the multi-match implementation and pass with a single-token one.
+// The digest cases guard the parse against an `@sha256:` suffix leaking into
+// the version, which would fail the version check and break every consumer.
 func TestGolangVersionParsesTag(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -101,6 +108,9 @@ func TestGolangVersionParsesTag(t *testing.T) {
 		{name: "minor only", tag: "1.27", want: "1.27"},
 		{name: "release with variant", tag: "1.26.6-bookworm", want: "1.26.6"},
 		{name: "prerelease with variant", tag: "1.27rc1-alpine", want: "1.27rc1"},
+		{name: "release with digest", tag: "1.27.4@" + pinnedDigest, want: "1.27.4"},
+		{name: "prerelease with digest", tag: "1.28rc1@" + pinnedDigest, want: "1.28rc1"},
+		{name: "variant with digest", tag: "1.27.4-bookworm@" + pinnedDigest, want: "1.27.4"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := runAgainstTag(t, tc.tag)
