@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -175,7 +176,7 @@ func renderEntry(root string, e Entry, nodeDesc string, base, kept, next seeds) 
 			// (an InfiniBand port turned RoCE) starts again from boot even
 			// where the seed itself didn't change.
 			last, known := base[rel]
-			next[rel] = identity(e) + "\x1f" + f.value
+			next[rel] = identity(e, f.rel) + "\x1f" + f.value
 			errs = append(errs, mergeRuntime(full, last, known, next[rel], f.value, kept[rel]))
 			continue
 		}
@@ -250,7 +251,7 @@ func linkIfChanged(full, target string) error {
 // identity is what makes an entry the same device across renders: its GUID
 // and port link layers, or a netdev's address and link layer. Anything else
 // can change under a running device; these can't.
-func identity(e Entry) string {
+func identity(e Entry, rel string) string {
 	if e.Kind == Netdev {
 		return e.netdev.Address + ";" + e.netdev.LinkLayer
 	}
@@ -259,7 +260,30 @@ func identity(e Entry) string {
 	for _, p := range e.rdma.Ports {
 		id.WriteString(";" + string(p.Technology))
 	}
+	// A file under ports/N belongs to the port numbered N, which a new
+	// configuration can give to another port of the same device.
+	if p, ok := portOf(e.rdma, rel); ok {
+		id.WriteString("|" + p.ID + ";" + string(p.Technology) + ";" + p.GUID)
+	}
 	return id.String()
+}
+
+// portOf returns the port a path under ports/N of device d belongs to.
+func portOf(d *nicstate.RDMADevice, rel string) (nicstate.Port, bool) {
+	parts := strings.SplitN(rel, "/", 3)
+	if len(parts) < 2 || parts[0] != "ports" {
+		return nicstate.Port{}, false
+	}
+	n, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return nicstate.Port{}, false
+	}
+	for _, p := range d.Ports {
+		if p.Number == n {
+			return p, true
+		}
+	}
+	return nicstate.Port{}, false
 }
 
 // Clear removes every entry, the class links and the directories they name,
