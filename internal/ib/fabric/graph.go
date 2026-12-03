@@ -78,7 +78,11 @@ func Build(local []protocol.PortAdvert, peers map[string]registry.Peer) *Graph {
 		byGUID: make(map[string]Port, len(ports)),
 	}
 	for _, p := range ports {
-		g.byLID[p.LID] = p
+		// LID 0 is unassigned (a RoCE port, or an InfiniBand port before the
+		// sweep) and 0xFFFF is the permissive LID: neither addresses a port.
+		if p.LID != 0 && p.LID != 0xffff {
+			g.byLID[p.LID] = p
+		}
 		g.byGUID[p.PortGUID] = p
 	}
 	return g
