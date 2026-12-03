@@ -1,0 +1,179 @@
+# OpenSSF Security Insights, schema v2: https://github.com/ossf/security-insights
+# Validate with: cue vet -d '#SecurityInsights' <spec>/spec security-insights.yml
+header:
+  schema-version: 2.2.0
+  last-updated: '2026-12-03'
+  last-reviewed: '2026-12-03'
+  url: https://raw.githubusercontent.com/NVIDIA/k8s-test-infra/main/.github/security-insights.yml
+
+project:
+  name: Mokka
+  homepage: https://nvidia.github.io/k8s-test-infra/
+  # Direct admin collaborators on this repository.
+  administrators:
+    - name: ArangoGutierrez
+      social: https://github.com/ArangoGutierrez
+      primary: false
+    - name: kaynetu
+      social: https://github.com/kaynetu
+      primary: false
+    - name: olegleyz
+      social: https://github.com/olegleyz
+      primary: false
+    - name: roma-glushko
+      social: https://github.com/roma-glushko
+      primary: false
+  repositories:
+    - name: k8s-test-infra
+      url: https://github.com/NVIDIA/k8s-test-infra
+      comment: |
+        Mokka source code, Helm charts, container image builds and documentation.
+  vulnerability-reporting:
+    reports-accepted: true
+    bug-bounty-available: false
+    policy: https://github.com/NVIDIA/k8s-test-infra/blob/main/SECURITY.md
+    contact:
+      name: NVIDIA PSIRT
+      email: psirt@nvidia.com
+      primary: true
+    comment: |
+      Report vulnerabilities privately by email, not in a public issue.
+  documentation:
+    quickstart-guide: https://nvidia.github.io/k8s-test-infra/quickstart/
+    code-of-conduct: https://github.com/NVIDIA/k8s-test-infra/blob/main/CODE_OF_CONDUCT.md
+    support-policy: https://nvidia.github.io/k8s-test-infra/support-policy/
+
+repository:
+  url: https://github.com/NVIDIA/k8s-test-infra
+  status: active
+  accepts-change-request: true
+  accepts-automated-change-request: true
+  # Mirrors OWNERS: approvers, then reviewers.
+  core-team:
+    - name: ArangoGutierrez
+      social: https://github.com/ArangoGutierrez
+      primary: false
+    - name: giuliocalzo
+      social: https://github.com/giuliocalzo
+      primary: false
+    - name: kaynetu
+      social: https://github.com/kaynetu
+      primary: false
+    - name: olegleyz
+      social: https://github.com/olegleyz
+      primary: false
+    - name: roma-glushko
+      social: https://github.com/roma-glushko
+      primary: false
+    - name: faganihajizada
+      social: https://github.com/faganihajizada
+      primary: false
+  license:
+    url: https://github.com/NVIDIA/k8s-test-infra/blob/main/LICENSE
+    expression: Apache-2.0
+  documentation:
+    contributing-guide: https://github.com/NVIDIA/k8s-test-infra/blob/main/CONTRIBUTING.md
+    dependency-management-policy: https://github.com/NVIDIA/k8s-test-infra/blob/main/.github/dependabot.yml
+    governance: https://github.com/NVIDIA/k8s-test-infra/blob/main/GOVERNANCE.md
+    security-policy: https://github.com/NVIDIA/k8s-test-infra/blob/main/SECURITY.md
+  release:
+    automated-pipeline: true
+    distribution-points:
+      - uri: https://github.com/NVIDIA/k8s-test-infra/releases
+        comment: Release notes. GitHub releases carry no file assets.
+      - uri: https://github.com/NVIDIA/k8s-test-infra/pkgs/container/nvml-mock
+        comment: Container image ghcr.io/nvidia/nvml-mock, signed with cosign.
+      - uri: https://github.com/NVIDIA/k8s-test-infra/pkgs/container/mokka-control-plane
+        comment: Container image ghcr.io/nvidia/mokka-control-plane, signed with cosign.
+      - uri: https://github.com/NVIDIA/k8s-test-infra/pkgs/container/mokka-kwok
+        comment: Container image ghcr.io/nvidia/mokka-kwok, signed with cosign.
+      - uri: oci://ghcr.io/nvidia/k8s-test-infra/chart
+        comment: Helm charts nvml-mock and mokka-crds, signed with cosign.
+    changelog: https://github.com/NVIDIA/k8s-test-infra/blob/main/CHANGELOG.md
+    attestations:
+      - name: nvml-mock image SBOM
+        location: https://github.com/NVIDIA/k8s-test-infra/pkgs/container/nvml-mock
+        predicate-uri: https://spdx.dev/Document
+        comment: |
+          SPDX JSON SBOM attached to the published image digest as a keyless
+          cosign attestation of type spdxjson.
+      - name: mokka-control-plane image SBOMs
+        location: https://github.com/NVIDIA/k8s-test-infra/pkgs/container/mokka-control-plane
+        predicate-uri: https://spdx.dev/Document
+        comment: |
+          One SPDX JSON SBOM per platform image, attached to each platform
+          digest as a keyless cosign attestation of type spdxjson.
+      - name: mokka-kwok image SBOM
+        location: https://github.com/NVIDIA/k8s-test-infra/pkgs/container/mokka-kwok
+        predicate-uri: https://spdx.dev/Document
+        comment: |
+          SPDX JSON SBOM attached to the published image digest as a keyless
+          cosign attestation of type spdxjson.
+  security:
+    assessments:
+      self:
+        comment: |
+          No security self-assessment has been published yet. SECURITY.md
+          describes the privileges, host mounts and inputs one would cover.
+    tools:
+      - name: CodeQL
+        type: SAST
+        rulesets:
+          - default
+        integration:
+          adhoc: false
+          ci: true
+          release: false
+        results: {}
+        comment: |
+          Analyzes the Go code on pull requests to main and on pushes to main.
+      - name: Go native fuzzing
+        type: fuzzing
+        rulesets:
+          - default
+        integration:
+          adhoc: true
+          ci: false
+          release: false
+        results: {}
+        comment: |
+          FuzzLoadYAMLConfig in pkg/gpu/mocknvml/engine/fuzz_test.go targets the
+          YAML device-profile loader. CI runs only its seed corpus, as a unit
+          test; fuzzing runs on demand with go test -fuzz.
+      - name: Dependabot
+        type: SCA
+        rulesets:
+          - default
+        integration:
+          adhoc: true
+          ci: false
+          release: false
+        results: {}
+        comment: |
+          Dependabot alerts are enabled. Weekly version updates are configured
+          in .github/dependabot.yml.
+      - name: govulncheck
+        type: SCA
+        rulesets:
+          - default
+        integration:
+          adhoc: true
+          ci: true
+          release: false
+        results: {}
+        comment: |
+          make lint runs govulncheck over every package, including the e2e and
+          integration build tags. basic-checks.yaml runs make lint on pull
+          requests.
+      - name: OpenSSF Scorecard
+        type: other
+        rulesets:
+          - default
+        integration:
+          adhoc: false
+          ci: true
+          release: false
+        results: {}
+        comment: |
+          scorecard.yaml runs weekly and on pushes to main, publishes the
+          results and uploads them to GitHub code scanning.
