@@ -123,7 +123,9 @@ enricher runs first and renders each declared domain the host uses at all as a
 free one. Bus, device and function numbers stay. The free domain is the lowest
 four-hex-digit domain that neither the host nor the profile uses and that
 keeps every interface name derived from an address within 15 characters, so
-on Docker Desktop and most hosts `0000` renders as `0001`.
+on `gb300`, on Docker Desktop and most hosts, `0000` renders as `0001`. The
+domains the profile uses include the engine config's, such as NVLink switch
+addresses.
 
 The enricher rewrites the whole state, so every surface shows the same
 addresses: the PCI tree, mock NVML's PCI info and PCIe topology, the root
@@ -153,7 +155,7 @@ fails the probe. It also records Events on its pod once per change:
 |---|---|---|
 | `PCIDomainRemapped` | Normal | A declared domain renders as another |
 | `PCIDomainClash` | Warning | The node renders a domain the host uses: no free domain fits, the host took it while the node ran, or the host's `/sys` can't be read. The component is degraded. A clash about the same domain is not reported again when only the host's function count changes |
-| `HostNICVisible` | Warning | A host Mellanox NIC sits in a declared domain, so a consumer of a merged `/sys` sees it beside the simulated NICs. The component is degraded |
+| `HostNICVisible` | Warning | A host Mellanox NIC sits in a declared domain, so a consumer of a merged `/sys` sees it beside the simulated NICs. No move can fix it, so the component stays OK and notes it |
 
 With NUMA simulation enabled, the NUMA topology enricher reads the node's real
 CPUs and RAM and resolves one layout in `State.NodeShape.NUMA`. The NUMA
@@ -217,7 +219,7 @@ Both probes are served on port 9091 and answer different questions:
 | Probe | Passes when | Reports |
 |---|---|---|
 | `/healthz` | the last `Stage` wave completed without error | the simulators that failed. Recovers on the next successful staging |
-| `/readyz` | every simulator reports itself ready | which simulator is not serving, under `nics` why the profile's NIC declaration was ignored, if it was, and under `pcibus` why the NIC functions don't render beside the GPUs, if they don't. Neither fails the probe: the node still serves its GPUs |
+| `/readyz` | every simulator reports itself ready | which simulator is not serving, under `nics` why the profile's NIC declaration was ignored, if it was, under `pcibus` why the NIC functions don't render beside the GPUs, if they don't, and under `pci-domains` what the node did about declared PCI domains the host uses. None of these fails the probe: the node still serves its GPUs |
 
 Neither consults the state source. Liveness reflects what staging did, not
 whether new state can be fetched — so an unreachable source leaves the node

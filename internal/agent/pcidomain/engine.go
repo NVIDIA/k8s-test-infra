@@ -35,7 +35,7 @@ func applyEngine(raw []byte, m Map) ([]byte, error) {
 		return raw, nil
 	}
 	for _, path := range enginePaths {
-		rewrite(doc.Content[0], path, m)
+		walk(doc.Content[0], path, func(n *yaml.Node) { n.Value = m.Addr(n.Value) })
 	}
 	var out bytes.Buffer
 	enc := yaml.NewEncoder(&out)
@@ -49,23 +49,37 @@ func applyEngine(raw []byte, m Map) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// rewrite applies m to every scalar at path below n.
-func rewrite(n *yaml.Node, path []string, m Map) {
+// engineAddrs are the PCI addresses at enginePaths in the engine config, the
+// ones applyEngine rewrites. A config that doesn't parse has none.
+func engineAddrs(raw []byte) []string {
+	var doc yaml.Node
+	if yaml.Unmarshal(raw, &doc) != nil || len(doc.Content) == 0 {
+		return nil
+	}
+	var out []string
+	for _, path := range enginePaths {
+		walk(doc.Content[0], path, func(n *yaml.Node) { out = append(out, n.Value) })
+	}
+	return out
+}
+
+// walk calls fn on every scalar at path below n.
+func walk(n *yaml.Node, path []string, fn func(*yaml.Node)) {
 	n = resolveAlias(n)
 	if len(path) == 0 {
 		if n.Kind == yaml.ScalarNode {
-			n.Value = m.Addr(n.Value)
+			fn(n)
 		}
 		return
 	}
 	switch {
 	case path[0] == "*" && n.Kind == yaml.SequenceNode:
 		for _, item := range n.Content {
-			rewrite(item, path[1:], m)
+			walk(item, path[1:], fn)
 		}
 	case n.Kind == yaml.MappingNode:
 		for _, v := range mapValues(n, path[0]) {
-			rewrite(v, path[1:], m)
+			walk(v, path[1:], fn)
 		}
 	}
 }

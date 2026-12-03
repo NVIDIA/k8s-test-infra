@@ -310,7 +310,8 @@ func IfName(name string, from, to uint16) string {
 }
 
 // Declared is every PCI domain the State's addresses use: GPUs, NVSwitches,
-// root complexes and the NIC tree.
+// root complexes, the NIC tree and every address in the engine config, such
+// as NVLink switch BDFs, which Apply rewrites too.
 func Declared(s *agent.State) []uint16 {
 	seen := map[uint16]bool{}
 	add := func(a string) {
@@ -330,7 +331,19 @@ func Declared(s *agent.State) []uint16 {
 	if defaultRoot(s) {
 		add(agent.DefaultRootComplexID)
 	}
-	n := &s.NICs
+	for _, a := range nicAddrs(&s.NICs) {
+		add(a)
+	}
+	for _, a := range engineAddrs(s.ConfigRaw) {
+		add(a)
+	}
+	return slices.Sorted(maps.Keys(seen))
+}
+
+// nicAddrs are the addresses and root complexes of the NIC tree.
+func nicAddrs(n *nicstate.NICs) []string {
+	var out []string
+	add := func(a string) { out = append(out, a) }
 	for _, rp := range n.RootPorts {
 		add(rp.Address)
 		add(rp.RootComplex)
@@ -345,7 +358,7 @@ func Declared(s *agent.State) []uint16 {
 		add(f.Address)
 		add(f.RootComplex)
 	}
-	return slices.Sorted(maps.Keys(seen))
+	return out
 }
 
 // Fits reports whether every interface name the State derives from an

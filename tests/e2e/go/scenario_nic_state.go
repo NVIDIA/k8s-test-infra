@@ -205,7 +205,7 @@ func requirePCIDomainsMoved(ctx context.Context, h *harness.Harness, pod kube.Po
 		Expect(ok).To(BeTrue(), addr)
 		Expect(moved).NotTo(HaveKey(d), "%s is rendered in a domain the node moved", addr)
 	}
-	for _, f := range renderedNICs(ctx, h).Functions {
+	for _, f := range renderedNICs(ctx, h, "").Functions {
 		Expect(rendered).To(ContainElement(moved.Addr(f.Address)), "NIC function declared at %s", f.Address)
 	}
 }

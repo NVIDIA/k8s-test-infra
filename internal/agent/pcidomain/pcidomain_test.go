@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
+	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 )
 
 // declared is a profile's domains, as gb300 declares them.
@@ -156,7 +157,10 @@ func TestChooseKeepsNamesValid(t *testing.T) {
 func TestChooseReportsHostNICs(t *testing.T) {
 	t.Parallel()
 	h := Host{
-		0:      {{Address: "0000:00:08.0", Vendor: "0x15b3", Class: "0x020700"}},
+		0: {
+			{Address: "0000:00:08.0", Vendor: "0x15b3", Class: "0x020700"},
+			{Address: "0000:00:01.0", Vendor: "0x15b3", Class: "0x060400"}, // a ConnectX switch port, not a NIC
+		},
 		0x7a1c: {{Address: "7a1c:00:02.0", Vendor: "0x15b3", Class: "0x020000"}},
 	}
 	m, st := Choose(Input{Declared: declared, Host: h, Fits: anyName})
@@ -164,6 +168,29 @@ func TestChooseReportsHostNICs(t *testing.T) {
 	require.Len(t, st.Problems, 1)
 	require.Equal(t, agent.ReasonHostNICVisible, st.Problems[0].Reason)
 	require.Contains(t, st.Problems[0].Message, "host function 0000:00:08.0 in declared PCI domain 0000 is a Mellanox NIC")
+}
+
+// Fits refuses a move that makes a netdev name on the moved domain longer
+// than the kernel allows, and leaves other domains' names alone.
+func TestFits(t *testing.T) {
+	t.Parallel()
+	s := &agent.State{NICs: nicstate.NICs{Netdevs: []nicstate.Netdev{{Name: "enp3s0f0np0", Function: "0000:03:00.0"}}}}
+	fits := Fits(s)
+	require.True(t, fits(0, 0x0001), "enP1p3s0f0np0")
+	require.True(t, fits(0, 0x03e7), "enP999p3s0f0np0 is 15 characters")
+	require.False(t, fits(0, 0x03e8), "enP1000p3s0f0np0 is 16 characters")
+	require.True(t, fits(0x0002, 0x03e8), "no netdev on 0002")
+}
+
+// The engine config's addresses, such as NVLink switch BDFs, count as
+// declared, since Apply rewrites them too.
+func TestDeclaredCountsEngineAddresses(t *testing.T) {
+	t.Parallel()
+	s := &agent.State{
+		Devices:   []agent.DeviceSpec{{PCIBusID: "0008:06:00.0"}},
+		ConfigRaw: []byte("nvlink:\n  switches:\n    - bdf: \"0003:01:00.0\"\n"),
+	}
+	require.Contains(t, Declared(s), uint16(3))
 }
 
 func TestAddrAndIfName(t *testing.T) {

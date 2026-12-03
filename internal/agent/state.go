@@ -5,6 +5,7 @@ package agent
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -582,8 +583,9 @@ func (p PCIDomainProblem) same(q PCIDomainProblem) bool {
 	return p.Reason == q.Reason && p.Subject == q.Subject
 }
 
-// Status is the pci-domains component of /readyz: degraded while a problem
-// stands, never failing the probe.
+// Status is the pci-domains component of /readyz: degraded while a clash
+// stands, never failing the probe. A host NIC in a declared domain is a note,
+// since no move can fix it.
 func (p PCIDomainState) Status() health.Probe {
 	if p.Off != "" {
 		return health.Probe{OK: true, Reason: "off: " + p.Off}
@@ -598,7 +600,8 @@ func (p PCIDomainState) Status() health.Probe {
 	if len(parts) == 0 {
 		return health.Probe{OK: true, Reason: "every declared PCI domain renders as declared"}
 	}
-	return health.Probe{OK: len(p.Problems) == 0, Reason: strings.Join(parts, "; ")}
+	clash := slices.ContainsFunc(p.Problems, func(pr PCIDomainProblem) bool { return pr.Reason != ReasonHostNICVisible })
+	return health.Probe{OK: !clash, Reason: strings.Join(parts, "; ")}
 }
 
 // Message describes the remap for a log line, an Event and /readyz.

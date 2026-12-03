@@ -61,10 +61,6 @@ type Config struct {
 	// Events records what an operator should see on the node agent's pod.
 	// Nil records nothing.
 	Events Events
-	// Board holds the components of fail-open surfaces, which Readiness
-	// shows without failing; the parts that set them get it at
-	// construction. Nil gives the agent a board of its own.
-	Board *health.Board
 }
 
 // Events records Kubernetes Events on the node agent's pod.
@@ -108,11 +104,8 @@ func New(cfg Config) *Agent {
 		stagingLockPath:  cfg.StagingLockPath,
 		enrichRetryFirst: enrichRetryFirst,
 		events:           cfg.Events,
-		board:            cfg.Board,
+		board:            health.NewBoard(),
 		started:          make(map[string]bool),
-	}
-	if a.board == nil {
-		a.board = health.NewBoard()
 	}
 	if a.events == nil {
 		a.events = noEvents{}
@@ -165,18 +158,11 @@ func (a *Agent) Readiness() health.Probe {
 		}
 		probe.Components[sim.Name()] = component
 	}
-	// A bad NIC declaration degrades the node rather than failing it: its GPUs
-	// still serve, so readiness stays up and says what the node does instead.
-	if status := a.nicStatus.Load(); status != nil && *status != "" {
-		probe.Components["nics"] = health.Probe{OK: true, Reason: *status}
-	}
-	// Fail-open surfaces say whether they are whole, never failing the probe.
+	// Fail-open surfaces, such as nics and pci-domains, say whether they are
+	// whole, never failing the probe.
 	a.board.Merge(&probe)
 	return probe
 }
-
-// Board returns the board whose components Readiness shows.
-func (a *Agent) Board() *health.Board { return a.board }
 
 // Run starts the agent and blocks until ctx is cancelled or a required component
 // fails. On return it executes a best-effort Revoke → Discard teardown.
@@ -485,6 +471,13 @@ func applierName(a Applier) string {
 // reported once rather than on every reconcile.
 func (a *Agent) reportNICs(state *State) {
 	status := state.NICStatus()
+	// A bad NIC declaration degrades the node rather than failing it: its GPUs
+	// still serve, so readiness stays up and says what the node does instead.
+	if status == "" {
+		a.board.Remove(NICsComponent)
+	} else {
+		a.board.Set(NICsComponent, health.Probe{OK: true, Reason: status})
+	}
 	prev := a.nicStatus.Swap(&status)
 	switch {
 	case prev != nil && *prev == status:
@@ -496,6 +489,10 @@ func (a *Agent) reportNICs(state *State) {
 		a.events.Normal(ReasonNICDeclarationResolved, "NIC declaration resolved")
 	}
 }
+
+// NICsComponent is the /readyz component that says why the node ignored its
+// NIC declaration, present only while it does.
+const NICsComponent = "nics"
 
 // PCIDomainsComponent is the /readyz component that reports the node's PCI
 // domain moves.

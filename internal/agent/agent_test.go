@@ -734,6 +734,7 @@ func TestReadinessReportsPCIDomains(t *testing.T) {
 
 	updates <- Update{State: &State{PCIDomains: PCIDomainState{Remaps: []PCIDomainRemap{remap}, Problems: []PCIDomainProblem{nic}}}, At: time.Now()}
 	require.Eventually(t, func() bool { return len(events.list()) == 2 }, time.Second, time.Millisecond)
+	require.True(t, component().OK, "a host NIC alone is a note: no move can fix it")
 	remap.Reason = "the host used it when the node started"
 	updates <- Update{State: &State{PCIDomains: PCIDomainState{Remaps: []PCIDomainRemap{remap}, Problems: []PCIDomainProblem{nic, clash}}}, At: time.Now()}
 	want := health.Probe{OK: false, Reason: "PCI domain 0000 renders as 0001: the host used it when the node started; " +

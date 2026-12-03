@@ -44,7 +44,7 @@ func remapNode(t *testing.T, h *host.Host, enricher *pcidomain.Enricher, profile
 		enricher = pcidomain.NewEnricher(h, gate)
 	}
 	require.NoError(t, enricher.Enrich(t.Context(), state))
-	require.NoError(t, pcibus.New(h, pcibus.Options{NICs: gate}).Stage(t.Context(), state))
+	require.NoError(t, pcibus.New(h, pcibus.Options{NICs: gate, KernelFiles: gate}).Stage(t.Context(), state))
 	return state, enricher
 }
 
@@ -55,8 +55,8 @@ func domainOf(t *testing.T, addr string) uint16 {
 	return d
 }
 
-// On every slotted profile, a host that uses the lowest declared domain and
-// the first GPU's moves both, and every surface shows the same addresses: the
+// On every slotted profile, a host that uses the lowest declared domain, the
+// first GPU's and the first netdev's moves them all, and every surface shows the same addresses: the
 // rendered tree, the State the other simulators read, mock NVML's engine
 // config and the interface names derived from an address. The expected
 // addresses come from the resolved state, never from the profile.
@@ -67,17 +67,19 @@ func TestPCIDomainsMoveOffTheHostOnEverySlottedProfile(t *testing.T) {
 			declared, _ := remapNode(t, host.New(t.TempDir()), nil, profile, false)
 			lowest := slices.Min(pcidomain.Declared(declared))
 			gpuDomain := domainOf(t, declared.Devices[0].PCIBusID)
+			nicDomain := domainOf(t, declared.NICs.Netdevs[0].Function)
 
-			state, _ := remapNode(t, h, nil, profile, true, lowest, gpuDomain)
+			state, _ := remapNode(t, h, nil, profile, true, lowest, gpuDomain, nicDomain)
 			moved := pcidomain.MapOf(state.PCIDomains)
 			require.Contains(t, moved, lowest)
 			require.Contains(t, moved, gpuDomain)
+			require.Contains(t, moved, nicDomain)
 			require.Empty(t, state.PCIDomains.Problems)
 			for from, to := range moved {
 				require.NotContains(t, pcidomain.Declared(declared), to, "%04x moved onto a declared domain", from)
 			}
 
-			requireTreeAvoids(t, h, state, lowest, gpuDomain)
+			requireTreeAvoids(t, h, state, lowest, gpuDomain, nicDomain)
 			requireStateMoved(t, declared, state, moved)
 			requireEngineMoved(t, state, lowest)
 			require.Equal(t, moved, pcidomain.Recorded(h.RootPath(pcidomain.RecordFile)), "the record holds the moves")
@@ -135,6 +137,10 @@ func requireStateMoved(t *testing.T, declared, state *agent.State, moved pcidoma
 		for _, p := range dev.Ports {
 			require.True(t, p.Netdev == "" || names[p.Netdev],
 				"%s port %d names netdev %s, which the node doesn't render", dev.Name, p.Number, p.Netdev)
+			for _, g := range p.GIDs {
+				require.True(t, g.Netdev == "" || names[g.Netdev],
+					"%s port %d GID %d names netdev %s, which the node doesn't render", dev.Name, p.Number, g.Index, g.Netdev)
+			}
 		}
 	}
 }
