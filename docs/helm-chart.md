@@ -247,11 +247,12 @@ RPATH can redirect that.
 ### NIC slots
 
 A profile with a captured NIC layout, `gb300` or `vrnvl72`, also declares its
-NICs as data (MEP-0016). The node agent resolves them into its NIC state and,
-with the `NodeNetworkSurfaces` [feature gate](feature-gates.md) on, renders
-each NIC's PCI functions in the node's PCI tree. Until the `ib` simulator
-renders that state ([#1355](https://github.com/NVIDIA/k8s-test-infra/issues/1355)),
-the `infiniband:` block still decides the node's RDMA devices. Each NIC model is an
+NICs as data (MEP-0016). The node agent resolves them into its NIC state.
+With the `NodeNetworkSurfaces` [feature gate](feature-gates.md) on, it
+renders that state, the NIC functions with their RDMA devices and netdevs, in
+place of what the `infiniband:` block declares; see
+[RDMA devices on their NICs](components/node-daemon.md#rdma-devices-on-their-nics).
+With the gate off, the `infiniband:` block decides what a node shows. Each NIC model is an
 `SNICProfile` in the chart's `profiles/nics/` directory: its PCI identity, firmware, and every firmware configuration it can
 run, each declared as the ports, PCI functions and RDMA devices it produces.
 The GPU profile's `nics.slots` places NIC instances on the node, each naming a
@@ -513,7 +514,7 @@ read-only at the kernel paths:
 | `/var/lib/nvml-mock/sys/bus/pci/devices` | `/sys/bus/pci/devices` |
 | `/var/lib/nvml-mock/sys/bus/pci/drivers` | `/sys/bus/pci/drivers`, with the `NodeNetworkSurfaces` [feature gate](feature-gates.md) on, on a node whose profile declares NIC slots |
 
-Mount the first two together. The entries under `sys/bus/pci/devices` are relative symlinks
+Always together. The entries under `sys/bus/pci/devices` are relative symlinks
 into `../../../devices/pciDDDD:BB`, so mounting that directory alone yields
 entries that list but whose every attribute read fails with `ENOENT`. With the
 gate on, on a node with NIC slots, each function's `driver` link points into `sys/bus/pci/drivers`, which

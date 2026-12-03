@@ -30,8 +30,8 @@ type State struct {
 	MIG        MIGState
 	// NICs is the node's resolved NIC state (MEP-0016): empty for a profile
 	// without NIC slots. With the NodeNetworkSurfaces feature gate on, pcibus
-	// renders its PCI functions; NodeShape.Network drives the RDMA devices the
-	// node shows until the ib simulator renders the NIC state (#1355). When
+	// renders its PCI functions, with its RDMA devices and netdevs, in place of
+	// the ones NodeShape.Network declares. When
 	// the NIC declaration is invalid, it is the state last accepted, if that
 	// still fits the node's GPUs, or no NICs, with the GPUs and root ports.
 	NICs nicstate.NICs

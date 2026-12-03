@@ -22,9 +22,9 @@ import (
 // compileNetworking fills the network shape the ib simulator renders, from
 // the profile's infiniband block, and the node's NIC state, from its NIC
 // declaration (MEP-0016). With the NodeNetworkSurfaces feature gate on,
-// pcibus renders the NIC state's PCI functions; the infiniband block still
-// decides the RDMA devices the node shows until the ib simulator renders the
-// NIC state (#1355).
+// pcibus renders the NIC state's PCI functions, with its RDMA devices and
+// netdevs, and the infiniband block no longer decides the RDMA devices a node
+// with NIC slots shows.
 //
 // retained is the NIC declaration last accepted on this node, or nil; see
 // failOpen.
