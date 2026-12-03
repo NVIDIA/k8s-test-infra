@@ -27,6 +27,12 @@ const (
 	kernelDMIRelPath = "devices/virtual/dmi/id"
 	// mockDMIRelPath is the same directory inside the rendered tree.
 	mockDMIRelPath = pcisysfs.SysDevicesRelPath + "/virtual/dmi/id"
+	// driverRootRelPath is the driver root the NVIDIA DRA driver is pointed
+	// at. Its GPU kubelet plugin mounts that directory and nothing else of the
+	// node's, so the PCI tree is rendered a second time inside it, where
+	// NVIDIA_DRA_SYSFS_ROOT=/driver-root/sys finds it. Without it the plugin
+	// reads the node's real sysfs and publishes no pcieRoot or numaNode.
+	driverRootRelPath = "driver"
 )
 
 // dmiMountTargets are the DMI attributes a container reads through
@@ -99,13 +105,15 @@ func stageSysfs(h *host.Host, state *agent.State, nics, kernel bool, log *nicLog
 		}
 	}
 
-	if err := pcisysfs.Render(pcisysfs.Options{
-		Topology:    topo,
-		Identities:  ids,
-		OverlayRoot: h.Root,
-		KernelFiles: kernel,
-	}); err != nil {
-		return err
+	for _, root := range []string{h.Root, h.RootPath(driverRootRelPath)} {
+		if err := pcisysfs.Render(pcisysfs.Options{
+			Topology:    topo,
+			Identities:  ids,
+			OverlayRoot: root,
+			KernelFiles: kernel,
+		}); err != nil {
+			return fmt.Errorf("render under %s: %w", root, err)
+		}
 	}
 
 	if !state.HasPCITopology() {
