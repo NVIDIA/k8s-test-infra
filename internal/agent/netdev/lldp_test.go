@@ -250,6 +250,26 @@ func TestLLDPDFollowsThePorts(t *testing.T) {
 	require.Eventually(t, func() bool { return !fakeD.running() }, time.Second, time.Millisecond)
 }
 
+// A port that gains a switch under the same name, as when a profile turns a
+// front-end NIC into a scale-out one, gets lldpd at once.
+func TestLLDPDStartsWhenAPortGainsASwitch(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newSim(t, true)
+	fakeD := s.lldpd.(*fakeLLDPD)
+	s.timing.checkPending, s.timing.checkReady = time.Hour, time.Hour
+	st := ethernetState()
+	st.NICs.Netdevs = st.NICs.Netdevs[2:]
+	require.NoError(t, s.Stage(t.Context(), st))
+	stop := startRun(t, s)
+	defer stop()
+	require.Never(t, func() bool { return len(fakeD.startList()) > 0 }, 30*time.Millisecond, time.Millisecond)
+
+	st.NICs.Netdevs[0].Peer = nicstate.Peer{Switch: "leaf-plane0", Port: "swp2"}
+	require.NoError(t, s.Stage(t.Context(), st))
+	require.Eventually(t, func() bool { return len(fakeD.startList()) == 1 }, time.Second, time.Millisecond)
+	require.Equal(t, []string{"enP22p1s0f0np0"}, fakeD.startList()[0])
+}
+
 // A far end that comes up gets its switch's announcement at once.
 func TestAFarEndThatComesUpAnnounces(t *testing.T) {
 	t.Parallel()

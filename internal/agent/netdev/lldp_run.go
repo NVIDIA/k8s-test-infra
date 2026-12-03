@@ -203,7 +203,11 @@ func (l *lldpLoop) check(ctx context.Context) time.Duration {
 func (s *Simulator) scaleOutNames() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return portNames(slices.DeleteFunc(slices.Clone(s.live), func(p liveports.Port) bool { return p.Switch == "" }))
+	return scaleOutPortNames(s.live)
+}
+
+func scaleOutPortNames(ports []liveports.Port) []string {
+	return portNames(slices.DeleteFunc(slices.Clone(ports), func(p liveports.Port) bool { return p.Switch == "" }))
 }
 
 func portNames(ports []liveports.Port) []string {

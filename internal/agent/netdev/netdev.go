@@ -389,9 +389,10 @@ func failAll(want []liveports.Port, err error) map[string]string {
 }
 
 // setLive records the live ports and writes the live-ports file when its
-// content changes.
+// content changes. It tells the LLDP loop when the scale-out ports change,
+// which a port that gains or loses its switch under the same name does too.
 func (s *Simulator) setLive(ports []liveports.Port) error {
-	if !slices.Equal(portNames(s.live), portNames(ports)) {
+	if !slices.Equal(scaleOutPortNames(s.live), scaleOutPortNames(ports)) {
 		select {
 		case s.portsChanged <- struct{}{}:
 		default:
