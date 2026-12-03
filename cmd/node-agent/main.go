@@ -14,7 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/NVIDIA/k8s-test-infra/internal/agent/hostsys"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/imex"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/migcaps"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/netdev"
@@ -26,6 +25,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/podevents"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/procdriver"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/rdmasource"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/sysoverlay"
 	"github.com/urfave/cli/v3"
 	"go.uber.org/zap"
 	"golang.org/x/sync/errgroup"
@@ -452,7 +452,7 @@ func failOpenSurfaces(h *host.Host, board *health.Board, opts surfaceOptions) ([
 	}
 	return []agent.Simulator{
 		procDriver,
-		hostsys.New(h, hostsys.Options{
+		sysoverlay.New(h, sysoverlay.Options{
 			Enabled:         opts.Enabled,
 			Events:          opts.Events,
 			Board:           board,

@@ -3,7 +3,7 @@
 
 //go:build linux
 
-package hostsys
+package sysoverlay
 
 import (
 	"os"
@@ -14,7 +14,10 @@ import (
 
 // The probe mounts what the plugin would, the layer over the node's sysfs,
 // and leaves no mount behind in the agent's namespace.
-func TestProbeMountsTheLayerOverSysfs(t *testing.T) { //nolint:paralleltest // mounts
+//
+// Not parallel: it compares the process's mount table before and after, which
+// a mount by another test would change.
+func TestProbeMountsTheLayerOverSysfs(t *testing.T) { //nolint:paralleltest // see above
 	if os.Geteuid() != 0 {
 		t.Skip("needs root to mount; run with make test-privileged")
 	}

@@ -1,9 +1,10 @@
 // Copyright 2026 NVIDIA CORPORATION
 // SPDX-License-Identifier: Apache-2.0
 
-package hostsys
+package sysoverlay
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -61,6 +62,13 @@ func newFixture(t *testing.T) *fixture {
 }
 
 func (f *fixture) simulator(enabled bool) *Simulator {
+	sim := f.newSimulator(enabled)
+	// Stops a pending retry before the temporary directory goes.
+	f.t.Cleanup(func() { _ = sim.Discard(context.Background()) })
+	return sim
+}
+
+func (f *fixture) newSimulator(enabled bool) *Simulator {
 	return New(f.host, Options{Enabled: enabled, Events: f.events, ProbeRetry: time.Millisecond, StagingLockPath: f.lock, Probe: func(layer, node string) error {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -153,6 +161,9 @@ func TestChangesTheLayerInPlace(t *testing.T) {
 	before := inode(t, vendor)
 	link := f.layer(filepath.Join(syslayer.NetRelPath, "enp3s0f0np0", "device"))
 	linkBefore := inode(t, link)
+	unchanged := f.layer("devices/" + nicPath + "/vendor")
+	past := time.Now().Add(-time.Hour).Truncate(time.Second)
+	require.NoError(t, os.Chtimes(unchanged, past, past))
 
 	f.render(filepath.Join(gpuRC, gpuBDF, "vendor"), "0x10df\n")
 	f.render(filepath.Join(gpuRC, "0008:07:00.0", "vendor"), "0x10de\n")
@@ -161,6 +172,9 @@ func TestChangesTheLayerInPlace(t *testing.T) {
 	require.Equal(t, "0x10df\n", read(t, vendor))
 	require.Equal(t, before, inode(t, vendor), "rewritten through the same inode")
 	require.Equal(t, linkBefore, inode(t, link), "an unchanged link is left alone")
+	info, err := os.Stat(unchanged)
+	require.NoError(t, err)
+	require.True(t, info.ModTime().Equal(past), "a file whose content is right is not written again, so a reader never catches it mid-write")
 	require.DirExists(t, f.layer("devices/"+gpuRC+"/0008:07:00.0"))
 
 	// A function the renderer drops goes from the layer too.
@@ -203,13 +217,14 @@ func TestReportsAKernelThatRefusesTheOverlay(t *testing.T) {
 	require.NoFileExists(t, syslayer.ReadyPath(f.host.Root))
 	require.NoDirExists(t, f.layer("devices/"+gpuRC))
 	require.Equal(t, health.Probe{Reason: refused.Error()}, component(sim))
-	require.Equal(t, []string{"Warning " + ReasonUnavailable + ": selected containers get the node's /sys, without the simulated NICs: " + refused.Error()}, f.events.list())
+	unavailable := "Warning " + ReasonUnavailable + ": selected containers get the node's /sys, without the simulated PCI tree: " + refused.Error()
+	require.Equal(t, []string{unavailable}, f.events.list())
 
 	f.setRefuse(nil)
 	require.Eventually(t, func() bool { c := component(sim); return c.OK && c.Reason == "" }, 5*time.Second, time.Millisecond)
 	require.FileExists(t, syslayer.ReadyPath(f.host.Root))
 	require.DirExists(t, f.layer("devices/"+gpuRC))
-	require.Len(t, f.events.list(), 2, "one Event per change")
+	require.Equal(t, []string{unavailable, "Normal " + ReasonAvailable + ": selected containers get the merged /sys"}, f.events.list(), "one Event per change")
 }
 
 // A retry never copies the rendered tree while the agent restages it.
@@ -238,7 +253,9 @@ func TestRetryWaitsForStaging(t *testing.T) {
 }
 
 // The lookup links point into the root complexes, so a layer whose root
-// complexes could not be copied gets neither the links nor the marker.
+// complexes could not be copied gets neither the links nor the marker. The
+// node reports it and tries again by itself; a marker from an earlier pass
+// goes, because it would stand over a half-updated layer.
 func TestNoMarkerWithoutTheRootComplexes(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {
@@ -252,10 +269,19 @@ func TestNoMarkerWithoutTheRootComplexes(t *testing.T) {
 	require.NoError(t, sim.Apply(t.Context(), nicNode()))
 	require.NoFileExists(t, syslayer.ReadyPath(f.host.Root))
 	require.NoFileExists(t, f.layer("bus/pci/devices/"+gpuBDF))
+	report := component(sim)
+	require.False(t, report.OK)
+	require.Contains(t, report.Reason, "copy the root complexes")
+	require.Equal(t, []string{"Warning " + ReasonUnavailable + ": selected containers get the node's /sys, without the simulated PCI tree: " + report.Reason}, f.events.list())
 
 	require.NoError(t, os.Chmod(unreadable, 0o644))
-	require.NoError(t, sim.Apply(t.Context(), nicNode()), "the next pass")
+	require.Eventually(t, func() bool { c := component(sim); return c.OK && c.Reason == "" }, 5*time.Second, time.Millisecond, "the retry serves the layer")
 	require.FileExists(t, syslayer.ReadyPath(f.host.Root))
+
+	require.NoError(t, os.Chmod(unreadable, 0))
+	require.NoError(t, sim.Apply(t.Context(), nicNode()), "a later pass that fails")
+	require.NoFileExists(t, syslayer.ReadyPath(f.host.Root), "the marker from the earlier pass goes")
+	require.NoError(t, os.Chmod(unreadable, 0o644))
 }
 
 // A Stage wave that fails can leave the rendered tree half written, and the
@@ -323,7 +349,8 @@ func TestOffWithoutNICSlotsOrWithTheGateOff(t *testing.T) {
 
 // The agent cannot tell an uninstall from a restart, and emptying the layer
 // then filling it again would leave running consumers with the old content.
-// Only the ports, which go with the agent, lose their directories.
+// The ports keep their directories too: the plugin may be mounting one, and
+// it checks each port's interface on the node itself.
 func TestDiscardKeepsTheLayerForRunningConsumers(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -337,8 +364,7 @@ func TestDiscardKeepsTheLayerForRunningConsumers(t *testing.T) {
 	target, err := os.Readlink(lookup)
 	require.NoError(t, err)
 
-	// A normal stop: the files stay as they are, through the same inodes; only
-	// the ports, which go with the agent, leave.
+	// A normal stop: everything stays as it is, through the same inodes.
 	require.NoError(t, sim.Revoke(t.Context()))
 	require.NoError(t, sim.Discard(t.Context()))
 	require.Equal(t, before, inode(t, vendor), "Discard leaves the layer's files in place")
@@ -347,7 +373,7 @@ func TestDiscardKeepsTheLayerForRunningConsumers(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, target, after)
 	require.FileExists(t, syslayer.ReadyPath(f.host.Root))
-	require.NoDirExists(t, f.layer(filepath.Join(syslayer.NetRelPath, "enp3s0f0np0")))
+	require.DirExists(t, f.layer(filepath.Join(syslayer.NetRelPath, "enp3s0f0np0")), "Discard leaves the port directories")
 
 	require.NoError(t, f.simulator(true).Apply(t.Context(), nicNode()))
 	require.Equal(t, before, inode(t, vendor), "the next start keeps the same entries")

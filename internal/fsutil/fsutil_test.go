@@ -10,7 +10,10 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -398,4 +401,64 @@ func TestIsMounted(t *testing.T) {
 	mounted, err = fsutil.IsMounted(dst)
 	require.NoError(t, err)
 	require.True(t, mounted)
+}
+
+// A changed file keeps its inode and ends at the new length, and a file whose
+// content is already right is not written again.
+func TestWriteInPlaceKeepsTheInodeAndTheLength(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "vendor")
+	require.NoError(t, fsutil.WriteInPlace(path, []byte("0x10de\n"), 0o644))
+	before, err := os.Stat(path)
+	require.NoError(t, err)
+
+	for _, content := range []string{"0x15b3\n", "0x8086\n", "0x1\n", "0x10de0000\n"} {
+		require.NoError(t, fsutil.WriteInPlace(path, []byte(content), 0o644))
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Equal(t, content, string(data))
+		after, err := os.Stat(path)
+		require.NoError(t, err)
+		require.Equal(t, inodeOf(before), inodeOf(after))
+	}
+
+	unchanged, err := os.Stat(path)
+	require.NoError(t, err)
+	require.NoError(t, os.Chtimes(path, unchanged.ModTime().Add(-time.Hour), unchanged.ModTime().Add(-time.Hour)))
+	require.NoError(t, fsutil.WriteInPlace(path, []byte("0x10de0000\n"), 0o644))
+	again, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, unchanged.ModTime().Add(-time.Hour), again.ModTime(), "the same content is not written again")
+}
+
+// A reader that reads while the value changes never finds the file empty,
+// which a truncate-then-write would show it.
+func TestWriteInPlaceNeverShowsAnEmptyFile(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "carrier")
+	values := [][]byte{[]byte("0\n"), []byte("1\n")}
+	require.NoError(t, fsutil.WriteInPlace(path, values[0], 0o644))
+
+	var stop atomic.Bool
+	var empty atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for !stop.Load() {
+			if data, err := os.ReadFile(path); err == nil && len(data) == 0 {
+				empty.Add(1)
+			}
+		}
+	}()
+	for i, end := 0, time.Now().Add(300*time.Millisecond); time.Now().Before(end); i++ {
+		require.NoError(t, fsutil.WriteInPlace(path, values[i%2], 0o644))
+	}
+	stop.Store(true)
+	wg.Wait()
+	require.Zero(t, empty.Load(), "a reader found the file empty")
+}
+
+func inodeOf(info os.FileInfo) uint64 {
+	return info.Sys().(*syscall.Stat_t).Ino
 }

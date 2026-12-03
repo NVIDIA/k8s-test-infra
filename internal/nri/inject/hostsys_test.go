@@ -243,3 +243,18 @@ func TestMergedSysNeedsTheMarkerAndPortsTheNodesSys(t *testing.T) {
 	require.True(t, ok)
 	require.Len(t, adjustment.Mounts, 3, "devices, devices/virtual and bus/pci/devices; no port")
 }
+
+// A port directory without its device link, such as one the agent is still
+// filling, is not served: the overlay would hide the kernel's entry and show
+// no device in its place.
+func TestNoPortWithoutItsDeviceLink(t *testing.T) {
+	t.Parallel()
+	cfg := mergedSysConfig(t)
+	require.NoError(t, os.Remove(filepath.Join(syslayer.PortDir(cfg.HostOverlayPath, "enp3s0f0np0"), syslayer.DeviceLinkName)))
+	container := Container{Namespace: "default", Mounts: []Mount{hostSys},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+
+	adjustment, ok := Adjust(cfg, container)
+	require.True(t, ok)
+	require.Len(t, adjustment.Mounts, 3, "devices, devices/virtual and bus/pci/devices; no port")
+}

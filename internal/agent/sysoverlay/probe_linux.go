@@ -3,7 +3,7 @@
 
 //go:build linux
 
-package hostsys
+package sysoverlay
 
 import (
 	"context"

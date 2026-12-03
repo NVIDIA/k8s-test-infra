@@ -1,15 +1,16 @@
 // Copyright 2026 NVIDIA CORPORATION
 // SPDX-License-Identifier: Apache-2.0
 
-package hostsys
+package sysoverlay
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/fsutil"
 )
 
 // syncTree makes dst match src, changing what already exists in place. A
@@ -40,7 +41,7 @@ func syncTree(src, dst string, keep func(name string) bool) error {
 			errs = append(errs, err)
 		}
 	}
-	errs = append(errs, prune(dst, func(name string) bool { return want[name] || !keep(name) }))
+	errs = append(errs, fsutil.PruneDir(dst, func(name string) bool { return want[name] || !keep(name) }))
 	return errors.Join(errs...)
 }
 
@@ -84,7 +85,7 @@ func syncFile(src, dst string, perm os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	return writeInPlace(dst, data, perm)
+	return fsutil.WriteInPlace(dst, data, perm)
 }
 
 // sameKind reports whether path exists as an entry of kind, removing it
@@ -101,38 +102,6 @@ func sameKind(path string, kind fs.FileMode) (bool, error) {
 	default:
 		return false, os.RemoveAll(path)
 	}
-}
-
-// writeInPlace changes path's content through its existing inode with a
-// single write, and does nothing when the content is already right. The
-// write goes over the old bytes, and only then is a longer old file cut to
-// the new length, so a reader never finds the file empty: a value of the same
-// length, such as a PCI attribute, changes in one step.
-func writeInPlace(path string, data []byte, perm os.FileMode) error {
-	old, err := os.ReadFile(path)
-	if err == nil && bytes.Equal(old, data) {
-		return chmod(path, perm)
-	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, perm)
-	if err != nil {
-		return err
-	}
-	_, werr := f.Write(data)
-	if werr == nil && len(old) > len(data) {
-		werr = f.Truncate(int64(len(data)))
-	}
-	if err := errors.Join(werr, f.Close()); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	return chmod(path, perm)
-}
-
-func chmod(path string, perm os.FileMode) error {
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() == perm {
-		return err
-	}
-	return os.Chmod(path, perm)
 }
 
 // ensureSymlink points path at target. A link cannot change in place, so a
@@ -152,23 +121,4 @@ func ensureSymlink(target, path string) error {
 		}
 	}
 	return os.Symlink(target, path)
-}
-
-func prune(dir string, keep func(name string) bool) error {
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return fmt.Errorf("read %s: %w", dir, err)
-	}
-	var errs []error
-	for _, e := range entries {
-		if keep(e.Name()) {
-			continue
-		}
-		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
 }
