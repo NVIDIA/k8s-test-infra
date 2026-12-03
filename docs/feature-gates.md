@@ -28,7 +28,10 @@ It is to be deprecated once Mokka publishes the IMEX binaries image.
 software on that node, on every node whose profile declares NIC slots, such as
 `gb300` and `vrnvl72`. With the gate on, the node agent renders each NIC's PCI
 functions in the node's PCI tree, next to the GPUs, with the IDs, class,
-driver and NUMA node the NIC declaration resolves. It also renders each PCI
+driver and NUMA node the NIC declaration resolves, below the root and switch
+ports it declares, with Data Direct functions and `vpd` files; a GPU that
+shares a NIC's switch moves below it (see the `pcibus` row in
+[Node daemon](components/node-daemon.md)). It also renders each PCI
 domain the profile declares and the host already uses, such as `0000`, as a
 free one, so the simulated functions don't hide the host's wherever a free
 domain fits; where none does, the `pci-domains` component of `/readyz` reports
