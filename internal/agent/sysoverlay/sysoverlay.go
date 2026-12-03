@@ -60,6 +60,7 @@ const (
 	ReasonUnavailable = "SysOverlayUnavailable"
 	ReasonAvailable   = "SysOverlayAvailable"
 	ReasonUnlinked    = "SysOverlayPortUnlinked"
+	ReasonIncomplete  = "SysOverlayIncomplete"
 )
 
 // Options are the node agent's settings for the simulator; the probe is an
@@ -107,6 +108,9 @@ type Simulator struct {
 	// it serves. accepted says the kernel accepted the overlay once.
 	unavailable string
 	accepted    bool
+	// incomplete says what the last pass failed to write beyond the root
+	// complexes, which the layer serves without until a retry writes it.
+	incomplete string
 	// unlinked lists the live ports whose PCI function the rendered tree lacks.
 	unlinked []string
 	// retry is the delay before the next retry of an unavailable layer; retrying
@@ -165,6 +169,8 @@ func (s *Simulator) publish() {
 		probe = health.Probe{OK: true, Reason: "off: " + s.off}
 	case s.unavailable != "":
 		probe = health.Probe{Reason: s.unavailable}
+	case s.incomplete != "":
+		probe = health.Probe{Reason: incompleteReason(s.incomplete)}
 	case len(s.unlinked) > 0:
 		probe = health.Probe{Reason: unlinkedReason(s.unlinked)}
 	}
@@ -223,16 +229,18 @@ func (s *Simulator) serve() {
 		s.unserved(err)
 		return
 	}
-	if err != nil {
-		// The root complexes are whole, so the layer serves without what
-		// failed; the next pass retries it.
-		zap.L().Warn("updating the sysfs layer", zap.Error(err))
-	}
 	if err := markReady(s.host.Root); err != nil {
 		s.unserved(fmt.Errorf("mark the layer ready: %w", err))
 		return
 	}
 	s.setUnavailable(nil)
+	// The root complexes are whole, so the layer serves without what else
+	// failed, such as a lookup link, until a retry writes it.
+	s.setIncomplete(err)
+	if err != nil {
+		s.scheduleRetry(true)
+		return
+	}
 	s.mu.Lock()
 	s.retry = s.opts.ProbeRetry
 	s.mu.Unlock()
@@ -309,7 +317,7 @@ func (s *Simulator) retryServe() {
 	s.work.Lock()
 	defer s.work.Unlock()
 	s.mu.Lock()
-	skip := s.stopped || !s.staged || s.off != "" || s.unavailable == ""
+	skip := s.stopped || !s.staged || s.off != "" || (s.unavailable == "" && s.incomplete == "")
 	s.mu.Unlock()
 	if skip {
 		return
@@ -452,6 +460,24 @@ func (s *Simulator) setUnlinked(ports []string) {
 	s.unlinked = ports
 }
 
+// setIncomplete records what the last pass failed to write beyond the root
+// complexes, with an Event when that changes.
+func (s *Simulator) setIncomplete(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev := s.incomplete
+	s.incomplete = ""
+	if err != nil {
+		s.incomplete = err.Error()
+	}
+	if s.incomplete != "" && s.incomplete != prev {
+		zap.L().Warn("the sysfs layer is incomplete; retrying", zap.Error(err))
+		s.opts.Events.Warning(ReasonIncomplete, "selected containers get the merged /sys without some entries: "+s.incomplete)
+	}
+}
+
+func incompleteReason(detail string) string { return "incomplete: " + detail }
+
 func unlinkedReason(ports []string) string {
 	return fmt.Sprintf("no device link for %s: the rendered tree lacks the PCI function", strings.Join(ports, ", "))
 }
@@ -496,6 +522,7 @@ func (s *Simulator) setOff(reason string) bool {
 	s.off = reason
 	if reason != "" {
 		s.unlinked = nil
+		s.incomplete = ""
 	}
 	return changed
 }

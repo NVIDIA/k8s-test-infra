@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -412,4 +413,35 @@ func (e *events) list() []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return append([]string(nil), e.recs...)
+}
+
+// A lookup link that cannot be written leaves the layer serving what it has,
+// reported, and a retry writes the link without the agent applying again.
+func TestRetriesWhatTheLayerMisses(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory")
+	}
+	f := newFixture(t)
+	sim := f.simulator(true)
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+
+	const added = "0008:07:00.0"
+	f.render(filepath.Join(gpuRC, added, "vendor"), "0x10de\n")
+	f.lookup(added, gpuRC+"/"+added)
+	lookups := f.layer(syslayer.PCIDevicesRelPath)
+	require.NoError(t, os.Chmod(lookups, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(lookups, 0o755) })
+
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	require.FileExists(t, syslayer.ReadyPath(f.host.Root), "the root complexes are whole, so the layer serves")
+	report := component(sim)
+	require.False(t, report.OK)
+	require.Contains(t, report.Reason, "incomplete: ")
+	require.Equal(t, []string{"Warning " + ReasonIncomplete + ": selected containers get the merged /sys without some entries: " + strings.TrimPrefix(report.Reason, "incomplete: ")}, f.events.list())
+
+	require.NoError(t, os.Chmod(lookups, 0o755))
+	require.Eventually(t, func() bool { c := component(sim); return c.OK && c.Reason == "" }, 5*time.Second, time.Millisecond, "the retry writes the link")
+	_, err := os.Readlink(filepath.Join(lookups, added))
+	require.NoError(t, err)
 }
