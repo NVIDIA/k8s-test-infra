@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"strings"
 	"testing"
 	"time"
 
@@ -713,7 +714,7 @@ func TestReadinessReportsPCIDomains(t *testing.T) {
 
 	remap := PCIDomainRemap{From: "0000", To: "0001", Reason: "the host uses it (3 functions, first 0000:00:00.0)"}
 	nic := PCIDomainProblem{Reason: ReasonHostNICVisible, Message: "host function 0000:03:00.0 is a Mellanox NIC"}
-	clash := PCIDomainProblem{Reason: ReasonPCIDomainClash, Message: "the host now uses PCI domain 0001"}
+	clash := PCIDomainProblem{Reason: ReasonPCIDomainClash, Message: "the host now uses PCI domain 0001 (1 function)", Subject: "0001"}
 	updates := make(chan Update, 4)
 	updates <- Update{State: &State{PCIDomains: PCIDomainState{Off: "the profile declares no NIC slots"}}, At: time.Now()}
 	events := &recordedEvents{}
@@ -745,6 +746,13 @@ func TestReadinessReportsPCIDomains(t *testing.T) {
 		"Warning " + ReasonHostNICVisible + ": " + nic.Message,
 		"Warning " + ReasonPCIDomainClash + ": " + clash.Message,
 	}, events.list())
+
+	// The same clash with another host function count is not a new one.
+	recount := clash
+	recount.Message = "the host now uses PCI domain 0001 (2 functions)"
+	updates <- Update{State: &State{PCIDomains: PCIDomainState{Remaps: []PCIDomainRemap{remap}, Problems: []PCIDomainProblem{nic, recount}}}, At: time.Now()}
+	require.Eventually(t, func() bool { return strings.Contains(component().Reason, recount.Message) }, time.Second, time.Millisecond)
+	require.Len(t, events.list(), 3)
 
 	cancel()
 	require.NoError(t, <-done)

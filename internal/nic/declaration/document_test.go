@@ -105,7 +105,10 @@ func TestDeclaresSlots(t *testing.T) {
 		"nics: {slots: [{name: nic0, profile: x}]}\n":  true,
 		"nics: {slots: [{name: nic0, misspelt: x}]}\n": true,
 		"nics: {slots: [nic0]}\nnic_profiles: [3]\n":   true,
-		"nics: [\n": false,
+		"nics: {slots: nic0}\n":                        true,
+		"nics: {slots: {nic0: x}}\n":                   true,
+		"nics: {slots: null}\n":                        false,
+		"nics: [\n":                                    false,
 	} {
 		require.Equal(t, want, DeclaresSlots([]byte(doc)), doc)
 	}

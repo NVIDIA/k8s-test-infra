@@ -6,6 +6,7 @@ package pcidomain
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"strconv"
 
@@ -47,9 +48,12 @@ func NewEnricher(h *host.Host, enabled bool) *Enricher {
 // Name identifies the enricher in errors.
 func (e *Enricher) Name() string { return "pci-domains" }
 
-// Enrich rewrites the State's addresses and says why in state.PCIDomains. It
-// never fails the State: a host it can't read keeps every domain the node
-// renders and says so (fail open).
+// Enrich rewrites the State's addresses and says why in state.PCIDomains.
+// It fails open: a host it can't read keeps the moves the node runs or
+// recorded and moves nothing else, and an address it can't rewrite on a node
+// that doesn't render yet renders as declared. On a running node, that
+// rewrite failing fails the enrichment instead, so the node keeps the
+// addresses it renders.
 func (e *Enricher) Enrich(ctx context.Context, state *agent.State) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -59,24 +63,23 @@ func (e *Enricher) Enrich(ctx context.Context, state *agent.State) error {
 		return nil
 	}
 
-	in := Input{Declared: Declared(state), Running: e.running, Fits: Fits(state)}
-	var scanErr error
-	if in.Host, scanErr = Scan(e.sys); scanErr != nil {
-		in.Host = Host{}
-	}
-	if e.running == nil {
-		in.Recorded = Recorded(e.record)
-	}
+	in, scanErr := e.input(state)
 	m, st := Choose(in)
 	if scanErr != nil {
 		st.Problems = append(st.Problems, agent.PCIDomainProblem{
 			Reason:  agent.ReasonPCIDomainClash,
-			Message: fmt.Sprintf("the host's PCI functions can't be read, so no domain moves off them: %v", scanErr),
+			Subject: "host scan",
+			Message: fmt.Sprintf("the host's PCI functions can't be read, so the node keeps the moves it "+
+				"made and moves no other domain: %v", scanErr),
 		})
 	}
 	if err := Apply(state, m); err != nil {
+		if e.running != nil {
+			return fmt.Errorf("rewrite the PCI addresses: %w", err)
+		}
 		state.PCIDomains = agent.PCIDomainState{Problems: []agent.PCIDomainProblem{{
 			Reason:  agent.ReasonPCIDomainClash,
+			Subject: "rewrite",
 			Message: fmt.Sprintf("every PCI domain renders as declared: %v", err),
 		}}}
 		return nil
@@ -90,6 +93,25 @@ func (e *Enricher) Enrich(ctx context.Context, state *agent.State) error {
 		e.running[d] = to
 	}
 	return nil
+}
+
+// input is what Choose decides from for state, and why the host's functions
+// can't be read, if they can't.
+func (e *Enricher) input(state *agent.State) (Input, error) {
+	in := Input{Declared: Declared(state), Running: e.running, Fits: Fits(state)}
+	var scanErr error
+	if in.Host, scanErr = Scan(e.sys); scanErr != nil {
+		in.Host = Host{}
+	}
+	if e.running == nil {
+		in.Recorded = Recorded(e.record)
+		if scanErr != nil {
+			// Without the host's functions, Choose can't tell a recorded
+			// move still applies; keep each as a running node would.
+			in.Running = in.Recorded.complete(in.Declared)
+		}
+	}
+	return in, scanErr
 }
 
 // off is why the move doesn't apply to state; empty when it does.
@@ -107,17 +129,34 @@ func (e *Enricher) off(state *agent.State) string {
 	return OffNoSlots
 }
 
-// Recorded is the map recorded at path; empty when there is none.
+// Recorded is the map recorded at path; empty when there is none. A record
+// that can't be read or parsed counts as none: the node then chooses its
+// moves afresh, as on its first start (fail open).
 func Recorded(path string) Map {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
 	var st agent.PCIDomainState
-	if yaml.Unmarshal(b, &st) != nil {
+	if err := yaml.Unmarshal(b, &st); err != nil {
 		return nil
 	}
 	return MapOf(st)
+}
+
+// complete is m with each of declared that doesn't move mapped to itself, as
+// Input.Running holds it; nil when m is empty.
+func (m Map) complete(declared []uint16) Map {
+	if len(m) == 0 {
+		return nil
+	}
+	out := maps.Clone(m)
+	for _, d := range declared {
+		if _, ok := out[d]; !ok {
+			out[d] = d
+		}
+	}
+	return out
 }
 
 // MapOf is the map a PCIDomainState's remaps make.

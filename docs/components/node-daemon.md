@@ -77,7 +77,7 @@ implements its staging, publication, and daemon interfaces.
 
 | Interface | Implemented by | Purpose |
 |---|---|---|
-| `Enricher` | the PCI domain enricher, first; then the NUMA topology enricher, registered only with NUMA simulation enabled | `Enrich` reads the node, never changes it, and writes only the state fields it owns |
+| `Enricher` | the PCI domain enricher, first; then the NUMA topology enricher, registered only with NUMA simulation enabled | `Enrich` reads the node and never changes it. It writes the state fields it owns; the PCI domain enricher also rewrites every address and name derived from one, so it runs before anything reads them |
 | `StagePreparer` | `numa` | `PrepareStage` restores a changed host setup before any simulator stages files, under the staging lock |
 | `Simulator` | all simulators | `Stage` writes artifacts that are not yet externally visible. Idempotent, re-runs on every state change |
 | `Applier` | `numa`, `gpudriver`, `pcibus`, `cri` | `Apply` publishes artifacts that something *outside* the node acts on — containerd, NFD, the GPU Operator validator |
@@ -128,15 +128,23 @@ on Docker Desktop and most hosts `0000` renders as `0001`.
 The enricher rewrites the whole state, so every surface shows the same
 addresses: the PCI tree, mock NVML's PCI info and PCIe topology, the root
 complexes DRA reads as `pcieRoot`, and the NIC interface names derived from an
-address (`enp3s0f0np0` becomes `enP1p3s0f0np0`). GPU-only profiles keep their
-declared addresses whatever the host uses.
+address (`enp3s0f0np0` becomes `enP1p3s0f0np0`). The node agent's own
+container reads the rewritten profile too, so `nvidia-smi` and `nvml-mock-ctl`
+run there show the moved addresses. A GPU without a declared `board_id`
+reports the board ID mock NVML derives from its address, so a moved GPU's
+board ID moves with it. GPU-only profiles keep their declared addresses
+whatever the host uses.
 
 `pcibus` records the moves in `/var/lib/nvml-mock/pci-domains.yaml`, and a
-restarted agent keeps them while the host still avoids the domain it moved to.
+restarted agent keeps them while the host still avoids the domain it moved to;
+one that can't read the host's `/sys` keeps them all and moves nothing else.
 A running agent never renumbers its node, not even when it rejects a new NIC
 declaration. When a new state shows that the host now uses a domain the node
 renders, it keeps it and reports the clash. A profile that declares no root
-complex hangs its devices off `pci0000:00`, and that root moves with them. The
+complex hangs its devices off `pci0000:00`, and that root moves with them; it
+then counts as a declared root complex on NUMA node 0, so its functions show
+that node's `local_cpulist` where a flat tree shows none. No shipped profile
+with NIC slots is flat. The
 agent reports what it did under the `pci-domains` component of `/readyz`,
 which is `off` with the reason on a node the move doesn't apply to, and never
 fails the probe. It also records Events on its pod once per change:
@@ -144,7 +152,7 @@ fails the probe. It also records Events on its pod once per change:
 | Event | Type | When |
 |---|---|---|
 | `PCIDomainRemapped` | Normal | A declared domain renders as another |
-| `PCIDomainClash` | Warning | The node renders a domain the host uses: no free domain fits, the host took it while the node ran, or the host's `/sys` can't be read. The component is degraded |
+| `PCIDomainClash` | Warning | The node renders a domain the host uses: no free domain fits, the host took it while the node ran, or the host's `/sys` can't be read. The component is degraded. A clash about the same domain is not reported again when only the host's function count changes |
 | `HostNICVisible` | Warning | A host Mellanox NIC sits in a declared domain, so a consumer of a merged `/sys` sees it beside the simulated NICs. The component is degraded |
 
 With NUMA simulation enabled, the NUMA topology enricher reads the node's real

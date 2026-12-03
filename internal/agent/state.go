@@ -568,6 +568,18 @@ type PCIDomainProblem struct {
 	// ReasonHostNICVisible.
 	Reason  string `json:"reason"`
 	Message string `json:"message"`
+	// Subject is what the problem is about, such as a declared domain or a
+	// host function's address. Two problems with one Reason and Subject are
+	// the same problem, whatever counts their messages give.
+	Subject string `json:"-"`
+}
+
+// same reports whether p and q are the same problem.
+func (p PCIDomainProblem) same(q PCIDomainProblem) bool {
+	if p.Subject == "" || q.Subject == "" {
+		return p == q
+	}
+	return p.Reason == q.Reason && p.Subject == q.Subject
 }
 
 // Status is the pci-domains component of /readyz: degraded while a problem

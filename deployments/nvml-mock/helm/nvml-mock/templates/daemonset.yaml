@@ -287,11 +287,13 @@ spec:
             # The env below serves `kubectl exec` rather than the agent itself:
             # nvidia-smi, ibstat and nvml-mock-ctl run in this container and must
             # resolve the same profile, overrides and mock trees a workload sees.
+            # The profile is the one the agent stages for workloads, not the
+            # ConfigMap: the agent rewrites it, for example to move the PCI
+            # domains the host uses, so the ConfigMap's addresses can differ.
             - name: MOCK_NVML_CONFIG
-              value: /etc/nvml-mock/config.yaml
-            # The engine resolves overrides via ConfigOverridePathFor, which would
-            # otherwise look next to MOCK_NVML_CONFIG -- a read-only ConfigMap mount
-            # the CLI can never write to.
+              value: /var/lib/nvml-mock/driver/config/config.yaml
+            # Named rather than left to ConfigOverridePathFor, which looks next
+            # to MOCK_NVML_CONFIG: the file the CLI writes and workloads read.
             - name: MOCK_NVML_OVERRIDES
               value: /var/lib/nvml-mock/driver/config/overrides.yaml
             # Where the agent announces an injected Xid, as a driver's printk

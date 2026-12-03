@@ -58,15 +58,25 @@ func (d *Document) Declares() bool {
 // one DecodeDocument rejects: a node with slots gets the NIC surfaces whether
 // or not its declaration resolves, and a bad edit must not change that.
 func DeclaresSlots(data []byte) bool {
+	// Loosely typed, so slots of the wrong type still count.
 	var doc struct {
-		NICs struct {
-			Slots []json.RawMessage `json:"slots"`
-		} `json:"nics"`
+		NICs map[string]any `json:"nics"`
 	}
 	if yaml.Unmarshal(data, &doc) != nil {
+		// nics that isn't a mapping, or a document that doesn't parse at all,
+		// declares no slots this can find; the declaration reports the error.
 		return false
 	}
-	return len(doc.NICs.Slots) > 0
+	switch slots := doc.NICs["slots"].(type) {
+	case nil:
+		return false
+	case []any:
+		return len(slots) > 0
+	case string:
+		return slots != ""
+	default:
+		return true
+	}
 }
 
 // DecodeDocument reads the NIC part of a config document. It decodes that

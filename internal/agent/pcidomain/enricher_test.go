@@ -17,6 +17,7 @@ import (
 // onto the host's domain, whether the node keeps its last NICs or runs
 // without them; a node that never ran with slots stays off.
 func TestEnrichKeepsTheMoveAcrossARejectedDeclaration(t *testing.T) {
+	t.Parallel()
 	h := host.New(t.TempDir())
 	require.NoError(t, os.MkdirAll(h.SysPath("bus/pci/devices", "0000:00:00.0"), 0o755))
 	state := func(declared, kept bool, nicError string) *agent.State {
@@ -42,4 +43,43 @@ func TestEnrichKeepsTheMoveAcrossARejectedDeclaration(t *testing.T) {
 		require.Empty(t, s.PCIDomains.Off, "kept=%v", kept)
 		require.Equal(t, "0001:03:00.0", s.Devices[0].PCIBusID, "kept=%v", kept)
 	}
+}
+
+// A node that starts on a host whose /sys it can't read keeps the moves it
+// recorded, rather than rendering on the host's domain, and says why.
+func TestEnrichKeepsRecordedMovesWhenTheHostCantBeRead(t *testing.T) {
+	t.Parallel()
+	h := host.New(t.TempDir())
+	// A file where the directory should be: ReadDir fails with ENOTDIR.
+	require.NoError(t, os.MkdirAll(h.SysPath("bus/pci"), 0o755))
+	require.NoError(t, os.WriteFile(h.SysPath("bus/pci/devices"), nil, 0o644))
+	require.NoError(t, os.MkdirAll(h.RootPath(), 0o755))
+	require.NoError(t, os.WriteFile(h.RootPath(RecordFile), []byte("remaps: [{from: \"0000\", to: \"0002\"}]\n"), 0o644))
+
+	s := &agent.State{Devices: []agent.DeviceSpec{{PCIBusID: "0000:03:00.0"}, {PCIBusID: "0008:06:00.0"}}, NICsDeclared: true}
+	require.NoError(t, NewEnricher(h, true).Enrich(t.Context(), s))
+	require.Equal(t, "0002:03:00.0", s.Devices[0].PCIBusID)
+	require.Equal(t, "0008:06:00.0", s.Devices[1].PCIBusID)
+	require.Len(t, s.PCIDomains.Problems, 1)
+	require.Contains(t, s.PCIDomains.Problems[0].Message, "can't be read")
+}
+
+// An address rewrite that fails renders a new node as declared (fail open),
+// and fails a running node's enrichment, so it keeps the addresses it renders.
+func TestEnrichRewriteFailure(t *testing.T) {
+	t.Parallel()
+	h := host.New(t.TempDir())
+	require.NoError(t, os.MkdirAll(h.SysPath("bus/pci/devices", "0000:00:00.0"), 0o755))
+	state := func(config string) *agent.State {
+		return &agent.State{Devices: []agent.DeviceSpec{{PCIBusID: "0000:03:00.0"}}, NICsDeclared: true, ConfigRaw: []byte(config)}
+	}
+
+	s := state("devices: [\n")
+	require.NoError(t, NewEnricher(h, true).Enrich(t.Context(), s))
+	require.Equal(t, "0000:03:00.0", s.Devices[0].PCIBusID)
+	require.Len(t, s.PCIDomains.Problems, 1)
+
+	e := NewEnricher(h, true)
+	require.NoError(t, e.Enrich(t.Context(), state("devices: []\n")))
+	require.Error(t, e.Enrich(t.Context(), state("devices: [\n")))
 }

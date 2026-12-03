@@ -519,7 +519,7 @@ func (a *Agent) reportPCIDomains(state *State) {
 		}
 	}
 	for _, p := range cur.Problems {
-		if !slices.Contains(prev.Problems, p) {
+		if !slices.ContainsFunc(prev.Problems, p.same) {
 			a.log.Warn(p.Message)
 			a.events.Warning(p.Reason, p.Message)
 		}

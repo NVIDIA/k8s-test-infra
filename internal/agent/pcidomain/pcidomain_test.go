@@ -45,6 +45,7 @@ func messages(st agent.PCIDomainState) []string {
 }
 
 func TestChoose(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name               string
 		host               Host
@@ -112,6 +113,7 @@ func TestChoose(t *testing.T) {
 // A running node whose profile now declares the domain it moved to chooses
 // again: two declared domains never render as one.
 func TestChooseAgainWhenTheProfileDeclaresTheTarget(t *testing.T) {
+	t.Parallel()
 	m, st := Choose(Input{Declared: []uint16{0, 1}, Host: hostWith(0), Running: Map{0: 1}, Fits: anyName})
 	require.Equal(t, map[string]string{"0000": "0002"}, remaps(m))
 	require.Empty(t, st.Problems)
@@ -120,6 +122,7 @@ func TestChooseAgainWhenTheProfileDeclaresTheTarget(t *testing.T) {
 // A domain with no free candidate stays as declared and is reported; the
 // others still move.
 func TestChooseFailsOpen(t *testing.T) {
+	t.Parallel()
 	h := Host{}
 	for d := 0; d <= 0xffff; d++ {
 		if d != 0x0003 {
@@ -136,6 +139,7 @@ func TestChooseFailsOpen(t *testing.T) {
 // A candidate whose decimal form makes an interface name longer than
 // IFNAMSIZ is skipped; when only such candidates are left the domain stays.
 func TestChooseKeepsNamesValid(t *testing.T) {
+	t.Parallel()
 	fits := func(from, to uint16) bool { return len(IfName("enp3s0f0np0", from, to)) <= maxIfName }
 	h := Host{}
 	for d := range 1000 { // 0x0000-0x03e7 taken: what is free has four decimal digits
@@ -150,6 +154,7 @@ func TestChooseKeepsNamesValid(t *testing.T) {
 // A host Mellanox NIC in a declared domain is reported, and the move goes
 // ahead; one in a domain the profile doesn't declare is not.
 func TestChooseReportsHostNICs(t *testing.T) {
+	t.Parallel()
 	h := Host{
 		0:      {{Address: "0000:00:08.0", Vendor: "0x15b3", Class: "0x020700"}},
 		0x7a1c: {{Address: "7a1c:00:02.0", Vendor: "0x15b3", Class: "0x020000"}},
@@ -162,6 +167,7 @@ func TestChooseReportsHostNICs(t *testing.T) {
 }
 
 func TestAddrAndIfName(t *testing.T) {
+	t.Parallel()
 	m := Map{0: 1, 8: 0xa}
 	require.Equal(t, "0001:03:00.0", m.Addr("0000:03:00.0"))
 	require.Equal(t, "000A:1B:00.0", m.Addr("0008:1B:00.0"), "case kept")
@@ -182,6 +188,7 @@ func TestAddrAndIfName(t *testing.T) {
 
 // Scan lists four-hex-digit domains with each function's vendor and class.
 func TestScan(t *testing.T) {
+	t.Parallel()
 	sys := t.TempDir()
 	for addr, attrs := range map[string][2]string{
 		"0000:00:00.0":  {"0x8086", "0x060000"},
@@ -209,6 +216,7 @@ func TestScan(t *testing.T) {
 // value, including ones the engine's types don't know and integers too large
 // for a float.
 func TestApplyEngine(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`version: "1.0"
 device_defaults:
   pci: {bus_id: "0000:01:00.0", device_id: 0x2941}
@@ -250,6 +258,7 @@ nics: {slots: [{name: nic0, address: "0000:03:00.0"}]}
 // An address a profile sets through a YAML merge key moves too, as the engine
 // reads it, and a key the mapping sets itself wins over the merged one.
 func TestApplyEngineFollowsMergeKeys(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`base: &gpu
   pci: {bus_id: "0000:1A:00.0"}
 devices:
@@ -283,6 +292,7 @@ func dig(v any, path ...any) any {
 // A profile that declares no root complex hangs its devices off the default
 // root, pci0000:00; when 0000 moves, the root moves with them.
 func TestApplyMovesTheDefaultRoot(t *testing.T) {
+	t.Parallel()
 	s := &agent.State{
 		Devices:  []agent.DeviceSpec{{PCIBusID: "0000:03:00.0"}, {PCIBusID: "0000:04:00.0"}},
 		Switches: []agent.SwitchSpec{{PCIBusID: "0000:05:00.0"}},

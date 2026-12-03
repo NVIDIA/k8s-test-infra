@@ -70,6 +70,8 @@ func Scan(sysRoot string) (Host, error) {
 			continue
 		}
 		read := func(attr string) string {
+			// An attribute that can't be read reads empty: it only says, in a
+			// report, what kind of host function uses the domain.
 			b, _ := os.ReadFile(filepath.Join(dir, e.Name(), attr))
 			return strings.TrimSpace(string(b))
 		}
@@ -168,7 +170,7 @@ func (c *chooser) keep(d, to uint16) {
 		c.m[d] = to
 	}
 	if len(c.in.Host[to]) > 0 {
-		c.clash("the host now uses PCI domain %04x, which the node renders for declared domain %04x (%s); "+
+		c.clash(fmt.Sprintf("%04x", to), "the host now uses PCI domain %04x, which the node renders for declared domain %04x (%s); "+
 			"the node keeps its addresses until it restarts", to, d, summary(c.in.Host[to]))
 	}
 }
@@ -196,13 +198,14 @@ func (c *chooser) move(d uint16) {
 			return
 		}
 	}
-	c.clash("PCI domain %04x renders as declared although the host uses it (%s): no free domain keeps "+
+	c.clash(fmt.Sprintf("%04x", d), "PCI domain %04x renders as declared although the host uses it (%s): no free domain keeps "+
 		"every interface name within %d characters", d, summary(c.in.Host[d]), maxIfName)
 }
 
-func (c *chooser) clash(format string, args ...any) {
+// clash reports a clash about subject, a domain.
+func (c *chooser) clash(subject, format string, args ...any) {
 	c.st.Problems = append(c.st.Problems, agent.PCIDomainProblem{
-		Reason: agent.ReasonPCIDomainClash, Message: fmt.Sprintf(format, args...)})
+		Reason: agent.ReasonPCIDomainClash, Message: fmt.Sprintf(format, args...), Subject: subject})
 }
 
 func (c *chooser) reportRemaps() {
@@ -223,7 +226,8 @@ func (c *chooser) reportHostNICs() {
 		for _, f := range c.in.Host[d] {
 			if f.Vendor == vendorMellanox && strings.HasPrefix(f.Class, classNetwork) {
 				c.st.Problems = append(c.st.Problems, agent.PCIDomainProblem{
-					Reason: agent.ReasonHostNICVisible,
+					Reason:  agent.ReasonHostNICVisible,
+					Subject: f.Address,
 					Message: fmt.Sprintf("host function %s in declared PCI domain %04x is a Mellanox NIC (class %s); "+
 						"a consumer of a merged /sys sees it beside the simulated NICs", f.Address, d, f.Class),
 				})
@@ -288,7 +292,10 @@ func IfName(name string, from, to uint16) string {
 	}
 	dom := uint64(0)
 	if sm[6] >= 0 {
-		dom, _ = strconv.ParseUint(name[sm[6]:sm[7]], 10, 16)
+		var err error
+		if dom, err = strconv.ParseUint(name[sm[6]:sm[7]], 10, 16); err != nil {
+			return name // a P<domain> past 65535 names no domain
+		}
 	}
 	if uint16(dom) != from {
 		return name
