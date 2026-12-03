@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
+	"github.com/NVIDIA/k8s-test-infra/internal/nic/declaration"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 )
 
@@ -29,9 +30,11 @@ const gidTableLen = 8
 
 const zeroGID = "0000:0000:0000:0000:0000:0000:0000:0000"
 
-// laneGbps is the signalling rate of one lane, in Gb/s, by lane speed.
-var laneGbps = map[v1alpha1.LaneSpeed]int{
-	"SDR": 2, "DDR": 5, "QDR": 10, "FDR": 14, "EDR": 25, "HDR": 50, "NDR": 100, "XDR": 200,
+// portGbps is a port's rate in Gb/s: its width times its lane rate, as the
+// kernel reports it. A lane speed the declaration doesn't know rates 0.
+func portGbps(width int, speed v1alpha1.LaneSpeed) float64 {
+	lane, _ := declaration.LaneGbps(speed)
+	return float64(width) * lane
 }
 
 // The counters a NIC monitor reads; all start at zero.
@@ -71,7 +74,7 @@ func rdmaFiles(d *nicstate.RDMADevice) []file {
 		}
 		files = append(files,
 			file{rel: at("link_layer"), value: layer},
-			file{rel: at("rate"), value: fmt.Sprintf("%d Gb/sec (%dX %s)", int(p.Width)*laneGbps[p.LaneSpeed], p.Width, p.LaneSpeed)},
+			file{rel: at("rate"), value: fmt.Sprintf("%s Gb/sec (%dX %s)", strconv.FormatFloat(portGbps(int(p.Width), p.LaneSpeed), 'f', -1, 64), p.Width, p.LaneSpeed)},
 			file{rel: at("cap_mask"), value: p.CapMask},
 			// Initial port state; M4 (#1457) makes these run-time values.
 			file{rel: at("state"), value: "4: ACTIVE"},
@@ -118,7 +121,7 @@ func netdevFiles(n *nicstate.Netdev) []file {
 	files := []file{
 		{rel: "address", value: n.Address},
 		{rel: "type", value: typ},
-		{rel: "speed", value: strconv.Itoa(int(n.Width) * laneGbps[n.LaneSpeed] * 1000)},
+		{rel: "speed", value: strconv.Itoa(int(portGbps(int(n.Width), n.LaneSpeed) * 1000))},
 		{rel: "operstate", value: "up"},
 		{rel: "carrier", value: "1"},
 		{rel: "carrier_changes", value: "0"},
