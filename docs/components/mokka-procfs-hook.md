@@ -42,8 +42,9 @@ within half a second even if writing its report or log is stuck. A container it 
 with the node's own `/proc/driver`.
 
 After each run it writes the outcome to `--report`. The node agent reads it and
-reports a hook that timed out as the `procfs-hook` component of `/readyz` and
-as a `ProcfsHookTimedOut` Warning Event.
+reports a run that timed out or skipped its container as the `procfs-hook`
+component of `/readyz`, with a Warning Event; see
+[the component](nri-plugin.md#node-daemons-that-read-the-node).
 
 ## Command
 
@@ -67,5 +68,8 @@ hook, and removes the executable only after the NRI plugin stops, because a
 container the plugin has just adjusted may still run it.
 
 The agent copies the node's own `/proc/driver` entries beside the simulated
-ones on each pass, except those named `nvidia*`, which the GPU simulators own:
-on a node with a real NVIDIA driver the simulated entries still win.
+ones each time it stages, except those named `nvidia*`, which the GPU simulators own:
+on a node with a real NVIDIA driver the simulated entries still win. The
+copies are snapshots from the last time it staged, so an entry whose content
+changes, such as the time in `rtc`, shows the value from then, not the node's
+current one.

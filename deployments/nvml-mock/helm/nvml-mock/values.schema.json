@@ -509,7 +509,17 @@
                         "key": { "type": "string", "minLength": 1 },
                         "operator": { "enum": ["In", "NotIn", "Exists", "DoesNotExist"] },
                         "values": { "type": "array", "items": { "type": "string" } }
-                      }
+                      },
+                      "allOf": [
+                        {
+                          "if": { "properties": { "operator": { "enum": ["In", "NotIn"] } } },
+                          "then": { "required": ["values"], "properties": { "values": { "minItems": 1 } } }
+                        },
+                        {
+                          "if": { "properties": { "operator": { "enum": ["Exists", "DoesNotExist"] } } },
+                          "then": { "properties": { "values": { "maxItems": 0 } } }
+                        }
+                      ]
                     }
                   }
                 }

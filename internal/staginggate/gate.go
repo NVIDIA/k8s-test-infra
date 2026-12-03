@@ -97,8 +97,8 @@ func PluginLockPath(stagingLockPath string) string {
 }
 
 // CreatePluginLock creates the plugin lock file, so the plugin, which mounts
-// the gate directory read-only, can open it. The node agent calls it before
-// the plugin starts.
+// the gate directory read-only, can open it. The node agent calls it when it
+// starts; a plugin that started first takes the lock on its next container.
 func CreatePluginLock(path string) error {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDONLY, 0o600)
 	if err != nil {

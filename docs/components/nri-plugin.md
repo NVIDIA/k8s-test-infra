@@ -231,11 +231,10 @@ Elsewhere the plugin finds no hook and adds nothing, so a GPU-only profile
 behaves as before.
 
 A container selected only as a node daemon is decided without waiting for the
-[staging lock](#failing-open): the hook itself waits for the simulated GPUs,
-for at most 1.5 seconds, so a daemon created while the agent restages them is
-still served. If they don't appear in time, the container starts with the
-node's own `/proc/driver`. The hook never fails a container: it gives up after
-2 seconds, well inside the runtime's 5-second limit, and always exits 0.
+[staging lock](#failing-open), so a daemon created while the agent restages
+the GPUs is still served: the hook waits for them itself. The hook never fails
+a container; see [what it does](mokka-procfs-hook.md#what-it-does) for its
+limits.
 
 The node agent reports the hook as the `procfs-hook` component of its
 `/readyz`, which never fails the probe:
@@ -246,21 +245,21 @@ The node agent reports the hook as the `procfs-hook` component of its
 | `ok: true`, reason `off: …` | The node serves none, because its profile declares no NIC slots or the gate is off |
 | `ok: false`, reason `hook not installed: …` | The agent could not install the hook, so selected containers get nothing. A Warning Event `ProcfsHookUnavailable` on the agent's pod says why |
 | `ok: false`, reason `timed out on container …` | The hook last gave up on a container, which started with the node's own `/proc/driver`. A Warning Event `ProcfsHookTimedOut` names it |
+| `ok: false`, reason `skipped container …` | The hook last skipped a container, for example on a kernel without `openat2` or the mount API of Linux 5.12, and it started with the node's own `/proc/driver`. A Warning Event `ProcfsHookSkipped` says why |
 
 Limitations:
 
 - Only runc is tested. crun and CRI-O run OCI hooks too, but are untested.
-- The hook needs Linux 5.12 or later, to prepare its mount read-only before
-  attaching it. On an older kernel it skips every container.
+- The hook needs Linux 5.12 or later; see
+  [what it does](mokka-procfs-hook.md#what-it-does).
 - A pod created while the NRI plugin is down stays unserved until it is
   restarted, as with every NRI adjustment. With
   `nodeAgent.containerRuntime.enabled=true`, the default, the node agent
   restarts containerd when its pod starts and again when it stops, so a
   rollout restarts containerd twice on each node and the NRI plugin with it;
   see [when containerd restarts](node-daemon.md#container-runtime-setup).
-- The agent removes the hook only after the NRI plugin stops, because a
-  container the plugin has just adjusted may still need it; it stops new
-  containers from getting the hook at once. With
+- The agent removes the hook binary only after the NRI plugin stops; see
+  [Command](mokka-procfs-hook.md#command). With
   `nri.nativeSidecar=false` the two stop in no fixed order, so an uninstall can
   leave the hook binary under `/var/lib/nvml-mock/procfs-hook`; the plugin
   never references it once it stops, and the next install replaces it.

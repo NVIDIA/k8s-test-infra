@@ -5,9 +5,11 @@ package procfshook
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -58,6 +60,7 @@ func Main(args []string, stdin io.Reader, stderr io.Writer, exit func(int)) {
 		reported  sync.Once
 		exited    sync.Once
 		container atomic.Value
+		gate      settle
 	)
 	container.Store("")
 	// exitZero is the only way out, and it never waits on a write: a hook
@@ -87,10 +90,17 @@ func Main(args []string, stdin io.Reader, stderr io.Writer, exit func(int)) {
 		return
 	}
 	// The watchdog reports a timeout, and exits once ExitGrace has passed
-	// even if that report, or a report already under way, is stuck.
+	// even if that report, or a report already under way, is stuck. It
+	// reports a timeout only if it settles the run before the mount is
+	// attached, so the report never says the container kept its own
+	// /proc/driver when it did not.
 	go func() {
 		time.Sleep(opts.Deadline)
-		go finish(Report{Outcome: OutcomeTimedOut, Detail: fmt.Sprintf("gave up after %s", opts.Deadline)})
+		go func() {
+			if gate.claim() {
+				finish(Report{Outcome: OutcomeTimedOut, Detail: fmt.Sprintf("gave up after %s", opts.Deadline)})
+			}
+		}()
 		time.Sleep(ExitGrace)
 		exitZero()
 	}()
@@ -101,8 +111,69 @@ func Main(args []string, stdin io.Reader, stderr io.Writer, exit func(int)) {
 		return
 	}
 	container.Store(st.ID)
-	outcome, detail := deliver(st, opts, time.Now().Add(opts.Wait))
+	outcome, detail := deliver(st, opts, time.Now().Add(opts.Wait), &gate)
 	finish(Report{Outcome: outcome, Detail: detail})
+}
+
+// settle decides once whether a run attached its mount or timed out: the
+// watchdog and the attach each settle it, and whichever comes first owns
+// the outcome.
+type settle struct {
+	mu      sync.Mutex
+	settled bool
+}
+
+// claim settles the run as timed out, unless it is settled already. It waits
+// for an attach under way, which then wins.
+func (s *settle) claim() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.settled {
+		return false
+	}
+	s.settled = true
+	return true
+}
+
+// attach runs fn, which attaches the mount, unless the run timed out first,
+// and reports whether it ran.
+func (s *settle) attach(fn func() error) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.settled {
+		return false, nil
+	}
+	s.settled = true
+	return true, fn()
+}
+
+// rootfsPath returns the container's root filesystem: root.path from the
+// bundle's config.json, relative to the bundle unless absolute. containerd
+// keeps it at <bundle>/rootfs; CRI-O elsewhere. A bundle without config.json
+// gets the OCI default.
+func rootfsPath(bundle string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(bundle, "config.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return filepath.Join(bundle, "rootfs"), nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the bundle's config.json: %w", err)
+	}
+	var spec struct {
+		Root struct {
+			Path string `json:"path"`
+		} `json:"root"`
+	}
+	if err := json.Unmarshal(data, &spec); err != nil {
+		return "", fmt.Errorf("decode the bundle's config.json: %w", err)
+	}
+	if spec.Root.Path == "" {
+		return "", errors.New("the bundle's config.json names no root.path")
+	}
+	if filepath.IsAbs(spec.Root.Path) {
+		return filepath.Clean(spec.Root.Path), nil
+	}
+	return filepath.Join(bundle, spec.Root.Path), nil
 }
 
 // ociState is the part of the OCI runtime state the hook reads on stdin.

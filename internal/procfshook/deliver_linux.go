@@ -8,7 +8,6 @@ package procfshook
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strconv"
 	"time"
 
@@ -42,7 +41,10 @@ var openat2 = unix.Openat2
 // the mount API of Linux 5.12 (mount_setattr); an older kernel gets a skip.
 // Fail open on delivery, fail closed on safety: whatever cannot be delivered
 // safely is skipped, never delivered another way.
-func deliver(st ociState, opts Options, waitUntil time.Time) (Outcome, string) {
+//
+// gate settles the run against the watchdog: once the deadline has passed,
+// the mount is no longer attached.
+func deliver(st ociState, opts Options, waitUntil time.Time, gate *settle) (Outcome, string) {
 	src, err := unix.Open(opts.Source, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return OutcomeSkipped, fmt.Sprintf("no staged %s: %v", opts.Source, err)
@@ -51,7 +53,11 @@ func deliver(st ociState, opts Options, waitUntil time.Time) (Outcome, string) {
 
 	staged := waitStaged(opts.Source, waitUntil)
 
-	root, err := unix.Open(filepath.Join(st.Bundle, "rootfs"), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	rootfs, err := rootfsPath(st.Bundle)
+	if err != nil {
+		return OutcomeSkipped, fmt.Sprintf("open rootfs: %v", err)
+	}
+	root, err := unix.Open(rootfs, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return OutcomeSkipped, fmt.Sprintf("open rootfs: %v", err)
 	}
@@ -68,7 +74,13 @@ func deliver(st ociState, opts Options, waitUntil time.Time) (Outcome, string) {
 		return OutcomeSkipped, err.Error()
 	}
 	defer closeFD(tree)
-	if err := moveMount(tree, "", target, "", unix.MOVE_MOUNT_F_EMPTY_PATH|unix.MOVE_MOUNT_T_EMPTY_PATH); err != nil {
+	attached, err := gate.attach(func() error {
+		return moveMount(tree, "", target, "", unix.MOVE_MOUNT_F_EMPTY_PATH|unix.MOVE_MOUNT_T_EMPTY_PATH)
+	})
+	if !attached {
+		return OutcomeTimedOut, "gave up before attaching the mount"
+	}
+	if err != nil {
 		return OutcomeSkipped, fmt.Sprintf("attach the read-only mount at /%s: %v", targetRelPath, err)
 	}
 	if !staged {

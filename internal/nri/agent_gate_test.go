@@ -197,15 +197,15 @@ func TestHostSysHookFollowsThePluginLock(t *testing.T) {
 	require.Nil(t, adjustment.GetHooks(), "no lock file yet: no hook")
 	require.Equal(t, 1, logs.Len())
 
+	// The agent creates the file after the plugin started, as without
+	// native sidecars: the next decision takes the lock.
 	require.NoError(t, staginggate.CreatePluginLock(staginggate.PluginLockPath(cfg.StagingLockPath)))
-	plugin.takePluginLock()
 	t.Cleanup(plugin.releasePluginLock)
+	adjustment, _, err = plugin.CreateContainer(t.Context(), pod, container)
+	require.NoError(t, err)
 	running, err := staginggate.PluginRunning(staginggate.PluginLockPath(cfg.StagingLockPath))
 	require.NoError(t, err)
 	require.True(t, running, "the agent sees the plugin")
-
-	adjustment, _, err = plugin.CreateContainer(t.Context(), pod, container)
-	require.NoError(t, err)
 	require.Len(t, adjustment.GetHooks().GetCreateContainer(), 1, "served behind a closed staging gate")
 	require.Equal(t, binary, adjustment.GetHooks().GetCreateContainer()[0].GetPath())
 }
