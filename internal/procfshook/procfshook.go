@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package procfshook delivers the node agent's staged /proc/driver to a
-// container through an OCI createContainer hook (MEP-0005's hardened design,
-// narrowed to /proc/driver for the node daemons MEP-0014 serves).
+// container through an OCI createContainer hook, only for the node daemons
+// MEP-0014 serves.
 //
 // A static Go reader such as Topograph reads GPU UUIDs from
 // /proc/driver/nvidia/gpus/<bdf>/information. No LD_PRELOAD shim reaches it,
@@ -12,7 +12,11 @@
 // mounts and before pivot_root.
 //
 // The node agent installs the hook binary and reads the outcome of its last
-// run; the NRI plugin injects a reference to it. This package holds what the
+// run; the NRI plugin injects a reference to it. The binary parses its flags
+// with the standard library and logs plain lines to stderr, not with the
+// project's CLI and logging libraries: the runtime starts it once per
+// selected container under a two-second deadline, so it keeps its startup
+// and dependencies to the minimum a root process in that path needs. This package holds what the
 // three share: the layout under the overlay root and the run report.
 package procfshook
 
