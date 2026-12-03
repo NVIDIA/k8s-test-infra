@@ -5,8 +5,10 @@ package pcisysfs
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -25,7 +27,9 @@ type layout struct {
 	// of the functions directly below it, and the highest bus below it. A
 	// root port's children may sit on several buses, as the platform bridges
 	// between them aren't modeled; taking the lowest keeps the header the same
-	// on every render, and the range still spans every child.
+	// on every render, and the range still spans every child. A bridge with
+	// nothing below it, such as an empty switch port, gets a bus of its own
+	// above every bus its root complex uses, as the kernel gives one.
 	secondary, subordinate map[string]uint8
 	// multiFunction marks the functions of a device with more than one.
 	multiFunction map[string]bool
@@ -54,11 +58,13 @@ func newLayout(topo *PCIeTopology, ids map[string]PCI) (*layout, error) {
 	}
 
 	functions := map[string]int{}
+	chains := map[string][]string{}
 	for bdf, rc := range rcOf {
 		chain, err := parentChain(bdf, rc, rcOf, ids)
 		if err != nil {
 			return nil, err
 		}
+		chains[bdf] = chain
 		l.dir[bdf] = filepath.Join(append([]string{SysDevicesRelPath, rc}, chain...)...)
 
 		if err := l.bridgeBuses(bdf, chain); err != nil {
@@ -69,12 +75,17 @@ func newLayout(topo *PCIeTopology, ids map[string]PCI) (*layout, error) {
 	for bdf := range rcOf {
 		l.multiFunction[bdf] = functions[device(bdf)] > 1
 	}
+	l.childlessBridges(rcOf, chains, ids)
 	return l, nil
 }
 
 // bridgeBuses widens the bus numbers of the bridges in bdf's chain to bdf's
-// bus.
+// bus. A function on its root bus widens nothing, so its address isn't read:
+// a topology without bridges renders whatever its device names look like.
 func (l *layout) bridgeBuses(bdf string, chain []string) error {
+	if len(chain) < 2 {
+		return nil
+	}
 	bus, err := busOf(bdf)
 	if err != nil {
 		return err
@@ -86,6 +97,35 @@ func (l *layout) bridgeBuses(bdf string, chain []string) error {
 		l.subordinate[bridge] = max(l.subordinate[bridge], bus)
 	}
 	return nil
+}
+
+// childlessBridges gives each bridge with nothing below it the bus after the
+// highest its root complex uses, in address order, and widens the bridges
+// above it to that bus. Its range then nests in theirs, as a consumer that
+// builds the tree from bus numbers expects. Past bus ff it keeps 00.
+func (l *layout) childlessBridges(rcOf map[string]string, chains map[string][]string, ids map[string]PCI) {
+	top := map[string]int{}
+	for bdf, rc := range rcOf {
+		if bus, err := busOf(bdf); err == nil {
+			top[rc] = max(top[rc], int(bus), int(l.subordinate[bdf]))
+		} // an address without a bus number holds no bus to stay above
+	}
+	for _, bdf := range slices.Sorted(maps.Keys(rcOf)) {
+		if _, ok := l.secondary[bdf]; ok || !ids[bdf].Bridge {
+			continue
+		}
+		rc := rcOf[bdf]
+		if top[rc] >= 0xff {
+			continue
+		}
+		top[rc]++
+		bus := uint8(top[rc])
+		l.secondary[bdf], l.subordinate[bdf] = bus, bus
+		chain := chains[bdf]
+		for _, bridge := range chain[:len(chain)-1] {
+			l.subordinate[bridge] = max(l.subordinate[bridge], bus)
+		}
+	}
 }
 
 // parentChain is bdf's bridges from the root bus down, then bdf itself.

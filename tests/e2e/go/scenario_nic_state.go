@@ -232,9 +232,10 @@ func pciDomainRecord(ctx context.Context, h *harness.Harness, pod kube.PodRef) p
 }
 
 // requireNICsBelowTheirParents checks the NIC tree pod sees: every NIC
-// function and switch port sits below the port the deployed document puts it
-// under, so a consumer that walks up from a NIC finds the switch it shares
-// with a GPU, and a function with VPD has a vpd file only root can read.
+// function, switch port and rendered GPU sits below the port the deployed
+// document puts it under, so a consumer that walks up from a NIC finds the
+// switch it shares with a GPU, and a function with VPD has a vpd file only
+// root can read. The unit tests decode the VPD; the pod may not read it.
 func requireNICsBelowTheirParents(ctx context.Context, h *harness.Harness, pod kube.PodRef) {
 	GinkgoHelper()
 	nics := renderedNICs(ctx, h)
@@ -252,6 +253,19 @@ func requireNICsBelowTheirParents(ctx context.Context, h *harness.Harness, pod k
 			parents[f[0]] = f[1]
 		}
 	}
+	for addr, parent := range wantParents(&nics, moved, parents) {
+		Expect(parents).To(HaveKeyWithValue(addr, parent), "%s sits below %s", addr, parent)
+	}
+	for _, f := range nics.Functions {
+		if len(f.VPD) > 0 {
+			requireRootOnlyVPD(ctx, h, pod, moved.Addr(f.Address))
+		}
+	}
+}
+
+// wantParents is the parent the deployed document gives each NIC function,
+// switch port and rendered GPU, at its rendered address.
+func wantParents(nics *nicstate.NICs, moved pcidomain.Map, rendered map[string]string) map[string]string {
 	want := map[string]string{}
 	for _, b := range nics.Bridges {
 		want[moved.Addr(b.Address)] = moved.Addr(b.Parent)
@@ -261,20 +275,23 @@ func requireNICsBelowTheirParents(ctx context.Context, h *harness.Harness, pod k
 			want[moved.Addr(f.Address)] = moved.Addr(f.Parent)
 		}
 	}
-	for addr, parent := range want {
-		Expect(parents).To(HaveKeyWithValue(addr, parent), "%s sits below %s", addr, parent)
-	}
-
-	for _, f := range nics.Functions {
-		if len(f.VPD) == 0 {
-			continue
+	for _, g := range nics.GPUs {
+		// A GPU GPU_COUNT leaves out isn't rendered.
+		if addr := strings.ToLower(moved.Addr(g.Address)); g.Parent != "" && rendered[addr] != "" {
+			want[addr] = strings.ToLower(moved.Addr(g.Parent))
 		}
-		addr := moved.Addr(f.Address)
-		st, err := h.Kube.ExecSh(ctx, pod, "stat -c '%a %s' "+assertions.PCIDevicesDir+"/"+addr+"/vpd")
-		Expect(err).NotTo(HaveOccurred(), st.Combined())
-		fields := strings.Fields(st.Stdout)
-		Expect(fields).To(HaveLen(2), st.Stdout)
-		Expect(fields[0]).To(Equal("600"), "%s/vpd mode", addr)
-		Expect(fields[1]).NotTo(Equal("0"), "%s/vpd is empty", addr)
 	}
+	return want
+}
+
+// requireRootOnlyVPD checks that the function at addr has a vpd file only root
+// can read, and that it isn't empty.
+func requireRootOnlyVPD(ctx context.Context, h *harness.Harness, pod kube.PodRef, addr string) {
+	GinkgoHelper()
+	st, err := h.Kube.ExecSh(ctx, pod, "stat -c '%a %s' "+assertions.PCIDevicesDir+"/"+addr+"/vpd")
+	Expect(err).NotTo(HaveOccurred(), st.Combined())
+	fields := strings.Fields(st.Stdout)
+	Expect(fields).To(HaveLen(2), st.Stdout)
+	Expect(fields[0]).To(Equal("600"), "%s/vpd mode", addr)
+	Expect(fields[1]).NotTo(Equal("0"), "%s/vpd is empty", addr)
 }
