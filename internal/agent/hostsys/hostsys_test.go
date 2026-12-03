@@ -227,8 +227,34 @@ func TestRetryWaitsForStaging(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	require.NoFileExists(t, syslayer.ReadyPath(f.host.Root), "no retry while the agent stages")
 
+	sim.mu.Lock()
+	delay := sim.retry
+	sim.mu.Unlock()
+	require.Equal(t, 2*time.Millisecond, delay, "a busy gate is no refusal: only the one refusal doubled the delay")
+
 	require.NoError(t, staging.Close())
 	require.Eventually(t, func() bool { c := component(sim); return c.OK && c.Reason == "" }, 5*time.Second, time.Millisecond)
+	require.FileExists(t, syslayer.ReadyPath(f.host.Root))
+}
+
+// The lookup links point into the root complexes, so a layer whose root
+// complexes could not be copied gets neither the links nor the marker.
+func TestNoMarkerWithoutTheRootComplexes(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file without permissions")
+	}
+	f := newFixture(t)
+	unreadable := filepath.Join(f.host.Root, pcisysfs.SysDevicesRelPath, gpuRC, gpuBDF, "vendor")
+	require.NoError(t, os.Chmod(unreadable, 0))
+	sim := f.simulator(true)
+
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	require.NoFileExists(t, syslayer.ReadyPath(f.host.Root))
+	require.NoFileExists(t, f.layer("bus/pci/devices/"+gpuBDF))
+
+	require.NoError(t, os.Chmod(unreadable, 0o644))
+	require.NoError(t, sim.Apply(t.Context(), nicNode()), "the next pass")
 	require.FileExists(t, syslayer.ReadyPath(f.host.Root))
 }
 

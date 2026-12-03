@@ -267,12 +267,16 @@ A selected container also finds the simulated node in the `/sys` it mounts:
 the simulated GPUs and NICs beside the host's own devices under `devices` and
 `bus/pci/devices`, and a `device` link on each simulated network port, so
 `class/net/<port>/device` leads to the port's NIC function as on a real node.
-The host's own entries stay the kernel's and stay live.
+The host's own entries are still the kernel's; see the limitations below for
+the ones the overlay can leave stale.
 
 The node agent keeps the simulated entries in a layer under
 `/var/lib/nvml-mock/sys-layer`, rendered from its PCI tree, and the plugin
 adds these read-only mounts at each path where the container mounts the
-node's `/sys`:
+node's `/sys`, unless that mount is shared with the node
+(`mountPropagation: Bidirectional`), because a mount made under it would
+cover the node's own `/sys`. Such a container keeps the node's `/sys` and
+still gets `/proc/driver`.
 
 | Mount | At | Shows |
 |---|---|---|
@@ -320,8 +324,20 @@ Limitations:
   `/sys` until the container restarts. The agent creates the ports again
   when it restarts, so a running container loses their `device` links until
   it restarts too.
-- Where the host and the profile use the same PCI address, the simulated
-  entry hides the host's in the merged view.
+- The host's own PCI devices sit under the `devices` and `bus/pci/devices`
+  overlays. A file that stays in place reads its live value, but an entry
+  deleted and created again while the container runs, such as an SR-IOV VF
+  re-created through `sriov_numvfs` or a device a CNI moves into a pod and
+  back, can read `stale file handle` or old content until the container
+  restarts.
+- Where the host and the profile use the same PCI address, the merged view
+  shows one device with both sets of entries: the simulated file or link
+  where both have one, the host's for the rest, such as its `driver` and
+  `config`.
+- The merged entries are read-only even where the container mounts `/sys`
+  read-write, so writes under `devices` and `bus/pci/devices`, such as to
+  `sriov_numvfs` or `power/control`, fail with `EROFS`. Keep daemons that
+  write there unselected.
 - `helm uninstall` leaves the layer in `/var/lib/nvml-mock/sys-layer`, like
   the agent's other files there.
 
