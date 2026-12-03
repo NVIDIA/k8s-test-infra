@@ -491,6 +491,32 @@ func (s *Simulator) publish() {
 	s.board.Set(name, probe)
 }
 
+// Run keeps the ports, and their LLDP, until ctx ends. A port whose veth
+// something else deletes, or a link that kept a port from being created goes,
+// is created again here, as is every declared port the periodic check finds
+// missing; the agent's other simulators are not staged again for it. The
+// LLDP side runs in a goroutine of its own, which Run waits for.
+func (s *Simulator) Run(ctx context.Context) error {
+	lldpDone := make(chan struct{})
+	go func() {
+		defer close(lldpDone)
+		s.runLLDP(ctx)
+	}()
+	check := time.NewTicker(s.check)
+	defer check.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			<-lldpDone
+			return nil
+		case ev := <-s.linkEvents:
+			s.onLinkEvent(ctx, ev)
+		case <-check.C:
+			s.checkPorts(ctx)
+		}
+	}
+}
+
 // onLinkEvent announces a far end that comes up, and checks the ports when
 // a port's link, or a link in a missing port's way, goes, and when an away
 // port comes back. The event is matched by name, so one from a link already
@@ -501,16 +527,22 @@ func (s *Simulator) onLinkEvent(ctx context.Context, ev linkEvent) {
 		s.announce(ev.Name, lldpTTL)
 		return
 	}
+	if s.affectsPorts(ev) {
+		s.checkPorts(ctx)
+	}
+}
+
+// affectsPorts is whether ev is about a port's link, or a link in a missing
+// port's way, going, or an away port coming back.
+func (s *Simulator) affectsPorts(ev linkEvent) bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	has := func(ports []liveports.Port) bool {
 		return slices.ContainsFunc(ports, func(p liveports.Port) bool { return p.Name == ev.Name })
 	}
 	live, away := has(s.live), has(s.away)
 	_, failed := s.failed[ev.Name]
-	s.mu.Unlock()
-	if ev.Deleted && (live || away || (failed && !ev.Far)) || !ev.Deleted && away && !ev.Far {
-		s.checkPorts(ctx)
-	}
+	return ev.Deleted && (live || away || (failed && !ev.Far)) || !ev.Deleted && away && !ev.Far
 }
 
 // checkPorts makes the declared ports exist again when some are missing.

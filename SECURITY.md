@@ -67,8 +67,15 @@ namespace (`/proc/1/ns/net`): on a profile whose NICs have Ethernet ports,
 such as the default `gb300`, it creates one veth per declared port there. It
 marks each one with the alias `nvml-mock: simulated Ethernet port` and never
 changes or deletes a link without it, and the kernel removes every one when
-the agent process exits. Setting the `NodeNetworkSurfaces` feature gate to
-`false` turns this off. No component uses another host namespace.
+the agent process exits. When a port has a stand-in switch, the agent also
+writes that switch's LLDP frames on the port's far end through a raw
+`AF_PACKET` socket in its own namespace, and runs `lldpd` 1.0.18 as root in
+the host's network namespace, limited to those ports. `lldpd` stops with the
+agent. Its control socket, `/run/nvml-mock/lldpd/lldpd.socket` on the host,
+is read-write: a member of its group, `nodeAgent.lldp.socketGroup` (root
+only by default), can reconfigure that `lldpd`, for example to send LLDP on
+the node's real NICs. Setting the `NodeNetworkSurfaces` feature gate to
+`false` turns all of this off. No component uses another host namespace.
 
 Privilege is scoped per container:
 
@@ -86,7 +93,8 @@ Mokka's reach into a node comes from its host mounts. The node agent writes to
 `/var/lib/nvml-mock`, `/run/nvidia`, `/run/cdi`, the fabricmanager state
 directory, and the Node Feature Discovery features directory, and, to set up
 the container runtime, to `/usr/bin`, `/usr/local/nvml-mock`,
-`/etc/nvidia-container-runtime` and `/etc/containerd`. `/sys`, the
+`/etc/nvidia-container-runtime` and `/etc/containerd`, and, for `lldpd`'s
+socket, to `/run/nvml-mock/lldpd`. `/sys`, the
 pod-resources socket and the host's root filesystem are mounted read-only.
 
 Inputs come from the operator installing the chart rather than from untrusted

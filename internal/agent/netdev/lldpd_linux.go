@@ -46,7 +46,7 @@ const (
 var lldpdEnv = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
 
 func newLLDPD(opts lldpdOptions) lldpdRunner {
-	l := &execLLDPD{opts: opts}
+	l := &execLLDPD{opts: opts, confDir: os.TempDir()}
 	l.command = func(conf string, ifaces []string) *exec.Cmd {
 		cmd := exec.Command("nsenter", "--net="+opts.NodeNetNS, "--",
 			lldpdPath, "-d", "-u", opts.Socket, "-O", conf, "-I", strings.Join(ifaces, ","))
@@ -65,6 +65,9 @@ func newLLDPD(opts lldpdOptions) lldpdRunner {
 // mount of the socket's directory.
 type execLLDPD struct {
 	opts lldpdOptions
+	// confDir holds lldpd's configuration: a directory of the agent's own,
+	// so nothing but the socket lands on the host.
+	confDir string
 	// command is lldpd's command line, and answers whether lldpd serves
 	// its socket; tests replace both.
 	command func(conf string, ifaces []string) *exec.Cmd
@@ -123,7 +126,7 @@ func (l *execLLDPD) Start(ctx context.Context, ifaces []string) (<-chan error, e
 }
 
 // prepare makes the socket's directory, removes what a killed lldpd left,
-// and writes lldpd's configuration, whose path it returns. It refuses a
+// and writes lldpd's configuration into confDir, whose path it returns. It refuses a
 // socket another lldpd still serves.
 func (l *execLLDPD) prepare() (string, error) {
 	dir := filepath.Dir(l.opts.Socket)
@@ -141,7 +144,7 @@ func (l *execLLDPD) prepare() (string, error) {
 	if l.opts.SystemName != "" {
 		config = "configure system hostname " + l.opts.SystemName + "\n"
 	}
-	conf := filepath.Join(dir, "lldpd.conf")
+	conf := filepath.Join(l.confDir, "lldpd.conf")
 	if err := os.WriteFile(conf, []byte(config), 0o644); err != nil {
 		return "", fmt.Errorf("lldpd configuration: %w", err)
 	}
