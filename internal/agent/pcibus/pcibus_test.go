@@ -4,8 +4,10 @@
 package pcibus
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -80,6 +82,58 @@ func TestStage_Idempotent(t *testing.T) {
 	require.NoError(t, sim.Stage(t.Context(), state), "second Stage must not error")
 }
 
+// stateOnSecondSocket places one GPU behind pci0000:40 on NUMA node 1, so a
+// copy that defaults the root or the node to the first one is caught.
+func stateOnSecondSocket() *agent.State {
+	return &agent.State{
+		NodeShape: agent.NodeShape{
+			Topology: agent.PCIeTopology{
+				RootComplexes: []agent.RootComplex{
+					{ID: "pci0000:40", NUMANode: 1, DeviceBDFs: []string{"0000:4a:00.0"}},
+				},
+			},
+		},
+		Devices: []agent.DeviceSpec{
+			{Index: 0, PCIBusID: "0000:4a:00.0", PCIDeviceID: 0x233010DE, PCISubsystemID: 0x16C110DE},
+		},
+	}
+}
+
+// The DRA kubelet plugin mounts only the driver root and reads the tree from
+// $NVIDIA_DRA_SYSFS_ROOT through an os.DirFS, the access path this test takes.
+// It resolves the PCIe root from the BDF link's target and the NUMA node from
+// the file behind it (#1373).
+func TestStage_RendersTreeUnderDriverRoot(t *testing.T) {
+	h := testHost(t)
+	sim := New(h, Options{})
+
+	require.NoError(t, sim.Stage(t.Context(), stateOnSecondSocket()))
+
+	sysfs, ok := os.DirFS(h.RootPath("driver/sys")).(fs.ReadLinkFS)
+	require.True(t, ok)
+
+	target, err := fs.ReadLink(sysfs, "bus/pci/devices/0000:4a:00.0")
+	require.NoError(t, err)
+	require.Equal(t, "devices/pci0000:40/0000:4a:00.0",
+		filepath.Clean(filepath.Join("bus/pci/devices", target)))
+
+	numa, err := fs.ReadFile(sysfs, "bus/pci/devices/0000:4a:00.0/numa_node")
+	require.NoError(t, err)
+	require.Equal(t, "1", strings.TrimSpace(string(numa)))
+}
+
+func TestStage_EmptiesDriverRootTreeWhenTopologyGoes(t *testing.T) {
+	h := testHost(t)
+	sim := New(h, Options{})
+
+	require.NoError(t, sim.Stage(t.Context(), stateOnSecondSocket()))
+	require.NoError(t, sim.Stage(t.Context(), &agent.State{}))
+
+	entries, err := os.ReadDir(h.RootPath("driver", pcisysfs.PCIDevicesRelPath))
+	require.NoError(t, err)
+	require.Empty(t, entries, "the driver root still lists a withdrawn GPU")
+}
+
 // ─── Discard ─────────────────────────────────────────────────────────────────
 
 func TestDiscard_NopWhenNotReady(t *testing.T) {
@@ -123,6 +177,31 @@ func TestDiscard_KeepsTheDirectoriesTheCDISpecMounts(t *testing.T) {
 		after, err := os.Stat(path)
 		require.NoError(t, err, "%s must outlive the teardown", rel)
 		require.True(t, os.SameFile(before, after), "%s was replaced rather than emptied", rel)
+	}
+}
+
+// A running DRA plugin holds the driver root's directories, so Discard empties
+// the copy in place, as it does the CDI-served tree.
+func TestDiscard_EmptiesDriverRootTreeInPlace(t *testing.T) {
+	h := testHost(t)
+	sim := New(h, Options{})
+
+	require.NoError(t, sim.Stage(t.Context(), stateOnSecondSocket()))
+
+	for _, rel := range []string{pcisysfs.SysDevicesRelPath, pcisysfs.PCIDevicesRelPath} {
+		path := h.RootPath("driver", rel)
+		before, err := os.Stat(path)
+		require.NoError(t, err)
+
+		require.NoError(t, sim.Discard(t.Context()))
+
+		after, err := os.Stat(path)
+		require.NoError(t, err, "%s must outlive the teardown", rel)
+		require.True(t, os.SameFile(before, after), "%s was replaced rather than emptied", rel)
+
+		entries, err := os.ReadDir(path)
+		require.NoError(t, err)
+		require.Empty(t, entries, "%s still carries a discarded profile", rel)
 	}
 }
 
