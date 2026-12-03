@@ -25,6 +25,10 @@ type Options struct {
 	// Dirs is every PCI function's directory relative to Root, by lowercase
 	// address, from pcisysfs.DeviceDirs; nil when the NIC tree failed open.
 	Dirs map[string]string
+	// NodeDesc is the host name rdma-ndd writes into each RDMA device's
+	// node_desc, as "<host> <device>"; empty leaves node_desc empty, as on a
+	// node that doesn't run it.
+	NodeDesc string
 }
 
 // Render converges the NIC entries below Root on the state: each RDMA device
@@ -45,7 +49,7 @@ func Render(o Options) error {
 	base, kept := loadSeeds(o.Root), loadKept(o.Root)
 	next := seeds{}
 	for _, e := range plan {
-		errs = append(errs, renderEntry(o.Root, e, base, kept, next))
+		errs = append(errs, renderEntry(o.Root, e, o.NodeDesc, base, kept, next))
 	}
 	// The kept values, and the seeds they are kept against, wait for a render
 	// that places entries: one before the PCI tree is back would drop them.
@@ -152,10 +156,10 @@ func retractOrphans(root string, dirs map[string]string, byDir map[string]bool) 
 // renderEntry writes one entry: attributes, links back to its function, and
 // its class link last, so the class never shows a half-written entry. Files
 // in its directory that the entry no longer has are removed.
-func renderEntry(root string, e Entry, base, kept, next seeds) error {
+func renderEntry(root string, e Entry, nodeDesc string, base, kept, next seeds) error {
 	var files []file
 	if e.Kind == RDMA {
-		files = rdmaFiles(e.rdma)
+		files = rdmaFiles(e.rdma, nodeDesc)
 	} else {
 		files = netdevFiles(e.netdev)
 	}

@@ -298,6 +298,11 @@ func requireRootOnlyVPD(ctx context.Context, h *harness.Harness, pod kube.PodRef
 	Expect(fields[1]).NotTo(Equal("0"), "%s/vpd is empty", addr)
 }
 
+// rdmaDevicesByProfile pins the RDMA devices a slotted profile's default
+// configuration renders, as its capture names them, so a resolver bug can't
+// move the expectation with it.
+var rdmaDevicesByProfile = map[string][]string{"gb300": {"mlx5_0", "mlx5_1", "mlx5_2", "mlx5_3", "mlx5_4", "mlx5_5"}}
+
 // withRenderedNICs returns p as the nodes render it. A node whose profile
 // declares NIC slots, with the NodeNetworkSurfaces gate on, renders the RDMA
 // devices and netdevs its NIC declaration resolves in place of the profile's
@@ -307,7 +312,14 @@ func withRenderedNICs(ctx context.Context, h *harness.Harness, p profile.Profile
 	if !config.NodeNetworkSurfaces() || !declaration.DeclaresSlots(deployedDocument(ctx, h)) {
 		return p
 	}
-	nics := renderedNICs(ctx, h)
+	nics := renderedNICs(ctx, h, p.Name)
+	if names, ok := rdmaDevicesByProfile[p.Name]; ok {
+		got := make([]string, 0, len(nics.Devices))
+		for _, d := range nics.Devices {
+			got = append(got, d.Name)
+		}
+		Expect(got).To(Equal(names), "RDMA devices of profile %s", p.Name)
+	}
 	want := profile.NICs{Netdevs: len(nics.Netdevs)}
 	for _, d := range nics.Devices {
 		want.HCAs = append(want.HCAs, d.Name)

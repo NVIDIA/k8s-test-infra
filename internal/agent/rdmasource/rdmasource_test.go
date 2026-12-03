@@ -12,6 +12,7 @@ import (
 )
 
 func TestEnrich(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		enabled  bool
@@ -78,6 +79,7 @@ func TestEnrich(t *testing.T) {
 // With the InfiniBand mock tier off, the node keeps its source and shows no
 // RDMA devices from it.
 func TestEnrichOffTier(t *testing.T) {
+	t.Parallel()
 	for _, st := range []agent.State{{NICsDeclared: true}, {}} {
 		require.NoError(t, NewEnricher(true, false, "").Enrich(t.Context(), &st))
 		require.True(t, st.RDMAOff)

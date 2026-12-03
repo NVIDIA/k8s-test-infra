@@ -19,6 +19,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/fsutil"
 	"github.com/NVIDIA/k8s-test-infra/internal/ib/sysfs"
 	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcibus"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 	"github.com/NVIDIA/k8s-test-infra/internal/nicsysfs"
 )
@@ -47,7 +48,11 @@ func (s *Simulator) stageNICSlots(state *agent.State) error {
 	root := s.host.Root
 	s.ibRootPath.Store(&root)
 
-	devices := classDevices(state.NICs.Devices)
+	// The devices pcibus renders, so the classes, the shape and the sweep
+	// never name one sys/class/infiniband lacks.
+	placed, err := pcibus.PlacedRDMADevices(s.host, state)
+	s.reportPlaced(err, len(placed), len(state.NICs.Devices))
+	devices := classDevices(placed)
 	simulating := s.opts.Mode != ModeOff && len(devices) > 0
 	zap.L().Debug("resolved ib stage decision", zap.String("rdma_source", state.RDMASource),
 		zap.String("mode", string(s.opts.Mode)), zap.Int("rdma_devices", len(devices)),
@@ -56,7 +61,7 @@ func (s *Simulator) stageNICSlots(state *agent.State) error {
 	if !simulating {
 		devices = nil
 	}
-	if err := sysfs.RenderNICClasses(root, devices); err != nil {
+	if err := sysfs.RenderNICClasses(root, devices, umadOf(state.NICs.RDMA)); err != nil {
 		return fmt.Errorf("render RDMA device classes: %w", err)
 	}
 	// The legacy tree goes; its root shows this node's instead.
@@ -64,8 +69,8 @@ func (s *Simulator) stageNICSlots(state *agent.State) error {
 		return err
 	}
 
-	s.recordShape(nicShape(state.NICs.Devices))
-	sweep := sweepPorts(state, simulating)
+	s.recordShape(nicShape(placed))
+	sweep := sweepPorts(state, placed, simulating)
 	s.sweep.Store(&sweep)
 
 	if err := writeRDMASource(s.host, state.RDMASource); err != nil {
@@ -95,6 +100,7 @@ func (s *Simulator) stageNICSlots(state *agent.State) error {
 func (s *Simulator) leaveNICSlots() error {
 	h := s.host
 	s.sweep.Store(nil)
+	s.reason.Store(nil)
 	errs := []error{sysfs.ClearNICClasses(h.Root), writeRDMASource(h, agent.RDMASourceLegacy)}
 	for rel := range compatLinks {
 		full := filepath.Join(ibRoot(h), rel)
@@ -162,6 +168,40 @@ func writeRDMASource(h *host.Host, source string) error {
 	)
 }
 
+// reportPlaced logs, and keeps for /readyz, why pcibus leaves some of the
+// state's RDMA devices out, once per change.
+func (s *Simulator) reportPlaced(err error, placed, total int) {
+	reason := ""
+	if err != nil {
+		reason = fmt.Sprintf("%d of %d RDMA devices rendered; the classes name those only: %v", placed, total, err)
+	}
+	if prev := s.reason.Swap(&reason); prev == nil || *prev != reason {
+		if reason != "" {
+			zap.L().Error(reason)
+		}
+	}
+}
+
+// Reason says why the node shows fewer RDMA devices than its state declares,
+// or nothing.
+func (s *Simulator) Reason() string {
+	if r := s.reason.Load(); r != nil {
+		return *r
+	}
+	return ""
+}
+
+// umadOf is what ib_umad shows under the node's RDMA software settings. A
+// mode the declaration checked can't fail to parse; the kernel's 600 stands
+// in if it does.
+func umadOf(rdma nicstate.RDMA) sysfs.UMAD {
+	mode, err := strconv.ParseUint(rdma.UMADMode, 8, 32)
+	if err != nil {
+		mode = 0o600
+	}
+	return sysfs.UMAD{Loaded: rdma.UMAD, Mode: os.FileMode(mode)}
+}
+
 func classDevices(devs []nicstate.RDMADevice) []sysfs.ClassDevice {
 	out := make([]sysfs.ClassDevice, 0, len(devs))
 	for _, d := range devs {
@@ -174,11 +214,11 @@ func classDevices(devs []nicstate.RDMADevice) []sysfs.ClassDevice {
 	return out
 }
 
-// nicShape stands for the node's RDMA devices where the legacy path keeps
-// its network shape, so a change restarts the daemon and daemonExpected
-// sees the devices. Only identity counts: a device's name and GUID, and each
-// port's link layer and the GUID and GID 0 that Scan advertises.
-func nicShape(devs []nicstate.RDMADevice) agent.NetworkShape {
+// nicShape is the shape of a node on its NIC slots, so a change restarts the
+// daemon and daemonExpected sees the devices. Only identity counts: a
+// device's name and GUID, and each port's link layer and the GUID and GID 0
+// that Scan advertises.
+func nicShape(devs []nicstate.RDMADevice) stagedShape {
 	var b strings.Builder
 	for _, d := range devs {
 		b.WriteString(d.Name + "=" + d.NodeGUID)
@@ -192,7 +232,7 @@ func nicShape(devs []nicstate.RDMADevice) agent.NetworkShape {
 		}
 		b.WriteString(";")
 	}
-	return agent.NetworkShape{IBEnabled: len(devs) > 0, NodeDescTemplate: agent.RDMASourceNICSlots + ":" + b.String()}
+	return stagedShape{slots: b.String()}
 }
 
 // sweepPort is one InfiniBand port the subnet manager gives a LID.
@@ -205,20 +245,30 @@ type sweepPort struct {
 // sweepPorts are the node's InfiniBand ports, each with the LID the legacy
 // tree would give its HCA; none when the node isn't simulating, as no subnet
 // manager runs.
-func sweepPorts(state *agent.State, simulating bool) []sweepPort {
+// sweepPorts are the InfiniBand ports of the placed devices. Each LID counts
+// every port the state declares, so a device left out moves no other's.
+func sweepPorts(state *agent.State, placed []nicstate.RDMADevice, simulating bool) []sweepPort {
 	if !simulating {
 		return []sweepPort{}
 	}
-	var ports []sweepPort
+	in := map[string]bool{}
+	for _, d := range placed {
+		in[d.Name] = true
+	}
+	var all []sweepPort
 	for _, d := range state.NICs.Devices {
 		for _, p := range d.Ports {
 			if p.Technology == v1alpha1.NICTechnologyIB {
-				ports = append(ports, sweepPort{device: d.Name, port: p.Number})
+				all = append(all, sweepPort{device: d.Name, port: p.Number})
 			}
 		}
 	}
-	for i := range ports {
-		ports[i].lid = sysfs.LID(state.Node.NodeName, i, len(ports))
+	ports := make([]sweepPort, 0, len(all))
+	for i, p := range all {
+		if in[p.device] {
+			p.lid = sysfs.LID(state.Node.NodeName, i, len(all))
+			ports = append(ports, p)
+		}
 	}
 	return ports
 }
