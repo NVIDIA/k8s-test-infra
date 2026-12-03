@@ -25,7 +25,7 @@ stored here.
 
 ## What is scrubbed
 
-GPU, MIG and fabric UUIDs, serial numbers, PDIs and GUIDs, MAC addresses, IP
+GPU, NVSwitch, MIG and fabric UUIDs, serial numbers, PDIs and GUIDs, MAC addresses, IP
 addresses, machine IDs, and host, cluster and site names are replaced by
 placeholders, one per distinct value across the whole capture. Values that report
 nothing are left alone. Model-level facts stay as the node reported them: part
