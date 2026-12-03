@@ -202,9 +202,13 @@ func (s *Simulator) serve() {
 	if !s.probed(layer) {
 		return
 	}
-	if err := s.render(layer); err != nil {
+	complete, err := s.render(layer)
+	if err != nil {
 		// Whatever was written still serves; the next pass retries.
 		zap.L().Warn("updating the sysfs layer", zap.Error(err))
+	}
+	if !complete {
+		return
 	}
 	if err := markReady(s.host.Root); err != nil {
 		zap.L().Error("marking the sysfs layer ready failed; selected containers get the node's /sys", zap.Error(err))
@@ -226,7 +230,7 @@ func (s *Simulator) probed(layer string) bool {
 		if rerr := os.Remove(syslayer.ReadyPath(s.host.Root)); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
 			zap.L().Warn("removing the sysfs layer marker", zap.Error(rerr))
 		}
-		s.scheduleRetry()
+		s.scheduleRetry(true)
 		return false
 	}
 	s.mu.Lock()
@@ -236,12 +240,12 @@ func (s *Simulator) probed(layer string) bool {
 	return true
 }
 
-// scheduleRetry probes again after the current delay, which then doubles.
-// Nothing else would: the agent applies again only on a profile change or a
+// scheduleRetry probes again after the current delay, which doubles after a
+// refusal; a busy staging gate is no answer from the kernel. Nothing else would: the agent applies again only on a profile change or a
 // restart. The retry serves the layer itself rather than asking the agent to
 // reconcile, because a reconcile restages every simulator and closes the
 // staging gate to the containers created meanwhile.
-func (s *Simulator) scheduleRetry() {
+func (s *Simulator) scheduleRetry(refused bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.retrying || s.stopped {
@@ -249,7 +253,9 @@ func (s *Simulator) scheduleRetry() {
 	}
 	s.retrying = true
 	delay := s.retry
-	s.retry = min(2*s.retry, maxProbeRetry)
+	if refused {
+		s.retry = min(2*s.retry, maxProbeRetry)
+	}
 	zap.L().Info("retrying the sysfs overlay probe", zap.Duration("after", delay))
 	s.timer = time.AfterFunc(delay, s.retryProbe)
 }
@@ -268,9 +274,10 @@ func (s *Simulator) retryProbe() {
 			if err != nil {
 				zap.L().Warn("taking the staging lock to retry the sysfs overlay probe", zap.Error(err))
 			}
-			s.scheduleRetry()
+			s.scheduleRetry(false)
 			return
 		}
+		// Closing the descriptor drops a shared flock; nothing to recover.
 		defer func() { _ = lock.Close() }()
 	}
 	s.work.Lock()
@@ -286,12 +293,16 @@ func (s *Simulator) retryProbe() {
 }
 
 // render copies the rendered PCI root complexes and lookup links into the
-// layer, and gives each live port its device link.
-func (s *Simulator) render(layer string) error {
+// layer, and gives each live port its device link. The links point into the
+// root complexes, so they follow only once those are whole; complete says
+// so.
+func (s *Simulator) render(layer string) (complete bool, err error) {
 	rendered := func(rel string) string { return filepath.Join(s.host.Root, rel) }
 	isRootComplex := func(name string) bool { return strings.HasPrefix(name, "pci") }
-	return errors.Join(
-		syncTree(rendered(pcisysfs.SysDevicesRelPath), filepath.Join(layer, syslayer.DevicesRelPath), isRootComplex),
+	if err := syncTree(rendered(pcisysfs.SysDevicesRelPath), filepath.Join(layer, syslayer.DevicesRelPath), isRootComplex); err != nil {
+		return false, fmt.Errorf("copy the root complexes: %w", err)
+	}
+	return true, errors.Join(
 		syncTree(rendered(pcisysfs.PCIDevicesRelPath), filepath.Join(layer, syslayer.PCIDevicesRelPath), func(string) bool { return true }),
 		s.linkPorts(layer),
 	)

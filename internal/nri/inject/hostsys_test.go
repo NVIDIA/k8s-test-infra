@@ -203,6 +203,25 @@ func TestEveryHostSysMountGetsTheMergedSys(t *testing.T) {
 	require.Len(t, destinations, 8)
 }
 
+// A mount made under a /sys shared with the node (mountPropagation
+// Bidirectional) would cover the node's own /sys, so that one keeps the
+// node's; /proc/driver is a hook in the container's namespace, and stays.
+func TestNoMergedSysUnderAMountSharedWithTheNode(t *testing.T) {
+	t.Parallel()
+	cfg := mergedSysConfig(t)
+	shared := Mount{Source: "/sys", Destination: "/sys", Type: "bind", Options: []string{"rbind", "rshared", "rw"}}
+	container := Container{Namespace: "default", Mounts: []Mount{hostSys, shared},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+
+	adjustment, ok := Adjust(cfg, container)
+	require.True(t, ok)
+	require.Len(t, adjustment.Mounts, 4, "only the private mount at /host/sys")
+	for _, m := range adjustment.Mounts {
+		require.Contains(t, m.Destination, "/host/sys/")
+	}
+	require.Len(t, adjustment.Hooks, 1)
+}
+
 // The agent writes the marker only once the kernel has accepted sysfs as an
 // overlay lower layer: a mount the runtime rejects fails the container.
 // Without the node's /sys the plugin cannot check a port's interface, so it

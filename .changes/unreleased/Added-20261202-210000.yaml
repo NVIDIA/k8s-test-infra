@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  nvml-mock: on profiles that declare NIC slots, the node daemons selected for the host /sys view also see the simulated PCI tree merged into the node's /sys through read-only overlays, with a device link on each simulated network port; the node agent reports the sys-overlay /readyz component; behind the NodeNetworkSurfaces feature gate (Beta, on).
+  nvml-mock: node daemons selected for the host /sys view find the simulated GPUs and NICs in the node's /sys, and each simulated network port's device link, on profiles with NIC slots; see [The merged /sys](docs/components/nri-plugin.md#the-merged-sys).
 time: 2026-12-02T21:00:00Z
 custom:
   Issue: "1442"

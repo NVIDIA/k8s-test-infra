@@ -42,21 +42,33 @@ func hostSysSelected(cfg Config, container Container) bool {
 	return strings.EqualFold(container.PodLabels[cfg.HostSysLabel], "true")
 }
 
-// hostSysMounts returns where the container mounts the node's /sys, or nil
+// hostSysMounts returns the container's mounts of the node's /sys, or nil
 // for a container that mounts Mokka's own tree: Mokka's pods read the node's
 // real /sys, and must not get the merged view.
-func hostSysMounts(cfg Config, container Container) []string {
-	var destinations []string
+func hostSysMounts(cfg Config, container Container) []Mount {
+	var mounts []Mount
 	for _, m := range container.Mounts {
 		source := filepath.Clean(m.Source)
 		if source == cfg.HostOverlayPath || strings.HasPrefix(source, cfg.HostOverlayPath+"/") {
 			return nil
 		}
 		if source == nodeSysfs && m.Type != "sysfs" {
-			destinations = append(destinations, filepath.Clean(m.Destination))
+			mounts = append(mounts, m)
 		}
 	}
-	return destinations
+	return mounts
+}
+
+// sharedWithNode reports whether mounts made under m reach the node, as with
+// mountPropagation Bidirectional: an overlay there would cover the node's
+// own /sys for every process on it.
+func sharedWithNode(m Mount) bool {
+	for _, option := range m.Options {
+		if option == "shared" || option == "rshared" {
+			return true
+		}
+	}
+	return false
 }
 
 // attachProcfsHook has the runtime run the procfs hook in the container, so
@@ -129,7 +141,13 @@ func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
 	}
 	layer := syslayer.Dir(cfg.HostOverlayPath)
 	ports := livePorts(cfg)
-	for _, dest := range hostSysMounts(cfg, container) {
+	for _, m := range hostSysMounts(cfg, container) {
+		dest := filepath.Clean(m.Destination)
+		if sharedWithNode(m) {
+			zap.L().Warn("not merging /sys into a mount shared with the node; the container reads the node's own",
+				zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.String("destination", dest))
+			continue
+		}
 		adjustment.Mounts = append(adjustment.Mounts,
 			sysOverlay(filepath.Join(layer, syslayer.DevicesRelPath), filepath.Join(nodeSysfs, "devices"), filepath.Join(dest, "devices")),
 			sysBind(filepath.Join(nodeSysfs, syslayer.VirtualRelPath), filepath.Join(dest, syslayer.VirtualRelPath)))
