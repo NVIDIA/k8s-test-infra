@@ -277,6 +277,22 @@ devices:
 	require.Equal(t, "0008:06:00.0", dig(got, "devices", 1, "pci", "bus_id"))
 }
 
+// A parser that allows a repeated key may read any of its values, so every
+// one moves.
+func TestApplyEngineRewritesRepeatedKeys(t *testing.T) {
+	t.Parallel()
+	raw := []byte(`devices:
+  - index: 0
+    pci: {bus_id: "0000:1A:00.0"}
+    pci: {bus_id: "0000:1B:00.0"}
+`)
+	out, err := applyEngine(raw, Map{0: 1})
+	require.NoError(t, err)
+	require.Contains(t, string(out), "0001:1A:00.0")
+	require.Contains(t, string(out), "0001:1B:00.0")
+	require.NotContains(t, string(out), "0000:1")
+}
+
 func dig(v any, path ...any) any {
 	for _, p := range path {
 		switch k := p.(type) {

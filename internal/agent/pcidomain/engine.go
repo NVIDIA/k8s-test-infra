@@ -64,27 +64,31 @@ func rewrite(n *yaml.Node, path []string, m Map) {
 			rewrite(item, path[1:], m)
 		}
 	case n.Kind == yaml.MappingNode:
-		if v := mapValue(n, path[0]); v != nil {
+		for _, v := range mapValues(n, path[0]) {
 			rewrite(v, path[1:], m)
 		}
 	}
 }
 
-// mapValue is key's value in mapping n, or, when n doesn't set key itself, in
-// the mappings n merges with `<<`, the first that sets it winning as YAML
-// merges do. It is nil when nothing sets key.
-func mapValue(n *yaml.Node, key string) *yaml.Node {
-	var merges []*yaml.Node
+// mapValues are key's values in mapping n: every one n sets itself, since a
+// parser that allows a repeated key may take any, or, when n sets none, the
+// one from the mappings n merges with `<<`, the first that sets it winning as
+// YAML merges do. It is empty when nothing sets key.
+func mapValues(n *yaml.Node, key string) []*yaml.Node {
+	var own, merges []*yaml.Node
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		switch n.Content[i].Value {
 		case key:
-			return n.Content[i+1]
+			own = append(own, n.Content[i+1])
 		case "<<":
 			merges = append(merges, mergeSources(n.Content[i+1])...)
 		}
 	}
+	if len(own) > 0 {
+		return own
+	}
 	for _, src := range merges {
-		if got := mapValue(src, key); got != nil {
+		if got := mapValues(src, key); len(got) > 0 {
 			return got
 		}
 	}
