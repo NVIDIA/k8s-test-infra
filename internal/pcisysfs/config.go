@@ -24,9 +24,9 @@ type PCI struct {
 	// block, not the PCI identity, so it is never read from YAML.
 	VGPUHostDriver *VGPUHostDriver `json:"-" yaml:"-"`
 
-	// The fields below place and describe functions other than GPUs and
-	// NVSwitches: PCIe root ports, NIC switch ports and NIC functions. None
-	// is read from YAML.
+	// The fields below place and describe functions in a PCIe hierarchy.
+	// Parent applies to any function, GPUs included; Bridge and VPD describe
+	// root ports, NIC switch ports and NIC functions. None is read from YAML.
 
 	// Parent is the address of the bridge the function sits below, in the
 	// same root complex; empty puts it on the root complex's root bus.

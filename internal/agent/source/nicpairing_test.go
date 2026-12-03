@@ -127,3 +127,61 @@ func decodeVPD(t *testing.T, b []byte) map[string]string {
 	require.Equal(t, byte(0x78), b[end], "end tag")
 	return out
 }
+
+// On every slotted profile, each bridge's bus range holds the buses of the
+// functions below it, nests in its parent's and leaves its siblings', empty
+// switch ports included, so a consumer that builds the tree from bus numbers
+// alone, as lspci -t can, builds the one sysfs shows.
+func TestNICTreeBusRangesNest(t *testing.T) {
+	for _, profile := range []string{"gb300", "vrnvl72"} {
+		t.Run(profile, func(t *testing.T) {
+			_, h := stageNode(t, profile, "[]", true)
+			devices := filepath.Join(h.Root, "sys/devices")
+			roots, err := os.ReadDir(devices)
+			require.NoError(t, err)
+			for _, rc := range roots {
+				requireBusesNest(t, filepath.Join(devices, rc.Name()), 0, 0xff)
+			}
+		})
+	}
+}
+
+// requireBusesNest checks the functions in dir, which sit on buses lo to hi,
+// and the bridges among them, recursively.
+func requireBusesNest(t *testing.T, dir string, lo, hi byte) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	var ranges [][2]byte
+	for _, e := range entries {
+		cfg, err := os.ReadFile(filepath.Join(dir, e.Name(), "config"))
+		if err != nil {
+			continue // not a function: an attribute or a class directory
+		}
+		bus := cfg[0x18]
+		if cfg[0x0e]&0x7f != 1 {
+			continue
+		}
+		sec, sub := cfg[0x19], cfg[0x1a]
+		require.Truef(t, lo <= bus && bus <= hi, "%s: primary bus %02x outside %02x-%02x", e.Name(), bus, lo, hi)
+		require.Truef(t, bus < sec && sec <= sub && sub <= hi, "%s: buses %02x-%02x below primary %02x within %02x-%02x",
+			e.Name(), sec, sub, bus, lo, hi)
+		for _, r := range ranges {
+			require.Truef(t, sub < r[0] || sec > r[1], "%s: buses %02x-%02x overlap a sibling's %02x-%02x", e.Name(), sec, sub, r[0], r[1])
+		}
+		ranges = append(ranges, [2]byte{sec, sub})
+		requireBusesNest(t, filepath.Join(dir, e.Name()), sec, sub)
+	}
+}
+
+// Every root port a shipped profile declares carries its captured PCI IDs: one
+// without renders with the renderer's NVIDIA default, device 0000.
+func TestShippedRootPortsDeclareTheirIDs(t *testing.T) {
+	for _, profile := range []string{"gb300", "vrnvl72"} {
+		state, _ := stageNode(t, profile, "[]", true)
+		require.NotEmpty(t, state.NICs.RootPorts, profile)
+		for _, rp := range state.NICs.RootPorts {
+			require.NotNil(t, rp.ID, "%s: root port %s", profile, rp.Address)
+		}
+	}
+}
