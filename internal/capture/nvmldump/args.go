@@ -65,7 +65,6 @@ var enumValues = map[string][]int64{
 	"Pstates":               span(0, 15),
 	"AffinityScope":         span(0, 1),
 	"GpuTopologyLevel":      {0, 10, 20, 30, 40, 50},
-	"GpuP2PCapsIndex":      span(0, int64(nvml.P2P_CAPS_INDEX_UNKNOWN)),
 	"DeviceVgpuCapability":  span(0, 6),
 }
 
@@ -190,8 +189,8 @@ func isP2PStatusGetter(t reflect.Type, peers []any) bool {
 	return true
 }
 
-// Self-pairs and P2P_CAPS_INDEX_UNKNOWN are probed alongside cross-GPU pairs
-// so the dump captures self-status and out-of-range error behavior.
+// Self-pairs and every capability through P2P_CAPS_INDEX_UNKNOWN are probed so
+// the dump captures both self-status and all capabilities the driver accepts.
 func callP2PStatus(m reflect.Value, peers []any, calls map[string]call, inv func(reflect.Value, []reflect.Value) call) {
 	for idx, peer := range peers {
 		pv := reflect.ValueOf(peer)
