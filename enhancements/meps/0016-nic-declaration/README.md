@@ -1182,7 +1182,7 @@ spec:
     partNumber: 900-9X86E-B4CX-ST0
     vendorOUI: "0x02c9"
   sources:
-    - Trimmed capture of an AWS p6e-gb300r.36xlarge instance (see internal/nic/conformance/testdata/converted)
+    - Trimmed capture of an AWS p6e-gb300r.36xlarge instance (see tests/nic-conformance/testdata/converted)
   vpd:
     identities: {VU: asic}
   functionTypes:
@@ -1230,7 +1230,7 @@ spec:
     hwRev: "0xEFA0"
     vendorOUI: "0x1d0f"
   sources:
-    - EFA capture on an AWS c5n.9xlarge instance (see internal/nic/conformance/testdata/converted)
+    - EFA capture on an AWS c5n.9xlarge instance (see tests/nic-conformance/testdata/converted)
   functionTypes:
     - name: efa
       vendorID: "1d0f"
