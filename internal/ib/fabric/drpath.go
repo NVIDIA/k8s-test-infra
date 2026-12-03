@@ -19,7 +19,9 @@ func (g *Graph) NeighborsExcept(p Port) []Port {
 	return out
 }
 
-// PeerAtOutbound selects the remote port at the end of one DR hop in the full mesh.
+// PeerAtOutbound selects the remote port at the end of one DR hop in the full
+// mesh. A hop reaches only ports in the subnet, never a RoCE port beside
+// InfiniBand ones.
 // outPort is the outbound port number from the SMP direct-route path (1-based).
 func (g *Graph) PeerAtOutbound(from Port, outPort uint8, hopIndex int) (Port, bool) {
 	if hopIndex == 0 && from.Local {
@@ -44,7 +46,7 @@ func (g *Graph) peerFirstHop(from Port, outPort uint8) (Port, bool) {
 func (g *Graph) peerNextHop(from Port, outPort uint8, hopIndex int) (Port, bool) {
 	var candidates []Port
 	for _, c := range g.ports {
-		if c.Local {
+		if c.Local || !g.inSubnet(c) {
 			continue
 		}
 		if c.PortGUID == from.PortGUID {
@@ -75,7 +77,7 @@ func (g *Graph) peerNextHop(from Port, outPort uint8, hopIndex int) (Port, bool)
 func (g *Graph) remotePorts(caName string) []Port {
 	var remotes []Port
 	for _, c := range g.ports {
-		if c.Local {
+		if c.Local || !g.inSubnet(c) {
 			continue
 		}
 		if caName != "" && c.CAName != caName {

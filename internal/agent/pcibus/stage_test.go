@@ -668,3 +668,20 @@ func TestNICLog_LogsOncePerChange(t *testing.T) {
 	l.report(nil)
 	require.Equal(t, 1, logs.FilterMessage("NIC PCI functions rendered again").Len())
 }
+
+// With the InfiniBand tier off, the RDMA devices and the IPoIB netdevs the
+// InfiniBand driver makes go; the Ethernet netdevs stay.
+func TestEntriesOf_RDMAOffKeepsEthernetNetdevsOnly(t *testing.T) {
+	nics := &nicstate.NICs{
+		Devices: []nicstate.RDMADevice{{Name: "mlx5_0", Function: "0000:01:00.0"}},
+		Netdevs: []nicstate.Netdev{
+			{Name: "ibp1s0", Function: "0000:01:00.0", LinkLayer: nicstate.LinkLayerInfiniBand},
+			{Name: "enp2s0np0", Function: "0000:02:00.0", LinkLayer: nicstate.LinkLayerEthernet},
+		},
+	}
+	require.Same(t, nics, entriesOf(nics, false))
+	got := entriesOf(nics, true)
+	require.Empty(t, got.Devices)
+	require.Equal(t, []nicstate.Netdev{nics.Netdevs[1]}, got.Netdevs)
+	require.Nil(t, entriesOf(nil, true))
+}

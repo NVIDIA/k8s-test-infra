@@ -96,6 +96,10 @@ func TestRestartKeepsRuntimeValues(t *testing.T) {
 
 	require.NoError(t, Clear(root))
 	require.FileExists(t, filepath.Join(root, KeptRelPath))
+	// A render that places nothing, as before the PCI tree is back, leaves
+	// the kept values for the next one.
+	renderFixture(t, root, nil)
+	require.FileExists(t, filepath.Join(root, KeptRelPath), "a render that placed nothing keeps them")
 	renderFixture(t, root, fixtureNICs("0000:0000:0000:0001"))
 	for _, c := range []struct {
 		k         Kind

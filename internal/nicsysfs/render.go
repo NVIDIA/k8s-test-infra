@@ -47,6 +47,11 @@ func Render(o Options) error {
 	for _, e := range plan {
 		errs = append(errs, renderEntry(o.Root, e, base, kept, next))
 	}
+	// The kept values, and the seeds they are kept against, wait for a render
+	// that places entries: one before the PCI tree is back would drop them.
+	if len(plan) == 0 && len(kept) > 0 {
+		return errors.Join(errs...)
+	}
 	errs = append(errs, saveSeeds(o.Root, next))
 	if err := os.Remove(filepath.Join(o.Root, KeptRelPath)); err != nil && !os.IsNotExist(err) {
 		errs = append(errs, err)
@@ -196,7 +201,7 @@ func pruneFiles(dir string, keep map[string]bool) error {
 		if err != nil || p == dir {
 			return err
 		}
-		rel, _ := filepath.Rel(dir, p)
+		rel, _ := filepath.Rel(dir, p) // p is below dir, so Rel can't fail
 		if d.IsDir() {
 			for k := range keep {
 				if strings.HasPrefix(k, rel+"/") {

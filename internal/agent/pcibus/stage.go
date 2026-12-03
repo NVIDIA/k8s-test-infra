@@ -117,6 +117,7 @@ func stageSysfs(h *host.Host, state *agent.State, kernel bool, log *nicLog) erro
 	entries := entriesOf(nics, state.RDMAOff)
 	if slotted {
 		dirs = entryDirs(topo, ids, nics)
+		// Render below reports the entries Plan leaves out.
 		plan, _ := nicsysfs.Plan(entries, dirs)
 		if err := nicsysfs.Retract(h.Root, plan, dirs); err != nil {
 			zap.L().Error("NIC entries the state dropped not all removed", zap.Error(err))
@@ -152,13 +153,20 @@ func stageSysfs(h *host.Host, state *agent.State, kernel bool, log *nicLog) erro
 }
 
 // entriesOf is what nicsysfs renders of nics: with the InfiniBand mock tier
-// off (rdmaOff), the netdevs stay and the RDMA devices go, as on the legacy
-// path.
+// off (rdmaOff), the RDMA devices go, as on the legacy path, and so do the
+// IPoIB netdevs, which the InfiniBand driver makes; the Ethernet netdevs
+// stay.
 func entriesOf(nics *nicstate.NICs, rdmaOff bool) *nicstate.NICs {
 	if nics == nil || !rdmaOff {
 		return nics
 	}
-	return &nicstate.NICs{Netdevs: nics.Netdevs}
+	out := &nicstate.NICs{}
+	for _, n := range nics.Netdevs {
+		if n.LinkLayer != nicstate.LinkLayerInfiniBand {
+			out.Netdevs = append(out.Netdevs, n)
+		}
+	}
+	return out
 }
 
 // entryDirs is the directory of every PCI function the tree renders; nil

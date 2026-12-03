@@ -15,11 +15,12 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/ib/protocol"
 )
 
-// Scan walks every port of root/sys/class/infiniband/mlx5_* for its GUID and
-// LID. The legacy tree renders port 1 only; a device rendered from NIC slots
-// has one directory per declared port.
+// Scan walks every port of every device in root/sys/class/infiniband for its
+// GUID and LID, whatever the declaration's RDMA name prefix. The legacy tree
+// renders port 1 only; a device rendered from NIC slots has one directory per
+// declared port.
 func Scan(root string) ([]protocol.PortAdvert, error) {
-	pattern := filepath.Join(root, "sys/class/infiniband", "mlx5_*", "ports", "*")
+	pattern := filepath.Join(root, "sys/class/infiniband", "*", "ports", "*")
 	matches, err := filepath.Glob(pattern)
 	if err != nil {
 		return nil, fmt.Errorf("glob ports: %w", err)

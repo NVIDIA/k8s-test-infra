@@ -101,6 +101,8 @@ func IBNetDiscover(ctx context.Context, k *kube.Client, local, peer kube.PodRef,
 
 // readGUIDs runs cmd on pod and collects the GUIDs it prints, one per line.
 func readGUIDs(ctx context.Context, k *kube.Client, pod kube.PodRef, cmd string) map[string]struct{} {
+	// The loop's last test may fail and an unreadable file is skipped, so the
+	// exit status says nothing: the callers require a GUID instead.
 	res, _ := k.ExecSh(ctx, pod, cmd)
 	guids := map[string]struct{}{}
 	for line := range strings.SplitSeq(res.Combined(), "\n") {

@@ -35,11 +35,10 @@ func (s *Server) handleVerbsOpen(c net.Conn, req protocol.VerbsOpenReq) error {
 	if req.DevName == "" {
 		return protocol.WriteMessage(c, protocol.TypeVerbsOpen, protocol.VerbsOpenResp{Error: "dev_name required"})
 	}
-	idx, err := parseUverbsIndex(req.DevName)
+	caName, err := s.uverbsDevice(req.DevName)
 	if err != nil {
 		return protocol.WriteMessage(c, protocol.TypeVerbsOpen, protocol.VerbsOpenResp{Error: err.Error()})
 	}
-	caName := fmt.Sprintf("mlx5_%d", idx)
 	var found bool
 	for _, p := range s.localPorts {
 		if p.CAName == caName {
@@ -120,6 +119,21 @@ func (s *Server) lookupVerbs(id int) (*verbsHandle, bool) {
 	return h, ok
 }
 
+// uverbsDevice is the RDMA device behind dev, a uverbsN: the one its ibdev
+// file names, or mlx5_N on a tree without one.
+func (s *Server) uverbsDevice(dev string) (string, error) {
+	idx, err := parseUverbsIndex(dev)
+	if err != nil {
+		return "", err
+	}
+	if b, err := os.ReadFile(filepath.Join(s.cfg.IBRoot, "sys/class/infiniband_verbs", dev, "ibdev")); err == nil {
+		if name := strings.TrimSpace(string(b)); name != "" {
+			return name, nil
+		}
+	}
+	return fmt.Sprintf("mlx5_%d", idx), nil
+}
+
 func parseUverbsIndex(dev string) (int, error) {
 	const pfx = "uverbs"
 	if !strings.HasPrefix(dev, pfx) {
@@ -165,7 +179,7 @@ func (s *Server) buildQueryDeviceResp(caName string) ([]byte, error) {
 	// ib_uverbs_query_device_resp — smoke fields only; zero-fill rest.
 	const respLen = 232
 	buf := make([]byte, respLen)
-	buf[131] = 1 // phys_port_cnt in ib_uverbs_query_device_resp (bookworm)
+	buf[131] = s.portCount(caName) // phys_port_cnt in ib_uverbs_query_device_resp (bookworm)
 	nodeGUID, _ := s.readSysfsHex(caName, "node_guid")
 	if nodeGUID != 0 {
 		binary.LittleEndian.PutUint64(buf[8:16], nodeGUID)
@@ -179,12 +193,33 @@ func (s *Server) buildQueryPortResp(caName string, portNum uint8) ([]byte, error
 	buf := make([]byte, respLen)
 	// port state: 4 = ACTIVE
 	buf[0] = 4
-	lid, _ := s.readPortLID(caName)
+	lid, _ := s.readPortLID(caName, portNum)
 	binary.LittleEndian.PutUint32(buf[4:8], uint32(lid))
-	// link_layer IB = 1
-	buf[31] = 1
-	_ = portNum
+	buf[31] = s.linkLayer(caName, portNum)
 	return buf, nil
+}
+
+// portCount is how many ports caName has, at least 1: the legacy tree
+// renders port 1 only, a NIC slot's device one directory per port.
+func (s *Server) portCount(caName string) byte {
+	entries, _ := os.ReadDir(filepath.Join(s.cfg.IBRoot, "sys/class/infiniband", caName, "ports"))
+	var n byte
+	for _, e := range entries {
+		if v, err := strconv.ParseUint(e.Name(), 10, 8); err == nil && v > 0 {
+			n++
+		}
+	}
+	return max(n, 1)
+}
+
+// linkLayer is the verbs link layer of a port: 2 (Ethernet) on a RoCE port,
+// 1 (InfiniBand) otherwise.
+func (s *Server) linkLayer(caName string, port uint8) byte {
+	b, _ := os.ReadFile(filepath.Join(s.cfg.IBRoot, "sys/class/infiniband", caName, "ports", strconv.Itoa(int(port)), "link_layer"))
+	if strings.TrimSpace(string(b)) == "Ethernet" {
+		return 2
+	}
+	return 1
 }
 
 func (s *Server) buildQueryGIDResp(caName string, gidIdx uint8) ([]byte, error) {
@@ -227,8 +262,8 @@ func (s *Server) readSysfsHex(caName, attr string) (uint64, error) {
 	return strconv.ParseUint(sv, 16, 64)
 }
 
-func (s *Server) readPortLID(caName string) (uint16, error) {
-	path := filepath.Join(s.cfg.IBRoot, "sys/class/infiniband", caName, "ports/1/lid")
+func (s *Server) readPortLID(caName string, port uint8) (uint16, error) {
+	path := filepath.Join(s.cfg.IBRoot, "sys/class/infiniband", caName, "ports", strconv.Itoa(int(port)), "lid")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return 0, err

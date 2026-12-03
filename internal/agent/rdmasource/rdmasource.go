@@ -17,16 +17,19 @@ import (
 type Enricher struct {
 	enabled   bool
 	simulated bool
-	// last is the source of the previous State; empty before the first.
+	// last is the source of the previous State, or the one the node recorded
+	// before the first.
 	last string
 }
 
 // NewEnricher returns an Enricher. enabled is the NodeNetworkSurfaces
 // feature gate: off puts every node on the legacy path. simulated is false
 // when the InfiniBand mock tier is off, so the node shows no RDMA devices from
-// either source.
-func NewEnricher(enabled, simulated bool) *Enricher {
-	return &Enricher{enabled: enabled, simulated: simulated}
+// either source. recorded is the source the node last recorded (ibroot.Read),
+// so an agent that restarts on a rejected declaration keeps the node where it
+// was.
+func NewEnricher(enabled, simulated bool, recorded string) *Enricher {
+	return &Enricher{enabled: enabled, simulated: simulated, last: recorded}
 }
 
 // Name identifies the enricher in errors.

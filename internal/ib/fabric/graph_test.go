@@ -91,3 +91,24 @@ func TestGraph_RemoteNodeGUIDLegacy(t *testing.T) {
 		})
 	}
 }
+
+// A RoCE port has no LID: beside InfiniBand ports it is never the SM, while a
+// graph of RoCE ports alone, as the legacy tree serves, still elects one.
+func TestGraph_MasterSMSkipsRoCEBesideInfiniBand(t *testing.T) {
+	local := []protocol.PortAdvert{
+		{PortGUID: "a088:c203:00ab:0001", CAName: "mlx5_0"},
+		{PortGUID: "a088:c203:00ab:0005", LID: 0x105, CAName: "mlx5_1"},
+	}
+	peers := map[string]registry.Peer{
+		"a088:c203:00ab:0002": {CAName: "mlx5_0", PodIP: "10.0.0.2"},
+		"a088:c203:00ab:0009": {LID: 0x109, CAName: "mlx5_1", PodIP: "10.0.0.3"},
+	}
+	sm, ok := Build(local, peers).MasterSM()
+	require.True(t, ok)
+	require.Equal(t, "a088:c203:00ab:0005", sm.PortGUID)
+
+	roce := []protocol.PortAdvert{{PortGUID: "a088:c203:00ab:0003", CAName: "mlx5_0"}}
+	sm, ok = Build(roce, map[string]registry.Peer{"a088:c203:00ab:0002": {CAName: "mlx5_0", PodIP: "10.0.0.2"}}).MasterSM()
+	require.True(t, ok)
+	require.Equal(t, "a088:c203:00ab:0002", sm.PortGUID)
+}
