@@ -82,7 +82,7 @@ func (c *collector) captureDriver(node string) {
 		{"proc-gpu-power.txt", `for f in /proc/driver/nvidia/gpus/*/power; do echo "== $f"; cat "$f"; done`},
 		{"proc-gpu-registry.txt", `for f in /proc/driver/nvidia/gpus/*/registry; do echo "== $f"; cat "$f"; done`},
 		{"proc-capabilities.txt", `for f in $(find /proc/driver/nvidia/capabilities -type f | sort); do echo "== $f"; cat "$f"; done`},
-		{"proc-nvswitch-devices.txt", `for f in $(find /proc/driver/nvidia-nvswitch/devices -type f 2>/dev/null | sort); do echo "== $f"; cat "$f"; done`},
+		{"proc-nvswitch-devices.txt", `ls -l /proc/driver/nvidia-nvswitch/devices 2>&1; for f in $(find /proc/driver/nvidia-nvswitch/devices -type f 2>/dev/null | sort); do echo "== $f"; cat "$f"; done`},
 		{"lib-listing.txt", `ls -l /usr/lib/*/libnvidia-*.so* /usr/lib/*/libcuda*.so* /usr/lib64/libnvidia-*.so* 2>/dev/null; true`},
 		{"firmware-listing.txt", `ls -R /lib/firmware/nvidia 2>/dev/null | head -100`},
 		{"bin-listing.txt", `ls /usr/bin | grep -i nvidia`},
