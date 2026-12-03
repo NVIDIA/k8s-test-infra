@@ -283,6 +283,8 @@ Read by the suite:
 | `E2E_IMEX_DOWNLOAD` | `true` | `false` turns the `IMEXDownload` feature gate off in every nvml-mock install the suite makes, so no node agent downloads IMEX. CI sets it |
 | `E2E_NODE_NETWORK_SURFACES` | `true` | `false` turns the `NodeNetworkSurfaces` feature gate off in every nvml-mock install the suite makes. The PCI specs then expect no NIC functions, kernel files or driver links |
 | `E2E_IMEX_BINARIES_IMAGE` | empty | IMEX binaries image (`repo:tag`), already loaded into the cluster, that the ComputeDomain scenario installs the chart with. With it set the node agent never downloads IMEX; empty leaves that to the `IMEXDownload` feature gate. CI builds one from the cached archive and sets it |
+| `E2E_TOPOGRAPH_IMAGE` | empty | Topograph image (`repo:tag`), already loaded into the cluster, that the Topograph scenario installs. `make e2e-topograph` sets it to what `make topograph-image` builds; running the `topograph` label through `make e2e` needs it set |
+| `E2E_TOPOGRAPH_CHART` | empty | Topograph chart directory from the same source, `.topograph/src/charts/topograph` after `make topograph-image`. `make e2e-topograph` sets it |
 | `E2E_REPO_ROOT` | walks up for `go.mod` | Overrides repo-root discovery for chart and profile paths |
 | `E2E_HELM_TIMEOUT` | `5m` | `helm upgrade --install --wait` |
 | `E2E_READY_TIMEOUT` | `2m` | DaemonSet, pod and label readiness waits |

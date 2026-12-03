@@ -101,6 +101,10 @@ func (a API) QualifiedResource() string {
 	return a.Resource + "." + a.Version + "." + a.Group
 }
 
+// CRDName is the name of the addon's CustomResourceDefinition, which
+// uninstalling the chart may leave behind.
+func (a API) CRDName() string { return a.Resource + "." + a.Group }
+
 // AddonValues nests the addon's values under ValuesKey, ready to marshal into
 // a chart values file.
 func (a API) AddonValues(addon map[string]any) map[string]any {
@@ -110,4 +114,20 @@ func (a API) AddonValues(addon map[string]any) map[string]any {
 		out = map[string]any{keys[i]: out}
 	}
 	return out
+}
+
+// MergeValues merges src into dst key by key, recursing into maps both hold,
+// so an addon nested under a key the e2e also sets, such as nodeDataBroker,
+// keeps the e2e's values beside its own. src wins where both hold a value
+// that isn't a map.
+func MergeValues(dst, src map[string]any) {
+	for k, v := range src {
+		if sv, ok := v.(map[string]any); ok {
+			if dv, ok := dst[k].(map[string]any); ok {
+				MergeValues(dv, sv)
+				continue
+			}
+		}
+		dst[k] = v
+	}
 }

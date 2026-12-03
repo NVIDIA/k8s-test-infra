@@ -26,7 +26,7 @@ lldpd=$(field .api.lldpdRelease)
 arch=${TOPOGRAPH_ARCH:-$(docker version --format '{{.Server.Arch}}')}
 
 sha256() {
-  if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+  if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi | cut -d' ' -f1
 }
 
 mkdir -p "$dir"
@@ -47,16 +47,23 @@ fi
 src=$dir/src-$commit
 if [[ ! -d $src ]]; then
   tmp=$(mktemp -d "$dir/src.XXXXXX")
+  # A failed extract or vendor (an expired proxy token, say) leaves no
+  # half-built tree behind.
+  trap 'rm -rf "$tmp"' EXIT
   tar -xzf "$archive" -C "$tmp" --strip-components=1
   (cd "$tmp" && go mod vendor)
   mv "$tmp" "$src"
+  trap - EXIT
 fi
 ln -sfn "src-$commit" "$dir/src"
 
-# The tarball holds the image under a tag named for the commit and arch, not
-# the requested name, so a cached build serves any name asked for.
-tarball=$dir/image-$commit-$arch.tar
-cached=mokka-e2e-cache/topograph:$commit-$arch
+# The tarball holds the image under a tag named for its inputs, not the
+# requested name, so a cached build serves any name asked for. The key hashes
+# the lock and this script, so a new lldpd release or build flag on the same
+# commit builds afresh instead of loading a stale image.
+key=$(cat "$lock" "$0" | sha256 - | cut -c1-12)
+tarball=$dir/image-${commit:0:12}-$arch-$key.tar
+cached=mokka-e2e-cache/topograph:${commit:0:12}-$arch-$key
 if [[ -f $tarball ]]; then
   docker load -q -i "$tarball" >&2
 else

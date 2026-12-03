@@ -11,6 +11,13 @@ nics:
   configurations:
     - {slots: [nic0, nic1, nic2, nic3], configuration: eth-multiplane}
 
+# Topograph's broker runs as a non-root user and reads the node lldpd's 0660
+# socket as a member of its group, which the chart leaves at root's 0 unless
+# set. Any free non-zero GID works; the e2e reads it back from the socket.
+nodeAgent:
+  lldp:
+    socketGroup: 5000
+
 # Topograph's node-data-broker reads the node's /sys through a hostPath and
 # its chart doesn't render pod labels, so it is selected for the merged /sys
 # and /proc/driver by the label it already has.

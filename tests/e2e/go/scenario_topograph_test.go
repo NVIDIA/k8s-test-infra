@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -84,7 +83,16 @@ var _ = Describe("Topograph GPU-to-NIC mapping on gb300 Ethernet", Label("topogr
 		h     *harness.Harness
 		lock  topograph.Lock
 		nodes []topographNode
+		// installed and failed decide the cleanup: a run that fails leaves
+		// Topograph installed for its diagnostics.
+		installed, failed bool
 	)
+
+	AfterEach(func() {
+		if CurrentSpecReport().Failed() {
+			failed = true
+		}
+	})
 
 	BeforeAll(func(ctx SpecContext) {
 		Expect(config.SelectedProfileNames()).To(Equal([]string{"gb300"}),
@@ -94,6 +102,17 @@ var _ = Describe("Topograph GPU-to-NIC mapping on gb300 Ethernet", Label("topogr
 		Expect(err).NotTo(HaveOccurred())
 		h = setupCluster(ctx, "topograph")
 		nodes = simulatedNodes(ctx, h)
+		// Registered here, it runs after every spec: a broker left on a
+		// reused cluster would keep failing its refreshes in later runs.
+		DeferCleanup(func(ctx SpecContext) {
+			switch {
+			case !installed:
+			case failed:
+				GinkgoWriter.Printf("leaving Topograph installed in namespace %s for diagnostics\n", topographNamespace)
+			default:
+				uninstallTopograph(ctx, h, lock)
+			}
+		})
 	})
 
 	It("finds no class/net/bonding_masters on the nodes", func(ctx SpecContext) {
@@ -130,6 +149,7 @@ var _ = Describe("Topograph GPU-to-NIC mapping on gb300 Ethernet", Label("topogr
 	})
 
 	It("installs the pinned Topograph once Mokka is ready", func(ctx SpecContext) {
+		installed = true
 		installTopograph(ctx, h, lock, socketGroup(ctx, nodes[0]))
 	})
 
@@ -256,7 +276,7 @@ metadata:
 			"podSecurityContext": map[string]any{"supplementalGroups": []int{gid}},
 		},
 	}
-	maps.Copy(values, lock.API.AddonValues(map[string]any{
+	topograph.MergeValues(values, lock.API.AddonValues(map[string]any{
 		"enabled":         true,
 		"refreshInterval": topographRefresh.String(),
 		"switchSource": map[string]any{
@@ -278,6 +298,32 @@ metadata:
 		Wait:        true,
 		Timeout:     config.HelmTimeout(),
 	})).To(Succeed(), "install Topograph")
+}
+
+// uninstallTopograph removes the release, its namespace and the addon's CRD,
+// which the chart may leave behind.
+func uninstallTopograph(ctx context.Context, h *harness.Harness, lock topograph.Lock) {
+	GinkgoHelper()
+	Expect(h.Helm.Uninstall(ctx, topographRelease, topographNamespace)).To(Succeed(), "uninstall Topograph")
+	for _, obj := range [][]string{{"namespace", topographNamespace}, {"crd", lock.API.CRDName()}} {
+		out, err := h.Kube.KubectlCombined(ctx, "delete", obj[0], obj[1], "--ignore-not-found", "--wait")
+		Expect(err).NotTo(HaveOccurred(), "delete %s %s: %s", obj[0], obj[1], out)
+	}
+}
+
+// domainMoves is the node's record of the PCI domains it renders as others;
+// none when the node keeps a record of none.
+func domainMoves(ctx context.Context, n topographNode) map[string]string {
+	GinkgoHelper()
+	if res, err := runner.RunQuiet(ctx, "docker", "exec", n.container, "test", "-e", topograph.DomainMovesFile); err != nil {
+		Expect(res.ExitCode).To(Equal(1), "test -e %s on %s: %s", topograph.DomainMovesFile, n.name, res.Combined())
+		return nil
+	}
+	res, err := runner.RunQuiet(ctx, "docker", "exec", n.container, "cat", topograph.DomainMovesFile)
+	Expect(err).NotTo(HaveOccurred(), "read %s on %s: %s", topograph.DomainMovesFile, n.name, res.Combined())
+	moves, err := topograph.ParseDomainMoves([]byte(res.Stdout))
+	Expect(err).NotTo(HaveOccurred(), "node %s", n.name)
+	return moves
 }
 
 // expectedNode is what node n should publish, from Mokka's state rather than
@@ -308,9 +354,12 @@ func expectedNode(ctx context.Context, h *harness.Harness, n topographNode) topo
 	for _, d := range nics.Netdevs {
 		slots[strings.ToLower(d.Address)] = d.Slot
 	}
+	// The resolved state holds the declared GPU addresses; Topograph reads
+	// them after the agent moves any domain the host uses.
+	moves := domainMoves(ctx, n)
 	gpus := make(map[string]int, len(nics.GPUs))
 	for _, g := range nics.GPUs {
-		gpus[topograph.NormalizeBusID(g.Address)] = int(g.Index)
+		gpus[topograph.MoveDomain(g.Address, moves)] = int(g.Index)
 	}
 	Expect(gpus).NotTo(BeEmpty(), "the resolved NIC state of %s has no GPU", n.name)
 

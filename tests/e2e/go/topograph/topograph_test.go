@@ -17,6 +17,7 @@ func TestRepositoryLockIsValid(t *testing.T) {
 	l, err := LoadLock(filepath.Join("..", "..", "topograph.lock.json"))
 	require.NoError(t, err)
 	require.Equal(t, "nodenictopologies.v1alpha1.topograph.run", l.API.QualifiedResource())
+	require.Equal(t, "nodenictopologies.topograph.run", l.API.CRDName())
 	require.Equal(t, map[string]any{"addons": map[string]any{"nicTopology": map[string]any{"enabled": true}}},
 		l.API.AddonValues(map[string]any{"enabled": true}))
 }
@@ -183,4 +184,31 @@ func TestGPUProblemMatchesAnyDomainWidth(t *testing.T) {
 	n, _ := node()
 	require.Empty(t, n.GPUProblem("nic0", "00000009:06:00.0", 1))
 	require.Equal(t, "slot nic0: GPU 1 at 0009:06:00.0, want GPU 0", n.GPUProblem("nic0", "0009:06:00.0", 0))
+}
+
+func TestDomainMoves(t *testing.T) {
+	t.Parallel()
+	moves, err := ParseDomainMoves([]byte("remaps:\n- {from: \"0000\", to: \"0001\", reason: synthetic}\n"))
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"0000": "0001"}, moves)
+	require.Equal(t, "0001:03:00.0", MoveDomain("00000000:03:00.0", moves))
+	require.Equal(t, "0008:06:00.0", MoveDomain("0008:06:00.0", moves))
+
+	none, err := ParseDomainMoves(nil)
+	require.NoError(t, err)
+	require.Empty(t, none)
+
+	_, err = ParseDomainMoves([]byte("remaps:\n- {from: \"0\", to: \"0001\"}\n"))
+	require.Error(t, err)
+}
+
+func TestMergeValuesKeepsNestedKeys(t *testing.T) {
+	t.Parallel()
+	values := map[string]any{"nodeDataBroker": map[string]any{"nodeSelector": map[string]string{"k": "v"}}}
+	api := API{ValuesKey: "nodeDataBroker.addons.nicTopology"}
+	MergeValues(values, api.AddonValues(map[string]any{"enabled": true}))
+	require.Equal(t, map[string]any{"nodeDataBroker": map[string]any{
+		"nodeSelector": map[string]string{"k": "v"},
+		"addons":       map[string]any{"nicTopology": map[string]any{"enabled": true}},
+	}}, values)
 }
