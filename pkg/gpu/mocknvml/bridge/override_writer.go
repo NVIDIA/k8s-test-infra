@@ -120,6 +120,12 @@ func (overrideWriter) SetPowerSmoothingProfileParam(
 	return mockctl.SetPowerSmoothingProfileParam(engine.ConfigOverridePath(), index, profileID, param, value)
 }
 
+// SetAdaptiveTGPRequest records the request nvmlDeviceSetAdaptiveTgpMode_v1
+// applied.
+func (overrideWriter) SetAdaptiveTGPRequest(index int, enabled bool) error {
+	return mockctl.SetAdaptiveTGPRequest(engine.ConfigOverridePath(), index, enabled)
+}
+
 // SetAccountingMode records the mode nvmlDeviceSetAccountingMode applied.
 func (overrideWriter) SetAccountingMode(index int, enabled bool) error {
 	return mockctl.SetAccountingMode(engine.ConfigOverridePath(), index, enabled)

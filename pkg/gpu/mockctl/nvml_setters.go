@@ -114,6 +114,18 @@ func powerSmoothingPatch(fields map[string]any) map[string]any {
 	return map[string]any{"power": map[string]any{"smoothing": fields}}
 }
 
+// SetAdaptiveTGPRequest persists the in-band Adaptive TGP Mode request
+// nvmlDeviceSetAdaptiveTgpMode_v1 applied. The administrator policy stays the
+// profile's.
+func SetAdaptiveTGPRequest(path string, index int, enabled bool) error {
+	return mutateDevice(path, func(d *Doc) error {
+		d.SetFields(Target{Index: index}, map[string]any{
+			"power": map[string]any{"adaptive_tgp": map[string]any{"requested": enableState(enabled)}},
+		})
+		return nil
+	})
+}
+
 // SetAccountingMode persists whether per-process accounting is enabled on one
 // device. Disabling also records an empty terminated list, because turning
 // accounting off clears every record the driver held.

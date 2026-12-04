@@ -516,6 +516,19 @@ typedef struct nvmlDevicePowerMizerModes_v1_st
 } nvmlDevicePowerMizerModes_v1_t;
 _Static_assert(sizeof(nvmlDevicePowerMizerModes_v1_t) == 12,
                "nvmlDevicePowerMizerModes_v1_t must stay 12 bytes to match the go-nvml ABI");
+/* Adaptive TGP Mode state, filled whole by the getter. The struct carries no
+ * version member: the entry point names it. Layout matches go-nvml's
+ * pkg/nvml/nvml.h (v1), pinned by power_policy_layout_test.go. */
+typedef struct nvmlAdaptiveTgpModeInfo_v1_st
+{
+    nvmlEnableState_t inBandEnableRequest;   //!< OUT: in-band enable requested
+    nvmlEnableState_t featureAllowedByAdmin; //!< OUT: allowed by the out-of-band administrator
+    nvmlEnableState_t adminOverrideEnabled;  //!< OUT: out-of-band override active
+    nvmlEnableState_t enablementStatus;      //!< OUT: enablement after arbitration
+    unsigned int      adjustedLimitMw;       //!< OUT: adjusted base power, valid only when enabled
+} nvmlAdaptiveTgpModeInfo_v1_t;
+_Static_assert(sizeof(nvmlAdaptiveTgpModeInfo_v1_t) == 20,
+               "nvmlAdaptiveTgpModeInfo_v1_t must stay 20 bytes to match the go-nvml ABI");
 typedef struct nvmlDramEncryptionInfo_st                    nvmlDramEncryptionInfo_t;
 /* ECC error counts - full definition needed by bridge */
 typedef struct nvmlEccErrorCounts_st {
@@ -1657,7 +1670,6 @@ typedef struct
  * functions a real implementation needs the full struct body, copied verbatim
  * from go-nvml's pkg/nvml/nvml.h.
  */
-typedef struct nvmlAdaptiveTgpModeInfo_v1_st                            nvmlAdaptiveTgpModeInfo_v1_t;
 typedef struct nvmlEventSetGetContextCount_v1_st                        nvmlEventSetGetContextCount_v1_t;
 typedef struct nvmlEventSetGetContextData_v1_st                         nvmlEventSetGetContextData_v1_t;
 typedef struct nvmlEventSetGetContextInfo_v1_st                         nvmlEventSetGetContextInfo_v1_t;

@@ -433,6 +433,36 @@ type PowerConfig struct {
 	// `nvidia-smi power-smoothing` drives. Absent still models the feature on
 	// Blackwell and newer, disabled and with all-zero presets.
 	Smoothing *PowerSmoothingConfig `json:"smoothing,omitempty"`
+
+	// AdaptiveTGP opts a Rubin or newer device into Adaptive TGP Mode. Absent
+	// means the device declines it, which is what the captured VR NVL72 tray
+	// does.
+	AdaptiveTGP *AdaptiveTGPConfig `json:"adaptive_tgp,omitempty"`
+}
+
+// AdaptiveTGPConfig models Adaptive TGP Mode, which gives the two binned GPUs
+// of one module tailored power budgets. Only the reported and persisted state
+// is simulated; it does not change the enforced power limit.
+type AdaptiveTGPConfig struct {
+	// Supported opts the device in. It has no effect before Rubin.
+	Supported bool `json:"supported,omitzero"`
+
+	// Requested is the in-band request, "enabled" or "disabled"; anything
+	// else is disabled. nvmlDeviceSetAdaptiveTgpMode_v1 writes it.
+	Requested string `json:"requested,omitempty"`
+
+	// AllowedByAdmin is whether the out-of-band administrator allows the
+	// feature. Unset is allowed, so an opted-in device honours the in-band
+	// request.
+	AllowedByAdmin *bool `json:"allowed_by_admin,omitempty"`
+
+	// AdminOverride is whether the out-of-band administrator forces the
+	// feature on regardless of the in-band request.
+	AdminOverride bool `json:"admin_override,omitzero"`
+
+	// AdjustedLimitMW is the base power limit the feature assigns while it is
+	// enabled. Unset, the device's default power limit is reported.
+	AdjustedLimitMW uint32 `json:"adjusted_limit_mw,omitzero"`
 }
 
 // PowerSmoothingConfig models power smoothing, which holds the module's power

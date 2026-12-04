@@ -103,6 +103,9 @@ type OverrideWriter interface {
 	// profile. The value has already been validated for param.
 	SetPowerSmoothingProfileParam(index int, profileID uint32, param PowerSmoothingParam, value float64) error
 
+	// SetAdaptiveTGPRequest records the in-band Adaptive TGP Mode request.
+	SetAdaptiveTGPRequest(index int, enabled bool) error
+
 	// SetAccountingMode records whether per-process accounting is enabled.
 	// Disabling also empties the terminated records, because turning
 	// accounting off clears every record the driver held.
