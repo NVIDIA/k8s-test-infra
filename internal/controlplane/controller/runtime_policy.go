@@ -14,6 +14,7 @@ import (
 
 	mokkav1alpha1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	sgpupolicy "github.com/NVIDIA/k8s-test-infra/internal/sgpu/policy"
+	sgpupublication "github.com/NVIDIA/k8s-test-infra/internal/sgpu/publication"
 	sgpustatus "github.com/NVIDIA/k8s-test-infra/internal/sgpu/status"
 	mokkalisters "github.com/NVIDIA/k8s-test-infra/pkg/generated/listers/api/v1alpha1"
 )
@@ -177,6 +178,42 @@ func (v *runtimePolicyView) nodeRuntime(
 			zap.Int32("gpuIndex", gpu.Index), zap.Strings("policies", policyNames(evaluation.Applied(at))))
 	}
 	return runtimes, nil
+}
+
+// rackManifest lists the inputs of a rack's runtime state from the caches. It
+// returns nil while the cached inventory or profile is not the one the rack
+// was rendered from, which keeps the published state until a later status
+// reconcile of the rack finds them matching.
+func (v *runtimePolicyView) rackManifest(rack *mokkav1alpha1.SGPURack) (*sgpupublication.Manifest, error) {
+	inventory, err := v.inventories.Get(rack.Spec.InventoryRef.Name)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get inventory %q from cache: %w", rack.Spec.InventoryRef.Name, err)
+	}
+
+	// The policy decisions and the manifest must see the same profiles.
+	profiles, err := v.referencedProfiles(inventory)
+	if err != nil {
+		return nil, err
+	}
+
+	evaluation, err := v.evaluateInventory(inventory.Name, inventory, profiles)
+	if err != nil {
+		return nil, err
+	}
+
+	manifest, err := sgpupublication.RackManifest(rack, inventory, profiles[rack.Spec.ProfileRef.Name], evaluation)
+	if errors.Is(err, sgpupublication.ErrStaleInputs) {
+		zap.L().Debug("Rack inputs are stale", zap.String("rack", rack.Name), zap.Error(err))
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list the inputs of rack %q: %w", rack.Name, err)
+	}
+
+	return &manifest, nil
 }
 
 // renderedInventory returns the cached inventory when it is the instance the

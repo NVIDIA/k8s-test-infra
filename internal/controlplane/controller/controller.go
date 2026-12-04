@@ -499,7 +499,7 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 		case statusInventory:
 			return reconcileInventoryStatus(ctx, snapshot, statusReconciler, projection, results, key)
 		case statusRack:
-			return reconcileRackStatus(ctx, snapshot, statusReconciler, projection, key)
+			return reconcileRackStatus(ctx, snapshot, runtimePolicies, statusReconciler, projection, key)
 		case statusRuntimePolicies:
 			return reconcileRuntimePolicyStatus(ctx, runtimePolicies, runtimePolicyStatus, key.name)
 		default:
@@ -844,7 +844,9 @@ func processNext[T comparable](
 // informer view moved while it ran; its rate-limited retry is routine rather
 // than a failure.
 func routineRequeue(err error) bool {
-	return errors.Is(err, sgpuinventory.ErrRackCacheStale) || errors.Is(err, sgpuinventory.ErrAllocationInputChanged)
+	return errors.Is(err, sgpuinventory.ErrRackCacheStale) ||
+		errors.Is(err, sgpuinventory.ErrAllocationInputChanged) ||
+		errors.Is(err, sgpustatus.ErrManifestBehind)
 }
 
 // keyField formats a queue key for log entries. %+v names the fields of plain
