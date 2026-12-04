@@ -62,11 +62,9 @@ then removes the setup. Kubernetes reads 0 and "0%" alike as no surge. */}}
 {{- fail "updateStrategy.rollingUpdate.maxSurge cannot be used with nodeAgent.containerRuntime: the old node pod's revert would remove the new one's setup" }}
 {{- end }}
 {{- /* Two agents on a node would each replace the other's simulated network
-ports. The beta gate is on unless set false, itself or through AllBeta. */}}
+ports. */}}
 {{- $netdevSlots := get (fromYaml (include "nvml-mock.nicSlots" .)) "slots" | default list }}
-{{- $gates := .Values.featureGates | default dict }}
-{{- $netdevGate := dig "NodeNetworkSurfaces" (dig "AllBeta" true $gates) $gates }}
-{{- $netdev := and $netdevSlots (ne (toString $netdevGate) "false") }}
+{{- $netdev := and $netdevSlots (include "nvml-mock.nodeNetworkSurfaces" .) }}
 {{- if and $netdev (gt $maxSurge 0.0) }}
 {{- fail "updateStrategy.rollingUpdate.maxSurge cannot be used with NIC slots and the NodeNetworkSurfaces feature gate: two node pods would replace each other's network ports" }}
 {{- end }}
