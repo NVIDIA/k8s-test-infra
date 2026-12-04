@@ -80,7 +80,13 @@ type lldpLoop struct {
 	// after the next failure.
 	retry   <-chan time.Time
 	backoff time.Duration
+	// unanswered counts the reads in a row the running lldpd didn't answer.
+	unanswered int
 }
+
+// maxUnanswered is how many reads in a row a running lldpd may leave
+// unanswered before it is taken as wedged and started again.
+const maxUnanswered = 3
 
 // runLLDP keeps the node's lldpd on the live scale-out ports, sends each
 // scale-out port's switch announcement every interval, and reads lldpd's
@@ -138,7 +144,7 @@ func (l *lldpLoop) sync(ctx context.Context) {
 		l.failed(err)
 		return
 	}
-	l.ifaces, l.exited = names, exited
+	l.ifaces, l.exited, l.unanswered = names, exited, 0
 	l.s.lldpStarted()
 	l.s.announceAll(lldpTTL)
 }
@@ -184,9 +190,18 @@ func (l *lldpLoop) check(ctx context.Context) time.Duration {
 	}
 	got, err := l.s.lldpd.Neighbors(ctx)
 	if err != nil {
+		l.unanswered++
+		if l.unanswered >= maxUnanswered {
+			// Alive but wedged: its exit would never come, so the
+			// neighbors would age out on every port.
+			l.stop()
+			l.failed(fmt.Errorf("lldpd didn't answer %d reads in a row: %w", maxUnanswered, err))
+			return l.s.timing.checkPending
+		}
 		l.s.lldpDown("lldpd doesn't answer: " + err.Error())
 		return l.s.timing.checkPending
 	}
+	l.unanswered = 0
 	l.backoff = l.s.timing.restartMin
 	missing := l.s.setNeighbors(got)
 	for _, n := range missing {
@@ -249,7 +264,12 @@ func (s *Simulator) sendLLDP(p liveports.Port, ttl uint16) bool {
 	if p.Switch == "" || s.links == nil {
 		return false
 	}
-	if err := s.links.SendLLDP(p.Name, lldpdu(p.Switch, p.SwitchPort, ttl)); err != nil {
+	pdu, err := lldpdu(p.Switch, p.SwitchPort, ttl)
+	if err != nil {
+		zap.L().Warn("LLDP announcement not sent", zap.String("port", p.Name), zap.Error(err))
+		return false
+	}
+	if err := s.links.SendLLDP(p.Name, pdu); err != nil {
 		zap.L().Warn("LLDP announcement not sent", zap.String("port", p.Name), zap.Error(err))
 		return false
 	}

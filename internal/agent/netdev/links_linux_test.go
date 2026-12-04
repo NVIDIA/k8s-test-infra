@@ -193,7 +193,7 @@ func TestKernelLinksSendLLDPToTheNodeEnd(t *testing.T) {
 		return err == nil && l.Attrs().OperState == netlink.OperUp
 	}, 5*time.Second, 10*time.Millisecond)
 
-	require.NoError(t, k.SendLLDP("enp3s0f0np0", lldpdu("leaf-plane0", "swp1", lldpTTL)))
+	require.NoError(t, k.SendLLDP("enp3s0f0np0", mustLLDPDU(t, "leaf-plane0", "swp1", lldpTTL)))
 
 	buf := make([]byte, 1500)
 	n, _, err := unix.Recvfrom(fd, buf, 0)
@@ -201,14 +201,15 @@ func TestKernelLinksSendLLDPToTheNodeEnd(t *testing.T) {
 	frame := buf[:n]
 	far, err := k.far.LinkByName("enp3s0f0np0")
 	require.NoError(t, err)
-	require.Equal(t, []byte(lldpMulticast), frame[:6])
+	require.Equal(t, []byte{0x01, 0x80, 0xc2, 0x00, 0x00, 0x0e}, frame[:6], "nearest-bridge group address")
 	require.Equal(t, []byte(far.Attrs().HardwareAddr), frame[6:12])
+	require.Equal(t, []byte{0x88, 0xcc}, frame[12:14], "LLDP EtherType")
 	nb, ttl, err := decodeLLDPDU(frame[14:])
 	require.NoError(t, err)
 	require.Equal(t, neighbor{Switch: "leaf-plane0", Port: "swp1"}, nb)
 	require.EqualValues(t, lldpTTL, ttl)
 
-	require.Error(t, k.SendLLDP("enp3s0f1np1", lldpdu("leaf-plane1", "swp1", lldpTTL)), "no such port")
+	require.Error(t, k.SendLLDP("enp3s0f1np1", mustLLDPDU(t, "leaf-plane1", "swp1", lldpTTL)), "no such port")
 }
 
 func htons(v uint16) uint16 { return v<<8 | v>>8 }

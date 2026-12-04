@@ -6,11 +6,13 @@ package netdev
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -34,9 +36,10 @@ type fakeLinks struct {
 	ops     []string
 	tries   int
 	closed  bool
-	// heard is the neighbor each node end last got an LLDPDU from; muted
-	// ports drop what is sent on them.
-	heard map[string]neighbor
+	// heard holds the neighbors each node end got an LLDPDU from, as lldpd
+	// keeps them: by chassis and port ID, until a shutdown LLDPDU from the
+	// same pair. muted ports drop what is sent on them.
+	heard map[string]map[string]neighbor
 	muted map[string]bool
 	sent  int
 	// onDelete, when set, runs before a link is deleted.
@@ -46,7 +49,7 @@ type fakeLinks struct {
 func newFakeLinks() *fakeLinks {
 	return &fakeLinks{
 		links: map[string]link{}, foreign: map[string]bool{}, failing: map[string]error{},
-		heard: map[string]neighbor{}, muted: map[string]bool{},
+		heard: map[string]map[string]neighbor{}, muted: map[string]bool{},
 	}
 }
 
@@ -96,19 +99,35 @@ func (f *fakeLinks) SendLLDP(name string, pdu []byte) error {
 	if err != nil {
 		return err
 	}
+	// The chassis ID's value follows its 2-octet header and subtype.
+	key := fmt.Sprintf("%x/%s", pdu[3:9], n.Port)
 	if ttl == 0 {
-		delete(f.heard, name)
-	} else {
-		f.heard[name] = n
+		delete(f.heard[name], key)
+		return nil
 	}
+	if f.heard[name] == nil {
+		f.heard[name] = map[string]neighbor{}
+	}
+	f.heard[name][key] = n
 	return nil
 }
 
+// heardOn returns the neighbor a node end holds, when it holds one.
 func (f *fakeLinks) heardOn(name string) (neighbor, bool) {
+	all := f.heardAll(name)
+	if len(all) == 0 {
+		return neighbor{}, false
+	}
+	return all[0], true
+}
+
+// heardAll returns every neighbor a node end holds, sorted.
+func (f *fakeLinks) heardAll(name string) []neighbor {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	n, ok := f.heard[name]
-	return n, ok
+	all := slices.Collect(maps.Values(f.heard[name]))
+	slices.SortFunc(all, func(a, b neighbor) int { return strings.Compare(a.Switch+"/"+a.Port, b.Switch+"/"+b.Port) })
+	return all
 }
 
 func (f *fakeLinks) sentCount() int {
