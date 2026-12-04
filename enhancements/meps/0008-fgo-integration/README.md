@@ -1069,8 +1069,8 @@ POST /v1alpha1/racks/state:batchGet
 ```json
 {
   "racks": [
-    {"name": "dev-ci-0-3f9c2a17b04e", "uid": "<rack UID>", "minRackPublishedGeneration": 13},
-    {"name": "dev-ci-7-9b1e04c2a6d1", "uid": "<rack UID>", "minRackPublishedGeneration": 4}
+    {"name": "dev-ci-0-3f9c2a17b04e", "uid": "<rack UID>", "minPublishedGeneration": 13},
+    {"name": "dev-ci-7-9b1e04c2a6d1", "uid": "<rack UID>", "minPublishedGeneration": 4}
   ]
 }
 ```
@@ -1144,7 +1144,7 @@ A rack's state is compiled from the published generation it names. For each rack
 - A rack the replica can't serve at that generation yet, because its cache is behind, comes back `NotReady`, 
 - and a rack it doesn't know under that name and UID comes back `NotFound`, without failing the rest of the batch. 
 
-Only a replica that isn't ready at all answers `503`, and the data plane retries the batch with backoff. 
+Only a replica that isn't ready at all answers `503`, and the data plane retries the batch with backoff. A rack that fails for another reason than a lagging cache, such as a bug, fails the whole batch with `500`: a retry wouldn't fix it, so it must not read as `NotReady`. Every answer that fails the whole request is an error with the HTTP status `code`, a `reason` that identifies the failure, such as `TooManyRacks` or `TooManyBatches`, a `message`, and `details` that belong to the reason, such as how long a `429` asks the data plane to wait.
 
 This is [MEP0001's minimum-generation check](../0001-mokka-control-plane/README.md#runtime-view-computation-and-delivery), applied per rack. Each Node entry names the Kubernetes Node bound to the slot and its assignment generation, and the data plane applies [the node daemon's ordering](../0001-mokka-control-plane/README.md#node-agent) to each Node: it accepts a Node's state only if the pair of assignment generation and rack published generation doesn't go backwards. The control plane lists a bound Node with its GPUs as soon as the rack's published state includes the binding, without waiting for the Node's projection. The rack holds the binding, and the data plane orders each Node by that pair, so a Node whose projection fails doesn't hold back its rack. The control plane keeps a Node whose binding it's releasing, marked `releasing`, until the data plane has [removed what it published](#publishing-the-gpus). The endpoint is a batch form of the per-Node one the node daemon polls.
 

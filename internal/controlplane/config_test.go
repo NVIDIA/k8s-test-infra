@@ -19,6 +19,7 @@ func TestDefaultConfig(t *testing.T) {
 	require.Equal(t, controlplane.ServerConfig{
 		ListenAddr:      ":8080",
 		ShutdownTimeout: 5 * time.Second,
+		RackAPI:         controlplane.RackAPIConfig{MaxConcurrentBatches: 8, MaxRacksPerBatch: 100},
 	}, cfg.Server)
 	require.Equal(t, controlplane.KubernetesConfig{QPS: 50, Burst: 100}, cfg.Kubernetes)
 	require.Equal(t, controlplane.LeaderElectionConfig{
