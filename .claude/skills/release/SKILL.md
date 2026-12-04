@@ -149,7 +149,7 @@ attaches any existing PR whose head branch has the same name, fork PRs
 included. If that happens, run `gh stack unstack --local`, rename the branches,
 and init again. Later pushes go through `gh stack push --remote upstream`.
 
-Write the PR bodies with `.github/pull_request_template.md`. The prep PR's body
+Write the PR bodies with `.github/PULL_REQUEST_TEMPLATE.md`. The prep PR's body
 covers the fragment corrections with reasons, the fold counts, gate results, and
 a "For the release engineer" list of anything that needs a decision. The bump
 PR says it merges after the tag.
@@ -187,9 +187,9 @@ PR says it merges after the tag.
 
 ## Phase 4: Check the tag pipeline
 
-Three runs start from the tag: `nvml-mock Publish`,
-`Mokka Control Plane Publish` and `helm-publish`
-(`gh run list --branch vX.Y.Z`). Watch them in the background. When all three
+Four runs start from the tag: `nvml-mock Publish`,
+`Mokka Control Plane Publish`, `Mokka KWOK Publish` and `helm-publish`
+(`gh run list --branch vX.Y.Z`). Watch them in the background. When all four
 succeed, run:
 
 ```bash
@@ -197,8 +197,9 @@ make verify-release RELEASE_VERSION=X.Y.Z
 ```
 
 It checks the runs, platforms, `X.Y` and `latest` tags, chart versions, every
-cosign signature and every SBOM attestation. Every line must be `ok:`. Keep the
-output for the issue.
+cosign signature and every SBOM attestation. The `mokka-kwok` image is checked
+only when the tag has `mokka-kwok-publish.yaml`, and v0.8.0 and earlier do
+not. Every line must be `ok:`. Keep the output for the issue.
 
 If a publish run failed, read its log (`gh run view <id> --log-failed`)
 before acting. `references/gotchas.md` has the known failures. Before rerunning,
