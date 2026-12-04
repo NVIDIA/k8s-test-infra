@@ -525,9 +525,6 @@ spec:
             - --imex-channel-host-path={{ .Values.nri.overlay.hostPath }}/driver/dev/nvidia-caps-imex-channels
             - --infiniband-annotation={{ .Values.nri.infinibandAnnotation }}
             - --excluded-namespaces={{ .Release.Namespace }},kube-system{{- range .Values.nri.excludedNamespaces }},{{ . }}{{- end }}
-            {{- with dig "hostSys" "podSelectors" list .Values.nri }}
-            - {{ printf "--host-sys-pod-selectors=%s" (toJson .) | quote }}
-            {{- end }}
             - --node-name=$(NODE_NAME)
             - --health-addr=:{{ .Values.nri.healthPort }}
             - --agent-staged-url=http://127.0.0.1:9091/stagedz

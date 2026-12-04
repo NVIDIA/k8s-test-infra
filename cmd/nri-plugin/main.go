@@ -259,11 +259,6 @@ func hostSysFlags(defaults nri.Config) []cli.Flag {
 			Sources: cli.EnvVars("MOKKA_NRI_HOST_SYS_LABEL"),
 			Usage:   "pod label key; value true selects a container that mounts the node's /sys for the simulated node",
 		},
-		&cli.StringFlag{
-			Name:    "host-sys-pod-selectors",
-			Sources: cli.EnvVars("MOKKA_NRI_HOST_SYS_POD_SELECTORS"),
-			Usage:   "JSON list of Kubernetes label selectors; a pod matching any of them is selected as if it carried the host-sys label",
-		},
 	}
 }
 
@@ -277,14 +272,6 @@ func configFrom(cmd *cli.Command) (nri.Config, error) {
 	mode, err := inject.ParseDeviceInjectionMode(cmd.String("device-injection-mode"))
 	if err != nil {
 		return nri.Config{}, err
-	}
-
-	// Fail open: a selector that does not parse is dropped, and Dropped
-	// makes readiness say so, rather than stopping GPU injection on the node.
-	selectors, selectorErr := inject.ParseHostSysSelectors(cmd.String("host-sys-pod-selectors"))
-	dropped := ""
-	if selectorErr != nil {
-		dropped = selectorErr.Error()
 	}
 
 	memoryNodes := ""
@@ -301,7 +288,6 @@ func configFrom(cmd *cli.Command) (nri.Config, error) {
 		PluginIndex:     cmd.String("plugin-index"),
 		AgentStagedURL:  cmd.String("agent-staged-url"),
 		StagingLockPath: cmd.String("staging-lock-path"),
-		Dropped:         dropped,
 		Inject: inject.Config{
 			HostOverlayPath:       cmd.String("overlay-host-path"),
 			ContainerOverlayPath:  cmd.String("overlay-mount-path"),
@@ -321,7 +307,6 @@ func configFrom(cmd *cli.Command) (nri.Config, error) {
 			Shims:                 cmd.StringSlice("ld-preload-shims"),
 			NodeNetworkSurfaces:   features.Enabled(features.NodeNetworkSurfaces),
 			HostSysLabel:          cmd.String("host-sys-label"),
-			HostSysSelectors:      selectors,
 		},
 	}, nil
 }
@@ -349,10 +334,6 @@ func run(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	if cfg.Dropped != "" {
-		logger.Error("dropping host /sys pod selectors that do not parse; the others and the host-sys label still apply, and readiness fails until they are fixed",
-			zap.String("dropped", cfg.Dropped))
-	}
 
 	logger.Info("starting nri plugin",
 		zap.String("overlay_host_path", cfg.Inject.HostOverlayPath),
@@ -362,7 +343,6 @@ func run(ctx context.Context, cmd *cli.Command) error {
 		zap.Strings("excluded_namespaces", cfg.Inject.ExcludedNamespaces),
 		zap.Bool("node_network_surfaces", cfg.Inject.NodeNetworkSurfaces),
 		zap.String("host_sys_label", cfg.Inject.HostSysLabel),
-		zap.String("host_sys_pod_selectors", cmd.String("host-sys-pod-selectors")),
 	)
 
 	signalCtx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
