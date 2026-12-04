@@ -116,10 +116,14 @@ For the same containers, the NRI plugin has the runtime add read-only,
 `nosuid`, `nodev`, `noexec` overlay mounts over parts of the `/sys` they mount,
 whose upper entries come from `/var/lib/nvml-mock/sys-layer`; it skips a
 `/sys` mount shared with the node, where those mounts would reach the node.
-While the gate is on, the NRI sidecar mounts the node's `/sys` read-only to
-check that a port's interface exists. Before the plugin adds any of these
+While the gate is on, and only on nodes whose profile declares NIC slots,
+the NRI sidecar mounts only the node's `/sys/devices/virtual/net`,
+read-only, to check that a port's interface exists. Before the plugin adds any of these
 overlays, the node agent mounts one, once, in a child process with a private
-mount namespace, to check that the kernel accepts it.
+mount namespace, to check that the kernel accepts it. On the same nodes, unless
+`nodeAgent.rdmaModules.load` is false, the node agent mounts the node's
+`/lib/modules` read-only and loads the `ib_core` and `ib_uverbs` kernel modules
+where the kernel lacks their `/sys/class` directories; it never unloads them.
 
 Inputs come from the operator installing the chart rather than from untrusted
 third parties, so validation is scoped accordingly: chart values are checked

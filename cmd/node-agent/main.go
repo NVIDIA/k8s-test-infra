@@ -154,6 +154,17 @@ func startCommand() *cli.Command {
 			// Empty disables the gate; the chart sets it when NRI is enabled.
 			// It must sit outside the injected overlay, or any workload could
 			// hold the lock and stall staging.
+			// The node's /lib/modules must be mounted at the same path.
+			&cli.BoolFlag{
+				Name:    "load-rdma-modules",
+				Sources: cli.EnvVars("MOKKA_LOAD_RDMA_MODULES"),
+				Usage:   "load ib_core and ib_uverbs on a node whose kernel lacks /sys/class/infiniband or infiniband_verbs, so selected containers get the simulated RDMA classes (NodeNetworkSurfaces)",
+			},
+			&cli.StringFlag{
+				Name:    "stale-ports-path",
+				Sources: cli.EnvVars("MOKKA_STALE_PORTS_PATH"),
+				Usage:   "file where the NRI plugin lists the running selected containers that need a restart to see their re-created ports; each change is a Warning Event ('' watches none)",
+			},
 			&cli.StringFlag{
 				Name:    "staging-lock-path",
 				Sources: cli.EnvVars("MOKKA_AGENT_STAGING_LOCK_PATH"),
@@ -294,6 +305,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		zap.String("container_runtime_systemd_unit", cmd.String("container-runtime-systemd-unit")),
 		zap.String("container_runtime_nri_socket", cmd.String("container-runtime-nri-socket")),
 		zap.String("host_fs", cmd.String("host-fs")),
+		zap.Bool("load_rdma_modules", cmd.Bool("load-rdma-modules")),
 		zap.Bool("numa_simulation", cmd.Bool("numa-simulation")),
 		zap.String("numa_topology_manager_policy", cmd.String("numa-topology-manager-policy")),
 		zap.String("numa_cpu_manager_policy", cmd.String("numa-cpu-manager-policy")),
@@ -349,6 +361,10 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	g, gctx := errgroup.WithContext(signalCtx)
 	g.Go(func() error { return healthSrv.Run(gctx) })
 	g.Go(func() error { return a.Run(gctx) })
+	g.Go(func() error {
+		sysoverlay.WatchStalePorts(gctx, cmd.String("stale-ports-path"), staleCheckInterval, events)
+		return nil
+	})
 	return g.Wait()
 }
 
@@ -366,6 +382,10 @@ func nodeEnrichers(h *host.Host, networkGate, ibSimulated, numaSimulation bool) 
 	}
 	return enrichers
 }
+
+// staleCheckInterval paces the reading of the NRI plugin's list of
+// containers that need a restart.
+const staleCheckInterval = 10 * time.Second
 
 // simulatorDeps are what the simulators take from the agent's setup beyond
 // the command line.
@@ -396,6 +416,7 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 		PluginLockPath:  deps.pluginLock,
 		Events:          deps.events,
 		StagingLockPath: cmd.String("staging-lock-path"),
+		LoadRDMAModules: cmd.Bool("load-rdma-modules"),
 	})
 	if err != nil {
 		return nil, err
@@ -435,6 +456,9 @@ type surfaceOptions struct {
 	Events agent.Events
 	// StagingLockPath is the agent's staging lock.
 	StagingLockPath string
+	// LoadRDMAModules loads the RDMA modules a node without RDMA hardware
+	// lacks.
+	LoadRDMAModules bool
 }
 
 // failOpenSurfaces builds the simulators that report on the Board instead of
@@ -450,15 +474,21 @@ func failOpenSurfaces(h *host.Host, board *health.Board, opts surfaceOptions) ([
 	if err != nil {
 		return nil, err
 	}
-	return []agent.Simulator{
-		procDriver,
-		sysoverlay.New(h, sysoverlay.Options{
-			Enabled:         opts.Enabled,
-			Events:          opts.Events,
-			Board:           board,
-			StagingLockPath: opts.StagingLockPath,
-		}),
-	}, nil
+	var loadModule func(string) error
+	if opts.LoadRDMAModules {
+		loadModule = sysoverlay.Modprobe
+	}
+	sysOverlay, err := sysoverlay.New(h, sysoverlay.Options{
+		Enabled:         opts.Enabled,
+		Events:          opts.Events,
+		Board:           board,
+		StagingLockPath: opts.StagingLockPath,
+		LoadModule:      loadModule,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return []agent.Simulator{procDriver, sysOverlay}, nil
 }
 
 // criOptions builds the cri simulator's options: without --container-runtime

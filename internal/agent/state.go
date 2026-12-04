@@ -646,12 +646,3 @@ func (s *State) RDMAFabric() bool {
 	}
 	return s.NodeShape.Network.IBEnabled
 }
-
-// DeclaresNICSlots reports whether the node's profile declares NIC slots:
-// they resolved into NIC instances, or the declaration failed and the node
-// runs without the NICs it asked for. MEP-0014's node surfaces, behind the
-// NodeNetworkSurfaces gate, apply only to such nodes; a GPU-only profile
-// never declares slots and keeps Mokka's behavior from before them.
-func (s *State) DeclaresNICSlots() bool {
-	return len(s.NICs.Instances) > 0 || s.NICError != ""
-}

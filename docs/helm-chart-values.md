@@ -111,6 +111,7 @@ Kubernetes: `>= 1.28.0-0`
 | nodeAgent.logging.format | string | `"json"` | Log encoding for the node agent. |
 | nodeAgent.logging.level | string | `"info"` | Log level for the node agent. |
 | nodeAgent.nriStartupTimeoutSeconds | int | `120` |  |
+| nodeAgent.rdmaModules.load | bool | `true` | Load the RDMA kernel modules a node lacks for the simulated RDMA classes. |
 | nodeAgent.readinessProbe | object | `{"httpGet":{"path":"/readyz","port":"health"}}` | Readiness probe; /readyz reports whether every simulator is serving. Set to null to disable. |
 | nodeAgent.readinessProbe.httpGet.path | string | `"/readyz"` | Readiness probe endpoint path. |
 | nodeAgent.readinessProbe.httpGet.port | string | `"health"` | Readiness probe endpoint port name or number. |

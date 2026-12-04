@@ -14,6 +14,12 @@ could hold the lock and stall staging. */}}
 while the NodeNetworkSurfaces feature gate is on ($netdev), listens here for
 lldpcli on the node. */}}
 {{- $lldpdSocketDir := "/run/nvml-mock/lldpd" }}
+{{- /* dig: an upgrade with --reuse-values renders without the key. */}}
+{{- /* The NRI plugin lists here the running selected containers that need a
+restart to see their re-created ports; the node agent records it as an Event. */}}
+{{- $staleDir := "/run/nvml-mock-stale" }}
+{{- $stalePorts := and .Values.nri.enabled (include "nvml-mock.mergedSys" .) }}
+{{- $rdmaModules := and .Values.nri.enabled (include "nvml-mock.mergedSys" .) (dig "rdmaModules" "load" true (.Values.nodeAgent | default dict)) }}
 {{- $nriImageOverride := .Values.nri.image | default dict }}
 {{- $nriImage := mergeOverwrite (deepCopy .Values.image) $nriImageOverride }}
 {{- /* The chart digest names the nvml-mock image; it must not pin an NRI repository or tag override. */}}
@@ -218,6 +224,12 @@ spec:
             {{- with include "nvml-mock.featureGates" . }}
             - --feature-gates={{ . }}
             {{- end }}
+            {{- if $rdmaModules }}
+            - --load-rdma-modules
+            {{- end }}
+            {{- if $stalePorts }}
+            - --stale-ports-path={{ $staleDir }}/containers
+            {{- end }}
             {{- if $imexBinaries }}
             - --imex-provided-dir={{ $imexProvidedDir }}
             {{- end }}
@@ -416,6 +428,11 @@ spec:
             - name: lldpd-socket
               mountPath: {{ $lldpdSocketDir }}
             {{- end }}
+            {{- if $stalePorts }}
+            - name: stale-ports
+              mountPath: {{ $staleDir }}
+              readOnly: true
+            {{- end }}
             {{- if .Values.topology.enabled }}
             # Source for the topology document the nvlink simulator stages into
             # the overlay, where the NRI plugin points workloads at it.
@@ -454,6 +471,13 @@ spec:
             # only in practice: nothing here reads it back.
             - name: kernel-log
               mountPath: /dev/kmsg
+            {{- end }}
+            {{- if $rdmaModules }}
+            # The node's kernel modules, at the path modprobe reads, for
+            # ib_core and ib_uverbs on a node without RDMA hardware.
+            - name: kernel-modules
+              mountPath: /lib/modules
+              readOnly: true
             {{- end }}
             # Keep the host root available for disable-and-restore upgrades.
             - name: host-fs
@@ -525,8 +549,9 @@ spec:
             - --imex-channel-host-path={{ .Values.nri.overlay.hostPath }}/driver/dev/nvidia-caps-imex-channels
             - --infiniband-annotation={{ .Values.nri.infinibandAnnotation }}
             - --excluded-namespaces={{ .Release.Namespace }},kube-system{{- range .Values.nri.excludedNamespaces }},{{ . }}{{- end }}
-            {{- if include "nvml-mock.nodeNetworkSurfaces" . }}
+            {{- if include "nvml-mock.mergedSys" . }}
             - --node-sysfs-path=/host/sys
+            - --stale-ports-path={{ $staleDir }}/containers
             {{- end }}
             - --node-name=$(NODE_NAME)
             - --health-addr=:{{ .Values.nri.healthPort }}
@@ -568,18 +593,24 @@ spec:
             - name: staging-gate
               mountPath: {{ $stagingGateDir }}
               readOnly: true
+            {{- if $stalePorts }}
+            - name: stale-ports
+              mountPath: {{ $staleDir }}
+            {{- end }}
             - name: {{ $nriOverlayVolume }}
               mountPath: {{ .Values.nri.overlay.hostPath }}
               readOnly: true
             - name: {{ $nriCDIVolume }}
               mountPath: {{ .Values.nri.cdiSpecDir }}
               readOnly: true
-            {{- if include "nvml-mock.nodeNetworkSurfaces" . }}
-            # The node's /sys, where the plugin checks that a simulated port's
-            # interface exists before it mounts over the kernel's entry for
-            # it; the container's own /sys shows the pod's network namespace.
-            - name: node-sysfs
-              mountPath: /host/sys
+            {{- if include "nvml-mock.mergedSys" . }}
+            # The node's network devices, where the plugin checks that a
+            # simulated port's interface exists before it mounts over the
+            # kernel's entry for it; the container's own /sys shows the pod's
+            # network namespace. Only this directory: readOnly on a hostPath
+            # /sys would leave its submounts, such as /sys/fs/cgroup, writable.
+            - name: node-sysfs-net
+              mountPath: /host/sys/devices/virtual/net
               readOnly: true
             {{- end }}
         {{- end }}
@@ -666,6 +697,12 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 1Mi
+        {{- if $stalePorts }}
+        - name: stale-ports
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        {{- end }}
         {{- if ne .Values.nri.overlay.hostPath "/var/lib/nvml-mock" }}
         - name: nri-overlay
           hostPath:
@@ -677,6 +714,12 @@ spec:
           hostPath:
             path: {{ .Values.nri.cdiSpecDir }}
             type: DirectoryOrCreate
+        {{- end }}
+        {{- if include "nvml-mock.mergedSys" . }}
+        - name: node-sysfs-net
+          hostPath:
+            path: /sys/devices/virtual/net
+            type: Directory
         {{- end }}
         {{- end }}
         {{- if $netdev }}
@@ -724,6 +767,13 @@ spec:
           hostPath:
             path: /dev/kmsg
             type: CharDevice
+        {{- end }}
+        {{- if $rdmaModules }}
+        # No type, as kube-proxy mounts it: a node without /lib/modules still
+        # starts, and the module load fails open.
+        - name: kernel-modules
+          hostPath:
+            path: /lib/modules
         {{- end }}
         - name: host-fs
           hostPath:
