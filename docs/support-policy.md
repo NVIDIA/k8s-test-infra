@@ -55,3 +55,8 @@ earliest.
 Before upgrading, read the
 [changelog](https://github.com/NVIDIA/k8s-test-infra/blob/main/CHANGELOG.md)
 entry of every release between your version and the target.
+
+With the `NodeNetworkSurfaces` gate on, an upgrade re-creates the simulated
+network ports, so restart the node daemons that see the
+[merged `/sys`](components/nri-plugin.md#the-merged-sys) afterwards. A Warning
+Event `SysOverlayStalePorts` in the release namespace names them.

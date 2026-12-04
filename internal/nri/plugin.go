@@ -36,14 +36,19 @@ type Plugin struct {
 	// pluginLock tells the node agent this plugin runs, so the agent keeps
 	// what the plugin injects references to. Run takes it and releases it.
 	pluginLock atomic.Pointer[staginggate.Lock]
+	// served are the running containers given per-port mounts, compared
+	// with the node's ports every staleInterval.
+	served        servedPorts
+	staleInterval time.Duration
 }
 
 // NewPlugin returns a Plugin that will register as cfg describes.
 func NewPlugin(cfg Config) *Plugin {
 	return &Plugin{
-		cfg:         cfg,
-		health:      newPluginHealth(time.Now, wedgeFactor),
-		agentClient: &http.Client{Timeout: agentCheckTimeout},
+		cfg:           cfg,
+		health:        newPluginHealth(time.Now, wedgeFactor),
+		agentClient:   &http.Client{Timeout: agentCheckTimeout},
+		staleInterval: staleCheckInterval,
 	}
 }
 
@@ -152,6 +157,7 @@ func releaseAgentLock(lock *staginggate.Lock) {
 // Run registers with the runtime and serves until ctx is cancelled.
 func (p *Plugin) Run(ctx context.Context) error {
 	defer p.releasePluginLock()
+	go p.watchStale(ctx)
 	var warnings throttle
 	for {
 		p.takePluginLock(zap.L().Warn)
@@ -247,6 +253,9 @@ func (p *Plugin) Configure(_ context.Context, _, runtime, version string) (stub.
 	if p.cfg.MemoryNodes != "" {
 		events.Set(api.Event_UPDATE_CONTAINER)
 	}
+	if p.cfg.StalePortsPath != "" {
+		events.Set(api.Event_STOP_CONTAINER, api.Event_REMOVE_CONTAINER)
+	}
 	return events, nil
 }
 
@@ -315,5 +324,6 @@ func (p *Plugin) createContainer(ctx context.Context, pod *api.PodSandbox, conta
 	zap.L().Debug("container adjusted",
 		zap.String("pod", pod.GetName()), zap.String("container", container.GetName()),
 		zap.Int("mounts", len(adjustment.Mounts)), zap.Int("devices", len(adjustment.Devices)))
+	p.served.remember(pod, container, adjustment.Annotations)
 	return adjustmentToNRI(adjustment), nil, nil
 }

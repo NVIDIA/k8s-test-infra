@@ -179,6 +179,6 @@ func TestEveryFailOpenSurfaceIsOnTheBoard(t *testing.T) {
 			require.True(t, c.OK, "%s with the gate %v: %s", name, on, c.Reason)
 			listed = append(listed, name)
 		}
-		require.ElementsMatch(t, []string{"procfs-hook"}, listed, "gate on: %v", on)
+		require.ElementsMatch(t, []string{"procfs-hook", "sys-overlay"}, listed, "gate on: %v", on)
 	}
 }

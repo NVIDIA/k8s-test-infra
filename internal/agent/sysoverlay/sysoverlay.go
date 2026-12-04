@@ -6,7 +6,12 @@
 // it selects (MEP-0014, "ports" mode). The layer holds the simulated PCI tree
 // beside the node's own devices, and a device link for each live simulated
 // port, so a node daemon finds each simulated interface's PCI function while
-// the node's own entries stay the kernel's live ones. The feature, its
+// the node's own entries stay the kernel's live ones. It also holds the
+// simulated RDMA devices' class links, which the plugin stacks over the
+// node's /sys/class/infiniband and infiniband_verbs where the kernel has them.
+// A node whose kernel lacks a class gets the module that creates it loaded
+// (ib_core, ib_uverbs), unless the node agent was told not to; a module is
+// never unloaded. The feature, its
 // /readyz component and its Events are named after the overlay (sys-overlay);
 // the directory and the layout package (syslayer) after the layer it stacks.
 // See package syslayer for the layout.
@@ -34,9 +39,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -61,6 +66,7 @@ const (
 	ReasonAvailable   = "SysOverlayAvailable"
 	ReasonUnlinked    = "SysOverlayPortUnlinked"
 	ReasonIncomplete  = "SysOverlayIncomplete"
+	ReasonRDMAClash   = "SysOverlayRDMANameClash"
 )
 
 // Options are the node agent's settings for the simulator; the probe is an
@@ -70,8 +76,8 @@ type Options struct {
 	Enabled bool
 	// Events records on the node agent's pod; nil records nothing.
 	Events agent.Events
-	// Board is where the sys-overlay component of /readyz goes; nil keeps
-	// it to the simulator.
+	// Board is where the sys-overlay component of /readyz goes. It is
+	// required: a simulator without one would leave /readyz silently.
 	Board *health.Board
 	// Probe checks that the kernel accepts node, a sysfs directory, as an
 	// overlay lower layer below layer. Nil probes with a real mount.
@@ -83,7 +89,20 @@ type Options struct {
 	// StagingLockPath is the agent's staging lock, which a retry holds
 	// shared while it updates the layer; empty takes none.
 	StagingLockPath string
+	// LoadModule loads a kernel module on the node, such as ib_core for a
+	// kernel without /sys/class/infiniband. Nil loads none.
+	LoadModule func(module string) error
 }
+
+// rdmaModules are the kernel modules that create each RDMA class directory,
+// in the order they load: ib_uverbs needs ib_core.
+var rdmaModules = []struct{ class, module string }{
+	{syslayer.ClassInfinibandRelPath, "ib_core"},
+	{syslayer.ClassInfinibandVerbsRelPath, "ib_uverbs"},
+}
+
+// moduleLoadTimeout bounds one modprobe.
+const moduleLoadTimeout = 30 * time.Second
 
 // Retry delays for a node that cannot serve the layer. A kernel that refuses
 // the overlay will keep refusing it, so the retries slow down to a few an
@@ -111,8 +130,20 @@ type Simulator struct {
 	// incomplete says what the last pass failed to write beyond the root
 	// complexes, which the layer serves without until a retry writes it.
 	incomplete string
-	// unlinked lists the live ports whose PCI function the rendered tree lacks.
-	unlinked []string
+	// unlinked lists the live ports left without a device link, and why.
+	unlinked []unlinkedPort
+	// rdmaClashes names the node's own RDMA devices that simulated ones of
+	// the same name hide in a selected container. noRDMAClass names the RDMA
+	// classes with simulated entries that the node has no directory of to
+	// stack them over, and noRDMAClassWhy why loading its module did not
+	// make one.
+	rdmaClashes    []string
+	noRDMAClass    []string
+	noRDMAClassWhy string
+	// loaded holds each RDMA module the simulator tried to load and the
+	// error, nil once loaded. A module is tried once per agent process.
+	// Only a pass that holds work uses it.
+	loaded map[string]error
 	// retry is the delay before the next retry of an unavailable layer; retrying
 	// says one is scheduled, and stopped that the agent stopped. staged says
 	// the latest Stage wave succeeded: the agent applies only after one, and
@@ -132,13 +163,13 @@ var (
 	_ agent.Applier   = (*Simulator)(nil)
 )
 
-// New returns the simulator for h.
-func New(h *host.Host, opts Options) *Simulator {
+// New returns the simulator for h. It fails without a Board.
+func New(h *host.Host, opts Options) (*Simulator, error) {
+	if opts.Board == nil {
+		return nil, errors.New("sys-overlay: a health Board is required")
+	}
 	if opts.Events == nil {
 		opts.Events = noEvents{}
-	}
-	if opts.Board == nil {
-		opts.Board = health.NewBoard()
 	}
 	if opts.Probe == nil {
 		opts.Probe = probeOverlay
@@ -146,10 +177,11 @@ func New(h *host.Host, opts Options) *Simulator {
 	if opts.ProbeRetry <= 0 {
 		opts.ProbeRetry = defaultProbeRetry
 	}
-	return &Simulator{host: h, opts: opts, off: "not staged yet", retry: opts.ProbeRetry}
+	return &Simulator{host: h, opts: opts, off: "not staged yet", retry: opts.ProbeRetry, loaded: map[string]error{}}, nil
 }
 
-// Name implements agent.Simulator.
+// Name is also the /readyz component, named after the overlay the plugin
+// mounts rather than the layer directory (see the package comment).
 func (s *Simulator) Name() string { return name }
 
 // Ready implements agent.Simulator. The surface never fails the node; the
@@ -159,20 +191,36 @@ func (s *Simulator) Ready() bool { return true }
 // publish sets the sys-overlay component of /readyz on the Board. It is up
 // while the node serves the merged /sys, or serves none by design, with the
 // reason; it is down, without failing /readyz, while the node cannot serve
-// the layer.
+// the layer or serves it without some entries. A node's own RDMA devices
+// that simulated ones hide, and RDMA classes the node lacks, are notes: the
+// component stays up and names them.
 func (s *Simulator) publish() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var degraded []string
+	if s.incomplete != "" {
+		degraded = append(degraded, incompleteReason(s.incomplete))
+	}
+	if len(s.unlinked) > 0 {
+		degraded = append(degraded, unlinkedReason(s.unlinked))
+	}
+	var notes []string
+	if len(s.rdmaClashes) > 0 {
+		notes = append(notes, rdmaClashReason(s.rdmaClashes))
+	}
+	if len(s.noRDMAClass) > 0 {
+		notes = append(notes, noRDMAClassReason(s.noRDMAClass, s.noRDMAClassWhy))
+	}
 	probe := health.OK()
 	switch {
 	case s.off != "":
 		probe = health.Probe{OK: true, Reason: "off: " + s.off}
 	case s.unavailable != "":
 		probe = health.Probe{Reason: s.unavailable}
-	case s.incomplete != "":
-		probe = health.Probe{Reason: incompleteReason(s.incomplete)}
-	case len(s.unlinked) > 0:
-		probe = health.Probe{Reason: unlinkedReason(s.unlinked)}
+	case len(degraded) > 0:
+		probe = health.Probe{Reason: strings.Join(append(degraded, notes...), "; ")}
+	case len(notes) > 0:
+		probe = health.Probe{OK: true, Reason: strings.Join(notes, "; ")}
 	}
 	s.opts.Board.Set(name, probe)
 }
@@ -201,7 +249,7 @@ func (s *Simulator) Apply(_ context.Context, state *agent.State) error {
 	switch {
 	case !s.opts.Enabled:
 		s.withdraw("the NodeNetworkSurfaces feature gate is off")
-	case !state.DeclaresNICSlots():
+	case !state.NetworkSurfaces:
 		s.withdraw("the profile declares no NIC slots")
 	default:
 		s.serve()
@@ -212,8 +260,21 @@ func (s *Simulator) Apply(_ context.Context, state *agent.State) error {
 
 // serve keeps the layer and its marker. A node that cannot serve it loses
 // the marker, so the plugin emits no overlay over a half-written layer, and
-// tries again later.
+// tries again later. A node without a PCI bus in its /sys, such as some
+// microVMs, has no lower layer or mount point for the bus/pci overlays, which
+// would fail every selected container, so it serves none.
 func (s *Simulator) serve() {
+	for _, rel := range []string{syslayer.PCIDevicesRelPath, syslayer.PCIDriversRelPath} {
+		_, err := os.Stat(s.host.SysPath(rel))
+		if errors.Is(err, fs.ErrNotExist) {
+			s.withdraw("the node has no /sys/" + rel)
+			return
+		}
+		if err != nil {
+			s.unserved(err)
+			return
+		}
+	}
 	s.setOff("")
 	layer := syslayer.Dir(s.host.Root)
 	if err := makeTopDirs(layer); err != nil {
@@ -229,15 +290,17 @@ func (s *Simulator) serve() {
 		s.unserved(err)
 		return
 	}
-	if err := markReady(s.host.Root); err != nil {
+	if err := markReady(s.host.Root, s.host.ProcPath(syslayer.BootIDRelPath)); err != nil {
 		s.unserved(fmt.Errorf("mark the layer ready: %w", err))
 		return
 	}
 	s.setUnavailable(nil)
 	// The root complexes are whole, so the layer serves without what else
-	// failed, such as a lookup link, until a retry writes it.
+	// failed, such as a lookup link, until a retry writes it. A listed port
+	// left without its device link is retried too: its interface may come
+	// back, as netdev re-creates a lost port outside any reconcile.
 	s.setIncomplete(err)
-	if err != nil {
+	if err != nil || s.hasUnlinked() {
 		s.scheduleRetry(true)
 		return
 	}
@@ -316,20 +379,29 @@ func (s *Simulator) retryServe() {
 	}
 	s.work.Lock()
 	defer s.work.Unlock()
-	s.mu.Lock()
-	skip := s.stopped || !s.staged || s.off != "" || (s.unavailable == "" && s.incomplete == "")
-	s.mu.Unlock()
-	if skip {
+	if !s.retryPending() {
 		return
 	}
 	s.serve()
 	s.publish()
 }
 
-// render copies the rendered PCI root complexes and lookup links into the
-// layer, and gives each live port its device link. The links point into the
-// root complexes, so they follow only once those are whole; complete says
-// so.
+// retryPending says whether a retry has work left: the node still serves the
+// layer after a successful Stage, and the last pass left it unavailable,
+// incomplete or with a listed port unlinked.
+func (s *Simulator) retryPending() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped || !s.staged || s.off != "" {
+		return false
+	}
+	return s.unavailable != "" || s.incomplete != "" || len(s.unlinked) > 0
+}
+
+// render copies the rendered PCI root complexes, lookup links, driver
+// directories and RDMA class links into the layer, and gives each live port
+// its device link. The links point into the root complexes, so they follow
+// only once those are whole; complete says so.
 func (s *Simulator) render(layer string) (complete bool, err error) {
 	rendered := func(rel string) string { return filepath.Join(s.host.Root, rel) }
 	isRootComplex := func(name string) bool { return strings.HasPrefix(name, "pci") }
@@ -338,14 +410,19 @@ func (s *Simulator) render(layer string) (complete bool, err error) {
 	}
 	return true, errors.Join(
 		syncTree(rendered(pcisysfs.PCIDevicesRelPath), filepath.Join(layer, syslayer.PCIDevicesRelPath), func(string) bool { return true }),
+		syncTree(rendered(pcisysfs.PCIDriversRelPath), filepath.Join(layer, syslayer.PCIDriversRelPath), func(string) bool { return true }),
+		s.linkRDMAClasses(layer),
 		s.linkPorts(layer),
 	)
 }
 
 // linkPorts gives each live port a directory holding its device link, and
-// removes the directories of ports that are gone. A port is listed only
-// while its interface exists on the node: the plugin mounts over the
-// kernel's entry for it, and a missing mount point fails the container.
+// removes the directories of ports that are gone. It reads the ports file on
+// every Apply, so a reconcile netdev requeues after changing the file links
+// the ports it lists. A port is linked only while its interface exists on the
+// node: the plugin mounts over the kernel's entry for it, and a missing mount
+// point fails the container. A listed port left without a link degrades the
+// component and is retried.
 func (s *Simulator) linkPorts(layer string) error {
 	ports, err := liveports.Read(liveports.Path(s.host.Root))
 	if err != nil {
@@ -356,20 +433,26 @@ func (s *Simulator) linkPorts(layer string) error {
 		return err
 	}
 	keep := map[string]bool{}
-	var unlinked []string
+	var unlinked []unlinkedPort
 	var errs []error
 	for _, p := range ports {
 		if !syslayer.ValidPortName(p.Name) {
 			continue
 		}
 		if _, err := os.Lstat(s.host.SysPath(syslayer.NetRelPath, p.Name)); err != nil {
-			zap.L().Debug("live port has no interface on the node; not listing it", zap.String("port", p.Name), zap.Error(err))
+			zap.L().Debug("live port has no interface on the node; not linking it yet", zap.String("port", p.Name), zap.Error(err))
+			unlinked = append(unlinked, unlinkedPort{p.Name, "no interface on the node"})
+			continue
+		}
+		if !syslayer.IsPort(s.host.SysPath(syslayer.NetRelPath, p.Name)) {
+			zap.L().Warn("an interface with a simulated port's name is not Mokka's; not linking it", zap.String("port", p.Name))
+			unlinked = append(unlinked, unlinkedPort{p.Name, "the interface on the node is not Mokka's"})
 			continue
 		}
 		target, err := s.deviceLink(p.Function)
 		if err != nil {
 			zap.L().Warn("no device link for a simulated port", zap.String("port", p.Name), zap.Error(err))
-			unlinked = append(unlinked, p.Name)
+			unlinked = append(unlinked, unlinkedPort{p.Name, "the rendered tree lacks its PCI function"})
 			continue
 		}
 		dir := filepath.Join(netDir, p.Name)
@@ -386,6 +469,162 @@ func (s *Simulator) linkPorts(layer string) error {
 	s.setUnlinked(unlinked)
 	errs = append(errs, fsutil.PruneDir(netDir, func(name string) bool { return keep[name] }))
 	return errors.Join(errs...)
+}
+
+// linkRDMAClasses copies the class links of the simulated RDMA devices and
+// their verbs devices that the NIC tree renders beside the PCI functions
+// (sys/class/infiniband/<device>, sys/class/infiniband_verbs/<uverbsN>),
+// each only once its target is in the layer's devices/. A class file, such
+// as infiniband_verbs/abi_version, is the kernel's and stays the node's. The
+// plugin stacks each class over the node's, where a simulated entry hides
+// the node's own of the same name, as on a cloud VM whose own NIC is
+// mlx5_0: that is noted, with a Warning Event, without degrading the
+// component. A node without a class directory gets the module that creates
+// it loaded; one still without it gets no overlay of it, which is noted too.
+func (s *Simulator) linkRDMAClasses(layer string) error {
+	var clashes, missing []string
+	errs := make([]error, 0, len(syslayer.RDMAClasses))
+	for _, class := range syslayer.RDMAClasses {
+		classClashes, simulated, err := s.linkRDMAClass(layer, class)
+		errs = append(errs, err)
+		clashes = append(clashes, classClashes...)
+		if simulated && !s.nodeHasClass(class) {
+			missing = append(missing, class)
+		}
+	}
+	noClass, why := s.loadRDMAModules(missing)
+	s.setRDMAClass(clashes, noClass, why)
+	return errors.Join(errs...)
+}
+
+func (s *Simulator) nodeHasClass(class string) bool {
+	_, err := os.Stat(s.host.SysPath(class))
+	return err == nil
+}
+
+// loadRDMAModules loads the module of each RDMA class the node lacks, as the
+// kernel of a node without RDMA hardware does not load them. It returns the
+// classes still missing and why. It stops at the first module that fails,
+// whose error is the reason for every class after it: ib_uverbs needs
+// ib_core, so on a kernel without RDMA support, such as Docker Desktop's,
+// both fail for the one reason.
+func (s *Simulator) loadRDMAModules(missing []string) (noClass []string, why string) {
+	if len(missing) == 0 {
+		return nil, ""
+	}
+	if s.opts.LoadModule == nil {
+		return missing, "loading RDMA modules is off"
+	}
+	var failed error
+	for _, m := range rdmaModules {
+		if !slices.Contains(missing, m.class) {
+			continue
+		}
+		if failed != nil {
+			noClass = append(noClass, m.class)
+			continue
+		}
+		err := s.loadOnce(m.module, m.class)
+		if err == nil && s.nodeHasClass(m.class) {
+			continue
+		}
+		noClass = append(noClass, m.class)
+		if err == nil {
+			err = fmt.Errorf("%s loaded without it", m.module)
+		}
+		failed = err
+	}
+	if failed == nil {
+		return nil, ""
+	}
+	return noClass, failed.Error()
+}
+
+// loadOnce loads module the first time it is asked for, and returns that
+// attempt's error every time.
+func (s *Simulator) loadOnce(module, class string) error {
+	if err, tried := s.loaded[module]; tried {
+		return err
+	}
+	err := s.opts.LoadModule(module)
+	s.loaded[module] = err
+	if err != nil {
+		zap.L().Warn("could not load an RDMA kernel module", zap.String("module", module), zap.Error(err))
+	} else {
+		zap.L().Info("loaded an RDMA kernel module on the node", zap.String("module", module), zap.String("class", class))
+	}
+	return err
+}
+
+// Modprobe loads a kernel module with the image's modprobe, from the node's
+// /lib/modules mounted at the same path.
+func Modprobe(module string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), moduleLoadTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "modprobe", module).CombinedOutput()
+	if err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return fmt.Errorf("modprobe %s: %w: %s", module, err, msg)
+		}
+		return fmt.Errorf("modprobe %s: %w", module, err)
+	}
+	return nil
+}
+
+// linkRDMAClass is linkRDMAClasses for one class. It returns the node's own
+// entries that simulated ones hide, and whether the class has any simulated
+// entry.
+func (s *Simulator) linkRDMAClass(layer, class string) (clashes []string, simulated bool, err error) {
+	src := filepath.Join(s.host.Root, "sys", class)
+	dst := filepath.Join(layer, class)
+	entries, err := os.ReadDir(src)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, false, fmt.Errorf("read the rendered %s: %w", class, err)
+	}
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return nil, false, err
+	}
+	keep := map[string]bool{}
+	var errs []error
+	for _, e := range entries {
+		entry := e.Name()
+		if e.Type().IsRegular() {
+			continue
+		}
+		target, err := classTarget(layer, class, filepath.Join(src, entry))
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s/%s: %w", class, entry, err))
+			continue
+		}
+		if err := ensureSymlink(target, filepath.Join(dst, entry)); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		keep[entry] = true
+		if _, err := os.Lstat(s.host.SysPath(class, entry)); err == nil {
+			clashes = append(clashes, entry)
+		}
+	}
+	errs = append(errs, fsutil.PruneDir(dst, func(name string) bool { return keep[name] }))
+	return clashes, len(keep) > 0, errors.Join(errs...)
+}
+
+// classTarget returns the target of a rendered class link in class, once it
+// is a directory in the layer's devices/.
+func classTarget(layer, class, link string) (string, error) {
+	target, err := os.Readlink(link)
+	if err != nil {
+		return "", fmt.Errorf("the rendered class entry is not a link: %w", err)
+	}
+	resolved := filepath.Join(layer, class, target)
+	rel, err := filepath.Rel(filepath.Join(layer, syslayer.DevicesRelPath), resolved)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return "", fmt.Errorf("its class link points outside the simulated devices: %s", target)
+	}
+	if info, err := os.Stat(resolved); err != nil || !info.IsDir() {
+		return "", fmt.Errorf("its class link target is not in the layer: %s", target)
+	}
+	return target, nil
 }
 
 // deviceLink returns a port's device link target, relative to its directory
@@ -448,16 +687,43 @@ func (s *Simulator) Discard(_ context.Context) error {
 	return nil
 }
 
-// setUnlinked records the live ports left without a device link, with an
+// unlinkedPort is a listed port left without a device link, and why.
+type unlinkedPort struct {
+	name, why string
+}
+
+// setUnlinked records the listed ports left without a device link, with an
 // Event when they change.
-func (s *Simulator) setUnlinked(ports []string) {
-	sort.Strings(ports)
+func (s *Simulator) setUnlinked(ports []unlinkedPort) {
+	slices.SortFunc(ports, func(a, b unlinkedPort) int { return strings.Compare(a.name, b.name) })
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(ports) > 0 && !slices.Equal(ports, s.unlinked) {
 		s.opts.Events.Warning(ReasonUnlinked, "selected containers see these ports without a device link: "+unlinkedReason(ports))
 	}
 	s.unlinked = ports
+}
+
+// setRDMAClass records the node's own RDMA entries that simulated ones hide,
+// with an Event when they change, and the RDMA classes the node has no
+// directory of to stack simulated entries over.
+func (s *Simulator) setRDMAClass(clashes, noClass []string, why string) {
+	slices.Sort(clashes)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(clashes) > 0 && !slices.Equal(clashes, s.rdmaClashes) {
+		zap.L().Warn("simulated RDMA devices hide the node's own of the same name in selected containers", zap.Strings("devices", clashes))
+		s.opts.Events.Warning(ReasonRDMAClash, rdmaClashReason(clashes))
+	}
+	s.rdmaClashes = clashes
+	s.noRDMAClass = noClass
+	s.noRDMAClassWhy = why
+}
+
+func (s *Simulator) hasUnlinked() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.unlinked) > 0
 }
 
 // setIncomplete records what the last pass failed to write beyond the root
@@ -478,12 +744,28 @@ func (s *Simulator) setIncomplete(err error) {
 
 func incompleteReason(detail string) string { return "incomplete: " + detail }
 
-func unlinkedReason(ports []string) string {
-	return fmt.Sprintf("no device link for %s: the rendered tree lacks the PCI function", strings.Join(ports, ", "))
+func rdmaClashReason(devices []string) string {
+	return "selected containers see simulated RDMA devices in place of the node's own " + strings.Join(devices, ", ")
+}
+
+func noRDMAClassReason(classes []string, why string) string {
+	paths := make([]string, 0, len(classes))
+	for _, class := range classes {
+		paths = append(paths, "/sys/"+class)
+	}
+	return "the node's kernel has no " + strings.Join(paths, " or ") + " (" + why + "); selected containers reach those simulated RDMA devices by their PCI functions"
+}
+
+func unlinkedReason(ports []unlinkedPort) string {
+	parts := make([]string, 0, len(ports))
+	for _, p := range ports {
+		parts = append(parts, fmt.Sprintf("%s (%s)", p.name, p.why))
+	}
+	return "no device link for " + strings.Join(parts, ", ")
 }
 
 func makeTopDirs(layer string) error {
-	for _, rel := range []string{syslayer.DevicesRelPath, syslayer.NetRelPath, syslayer.PCIDevicesRelPath} {
+	for _, rel := range append([]string{syslayer.DevicesRelPath, syslayer.NetRelPath, syslayer.PCIDevicesRelPath, syslayer.PCIDriversRelPath}, syslayer.RDMAClasses...) {
 		if err := os.MkdirAll(filepath.Join(layer, rel), 0o755); err != nil {
 			return err
 		}
@@ -491,12 +773,18 @@ func makeTopDirs(layer string) error {
 	return nil
 }
 
-func markReady(root string) error {
-	path := syslayer.ReadyPath(root)
-	if _, err := os.Stat(path); err == nil {
+// markReady writes the node's boot ID, read from bootIDPath, into the
+// marker, so the plugin trusts it only in the boot whose kernel accepted the
+// overlay. It rewrites a marker from another boot.
+func markReady(root, bootIDPath string) error {
+	boot, err := syslayer.ReadBootID(bootIDPath)
+	if err != nil {
+		return fmt.Errorf("read the node's boot ID: %w", err)
+	}
+	if syslayer.CheckReady(root, boot) == nil {
 		return nil
 	}
-	return fsutil.WriteInPlace(path, []byte("sysfs accepted as an overlay lower layer\n"), 0o644)
+	return fsutil.WriteInPlace(syslayer.ReadyPath(root), syslayer.ReadyMarker(boot), 0o644)
 }
 
 func clearLayer(root string) error {
@@ -506,10 +794,9 @@ func clearLayer(root string) error {
 		errs = append(errs, err)
 	}
 	none := func(string) bool { return false }
-	errs = append(errs,
-		fsutil.PruneDir(filepath.Join(layer, syslayer.DevicesRelPath), none),
-		fsutil.PruneDir(filepath.Join(layer, syslayer.PCIDevicesRelPath), none),
-	)
+	for _, rel := range append([]string{syslayer.DevicesRelPath, syslayer.PCIDevicesRelPath, syslayer.PCIDriversRelPath}, syslayer.RDMAClasses...) {
+		errs = append(errs, fsutil.PruneDir(filepath.Join(layer, rel), none))
+	}
 	return errors.Join(errs...)
 }
 
@@ -523,6 +810,9 @@ func (s *Simulator) setOff(reason string) bool {
 	if reason != "" {
 		s.unlinked = nil
 		s.incomplete = ""
+		s.rdmaClashes = nil
+		s.noRDMAClass = nil
+		s.noRDMAClassWhy = ""
 	}
 	return changed
 }

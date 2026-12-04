@@ -218,6 +218,15 @@ nodeAgent:
     # TODO: remove the flag and make it on by default
     # -- Announce injected Xids through the host kernel log.
     enabled: false
+  # With NodeNetworkSurfaces on, a profile that declares NIC slots and NRI,
+  # the node agent loads ib_core and ib_uverbs on a node whose kernel has no
+  # /sys/class/infiniband or infiniband_verbs, such as a cloud VM without
+  # RDMA hardware, so selected containers see the simulated RDMA classes.
+  # It reads the node's /lib/modules and never unloads them: they stay
+  # loaded after an uninstall.
+  rdmaModules:
+    # -- Load the RDMA kernel modules a node lacks for the simulated RDMA classes.
+    load: true
   # Sets up each node's container runtime for the mock GPUs (MEP-0006): installs
   # the NVIDIA container runtime and its CDI hook, and registers them as the
   # default `nvidia` handler in CDI mode, so a pod with NVIDIA_VISIBLE_DEVICES

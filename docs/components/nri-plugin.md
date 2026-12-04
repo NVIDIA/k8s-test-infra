@@ -265,7 +265,9 @@ Limitations:
 
 A selected container also finds the simulated PCI tree in the `/sys` it
 mounts: the simulated root complexes and their functions beside the host's own
-devices under `devices`, and their lookup links under `bus/pci/devices`. The
+devices under `devices`, their lookup links under `bus/pci/devices`, and the
+driver directories their `driver` links point to under `bus/pci/drivers`, and
+the simulated RDMA devices under `class/infiniband` and `class/infiniband_verbs`. The
 host's own entries are still the kernel's; see the limitations below for the
 ones the overlay can leave stale.
 
@@ -279,19 +281,46 @@ the node's own `/sys`. Such a container keeps the node's `/sys` and still gets
 |---|---|---|
 | Overlay | `devices` | The simulated root complexes beside the node's own |
 | Bind | `devices/virtual` | The node's own, so its network and other virtual devices stay live |
+| Bind, where the node's kernel has one | `devices/system/node` | The node's NUMA tree, including the simulated one the node agent mounts there with `nodeAgent.numa.enabled`, which the `devices` overlay would hide, so the links under `bus/node/devices` resolve |
 | Overlay | `bus/pci/devices` | The simulated PCI functions beside the node's own |
+| Overlay | `bus/pci/drivers` | Each driver's directory with the simulated functions bound to it beside the node's own |
 | Overlay, one per simulated port | `devices/virtual/net/<port>` | The kernel's entry for the port plus a `device` link to its NIC function |
+| Overlay, where the node's kernel has one | `class/infiniband` | The simulated RDMA devices beside the node's own. A simulated device named like one of the node's, such as `mlx5_0` on a node with its own ConnectX, takes its place |
+| Overlay, where the node's kernel has one | `class/infiniband_verbs` | The simulated verbs devices (`uverbsN`) beside the node's own, the same way; `abi_version` stays the kernel's |
 
-The per-port mounts need the agent to render NIC functions and to list the
-live simulated ports; until both land, the plugin adds none. It adds a port's
-mount only while the port's interface exists on the node, because the runtime
-fails a container whose mount point is missing, so the plugin's container
-mounts the node's `/sys` read-only while the `NodeNetworkSurfaces` gate is
-on.
+Each class overlay needs the node's class directory as its mount point, which
+exists only once the kernel has loaded `ib_core` (`ib_uverbs` for
+`infiniband_verbs`), and sysfs takes no new directories. A Linux node without
+RDMA hardware, such as a cloud VM, has neither, so the node agent loads both
+modules before it reports ready, from the node's `/lib/modules`, which the
+chart mounts read-only into its container. It never unloads them: they stay
+loaded after Mokka is uninstalled. Set `nodeAgent.rdmaModules.load=false` to
+leave the node's modules alone. A container created before the modules were
+loaded, such as one started before that value was turned back on, gets the
+class overlays only once it restarts.
 
-Until the agent has checked that the kernel accepts sysfs as an overlay lower
-layer, and has written the simulated tree whole, the plugin adds none of these
-mounts and the container reads the node's own `/sys`. The agent keeps the
+Where the modules cannot be loaded, such as on Docker Desktop, or with that
+value off, the plugin leaves the class overlay out, and selected containers
+reach the simulated devices through their PCI functions, under
+`bus/pci/devices/<address>/infiniband` and `infiniband_verbs`.
+`class/infiniband_mad` stays the node's.
+
+The per-port mounts follow the live ports the node agent lists. The plugin
+adds a port's mount only while the port's interface exists on the node,
+because the runtime fails a container whose mount point is missing, and still
+carries the alias `nvml-mock: simulated Ethernet port` that the agent gives
+it, so a link that took the port's name while the agent was down keeps its own
+kernel entry. That is why the chart mounts the node's
+`/sys/devices/virtual/net` read-only into the plugin's container on nodes that
+serve the merged `/sys`: the `NodeNetworkSurfaces` gate is on and the profile,
+or `nics.slots`, declares NIC slots. A GPU-only node gets neither that mount
+nor `--node-sysfs-path`.
+
+Until the agent has checked, in the node's current boot, that the kernel
+accepts sysfs as an overlay lower layer, and has written the simulated tree
+whole, the plugin adds none of these mounts and the container reads the
+node's own `/sys`. The agent's ready marker names the boot, so after a reboot
+selected containers read the node's own `/sys` until the agent checks again. The agent keeps the
 simulated entries in `/var/lib/nvml-mock/sys-layer` and changes them only in
 place, because a running container's overlay keeps the old content of an
 entry that was replaced.
@@ -303,28 +332,43 @@ The node agent reports the merged `/sys` as the `sys-overlay` component of its
 |---|---|
 | `ok: true`, no reason | The node serves the merged `/sys` to selected containers |
 | `ok: true`, reason `off: …` | The node serves none, because its profile declares no NIC slots or the gate is off |
-| `ok: false`, reason `no device link for …` | The named ports have no `device` link, because the rendered tree lacks their NIC function. A Warning Event `SysOverlayPortUnlinked` names them |
+| `ok: true`, reason `off: the node has no /sys/bus/pci/devices` (or `drivers`) | The node serves none, because its `/sys` has no PCI bus, as in some microVMs, so the `bus/pci` overlays would have no mount point |
+| `ok: true`, reason `the node's kernel has no /sys/class/infiniband … (…)` | The node serves the merged `/sys` without the named class overlays, which would have no mount point. The parentheses say why the agent did not load the module: `loading RDMA modules is off`, or modprobe's error. The agent tries each module once per start |
+| `ok: true`, reason `selected containers see simulated RDMA devices in place of the node's own …` | The node has RDMA devices with the same names as simulated ones, such as a cloud VM whose own NIC is `mlx5_0`. Selected containers see the simulated ones there, which is what they are selected for, and the node's own through their PCI functions. A Warning Event `SysOverlayRDMANameClash` names them when they change |
+| `ok: false`, reason `no device link for …` | The named ports are listed as live but have no `device` link, each with why: its interface is not on the node yet, the interface with its name is not Mokka's, or the rendered tree lacks its NIC function. A Warning Event `SysOverlayPortUnlinked` names them, and the agent tries again at growing intervals; a port netdev re-creates is linked once its interface is back |
 | `ok: false`, reason `incomplete: …` | The node serves the merged `/sys` without some entries, such as a lookup link it failed to write. A Warning Event `SysOverlayIncomplete` says which, and the agent tries again at growing intervals |
 | `ok: false`, any other reason | The node cannot serve the merged `/sys`, for example because the kernel does not accept sysfs as an overlay lower layer or the simulated tree could not be copied, so selected containers get the node's own `/sys`. A Warning Event `SysOverlayUnavailable` on the agent's pod says why, and the agent tries again at growing intervals |
 
 Limitations:
 
 - A port created after a container started is not in that container's
-  `/sys` until the container restarts.
-- The host's own PCI devices sit under the `devices` and `bus/pci/devices`
-  overlays. A file that stays in place reads its live value, but an entry
-  deleted and created again while the container runs, such as an SR-IOV VF
-  re-created through `sriov_numvfs` or a device a CNI moves into a pod and
-  back, can read `stale file handle` or old content until the container
-  restarts.
-- Where the host and the profile use the same PCI address, the merged view
-  shows one device with both sets of entries: the simulated file or link
-  where both have one, the host's for the rest, such as its `driver` and
-  `config`.
+  `/sys` until the container restarts. Re-creating a port has the same
+  effect: the container keeps the old interface, without its `device` link.
+  Every node agent restart or chart upgrade re-creates all the ports, so
+  restart the selected node daemons afterwards. The plugin notices: it
+  records each port's interface index on the containers it serves, and a
+  Warning Event `SysOverlayStalePorts` on the node agent's pod names, as
+  `namespace/pod/container`, those that need a restart. Find it with
+  `kubectl get events -n <release namespace>`. `/readyz` stays as it is.
+- The host's own PCI devices, drivers and RDMA devices sit under the
+  `devices`, `bus/pci/devices`, `bus/pci/drivers` and RDMA class
+  overlays. A file that stays in place
+  reads its live value, but an entry deleted and created again while the
+  container runs, such as an SR-IOV VF re-created through `sriov_numvfs` or a
+  device a CNI moves into a pod and back, or an RDMA device whose driver is
+  reloaded, can read `stale file handle` or old
+  content until the container restarts.
+- The node agent moves a simulated PCI domain the host also uses to a free
+  one; see
+  [PCI domains the host already uses](node-daemon.md#pci-domains-the-host-already-uses).
+  Where it could not, `pci-domains` on `/readyz` reports it, and a simulated
+  device at an address a host device also uses shows once in the merged view,
+  with both sets of entries: the simulated file or link where both have one,
+  such as its `driver` link and `config`, and the host's for the rest.
 - The merged entries are read-only even where the container mounts `/sys`
-  read-write, so writes under `devices` and `bus/pci/devices`, such as to
-  `sriov_numvfs` or `power/control`, fail with `EROFS`. Keep daemons that
-  write there unselected.
+  read-write, so writes under `devices`, `bus/pci/devices` and
+  `bus/pci/drivers`, such as to `sriov_numvfs`, `power/control` or a driver's
+  `bind`, fail with `EROFS`. Keep daemons that write there unselected.
 - `helm uninstall` leaves the layer in `/var/lib/nvml-mock/sys-layer`, like
   the agent's other files there.
 

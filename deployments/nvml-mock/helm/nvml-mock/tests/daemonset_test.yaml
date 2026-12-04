@@ -1270,6 +1270,7 @@ tests:
         # Added after the resync interval, so absent too.
         containerRuntime: null
         lldp: null
+        rdmaModules: null
       imex:
         binaries:
           download: null
@@ -1285,9 +1286,16 @@ tests:
       - contains:
           path: spec.template.spec.initContainers[0].command
           content: --lldpd-socket-group=0
+      # An absent rdmaModules loads the modules, as a fresh install does.
+      - contains:
+          path: spec.template.spec.initContainers[0].command
+          content: --load-rdma-modules
+      - contains:
+          path: spec.template.spec.initContainers[0].command
+          content: --stale-ports-path=/run/nvml-mock-stale/containers
       - lengthEqual:
           path: spec.template.spec.initContainers[0].command
-          count: 11
+          count: 13
 
   - it: should pass the IMEX download timeout to the node agent
     set:

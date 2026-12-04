@@ -15,10 +15,14 @@ import (
 	"github.com/vishvananda/netns"
 	"go.uber.org/zap"
 	"golang.org/x/sys/unix"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
 )
 
 // alias marks the links Mokka owns, so it never touches any other link.
-const alias = "nvml-mock: simulated Ethernet port"
+// sys-overlay reads the same alias to tell a simulated port's interface from
+// a host link of that name.
+const alias = syslayer.PortAlias
 
 // kernelLinks keeps the ports as veth pairs. The far ends' namespace has no
 // name and no mount: the handles here are all that keep it, so when the agent

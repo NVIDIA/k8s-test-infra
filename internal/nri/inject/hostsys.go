@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -121,8 +122,12 @@ func attachProcfsHook(cfg Config, container Container, adjustment *Adjustment) {
 //
 //	<dest>/devices                   Mokka's root complexes over /sys/devices
 //	<dest>/devices/virtual           the kernel's own, bound back as it is
+//	<dest>/devices/system/node       the node's NUMA tree, bound back as it is, where the kernel has one
 //	<dest>/devices/virtual/net/<p>   per live port: its device link over the kernel's entry
 //	<dest>/bus/pci/devices           Mokka's lookup links over /sys/bus/pci/devices
+//	<dest>/bus/pci/drivers           Mokka's driver directories over /sys/bus/pci/drivers
+//	<dest>/class/infiniband          Mokka's RDMA class links over the node's, where the kernel has one
+//	<dest>/class/infiniband_verbs    Mokka's verbs class links over the node's, likewise
 //
 // The kernel's virtual devices are bound back because an overlay caches its
 // lookups: a host interface deleted and created again under the same name,
@@ -130,17 +135,44 @@ func attachProcfsHook(cfg Config, container Container, adjustment *Adjustment) {
 // get their small overlay each instead, and a port created after the
 // container started has no device link there until it restarts.
 //
-// The node agent writes the layer's ready marker only once the kernel has
-// accepted sysfs as an overlay lower layer. A mount the runtime rejects fails
-// the container, so without the marker nothing is mounted.
+// The NUMA tree is bound back because an overlay does not show a lower
+// layer's submounts, and the node agent's NUMA simulator mounts its own tree
+// over the node's: through the overlay, a daemon would read the kernel's
+// nodes while bus/node/devices, outside it, links to the simulated ones. A
+// kernel built without NUMA has no such directory, and a bind of a missing
+// source fails the container, so the plugin binds it only where its own
+// /sys, which shares the node's devices/system, has one.
+//
+// Each RDMA class overlay needs the node's class directory as its mount
+// point, which exists only once the kernel has loaded ib_core (ib_uverbs for
+// infiniband_verbs); sysfs takes no mkdir, and a missing mount point fails
+// the container. The plugin checks its own /sys, where a class directory
+// exists whenever the node's does, and stacks a class only where the layer
+// has simulated entries in it. A
+// simulated device named like one of the node's hides the node's there; the
+// node agent reports that.
+//
+// The node agent writes the layer's ready marker, holding the node's boot
+// ID, only once the kernel has accepted sysfs as an overlay lower layer. A
+// mount the runtime rejects fails the container, so without a marker from
+// the current boot nothing is mounted: a node rebooted onto a kernel that
+// refuses the overlay keeps the old marker until the agent probes again.
 func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
-	if _, err := os.Stat(syslayer.ReadyPath(cfg.HostOverlayPath)); err != nil {
+	if err := layerReady(cfg); err != nil {
 		zap.L().Debug("this node serves no merged /sys; the container reads the node's",
 			zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Error(err))
 		return
 	}
 	layer := syslayer.Dir(cfg.HostOverlayPath)
 	ports := livePorts(cfg)
+	_, err := os.Stat(filepath.Join(cfg.OwnSysfsPath, syslayer.SystemNodeRelPath))
+	numaTree := err == nil
+	var rdmaClasses []string
+	for _, class := range syslayer.RDMAClasses {
+		if servesClass(cfg, class) {
+			rdmaClasses = append(rdmaClasses, class)
+		}
+	}
 	for _, m := range hostSysMounts(cfg, container) {
 		dest := filepath.Clean(m.Destination)
 		if sharedWithNode(m) {
@@ -151,20 +183,105 @@ func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
 		adjustment.Mounts = append(adjustment.Mounts,
 			sysOverlay(filepath.Join(layer, syslayer.DevicesRelPath), filepath.Join(nodeSysfs, "devices"), filepath.Join(dest, "devices")),
 			sysBind(filepath.Join(nodeSysfs, syslayer.VirtualRelPath), filepath.Join(dest, syslayer.VirtualRelPath)))
+		if numaTree {
+			adjustment.Mounts = append(adjustment.Mounts,
+				sysBind(filepath.Join(nodeSysfs, syslayer.SystemNodeRelPath), filepath.Join(dest, syslayer.SystemNodeRelPath)))
+		}
 		for _, port := range ports {
 			rel := filepath.Join(syslayer.NetRelPath, port)
 			adjustment.Mounts = append(adjustment.Mounts,
 				sysOverlay(filepath.Join(layer, rel), filepath.Join(nodeSysfs, rel), filepath.Join(dest, rel)))
 		}
+		stampPorts(cfg, ports, adjustment)
 		adjustment.Mounts = append(adjustment.Mounts,
-			sysOverlay(filepath.Join(layer, syslayer.PCIDevicesRelPath), filepath.Join(nodeSysfs, "bus/pci/devices"), filepath.Join(dest, "bus/pci/devices")))
+			sysOverlay(filepath.Join(layer, syslayer.PCIDevicesRelPath), filepath.Join(nodeSysfs, syslayer.PCIDevicesRelPath), filepath.Join(dest, syslayer.PCIDevicesRelPath)),
+			// Each simulated function's driver link points here.
+			sysOverlay(filepath.Join(layer, syslayer.PCIDriversRelPath), filepath.Join(nodeSysfs, syslayer.PCIDriversRelPath), filepath.Join(dest, syslayer.PCIDriversRelPath)))
+		for _, class := range rdmaClasses {
+			adjustment.Mounts = append(adjustment.Mounts,
+				sysOverlay(filepath.Join(layer, class), filepath.Join(nodeSysfs, class), filepath.Join(dest, class)))
+		}
 	}
 	zap.L().Debug("serving the merged /sys to a node daemon",
 		zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Int("ports", len(ports)))
 }
 
+// HostSysPortsAnnotation records, on a container that got per-port mounts,
+// each port's interface index when the container was created: "<port>=<ifindex>,…".
+// The interface the container sees is that one; a port re-created since has
+// another index, and the container needs a restart to see it.
+const HostSysPortsAnnotation = "nvml-mock.nvidia.com/host-sys-ports"
+
+// stampPorts records on the container the interface index of each port it
+// gets a mount of.
+func stampPorts(cfg Config, ports []string, adjustment *Adjustment) {
+	indexes := PortIndexes(cfg.NodeSysfsPath, ports)
+	if len(indexes) == 0 {
+		return
+	}
+	if adjustment.Annotations == nil {
+		adjustment.Annotations = map[string]string{}
+	}
+	adjustment.Annotations[HostSysPortsAnnotation] = FormatPorts(indexes)
+}
+
+// PortIndexes reads each port's interface index from the node's /sys at
+// nodeSysfs, leaving out a port it cannot read.
+func PortIndexes(nodeSysfs string, ports []string) map[string]string {
+	indexes := map[string]string{}
+	for _, port := range ports {
+		b, err := os.ReadFile(filepath.Join(nodeSysfs, syslayer.NetRelPath, port, "ifindex"))
+		if err == nil {
+			indexes[port] = strings.TrimSpace(string(b))
+		}
+	}
+	return indexes
+}
+
+// FormatPorts writes port indexes as HostSysPortsAnnotation holds them.
+func FormatPorts(indexes map[string]string) string {
+	parts := make([]string, 0, len(indexes))
+	for port, index := range indexes {
+		parts = append(parts, port+"="+index)
+	}
+	slices.Sort(parts)
+	return strings.Join(parts, ",")
+}
+
+// ParsePorts reads HostSysPortsAnnotation's value back.
+func ParsePorts(value string) map[string]string {
+	indexes := map[string]string{}
+	for part := range strings.SplitSeq(value, ",") {
+		if port, index, ok := strings.Cut(part, "="); ok && port != "" {
+			indexes[port] = index
+		}
+	}
+	return indexes
+}
+
+// servesClass says whether to stack the layer's class directory rel over the
+// node's: the node has it, by the plugin's own /sys, and the layer has
+// entries in it.
+func servesClass(cfg Config, rel string) bool {
+	if _, err := os.Stat(filepath.Join(cfg.OwnSysfsPath, rel)); err != nil {
+		return false
+	}
+	entries, err := os.ReadDir(filepath.Join(syslayer.Dir(cfg.HostOverlayPath), rel))
+	return err == nil && len(entries) > 0
+}
+
+// layerReady says whether the node agent marked the layer ready in the
+// node's current boot.
+func layerReady(cfg Config) error {
+	boot, err := syslayer.ReadBootID(cfg.BootIDPath)
+	if err != nil {
+		return fmt.Errorf("read the node's boot ID: %w", err)
+	}
+	return syslayer.CheckReady(cfg.HostOverlayPath, boot)
+}
+
 // livePorts lists the ports the agent gave a device link whose interface
-// still exists on the node. The agent lists a port only while it exists, but
+// still exists on the node and is still the simulated port's. The agent lists a port only while it exists, but
 // the agent can stop at any time, and its ports go with it: a port mounted
 // over a kernel entry that is gone has no mount point, and the runtime fails
 // the container.
@@ -185,8 +302,15 @@ func livePorts(cfg Config) []string {
 		if _, err := os.Lstat(filepath.Join(syslayer.PortDir(cfg.HostOverlayPath, port), syslayer.DeviceLinkName)); err != nil {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(cfg.NodeSysfsPath, syslayer.NetRelPath, port)); err != nil {
+		iface := filepath.Join(cfg.NodeSysfsPath, syslayer.NetRelPath, port)
+		if _, err := os.Stat(iface); err != nil {
 			zap.L().Debug("simulated port has no interface on the node; not serving it", zap.String("port", port), zap.Error(err))
+			continue
+		}
+		// While the agent is down, another link can take a port's name; the
+		// port's device link must not be added over the kernel's entry for it.
+		if !syslayer.IsPort(iface) {
+			zap.L().Warn("an interface with a simulated port's name is not Mokka's; not serving the port", zap.String("port", port))
 			continue
 		}
 		ports = append(ports, port)

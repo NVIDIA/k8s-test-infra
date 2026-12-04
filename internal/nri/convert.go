@@ -86,6 +86,9 @@ func adjustmentToNRI(adjustment inject.Adjustment) *api.ContainerAdjustment {
 			Options:     append([]string(nil), mount.Options...),
 		})
 	}
+	for key, value := range adjustment.Annotations {
+		result.AddAnnotation(key, value)
+	}
 	for _, env := range adjustment.Env {
 		key, value, ok := strings.Cut(env, "=")
 		if !ok {

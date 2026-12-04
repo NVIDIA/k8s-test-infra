@@ -59,6 +59,7 @@ helm install nvml-mock oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock \
 | `featureGates` | Feature gates for the node agent, NRI plugin and control plane |
 | `nodeSelector`, `tolerations` | Standard scheduling; `nodeAgent.resources` sets limits |
 | `nodeAgent.kernelLog` | Announce injected Xids on the node's `/dev/kmsg` (off by default) |
+| `nodeAgent.rdmaModules` | Load `ib_core` and `ib_uverbs` on a node without RDMA hardware, for the simulated RDMA classes in selected containers (on by default; never unloaded) |
 | `nodeAgent.containerRuntime` | Set up the node's container runtime: install the NVIDIA container runtime and make it containerd's default `nvidia` handler (on by default; reverted when the node pod stops) |
 | `nodeLabels` | Labels applied to nodes running the mock |
 | `allocationWatcher` | Tracks device-plugin allocations for utilization simulation |

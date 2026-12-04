@@ -6,21 +6,35 @@
 // hostPath /sys (MEP-0014, "ports" mode).
 //
 // The layer only adds entries to the node's sysfs; nothing of the node's is
-// copied into it. Below the layer directory:
+// copied into it. A simulated RDMA device named like one of the node's own
+// hides the node's in a selected container, and the agent reports it. Below the layer directory:
 //
 //	devices/                     the simulated PCI root complexes, over /sys/devices
 //	devices/virtual/net/<port>/  one directory per live simulated port, holding
 //	                             only its device link, over the kernel's veth entry
 //	bus/pci/devices/             the simulated functions' lookup links, over /sys/bus/pci/devices
-//	ready                        written once the kernel has accepted sysfs as an
-//	                             overlay lower layer; the plugin emits no overlay without it
+//	bus/pci/drivers/<driver>/    the simulated functions bound to each driver, where
+//	                             their driver links point, over /sys/bus/pci/drivers
+//	class/infiniband/<device>    the simulated RDMA devices' class links, into devices/,
+//	                             over /sys/class/infiniband where the node has one
+//	class/infiniband_verbs/<uverbsN>  their verbs devices' class links, likewise, over
+//	                             /sys/class/infiniband_verbs where the node has one
+//	ready                        the node's boot ID, written once the kernel has accepted
+//	                             sysfs as an overlay lower layer; the plugin emits no
+//	                             overlay without a marker from the node's current boot
 //
 // An overlay keeps serving the old content of a lower entry that was deleted
 // and created again, so the agent changes every entry in place and never
-// removes devices/ or bus/pci/devices.
+// removes devices/, bus/pci/devices, bus/pci/drivers or the RDMA classes.
 package syslayer
 
-import "path/filepath"
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
 
 // Paths below the node agent's host path, and below the layer.
 const (
@@ -36,9 +50,43 @@ const (
 	NetRelPath = "devices/virtual/net"
 	// PCIDevicesRelPath is stacked over /sys/bus/pci/devices.
 	PCIDevicesRelPath = "bus/pci/devices"
+	// PCIDriversRelPath is stacked over /sys/bus/pci/drivers, where each
+	// function's driver link points.
+	PCIDriversRelPath = "bus/pci/drivers"
+	// ClassInfinibandRelPath holds the simulated RDMA devices' class links.
+	// It is stacked over /sys/class/infiniband only where the node has that
+	// directory: the kernel creates it when ib_core loads, sysfs takes no
+	// mkdir, and an overlay without a mount point fails the container.
+	ClassInfinibandRelPath = "class/infiniband"
+	// ClassInfinibandVerbsRelPath holds the class links of their verbs
+	// devices. ib_uverbs creates the node's, so it is stacked only where
+	// the node has that directory too.
+	ClassInfinibandVerbsRelPath = "class/infiniband_verbs"
 	// DeviceLinkName is the link a port's directory holds.
 	DeviceLinkName = "device"
+	// SystemNodeRelPath is the node's NUMA tree, bound back over the devices
+	// overlay as it is: the node agent's NUMA simulator mounts its own tree
+	// there, and an overlay does not show a lower layer's submounts.
+	SystemNodeRelPath = "devices/system/node"
+	// BootIDRelPath is the node's boot ID below /proc. The kernel does not
+	// namespace it, so every container reads the node's.
+	BootIDRelPath = "sys/kernel/random/boot_id"
+	// PortAlias is the interface alias of each simulated port's node end.
+	// netdev sets it and touches no link without it, so a link that took a
+	// port's name while the agent was down is not taken for the port.
+	PortAlias = "nvml-mock: simulated Ethernet port"
+	// AliasName is the file in an interface's sysfs directory that holds its
+	// alias.
+	AliasName = "ifalias"
 )
+
+// RDMAClasses are the RDMA class directories the layer adds to, each stacked
+// over the node's only where the node has it.
+var RDMAClasses = []string{ClassInfinibandRelPath, ClassInfinibandVerbsRelPath}
+
+// maxPortName is the longest interface name the kernel takes: IFNAMSIZ less
+// the terminating NUL.
+const maxPortName = 15
 
 // Dir is the layer directory below root, the agent's host path.
 func Dir(root string) string { return filepath.Join(root, RelPath) }
@@ -49,8 +97,61 @@ func ReadyPath(root string) string { return filepath.Join(Dir(root), ReadyName) 
 // PortDir is the directory of a live port below root.
 func PortDir(root, port string) string { return filepath.Join(Dir(root), NetRelPath, port) }
 
-// ValidPortName reports whether name can be a port's directory: one path
-// element, as an interface name always is.
+// ValidPortName reports whether name is an interface name the kernel takes
+// (dev_valid_name: 1 to 15 bytes, not . or .., no /, : or whitespace) and
+// that has no comma either. The name ends up in an overlay's lowerdir=
+// option, where a colon splits it into two lower layers and a comma starts
+// the next option; the kernel allows the comma.
 func ValidPortName(name string) bool {
-	return name != "" && name != "." && name != ".." && filepath.Base(name) == name
+	if name == "" || len(name) > maxPortName || name == "." || name == ".." {
+		return false
+	}
+	for _, c := range []byte(name) {
+		switch c {
+		// The kernel's isspace: \t to \r, space and Latin-1's no-break space.
+		case '/', ':', ',', ' ', '\t', '\n', '\v', '\f', '\r', 0xa0:
+			return false
+		}
+	}
+	return true
+}
+
+// ReadBootID reads a boot ID file, such as the node's /proc/sys/kernel/random/boot_id.
+func ReadBootID(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(data))
+	if id == "" {
+		return "", fmt.Errorf("%s is empty", path)
+	}
+	return id, nil
+}
+
+// ErrStaleMarker says the layer's ready marker is from another boot, or from
+// an agent that wrote none, so the kernel may no longer accept the overlay.
+var ErrStaleMarker = errors.New("the sysfs layer was marked ready in another boot")
+
+// ReadyMarker is the content of a marker written in the boot bootID.
+func ReadyMarker(bootID string) []byte { return []byte(bootID + "\n") }
+
+// CheckReady says whether the layer below root is marked ready in the boot
+// bootID: nil if so, the read error or ErrStaleMarker if not.
+func CheckReady(root, bootID string) error {
+	data, err := os.ReadFile(ReadyPath(root))
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(data)) != bootID {
+		return ErrStaleMarker
+	}
+	return nil
+}
+
+// IsPort reports whether dir, an interface's directory under
+// devices/virtual/net, is a simulated port's: it carries PortAlias.
+func IsPort(dir string) bool {
+	alias, err := os.ReadFile(filepath.Join(dir, AliasName))
+	return err == nil && strings.TrimSuffix(string(alias), "\n") == PortAlias
 }

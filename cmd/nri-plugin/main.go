@@ -264,6 +264,11 @@ func hostSysFlags(defaults nri.Config) []cli.Flag {
 			Sources: cli.EnvVars("MOKKA_NRI_NODE_SYSFS_PATH"),
 			Usage:   "the node's /sys, mounted into this container through a hostPath, where the plugin checks that a simulated port's interface exists before serving it; empty serves no port",
 		},
+		&cli.StringFlag{
+			Name:    "stale-ports-path",
+			Sources: cli.EnvVars("MOKKA_NRI_STALE_PORTS_PATH"),
+			Usage:   "file where the plugin lists, for the node agent's Warning Event, the running containers that need a restart to see their re-created ports; empty lists none",
+		},
 	}
 }
 
@@ -293,6 +298,7 @@ func configFrom(cmd *cli.Command) (nri.Config, error) {
 		PluginIndex:     cmd.String("plugin-index"),
 		AgentStagedURL:  cmd.String("agent-staged-url"),
 		StagingLockPath: cmd.String("staging-lock-path"),
+		StalePortsPath:  cmd.String("stale-ports-path"),
 		Inject: inject.Config{
 			HostOverlayPath:       cmd.String("overlay-host-path"),
 			ContainerOverlayPath:  cmd.String("overlay-mount-path"),
@@ -352,7 +358,8 @@ func run(ctx context.Context, cmd *cli.Command) error {
 		zap.String("node_sysfs_path", cfg.Inject.NodeSysfsPath),
 	)
 	if cfg.Inject.NodeNetworkSurfaces && cfg.Inject.NodeSysfsPath == "" {
-		logger.Warn("--node-sysfs-path is empty, so selected containers get no simulated port; the chart sets it")
+		// The chart leaves it unset on GPU-only nodes, which have no ports.
+		logger.Info("--node-sysfs-path is empty, so selected containers get no simulated port; the chart sets it on nodes whose profile declares NIC slots")
 	}
 
 	signalCtx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)

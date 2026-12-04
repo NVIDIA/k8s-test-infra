@@ -313,7 +313,8 @@ awk '$5 == "/proc/driver" { print $6 }' /proc/self/mountinfo | grep -q '^ro,' &&
 
 			// #1442. The same node daemon also finds the simulated PCI tree in
 			// the /sys it mounts: each GPU's function under bus/pci/devices,
-			// beside the node's own. An unlabelled pod reads only the node's.
+			// beside every one of the node's own, which an overlay that replaced
+			// the directory would lose. An unlabelled pod reads only the node's.
 			It("merges the simulated PCI tree into selected node daemons' /sys", Label("host-sys"), func(ctx SpecContext) {
 				node := workers[0]
 				addrs := p.PCIAddresses()
@@ -329,6 +330,9 @@ awk '$5 == "/proc/driver" { print $6 }' /proc/self/mountinfo | grep -q '^ro,' &&
 				res, err := h.Kube.ExecSh(ctx, plainPod, absent)
 				Expect(err).NotTo(HaveOccurred(),
 					"a pod without the opt-in label must read only the node's own /sys:\n%s", res.Combined())
+				res, err = h.Kube.ExecSh(ctx, plainPod, `ls -1 /sys/bus/pci/devices`)
+				Expect(err).NotTo(HaveOccurred(), "list the node's own PCI functions:\n%s", res.Combined())
+				hostFunctions := strings.Fields(res.Stdout)
 
 				selected := nriHostSysWorkload("nri-merged-sys-selected", node.Name, true)
 				selectedPod := applyNRIWorkload(ctx, h, selected.Render(), selected.Name)
@@ -343,6 +347,12 @@ grep -q '^[^ ]* [^ ]* [^ ]* [^ ]* /sys/bus/pci/devices ro,.* - overlay ' /proc/s
 ! touch /sys/bus/pci/devices/probe 2>/dev/null`)
 				Expect(err).NotTo(HaveOccurred(),
 					"a selected pod must find every simulated GPU function under a read-only bus/pci/devices overlay:\n%s", res.Combined())
+				if len(hostFunctions) > 0 {
+					res, err = h.Kube.ExecSh(ctx, selectedPod,
+						"for a in "+strings.Join(hostFunctions, " ")+"; do test -e /sys/bus/pci/devices/$a || { echo missing $a; exit 1; }; done")
+					Expect(err).NotTo(HaveOccurred(),
+						"a selected pod must still find every one of the node's own PCI functions:\n%s", res.Combined())
+				}
 			})
 
 			It("carries per-node ComputeDomain fabric identity through NRI", Label("compute-domain"), func(ctx SpecContext) {
