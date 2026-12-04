@@ -163,6 +163,18 @@ typedef struct nvmlSetMemoryLimits_v1_st
     unsigned long long hardLimit;
 } nvmlSetMemoryLimits_v1_t;
 
+/* Hard limit that means no limit is set. */
+#define NVML_DEVICE_MEMORY_LIMIT_MAX 0xFFFFFFFFFFFFFFFF
+
+/* Its read-back counterpart: nameSpace is the input, the rest is output. */
+typedef struct nvmlGetMemoryLimits_v1_st
+{
+    const char *nameSpace;
+    unsigned long long softLimit;
+    unsigned long long hardLimit;
+    unsigned long long currentUsed;
+} nvmlGetMemoryLimits_v1_t;
+
 /*
  * Device architecture type
  */
@@ -1675,10 +1687,8 @@ typedef struct nvmlEventSetGetContextData_v1_st                         nvmlEven
 typedef struct nvmlEventSetGetContextInfo_v1_st                         nvmlEventSetGetContextInfo_v1_t;
 typedef struct nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1_st nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1_t;
 typedef struct nvmlEventSetWait_v3_st                                   nvmlEventSetWait_v3_t;
-typedef struct nvmlGetMemoryLimits_v1_st                                nvmlGetMemoryLimits_v1_t;
 typedef struct nvmlGpuOperationalEventConfig_v1_st                      nvmlGpuOperationalEventConfig_v1_t;
 typedef struct nvmlPerfMetricsSamples_v1_st                             nvmlPerfMetricsSamples_v1_t;
-typedef struct nvmlSetMemoryLimits_v1_st                                nvmlSetMemoryLimits_v1_t;
 
 /*
  * Completed bodies for the system event set, HIC, driver branch and hostname

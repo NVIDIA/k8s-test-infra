@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  nvml-mock: `nvmlDeviceGetMemoryLimits_v1` reads back the GPU memory limits `nvmlDeviceSetMemoryLimits_v1` set for a cgroup, from any process on the node, with the memory used by `processes` that declare that `cgroup`. Limits are recorded, not enforced.
+time: 2026-12-02T07:32:47Z
+custom:
+  Issue: "1207"

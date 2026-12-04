@@ -210,6 +210,12 @@ type DeviceConfig struct {
 	// Processes
 	Processes []ProcessConfig `json:"processes,omitempty"`
 
+	// MemoryLimits holds the GPU memory limits set on this device, keyed by the
+	// cgroup path nvmlDeviceSetMemoryLimits_v1 names. A null entry is a cgroup
+	// whose limits were cleared: the key has to stay so the clear outranks a
+	// limit the profile declares for the same cgroup.
+	MemoryLimits map[string]*MemoryLimitConfig `json:"memory_limits,omitempty"`
+
 	// DynamicMetrics enables time-varying values for temperature, power, and
 	// utilization. When nil (default), static values from the other config
 	// sections are returned as-is.
@@ -1082,6 +1088,19 @@ type ProcessConfig struct {
 	MemUtil       uint32 `json:"mem_util,omitzero"` // memory-bandwidth utilization %
 	EncUtil       uint32 `json:"enc_util,omitzero"` // encoder utilization %
 	DecUtil       uint32 `json:"dec_util,omitzero"` // decoder utilization %
+	// Cgroup is the cgroup path the process runs in. Its memory counts as used
+	// against the memory limits of that cgroup and of every cgroup above it.
+	Cgroup string `json:"cgroup,omitempty"`
+}
+
+// MemoryLimitConfig is the GPU memory limit of one cgroup on one device.
+type MemoryLimitConfig struct {
+	// SoftLimitBytes is the memory guaranteed before allocations may fail.
+	SoftLimitBytes uint64 `json:"soft_limit_bytes,omitzero"`
+	// HardLimitBytes is the most that can be allocated. Nil is no hard limit,
+	// which NVML spells NVML_DEVICE_MEMORY_LIMIT_MAX; that value is not stored
+	// because the override merge carries numbers as float64 and cannot hold it.
+	HardLimitBytes *uint64 `json:"hard_limit_bytes,omitempty"`
 }
 
 // TopologyConfig defines GPU topology settings

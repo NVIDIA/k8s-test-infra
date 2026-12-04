@@ -530,6 +530,44 @@ func TestAccountingSetters_FailWithoutADocumentPath(t *testing.T) {
 	require.Error(t, ClearAccountingPids("", 0))
 }
 
+// TestSetMemoryLimit_ResolvesThroughTheEngine merges the memory limit writes
+// over a profile that already declares one, the way the running mock does. Each
+// write has to replace the cgroup's whole limit and leave the other cgroups
+// alone, and a clear has to outrank the profile.
+func TestSetMemoryLimit_ResolvesThroughTheEngine(t *testing.T) {
+	t.Parallel()
+	const declared, written = "/sys/fs/cgroup/declared", "/sys/fs/cgroup/written"
+	path := overridePath(t)
+	hard := uint64(2 << 30)
+	profile := &engine.DeviceConfig{MemoryLimits: map[string]*engine.MemoryLimitConfig{
+		declared: {SoftLimitBytes: 1 << 30, HardLimitBytes: &hard},
+	}}
+
+	require.NoError(t, SetMemoryLimit(path, 0, written, &engine.MemoryLimitConfig{SoftLimitBytes: 1 << 30, HardLimitBytes: &hard}))
+	require.NoError(t, SetMemoryLimit(path, 0, written, &engine.MemoryLimitConfig{SoftLimitBytes: 3 << 30}))
+	require.NoError(t, SetMemoryLimit(path, 1, declared, nil))
+
+	doc, err := Load(path)
+	require.NoError(t, err)
+	overrides := &engine.ConfigOverrideDoc{All: doc.All, Devices: doc.Devices}
+	resolve := func(index int) map[string]*engine.MemoryLimitConfig {
+		merged, err := engine.MergeDeviceConfig(profile, overrides.DeviceConfigOverride(index))
+		require.NoError(t, err)
+		return merged.MemoryLimits
+	}
+
+	require.Equal(t, map[string]*engine.MemoryLimitConfig{
+		declared: {SoftLimitBytes: 1 << 30, HardLimitBytes: &hard},
+		written:  {SoftLimitBytes: 3 << 30},
+	}, resolve(0), "the later write dropped the earlier hard limit and kept the profile's cgroup")
+	require.Equal(t, map[string]*engine.MemoryLimitConfig{declared: nil}, resolve(1), "the clear outranks the profile")
+}
+
+func TestSetMemoryLimit_FailsWithoutADocumentPath(t *testing.T) {
+	t.Parallel()
+	require.Error(t, SetMemoryLimit("", 0, "/sys/fs/cgroup/written", nil))
+}
+
 // TestEccSetters_ResolveThroughTheEngine merges the ECC writes over a profile
 // that already carries counters, the way the running mock does. A clear has to
 // outrank the profile's counts, which only a written zero does.
