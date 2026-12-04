@@ -678,6 +678,9 @@ call is named in `skipped`.
   recorded as `GetFieldValues(id=N)` with the per-field return code. Per-link
   field values (scope IDs for each NVLink) are not probed. The IDs a driver
   defines differ between releases, so this is where a driver-branch change shows.
+- `GetP2PStatus` is probed for every GPU pair (including self-pairs) and every
+  `nvmlGpuP2PCapsIndex_t` capability (0 to 5), recorded as
+  `GetP2PStatus(peer=N,cap=M)`.
 - A getter with any other kind of argument (a struct, a handle, a string) is
   listed under `skipped` and not called, so the coverage of a dump is visible in
   the dump.
