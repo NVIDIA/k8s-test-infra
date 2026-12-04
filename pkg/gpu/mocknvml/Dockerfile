@@ -11,9 +11,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-ARG GOLANG_VERSION=1.27.4
-
-FROM golang:${GOLANG_VERSION}-bookworm
+FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
 
 RUN apt-get update && apt-get install -y \
     build-essential \

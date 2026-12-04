@@ -14,7 +14,6 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # Defaults
 GPU_PROFILE="${GPU_PROFILE:-a100}"
 GPU_COUNT="${GPU_COUNT:-8}"
-GOLANG_VERSION="${GOLANG_VERSION:-1.27.4}"
 ENABLE_DRA="${ENABLE_DRA:-false}"
 CLUSTER_NAME="nvml-mock-poc"
 MOCK_NVML_DEBUG="${MOCK_NVML_DEBUG:-1}"
@@ -73,7 +72,6 @@ fi
 echo ""
 echo "=== Step 2: Building nvml-mock image ==="
 docker build -t nvml-mock:poc -f "$REPO_ROOT/deployments/nvml-mock/Dockerfile" \
-  --build-arg GOLANG_VERSION="$GOLANG_VERSION" \
   "$REPO_ROOT"
 
 # Step 3: Load image into Kind

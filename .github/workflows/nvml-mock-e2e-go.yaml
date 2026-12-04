@@ -116,7 +116,6 @@ jobs:
           # `routed` rather than the release path's `enforced`: a coordinate
           # Artifactory cannot serve falls through instead of failing every PR.
           build-args: |
-            GOLANG_VERSION=${{ env.GO_VERSION }}
             GOPROXY=https://edge.urm.nvidia.com/artifactory/api/go/dgxc-go-virtual-curated,direct
           secret-files: |
             goauth=${{ runner.temp }}/dgxc-goauth

@@ -451,7 +451,6 @@ fi
 ###############################################################################
 info "Building image: ${IMAGE_REPOSITORY}:${IMAGE_TAG}"
 docker build -t "${IMAGE_REPOSITORY}:${IMAGE_TAG}" \
-  --build-arg "GOLANG_VERSION=$("${REPO_ROOT}/hack/golang-version.sh")" \
   -f "${REPO_ROOT}/deployments/nvml-mock/Dockerfile" "${REPO_ROOT}"
 kind load docker-image "${IMAGE_REPOSITORY}:${IMAGE_TAG}" --name "${CLUSTER_NAME}"
 
