@@ -376,7 +376,6 @@ type simulatorDeps struct {
 	netdev     agent.Simulator
 }
 
-// buildSimulators builds every simulator the agent reconciles.
 func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps simulatorDeps) ([]agent.Simulator, error) {
 	numaSimulator, err := numa.New(h, numa.Options{
 		Enabled:              cmd.Bool("numa-simulation"),
