@@ -41,9 +41,16 @@ type State struct {
 	// the declaration NICError names.
 	NICsKept bool
 	// NICsDeclared is set when the profile declares NIC slots, whether or not
-	// the declaration resolves. Such a node gets the NIC surfaces, with the
-	// NodeNetworkSurfaces gate on; a GPU-only node never does.
+	// the declaration resolves.
 	NICsDeclared bool
+	// NetworkSurfaces says whether this node shows its network surfaces: the
+	// NIC functions and their kernel files, the domain move, and RDMA devices
+	// on the NICs. It is set once, by the first enricher (pcidomain), to the
+	// NodeNetworkSurfaces gate and NICsDeclared || NICsKept, and every part
+	// reads it in place of either. A rejected declaration with nothing kept
+	// leaves the surfaces on but empty; the nics component says why. A
+	// GPU-only node never shows them, so the gate changes nothing there.
+	NetworkSurfaces bool
 	// PCIDomains says which declared PCI domains this node renders as others
 	// because the host uses them, as the pcidomain enricher decided. That
 	// enricher has already rewritten every address and derived name in this
@@ -584,8 +591,9 @@ func (p PCIDomainProblem) same(q PCIDomainProblem) bool {
 }
 
 // Status is the pci-domains component of /readyz: degraded while a clash
-// stands, never failing the probe. A host NIC in a declared domain is a note,
-// since no move can fix it.
+// stands, never failing the probe. A host NIC in a declared domain is a note:
+// after the move it sits in a domain apart from the simulated devices, which
+// it never pairs with, so a merged /sys shows it as the extra real NIC it is.
 func (p PCIDomainState) Status() health.Probe {
 	if p.Off != "" {
 		return health.Probe{OK: true, Reason: "off: " + p.Off}

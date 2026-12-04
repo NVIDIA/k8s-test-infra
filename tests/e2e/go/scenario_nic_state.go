@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -137,6 +138,10 @@ func waitNoNICError(ctx context.Context, h *harness.Harness) {
 // recordPath is where the node agent records the PCI domains it moved.
 var recordPath = "/var/lib/nvml-mock/" + pcidomain.RecordFile
 
+// remapMessage matches one move in the pci-domains reason, as
+// agent.PCIDomainRemap.Message words it.
+var remapMessage = regexp.MustCompile(`PCI domain [0-9a-f]{4} renders as [0-9a-f]{4}: `)
+
 // componentProbe is one /readyz component.
 type componentProbe struct {
 	OK     bool   `json:"ok"`
@@ -145,12 +150,12 @@ type componentProbe struct {
 
 // requirePCIDomainsMoved checks what the node agent on pod's node did about
 // the PCI domains its profile declares and its host uses. Its pci-domains
-// component is up, or off with the reason the gate or the profile gives, or
-// degraded by a host Mellanox NIC in a declared domain alone, which a host
-// with such a NIC always shows and no move can hide. On a
-// node that moved a domain, the record names it, the agent's pod has an Event
-// for it, no rendered function is left in it, and every NIC function the
-// deployed document resolves is rendered at its moved address.
+// component is OK, or off with the reason the gate or the profile gives; a
+// host Mellanox NIC in a declared domain only shows in the reason, since no
+// move can hide it. On a node that moved a domain, the record names every
+// move /readyz reports, the agent's pod has an Event for it, no rendered
+// function is left in it, and every NIC function the deployed document
+// resolves is rendered at its moved address.
 func requirePCIDomainsMoved(ctx context.Context, h *harness.Harness, pod kube.PodRef) {
 	GinkgoHelper()
 	node, err := h.Kube.PodNode(ctx, pod.Namespace, pod.Pod)
@@ -163,13 +168,7 @@ func requirePCIDomainsMoved(ctx context.Context, h *harness.Harness, pod kube.Po
 	Expect(listed).To(BeTrue(), "/readyz on %s lists no %s component: %v", agentPod, agent.PCIDomainsComponent, r.Components)
 	var component componentProbe
 	Expect(json.Unmarshal(raw, &component)).To(Succeed())
-	if !component.OK {
-		clashes, err := h.Kube.KubectlCombined(ctx, "get", "events", "-n", nvmlMockNamespace, "-o", "name",
-			"--field-selector", "involvedObject.name="+agentPod+",reason="+agent.ReasonPCIDomainClash)
-		Expect(err).NotTo(HaveOccurred(), clashes)
-		Expect(strings.TrimSpace(clashes)).To(BeEmpty(), "%s degraded on %s: %s", agent.PCIDomainsComponent, agentPod, component.Reason)
-		Expect(component.Reason).To(ContainSubstring("is a Mellanox NIC"), "%s degraded on %s", agent.PCIDomainsComponent, agentPod)
-	}
+	Expect(component.OK).To(BeTrue(), "%s degraded on %s: %s", agent.PCIDomainsComponent, agentPod, component.Reason)
 
 	switch {
 	case !config.NodeNetworkSurfaces():
@@ -183,13 +182,17 @@ func requirePCIDomainsMoved(ctx context.Context, h *harness.Harness, pod kube.Po
 	// A node that moved nothing has no record.
 	res, err := h.Kube.ExecSh(ctx, pod, "cat "+recordPath+" 2>/dev/null || true")
 	Expect(err).NotTo(HaveOccurred(), res.Combined())
-	var record agent.PCIDomainState
+	var record pcidomain.Record
 	Expect(yaml.Unmarshal([]byte(res.Stdout), &record)).To(Succeed(), res.Stdout)
-	moved := pcidomain.MapOf(record)
+	moved := pcidomain.MapOf(agent.PCIDomainState{Remaps: record.Remaps})
 	AddReportEntry("PCI domains moved on "+node, record.Remaps)
 	for _, remap := range record.Remaps {
 		Expect(component.Reason).To(ContainSubstring(remap.Message()), agentPod)
 	}
+	// And the other way: every move /readyz reports is in the record, so a
+	// missing or partial record fails on a host that moves a domain.
+	Expect(remapMessage.FindAllString(component.Reason, -1)).To(HaveLen(len(record.Remaps)),
+		"moves in %s's reason on %s, against the record %v", agent.PCIDomainsComponent, agentPod, record.Remaps)
 	if len(moved) > 0 {
 		events, err := h.Kube.KubectlCombined(ctx, "get", "events", "-n", nvmlMockNamespace, "-o", "name",
 			"--field-selector", "involvedObject.name="+agentPod+",reason="+agent.ReasonPCIDomainRemapped)

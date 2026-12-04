@@ -21,8 +21,9 @@ import (
 const ethMultiplane = "[{slots: [nic0, nic1, nic2, nic3], configuration: eth-multiplane}]"
 
 // stageNode compiles a chart profile, as its node agent named node-a does,
-// and stages pcibus for it under a fresh root, with the NIC functions
-// rendered when nics is set.
+// and stages pcibus for it under a fresh root, with the network surfaces
+// (NIC functions and kernel files) when nics is set, as the pcidomain
+// enricher sets them on a slotted node with the gate on.
 func stageNode(t *testing.T, profile, configurations string, nics bool) (*agent.State, *host.Host) {
 	t.Helper()
 	t.Setenv("NODE_NAME", "node-a")
@@ -30,7 +31,8 @@ func stageNode(t *testing.T, profile, configurations string, nics bool) (*agent.
 	require.NoError(t, err)
 	require.Empty(t, state.NICError)
 	h := host.New(t.TempDir())
-	require.NoError(t, pcibus.New(h, pcibus.Options{NICs: nics, KernelFiles: nics}).Stage(t.Context(), state))
+	state.NetworkSurfaces = nics
+	require.NoError(t, pcibus.New(h, pcibus.Options{}).Stage(t.Context(), state))
 	return state, h
 }
 
@@ -164,6 +166,7 @@ func TestNICFunctionsStayOutWithTheGateOff(t *testing.T) {
 // kernel files.
 func TestNICFunctionsLeaveWhenTheGateTurnsOff(t *testing.T) {
 	state, h := stageNode(t, "gb300", "[]", true)
+	state.NetworkSurfaces = false
 	require.NoError(t, pcibus.New(h, pcibus.Options{}).Stage(t.Context(), state))
 	_, never := stageNode(t, "gb300", "[]", false)
 

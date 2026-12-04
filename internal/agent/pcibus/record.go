@@ -18,8 +18,9 @@ import (
 )
 
 // writePCIDomainRecord records the PCI domains the node renders in place of
-// declared ones, beside the tree, so the next start keeps them and a capture
-// of the node can undo them. A node that moved nothing has no record.
+// declared ones, and the declared domains they were chosen for, beside the
+// tree, so the next start with the same profile keeps them and a capture of
+// the node can undo them. A node that moved nothing has no record.
 // Discard leaves it: a node that comes back keeps its addresses.
 func writePCIDomainRecord(h *host.Host, state *agent.State) error {
 	path := h.RootPath(pcidomain.RecordFile)
@@ -29,7 +30,7 @@ func writePCIDomainRecord(h *host.Host, state *agent.State) error {
 		}
 		return nil
 	}
-	data, err := yaml.Marshal(agent.PCIDomainState{Remaps: state.PCIDomains.Remaps})
+	data, err := yaml.Marshal(pcidomain.RecordOf(state))
 	if err != nil {
 		return err
 	}

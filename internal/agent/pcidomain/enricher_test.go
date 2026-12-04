@@ -13,6 +13,29 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
 )
 
+// NetworkSurfaces is the gate and a declaration or kept NICs, whatever the
+// declaration's error: a rejected one with nothing kept leaves the surfaces
+// on but empty.
+func TestEnrichSetsNetworkSurfaces(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		gate, declared, kept bool
+		nicError             string
+		want                 bool
+	}{
+		{gate: true, declared: true, want: true},
+		{gate: true, declared: true, nicError: "nics.slots[0]: unknown profile", want: true},
+		{gate: true, kept: true, nicError: "nics.slots: not a list", want: true},
+		{gate: true, nicError: "nics.slots: not a list"},
+		{gate: true},
+		{declared: true, kept: true},
+	} {
+		s := &agent.State{NICsDeclared: tc.declared, NICsKept: tc.kept, NICError: tc.nicError}
+		require.NoError(t, NewEnricher(host.New(t.TempDir()), tc.gate).Enrich(t.Context(), s))
+		require.Equal(t, tc.want, s.NetworkSurfaces, "%+v", tc)
+	}
+}
+
 // A declaration the node rejects never moves a running node's devices back
 // onto the host's domain, whether the node keeps its last NICs or runs
 // without them; a node that never ran with slots stays off.
@@ -54,7 +77,7 @@ func TestEnrichKeepsRecordedMovesWhenTheHostCantBeRead(t *testing.T) {
 	require.NoError(t, os.MkdirAll(h.SysPath("bus/pci"), 0o755))
 	require.NoError(t, os.WriteFile(h.SysPath("bus/pci/devices"), nil, 0o644))
 	require.NoError(t, os.MkdirAll(h.RootPath(), 0o755))
-	require.NoError(t, os.WriteFile(h.RootPath(RecordFile), []byte("remaps: [{from: \"0000\", to: \"0002\"}]\n"), 0o644))
+	require.NoError(t, os.WriteFile(h.RootPath(RecordFile), []byte("declared: [\"0000\", \"0008\"]\nremaps: [{from: \"0000\", to: \"0002\"}]\n"), 0o644))
 
 	s := &agent.State{Devices: []agent.DeviceSpec{{PCIBusID: "0000:03:00.0"}, {PCIBusID: "0008:06:00.0"}}, NICsDeclared: true}
 	require.NoError(t, NewEnricher(h, true).Enrich(t.Context(), s))

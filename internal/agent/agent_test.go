@@ -705,8 +705,9 @@ func TestReadinessShowsASimulatorsReason(t *testing.T) {
 }
 
 // The pci-domains component says what the node did about declared PCI
-// domains its host uses, after the first reconcile: off, a remap, or a clash
-// it renders anyway, which degrades the component and never the probe. Each
+// domains its host uses, after the first reconcile: off, a remap, a host NIC
+// it notes, or a clash it renders anyway, which degrades the component and
+// never the probe. Each
 // remap and problem is recorded as an Event once, however many States repeat
 // it.
 func TestReadinessReportsPCIDomains(t *testing.T) {
@@ -734,7 +735,8 @@ func TestReadinessReportsPCIDomains(t *testing.T) {
 
 	updates <- Update{State: &State{PCIDomains: PCIDomainState{Remaps: []PCIDomainRemap{remap}, Problems: []PCIDomainProblem{nic}}}, At: time.Now()}
 	require.Eventually(t, func() bool { return len(events.list()) == 2 }, time.Second, time.Millisecond)
-	require.True(t, component().OK, "a host NIC alone is a note: no move can fix it")
+	require.Equal(t, health.Probe{OK: true, Reason: "PCI domain 0000 renders as 0001: the host uses it (3 functions, first 0000:00:00.0); " +
+		nic.Message}, component(), "a host NIC is a note: after the move it sits apart from the simulated devices")
 	remap.Reason = "the host used it when the node started"
 	updates <- Update{State: &State{PCIDomains: PCIDomainState{Remaps: []PCIDomainRemap{remap}, Problems: []PCIDomainProblem{nic, clash}}}, At: time.Now()}
 	want := health.Probe{OK: false, Reason: "PCI domain 0000 renders as 0001: the host used it when the node started; " +

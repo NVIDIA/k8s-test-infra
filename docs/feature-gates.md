@@ -30,15 +30,17 @@ software on that node, on every node whose profile declares NIC slots, such as
 functions in the node's PCI tree, next to the GPUs, with the IDs, class,
 driver and NUMA node the NIC declaration resolves. It also renders each PCI
 domain the profile declares and the host already uses, such as `0000`, as a
-free one, so the simulated functions never hide the host's; see
+free one, so the simulated functions don't hide the host's wherever a free
+domain fits; where none does, the `pci-domains` component of `/readyz` reports
+the clash. See
 [PCI domains the host already uses](components/node-daemon.md#pci-domains-the-host-already-uses).
-On every node, it also gives each PCI function the files the kernel adds
-(`modalias`, `uevent`, and the `subsystem` and `driver` links) and serves
-`/sys/bus/pci/drivers` to the containers it serves the PCI tree to. The gate
-covers these kernel files on every node, not only on nodes with NICs. Off, the
-PCI tree holds only GPUs and NVSwitches, in the domains the profile declares,
-without kernel files or driver links, containers see the host's
-`/sys/bus/pci/drivers`, and the agent removes what the gate rendered.
+On those nodes, it also gives each PCI function, GPUs included, the files the
+kernel adds (`modalias`, `uevent`, and the `subsystem` and `driver` links) and
+serves `/sys/bus/pci/drivers` to the containers it serves the PCI tree to. A
+GPU-only node renders the same with the gate on or off. Off, the PCI tree holds
+only GPUs and NVSwitches, in the domains the profile declares, without kernel
+files or driver links, containers see the host's `/sys/bus/pci/drivers`, and
+the agent removes what the gate rendered.
 
 ## Set gates
 

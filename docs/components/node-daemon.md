@@ -27,7 +27,7 @@ outlive a reconcile.
 |---|----------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `gpudriver` | Character devices, the mock NVML library, [`nvidia-smi`](#which-nvidia-smi-a-node-runs), procfs entries, the engine config, and a bind mount of the driver tree at `/run/nvidia/driver`, the path GPU Operator expects |
 | `numa` | A [NUMA filesystem tree](#numa-simulation) for kubelet and topology reporters, plus kubelet configuration |
-| `pcibus` | A fake `/sys/bus/pci/devices` tree, the `libmockfs.so` shim, and the NFD feature file that lets Node Feature Discovery label the node. With the `NodeNetworkSurfaces` [feature gate](../feature-gates.md) on, every function carries `modalias`, `uevent` and its `driver` link (GPUs bind to `nvidia`), and on a profile with NIC slots the tree also holds each NIC function the NIC declaration resolves, with its IDs, class, NUMA node and driver |
+| `pcibus` | A fake `/sys/bus/pci/devices` tree, the `libmockfs.so` shim, and the NFD feature file that lets Node Feature Discovery label the node. With the `NodeNetworkSurfaces` [feature gate](../feature-gates.md) on, on a profile with NIC slots, every function carries `modalias`, `uevent` and its `driver` link (GPUs bind to `nvidia`), and the tree also holds each NIC function the NIC declaration resolves, with its IDs, class, NUMA node and driver. A GPU-only profile renders the same with the gate on or off |
 | `cri` | Two CDI specs that containerd uses to inject mock GPUs into workload containers, and the [container runtime setup](#container-runtime-setup) that registers the `nvidia` handler. While IMEX is staged, the GPU spec also mounts `nvidia-imex` and `nvidia-imex-ctl`, as the NVIDIA Container Toolkit does on a real GB200 or GB300 node, with `nvidia-imex.real` beside Mokka's `nvidia-imex` shim |
 | `imex` | On every profile: a `/proc/devices` overlay and the capability file the DRA compute-domain plugin reads. On multi-node NVLink profiles also the IMEX `channel0` character device, plus `nvidia-imex` and `nvidia-imex-ctl` from a pinned archive: delivered by the chart's `imex.binaries.image`, or downloaded from NVIDIA into a node cache while the `IMEXDownload` [feature gate](../feature-gates.md) is on. A node without the archive stays ready and stages no IMEX, as a real node without the IMEX package |
 | `nvlink` | The ComputeDomain topology document, which gives the node its NVLink fabric identity. Staged in the overlay for NRI-injected containers and beside the driver tree's `config.yaml`, where the mock library finds it in a process that mounts only the driver root, such as the DRA driver's kubelet plugin |
@@ -137,9 +137,13 @@ reports the board ID mock NVML derives from its address, so a moved GPU's
 board ID moves with it. GPU-only profiles keep their declared addresses
 whatever the host uses.
 
-`pcibus` records the moves in `/var/lib/nvml-mock/pci-domains.yaml`, and a
-restarted agent keeps them while the host still avoids the domain it moved to;
-one that can't read the host's `/sys` keeps them all and moves nothing else.
+`pcibus` records the moves in `/var/lib/nvml-mock/pci-domains.yaml`, with the
+declared domains they were chosen for, and a restarted agent keeps them while
+the host still avoids the domain it moved to; one that can't read the host's
+`/sys` keeps them all and moves nothing else. A node whose profile declares
+another set of domains ignores the record and chooses as a fresh node on that
+host would, so the choice depends on the host and the profile only. A record
+that can't be read is ignored with a warning.
 A running agent never renumbers its node, not even when it rejects a new NIC
 declaration. When a new state shows that the host now uses a domain the node
 renders, it keeps it and reports the clash. A profile that declares no root
@@ -155,7 +159,7 @@ fails the probe. It also records Events on its pod once per change:
 |---|---|---|
 | `PCIDomainRemapped` | Normal | A declared domain renders as another |
 | `PCIDomainClash` | Warning | The node renders a domain the host uses: no free domain fits, the host took it while the node ran, or the host's `/sys` can't be read. The component is degraded. A clash about the same domain is not reported again when only the host's function count changes |
-| `HostNICVisible` | Warning | A host Mellanox NIC sits in a declared domain, so a consumer of a merged `/sys` sees it beside the simulated NICs. No move can fix it, so the component stays OK and notes it |
+| `HostNICVisible` | Warning | A host Mellanox NIC sits in a declared domain, so a consumer of a merged `/sys` sees it beside the simulated NICs. After the move it sits in a domain apart from them and pairs with none, so the component stays OK and notes it with its address |
 
 With NUMA simulation enabled, the NUMA topology enricher reads the node's real
 CPUs and RAM and resolves one layout in `State.NodeShape.NUMA`. The NUMA

@@ -5,11 +5,15 @@ package pcidomain
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
+	"slices"
 	"strconv"
 
+	"go.uber.org/zap"
 	"sigs.k8s.io/yaml"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
@@ -18,8 +22,47 @@ import (
 
 // RecordFile is where pcibus records, under the agent's root, the domains the
 // node moved: the next start keeps them, and a capture of the node can undo
-// them. It holds an agent.PCIDomainState.
+// them. It holds a Record.
 const RecordFile = "pci-domains.yaml"
+
+// Record is what RecordFile holds: the moves, and the declared domains they
+// were chosen for. A node whose profile declares another set chooses afresh,
+// so the choice depends on the host and the profile only, never on what the
+// node ran before.
+type Record struct {
+	// Declared are the declared domains, four lowercase hex digits each,
+	// sorted.
+	Declared []string `json:"declared"`
+	// Remaps are the moves, as agent.PCIDomainState holds them.
+	Remaps []agent.PCIDomainRemap `json:"remaps,omitempty"`
+}
+
+// RecordOf is the record of the moves state, as Enrich left it, renders.
+func RecordOf(state *agent.State) Record {
+	back := map[uint16]uint16{}
+	for from, to := range MapOf(state.PCIDomains) {
+		back[to] = from
+	}
+	declared := make([]uint16, 0, len(back))
+	for _, d := range Declared(state) {
+		if from, ok := back[d]; ok {
+			d = from
+		}
+		declared = append(declared, d)
+	}
+	return Record{Declared: domainStrings(declared), Remaps: state.PCIDomains.Remaps}
+}
+
+// domainStrings sorts and deduplicates, so a record compares equal to the
+// node's declared domains however either was listed.
+func domainStrings(ds []uint16) []string {
+	out := make([]string, 0, len(ds))
+	for _, d := range ds {
+		out = append(out, fmt.Sprintf("%04x", d))
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
 
 // Off reasons, as the pci-domains component reports them.
 const (
@@ -48,16 +91,25 @@ func NewEnricher(h *host.Host, enabled bool) *Enricher {
 // Name identifies the enricher in errors.
 func (e *Enricher) Name() string { return "pci-domains" }
 
-// Enrich rewrites the State's addresses and says why in state.PCIDomains.
+// Enrich sets state.NetworkSurfaces, then rewrites the State's addresses and
+// says why in state.PCIDomains.
 // It fails open: a host it can't read keeps the moves the node runs or
 // recorded and moves nothing else, and an address it can't rewrite on a node
 // that doesn't render yet renders as declared. On a running node, that
 // rewrite failing fails the enrichment instead, so the node keeps the
 // addresses it renders.
+//
+// Known gap: the node counts as running once Apply succeeds, before the State
+// renders. If a later enricher then fails, nothing renders, but the next pass
+// still treats the node as running: it keeps the same moves, which is
+// harmless, but an Apply failure there fails the enrichment instead of
+// falling back to the declared addresses.
 func (e *Enricher) Enrich(ctx context.Context, state *agent.State) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// The first enricher, so every later one and every simulator reads it.
+	state.NetworkSurfaces = e.enabled && (state.NICsDeclared || state.NICsKept)
 	if off := e.off(state); off != "" {
 		state.PCIDomains, e.running = agent.PCIDomainState{Off: off}, nil
 		return nil
@@ -104,7 +156,7 @@ func (e *Enricher) input(state *agent.State) (Input, error) {
 		in.Host = Host{}
 	}
 	if e.running == nil {
-		in.Recorded = Recorded(e.record)
+		in.Recorded = Recorded(e.record, in.Declared)
 		if scanErr != nil {
 			// Without the host's functions, Choose can't tell a recorded
 			// move still applies; keep each as a running node would.
@@ -119,29 +171,41 @@ func (e *Enricher) off(state *agent.State) string {
 	switch {
 	case !e.enabled:
 		return OffGate
-	case state.NICsDeclared, state.NICsKept:
+	case state.NetworkSurfaces:
 		return ""
-	// A declaration the node rejected keeps the move on a running node: the
-	// node keeps rendering what it did.
+	// A declaration the node rejected keeps the move on a running node, even
+	// one whose slots no longer read as declared: the node keeps the GPU
+	// addresses it renders, as it never renumbers while it runs.
 	case state.NICError != "" && e.running != nil:
 		return ""
 	}
 	return OffNoSlots
 }
 
-// Recorded is the map recorded at path; empty when there is none. A record
-// that can't be read or parsed counts as none: the node then chooses its
-// moves afresh, as on its first start (fail open).
-func Recorded(path string) Map {
+// Recorded is the map recorded at path for a node that declares declared;
+// empty when there is none, or when it was chosen for another declared set,
+// as after a profile change: the node then chooses afresh, as a fresh node
+// would. A record that can't be read or parsed counts as none too (fail
+// open), with a warning; a missing one is silent.
+func Recorded(path string, declared []uint16) Map {
 	b, err := os.ReadFile(path)
 	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			zap.L().Warn("the PCI domain record can't be read; the node chooses its moves afresh",
+				zap.String("path", path), zap.Error(err))
+		}
 		return nil
 	}
-	var st agent.PCIDomainState
-	if err := yaml.Unmarshal(b, &st); err != nil {
+	var r Record
+	if err := yaml.Unmarshal(b, &r); err != nil {
+		zap.L().Warn("the PCI domain record can't be parsed; the node chooses its moves afresh",
+			zap.String("path", path), zap.Error(err))
 		return nil
 	}
-	return MapOf(st)
+	if !slices.Equal(r.Declared, domainStrings(declared)) {
+		return nil
+	}
+	return MapOf(agent.PCIDomainState{Remaps: r.Remaps})
 }
 
 // complete is m with each of declared that doesn't move mapped to itself, as

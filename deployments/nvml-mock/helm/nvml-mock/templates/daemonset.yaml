@@ -309,10 +309,9 @@ spec:
               value: /etc/nvml-mock/topology/topology.yaml
             {{- end }}
             {{- if $migProfiles }}
-            # Names the MIG table mount below. The engine's other way of
-            # finding a table is a sibling of MOCK_NVML_CONFIG, which a
-            # ConfigMap mounted at its own path is not, so leaving this unset
-            # is what leaves the board not MIG-capable.
+            # Names the MIG table mount below, which sits at its own path, not
+            # beside the staged config MOCK_NVML_CONFIG names (the agent stages
+            # its own copy there for consumer processes).
             - name: MOCK_MIG_PROFILES_CONFIG
               value: /etc/nvml-mock/mig/mig-profiles.yaml
             {{- end }}

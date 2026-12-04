@@ -158,8 +158,13 @@ func (a *Agent) Readiness() health.Probe {
 		}
 		probe.Components[sim.Name()] = component
 	}
-	// Fail-open surfaces, such as nics and pci-domains, say whether they are
-	// whole, never failing the probe.
+	// A bad NIC declaration degrades the node rather than failing it: its GPUs
+	// still serve, so readiness stays up and says what the node does instead.
+	if status := a.nicStatus.Load(); status != nil && *status != "" {
+		probe.Components[NICsComponent] = health.Probe{OK: true, Reason: *status}
+	}
+	// Fail-open surfaces, such as pci-domains, say whether they are whole,
+	// never failing the probe.
 	a.board.Merge(&probe)
 	return probe
 }
@@ -471,13 +476,6 @@ func applierName(a Applier) string {
 // reported once rather than on every reconcile.
 func (a *Agent) reportNICs(state *State) {
 	status := state.NICStatus()
-	// A bad NIC declaration degrades the node rather than failing it: its GPUs
-	// still serve, so readiness stays up and says what the node does instead.
-	if status == "" {
-		a.board.Remove(NICsComponent)
-	} else {
-		a.board.Set(NICsComponent, health.Probe{OK: true, Reason: status})
-	}
 	prev := a.nicStatus.Swap(&status)
 	switch {
 	case prev != nil && *prev == status:

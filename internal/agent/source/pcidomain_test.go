@@ -4,6 +4,7 @@
 package source
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
+	crisim "github.com/NVIDIA/k8s-test-infra/internal/agent/cri"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcibus"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcidomain"
@@ -44,7 +46,7 @@ func remapNode(t *testing.T, h *host.Host, enricher *pcidomain.Enricher, profile
 		enricher = pcidomain.NewEnricher(h, gate)
 	}
 	require.NoError(t, enricher.Enrich(t.Context(), state))
-	require.NoError(t, pcibus.New(h, pcibus.Options{NICs: gate, KernelFiles: gate}).Stage(t.Context(), state))
+	require.NoError(t, pcibus.New(h, pcibus.Options{}).Stage(t.Context(), state))
 	return state, enricher
 }
 
@@ -82,7 +84,7 @@ func TestPCIDomainsMoveOffTheHostOnEverySlottedProfile(t *testing.T) {
 			requireTreeAvoids(t, h, state, lowest, gpuDomain, nicDomain)
 			requireStateMoved(t, declared, state, moved)
 			requireEngineMoved(t, state, lowest)
-			require.Equal(t, moved, pcidomain.Recorded(h.RootPath(pcidomain.RecordFile)), "the record holds the moves")
+			require.Equal(t, moved, pcidomain.Recorded(h.RootPath(pcidomain.RecordFile), pcidomain.Declared(declared)), "the record holds the moves")
 		})
 	}
 }
@@ -143,6 +145,66 @@ func requireStateMoved(t *testing.T, declared, state *agent.State, moved pcidoma
 			}
 		}
 	}
+	requireNoAddressOn(t, state, moved)
+	requireRootsKept(t, declared, state, moved)
+}
+
+// requireNoAddressOn checks that no address in the NIC tree or the root
+// complexes is left on a moved domain, whichever field holds it, so a field
+// added later is covered too.
+func requireNoAddressOn(t *testing.T, state *agent.State, moved pcidomain.Map) {
+	t.Helper()
+	b, err := json.Marshal(struct {
+		NICs          any
+		RootComplexes any
+	}{state.NICs, state.NodeShape.Topology.RootComplexes})
+	require.NoError(t, err)
+	var doc any
+	require.NoError(t, json.Unmarshal(b, &doc))
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			for k, e := range v {
+				walk(path+"."+k, e)
+			}
+		case []any:
+			for i, e := range v {
+				walk(fmt.Sprintf("%s[%d]", path, i), e)
+			}
+		case string:
+			for from := range moved {
+				domain := fmt.Sprintf("%04x:", from)
+				s := strings.ToLower(v)
+				require.False(t, strings.HasPrefix(s, domain) || strings.HasPrefix(s, "pci"+domain),
+					"%s is %s, on moved domain %04x", path, v, from)
+			}
+		}
+	}
+	walk("State", doc)
+}
+
+// requireRootsKept checks that each moved device stays in the root complex its
+// declared address had, with the same NUMA node: a device that lost its root
+// would be adopted by a root of its own with an unknown NUMA node.
+func requireRootsKept(t *testing.T, declared, state *agent.State, moved pcidomain.Map) {
+	t.Helper()
+	rootOf := func(topo []agent.RootComplex, bdf string) agent.RootComplex {
+		for _, rc := range topo {
+			if slices.Contains(rc.DeviceBDFs, strings.ToLower(bdf)) {
+				return rc
+			}
+		}
+		require.Failf(t, "no root complex", "%s is in no root complex", bdf)
+		return agent.RootComplex{}
+	}
+	was, now := declared.PCITopology(), state.PCITopology()
+	for i, d := range state.Devices {
+		from := rootOf(was, declared.Devices[i].PCIBusID)
+		to := rootOf(now, d.PCIBusID)
+		require.Equal(t, moved.Addr(from.ID), to.ID, "GPU %s's root complex", d.PCIBusID)
+		require.Equal(t, from.NUMANode, to.NUMANode, "GPU %s's NUMA node", d.PCIBusID)
+	}
 }
 
 // requireEngineMoved checks mock NVML reports the State's addresses.
@@ -193,6 +255,29 @@ func TestPCIDomainsStayOffTheGPUOnlyProfilesAndWithTheGateOff(t *testing.T) {
 	}
 }
 
+// On a GPU-only node the gate changes nothing: with it on or off, the node
+// renders the same PCI tree, without the kernel files, and serves the same
+// CDI spec, without the drivers directory.
+func TestGPUOnlyNodeIsTheSameWithTheGateOnOrOff(t *testing.T) {
+	render := func(gate bool) ([]string, string) {
+		h := host.New(t.TempDir())
+		state, _ := remapNode(t, h, nil, "h100", gate, 0)
+		require.False(t, state.NetworkSurfaces)
+		require.NoError(t, crisim.New(h, crisim.Options{}).Apply(t.Context(), state))
+		spec, err := os.ReadFile(h.RunPath("cdi/nvidia.yaml"))
+		require.NoError(t, err)
+		return sysTree(t, h.Root), string(spec)
+	}
+	onTree, onSpec := render(true)
+	offTree, offSpec := render(false)
+	require.Equal(t, offTree, onTree)
+	require.Equal(t, offSpec, onSpec)
+	for _, p := range onTree {
+		require.NotContains(t, p, "modalias", "no kernel files on a GPU-only node")
+	}
+	require.NotContains(t, onSpec, "sys/bus/pci/drivers")
+}
+
 // A restart keeps the domain the node recorded while the host still avoids
 // it, and a running node never renumbers: when the host takes a domain it
 // renders, it keeps it and reports the clash.
@@ -205,12 +290,14 @@ func TestPCIDomainsStayPutAcrossRestartsAndWhileRunning(t *testing.T) {
 	first, _ := remapNode(t, h, nil, "gb300", true, lowest, lowest+1)
 	to := pcidomain.MapOf(first.PCIDomains)[lowest]
 	require.Greater(t, to, lowest+1)
+	requireStateMoved(t, declared, first, pcidomain.MapOf(first.PCIDomains))
 
 	// Restart once the host no longer uses lowest+1: the record wins.
 	require.NoError(t, os.RemoveAll(h.SysPath("bus/pci/devices", fmt.Sprintf("%04x:00:00.0", lowest+1))))
 	restarted, running := remapNode(t, h, nil, "gb300", true)
 	require.Equal(t, to, pcidomain.MapOf(restarted.PCIDomains)[lowest])
 	require.Equal(t, first.NICs, restarted.NICs)
+	requireStateMoved(t, declared, restarted, pcidomain.MapOf(restarted.PCIDomains))
 
 	// The host takes the rendered domain while the node runs.
 	again, _ := remapNode(t, h, running, "gb300", true, to)
@@ -219,4 +306,23 @@ func TestPCIDomainsStayPutAcrossRestartsAndWhileRunning(t *testing.T) {
 	require.Len(t, again.PCIDomains.Problems, 1)
 	require.Equal(t, agent.ReasonPCIDomainClash, again.PCIDomains.Problems[0].Reason)
 	require.False(t, again.PCIDomains.Status().OK)
+}
+
+// A record is kept only by a node whose profile declares the same domains it
+// was chosen for: after a profile change the node picks as a fresh node on
+// the same host would, so identical hosts running one profile render the
+// same addresses whatever they ran before.
+func TestPCIDomainsRechooseAfterAProfileChange(t *testing.T) {
+	h := host.New(t.TempDir())
+	before, _ := remapNode(t, h, nil, "vrnvl72", true, 0)
+	fresh, _ := remapNode(t, host.New(t.TempDir()), nil, "gb300", true, 0)
+	require.Contains(t, pcidomain.MapOf(fresh.PCIDomains), uint16(0))
+	require.NotEqual(t, pcidomain.MapOf(before.PCIDomains)[0], pcidomain.MapOf(fresh.PCIDomains)[0],
+		"the profiles pick different domains for 0000, or the case proves nothing")
+
+	changed, _ := remapNode(t, h, nil, "gb300", true)
+	require.Equal(t, pcidomain.MapOf(fresh.PCIDomains), pcidomain.MapOf(changed.PCIDomains))
+	require.Equal(t, fresh.NICs, changed.NICs)
+	declared, _ := remapNode(t, host.New(t.TempDir()), nil, "gb300", false)
+	requireStateMoved(t, declared, changed, pcidomain.MapOf(changed.PCIDomains))
 }

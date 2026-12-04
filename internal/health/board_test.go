@@ -34,10 +34,4 @@ func TestBoardMergeOverridesAndNeverFlipsOK(t *testing.T) {
 	b.Merge(&down)
 	require.False(t, down.OK, "an OK entry never passes a failing probe")
 	require.Len(t, down.Components, 2)
-
-	b.Remove("lldp")
-	b.Remove("absent")
-	gone := Probe{OK: true}
-	b.Merge(&gone)
-	require.Equal(t, map[string]Probe{"netdev": {Reason: "2 of 2 network ports not created"}}, gone.Components)
 }

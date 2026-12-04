@@ -23,13 +23,6 @@ func (b *Board) Set(name string, p Probe) {
 	b.entries[name] = p
 }
 
-// Remove drops the named component.
-func (b *Board) Remove(name string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	delete(b.entries, name)
-}
-
 // Merge adds every entry to into.Components, overriding an entry of the same
 // name, and never changes into.OK.
 func (b *Board) Merge(into *Probe) {

@@ -63,7 +63,9 @@ func engineAddrs(raw []byte) []string {
 	return out
 }
 
-// walk calls fn on every scalar at path below n.
+// walk is the one traversal of the engine config: Declared counts the
+// addresses it finds and the rewrite moves the same ones, so a path added for
+// one can't be missed by the other.
 func walk(n *yaml.Node, path []string, fn func(*yaml.Node)) {
 	n = resolveAlias(n)
 	if len(path) == 0 {
