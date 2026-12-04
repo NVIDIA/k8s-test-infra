@@ -26,12 +26,6 @@ const (
 // File records the node's RDMA source, under the overlay root.
 const File = "rdma-source"
 
-// LastRelPath also records the node's RDMA source, under the overlay root,
-// for the node agent alone. The agent's teardown removes File, so the NRI
-// plugin stops pointing containers at a tree nobody keeps; LastRelPath
-// outlives it, so a restarted agent starts from the source the node had.
-const LastRelPath = "state/rdma-source"
-
 // LegacyRelPath is the legacy tree's directory under the overlay root.
 const LegacyRelPath = "ib"
 
@@ -47,10 +41,6 @@ func RelPath(source string) string {
 
 // Read is the source recorded under overlayRoot; Legacy when none is.
 func Read(overlayRoot string) string { return read(filepath.Join(overlayRoot, File)) }
-
-// ReadLast is the source the node last selected, from LastRelPath under
-// overlayRoot; Legacy when none is recorded.
-func ReadLast(overlayRoot string) string { return read(filepath.Join(overlayRoot, LastRelPath)) }
 
 func read(path string) string {
 	b, err := os.ReadFile(path)

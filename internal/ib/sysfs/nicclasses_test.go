@@ -12,8 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// One uverbs per device, one umad per port and one issm per InfiniBand
-// port; fewer devices take theirs away, and none clears the classes.
+// One uverbs device file per device, one umad per port and one issm per
+// InfiniBand port; fewer devices take theirs away, and none clears the
+// classes. The verbs class is the NIC renderer's, so it stays untouched.
 func TestRenderNICClasses(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -22,6 +23,8 @@ func TestRenderNICClasses(t *testing.T) {
 		{Name: "mlx5_0", Ports: []ClassPort{{Number: 1, InfiniBand: true}}},
 		{Name: "mlx5_1", Ports: []ClassPort{{Number: 1}}},
 	}
+	verbs := filepath.Join(root, "sys/class/infiniband_verbs/uverbs0")
+	require.NoError(t, os.MkdirAll(verbs, 0o755))
 	require.NoError(t, RenderNICClasses(root, devices, loaded))
 	names := func(dir string) []string {
 		entries, _ := os.ReadDir(filepath.Join(root, dir))
@@ -31,7 +34,6 @@ func TestRenderNICClasses(t *testing.T) {
 		}
 		return out
 	}
-	require.ElementsMatch(t, []string{"abi_version", "uverbs0", "uverbs1"}, names("sys/class/infiniband_verbs"))
 	require.ElementsMatch(t, []string{"abi_version", "umad0", "umad1", "issm0"}, names("sys/class/infiniband_mad"))
 	require.ElementsMatch(t, []string{"uverbs0", "uverbs1", "umad0", "umad1", "issm0"}, names("dev/infiniband"))
 	b, err := os.ReadFile(filepath.Join(root, "sys/class/infiniband_mad/issm0/ibdev"))
@@ -44,7 +46,6 @@ func TestRenderNICClasses(t *testing.T) {
 	}
 
 	require.NoError(t, RenderNICClasses(root, devices[1:], loaded))
-	require.ElementsMatch(t, []string{"abi_version", "uverbs0"}, names("sys/class/infiniband_verbs"))
 	require.ElementsMatch(t, []string{"abi_version", "umad0"}, names("sys/class/infiniband_mad"))
 	require.ElementsMatch(t, []string{"uverbs0", "umad0"}, names("dev/infiniband"))
 
@@ -52,6 +53,7 @@ func TestRenderNICClasses(t *testing.T) {
 	for _, dir := range NICClassDirs {
 		require.NoDirExists(t, filepath.Join(root, dir))
 	}
+	require.DirExists(t, verbs)
 }
 
 // Without ib_umad the node has no infiniband_mad class and no umad or issm

@@ -47,7 +47,13 @@ serves `/sys/bus/pci/drivers` to the containers it serves the PCI tree to. A
 GPU-only node renders the same with the gate on or off. Off, the PCI tree holds
 only GPUs and NVSwitches, in the domains the profile declares, without kernel
 files or driver links, containers see the host's `/sys/bus/pci/drivers`, and
-the agent removes what the gate rendered.
+the agent removes what the gate rendered. It keeps
+the run-time values software set on the RDMA devices in
+`/var/lib/nvml-mock/state`, so they come back when the gate turns on again.
+Every node reports where its RDMA devices come from under the `rdma-source`
+component of `/readyz`: `nic-slots`, or `legacy` on a node without NIC slots
+and on every node with the gate off. The other network components read
+`off: <why>` there.
 
 ## Set gates
 

@@ -530,9 +530,6 @@ func (a *Agent) reportPCIDomains(state *State) {
 // RDMA devices come from. It never fails: its reason is the source.
 const RDMASourceComponent = "rdma-source"
 
-// reportRDMASource publishes the node's RDMA source on /readyz, and logs and
-// records an Event when it differs from the previous State's, the first
-// included.
 // rdmaSourceMessage says where the node's RDMA devices come from, or why it
 // shows none.
 func rdmaSourceMessage(state *State) string {
@@ -552,6 +549,12 @@ func rdmaSourceMessage(state *State) string {
 	}
 }
 
+// reportRDMASource publishes the node's RDMA source on /readyz, and logs and
+// records an Event when the source or its message differs from the previous
+// State's, the first included: a node that stays on its NIC slots but stops
+// showing RDMA devices gets an Event saying why. The agent's rdmasource
+// enricher sets a source on every State, gate on or off; a State without one
+// (no such enricher) reports nothing.
 func (a *Agent) reportRDMASource(state *State) {
 	cur := state.RDMASource
 	if cur == "" {

@@ -15,43 +15,32 @@ import (
 
 // Enricher sets State.RDMASource and State.RDMAOff.
 type Enricher struct {
-	enabled   bool
 	simulated bool
-	// last is the source of the previous State, or the one the node recorded
-	// before the first.
-	last string
 }
 
-// NewEnricher returns an Enricher. enabled is the NodeNetworkSurfaces
-// feature gate: off puts every node on the legacy path. simulated is false
-// when the InfiniBand mock tier is off, so the node shows no RDMA devices from
-// either source. recorded is the source the node last recorded
-// (ibroot.ReadLast), so an agent that restarts on a rejected declaration keeps
-// the node where it was.
-func NewEnricher(enabled, simulated bool, recorded string) *Enricher {
-	return &Enricher{enabled: enabled, simulated: simulated, last: recorded}
+// NewEnricher returns an Enricher. simulated is false when the InfiniBand
+// mock tier is off, so the node shows no RDMA devices from either source.
+func NewEnricher(simulated bool) *Enricher {
+	return &Enricher{simulated: simulated}
 }
 
 // Name identifies the enricher in errors.
 func (e *Enricher) Name() string { return "rdma-source" }
 
-// Enrich sets state.RDMASource to agent.RDMASourceNICSlots on a node whose
-// profile declares NIC slots, with the gate on, and to
-// agent.RDMASourceLegacy otherwise. A declaration that fails open keeps the
-// node on its NIC slots, with the NICs it kept or none, rather than flipping
-// it back to the legacy shape.
+// Enrich sets state.RDMASource to agent.RDMASourceNICSlots on a node that
+// shows its network surfaces (State.NetworkSurfaces, which the pcidomain
+// enricher sets first), and to agent.RDMASourceLegacy on every other node,
+// with the NodeNetworkSurfaces gate off too. A declaration the node rejects
+// keeps it on its NIC slots, with the NICs it kept or none.
 func (e *Enricher) Enrich(ctx context.Context, state *agent.State) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	slotted := state.NICsDeclared || state.NICsKept ||
-		(state.NICError != "" && e.last == agent.RDMASourceNICSlots)
 	state.RDMASource = agent.RDMASourceLegacy
-	if e.enabled && slotted {
+	if state.NetworkSurfaces {
 		state.RDMASource = agent.RDMASourceNICSlots
 	}
 	state.RDMAOff = !e.simulated
-	e.last = state.RDMASource
 	return nil
 }
 

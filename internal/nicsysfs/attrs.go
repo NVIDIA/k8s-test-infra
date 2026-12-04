@@ -53,6 +53,17 @@ var (
 	}
 )
 
+// verbsFiles are the attributes of verbs device n, which serves d: its RDMA
+// device, the uverbs ABI, and the character device's number, which
+// libibverbs opens by.
+func verbsFiles(n int, d *nicstate.RDMADevice) []file {
+	return []file{
+		{rel: "ibdev", value: d.Name},
+		{rel: "abi_version", value: "1"},
+		{rel: "dev", value: fmt.Sprintf("231:%d", 192+n)},
+	}
+}
+
 // rdmaFiles are an RDMA device's attributes at boot: identity from the
 // state, each port as the driver brings it up, before a subnet manager or an
 // address assignment changes anything.

@@ -16,10 +16,10 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcibus"
 	"github.com/NVIDIA/k8s-test-infra/internal/fsutil"
 	"github.com/NVIDIA/k8s-test-infra/internal/ib/sysfs"
 	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
-	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcibus"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 	"github.com/NVIDIA/k8s-test-infra/internal/nicsysfs"
 )
@@ -43,7 +43,11 @@ var compatLinks = map[string]string{
 	"dev/infiniband":             "../../dev/infiniband",
 }
 
-// stageNICSlots is Stage on a node on its NIC slots.
+// stageNICSlots is Stage on a node on its NIC slots. It is separate from
+// stageLegacy because it builds no tree of its own: pcibus renders the RDMA
+// devices below their NICs' PCI functions, so this path only adds the
+// infiniband classes that point at them, and the ib root links to the node's
+// sysfs in place of the legacy tree.
 func (s *Simulator) stageNICSlots(state *agent.State) error {
 	root := s.host.Root
 	s.ibRootPath.Store(&root)
@@ -96,12 +100,17 @@ func (s *Simulator) stageNICSlots(state *agent.State) error {
 
 // leaveNICSlots removes what stageNICSlots made, on a node on the legacy
 // path, before the legacy tree renders: a compat link would otherwise take
-// the legacy writes into the overlay root. It records the legacy source.
+// the legacy writes into the overlay root. It removes the recorded source,
+// which reads as legacy when missing, so the overlay root is what a node that
+// never left the legacy path has.
 func (s *Simulator) leaveNICSlots() error {
 	h := s.host
 	s.sweep.Store(nil)
 	s.reason.Store(nil)
-	errs := []error{sysfs.ClearNICClasses(h.Root), writeRDMASource(h, agent.RDMASourceLegacy)}
+	errs := []error{
+		sysfs.ClearNICClasses(h.Root),
+		fsutil.Remove(h.RootPath(ibroot.File)),
+	}
 	for rel := range compatLinks {
 		full := filepath.Join(ibRoot(h), rel)
 		if fi, err := os.Lstat(full); err == nil && fi.Mode()&os.ModeSymlink != 0 {
@@ -158,14 +167,9 @@ func compatLinksStaged(legacy string) bool {
 	return err == nil && found == len(want)
 }
 
-// writeRDMASource records the node's RDMA source for the NRI plugin, and
-// where the agent's teardown leaves it for a restarted agent.
+// writeRDMASource records the node's RDMA source for the NRI plugin.
 func writeRDMASource(h *host.Host, source string) error {
-	b := []byte(source + "\n")
-	return errors.Join(
-		fsutil.Write(h.RootPath(ibroot.File), b, 0o644),
-		fsutil.Write(h.RootPath(ibroot.LastRelPath), b, 0o644),
-	)
+	return fsutil.Write(h.RootPath(ibroot.File), []byte(source+"\n"), 0o644)
 }
 
 // reportPlaced logs, and keeps for /readyz, why pcibus leaves some of the
@@ -242,11 +246,10 @@ type sweepPort struct {
 	lid    uint16
 }
 
-// sweepPorts are the node's InfiniBand ports, each with the LID the legacy
-// tree would give its HCA; none when the node isn't simulating, as no subnet
-// manager runs.
-// sweepPorts are the InfiniBand ports of the placed devices. Each LID counts
-// every port the state declares, so a device left out moves no other's.
+// sweepPorts are the InfiniBand ports of the placed devices, each with its
+// LID. A LID counts every port the state declares, so a device left out moves
+// no other's. With the node not simulating, no subnet manager runs and there
+// are none.
 func sweepPorts(state *agent.State, placed []nicstate.RDMADevice, simulating bool) []sweepPort {
 	if !simulating {
 		return []sweepPort{}
@@ -276,8 +279,10 @@ func sweepPorts(state *agent.State, placed []nicstate.RDMADevice, simulating boo
 // sweepLIDs is the mock subnet manager's sweep: every InfiniBand port the
 // renderer shows without a LID gets its LID, and the SM's LID with it. A port
 // that has one keeps it, and a port that needs one takes a LID of the node's
-// bucket that no port holds, so a kept LID never repeats. It runs on the Stage
-// barrier, so the renderer isn't writing the same files.
+// bucket that no port holds, so a kept LID never repeats. Reload sweeps on the
+// Stage barrier, while the renderer writes nothing. Run's first sweep runs in
+// the daemon goroutine and can overlap the next reconcile's render; a port
+// that render leaves without a LID gets one on the next Reload sweep.
 func (s *Simulator) sweepLIDs() {
 	ports, root := s.sweep.Load(), s.ibRootPath.Load()
 	if ports == nil || root == nil {

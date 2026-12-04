@@ -4,20 +4,23 @@
 // Package nicsysfs renders the static sysfs entries of a node's NICs that hang
 // off their PCI functions: each RDMA device and netdev of the resolved NIC
 // state as a directory in its function (<function>/infiniband/<name>,
-// <function>/net/<name>) with its boot-state attributes, and the class links
-// to them (sys/class/infiniband/<name>, sys/class/net/<name>).
+// <function>/net/<name>) with its boot-state attributes, each RDMA device's
+// verbs device (<function>/infiniband_verbs/uverbsN), and the class links to
+// them (sys/class/infiniband/<name>, sys/class/net/<name>,
+// sys/class/infiniband_verbs/uverbsN), where the kernel puts them.
 //
 // The PCI functions themselves are pcisysfs's; this package takes their
-// directories from pcisysfs.DeviceDirs. The device-class files of the RDMA
-// stack (infiniband_mad, infiniband_verbs, /dev/infiniband) and every runtime
-// value are the ib simulator's: it writes runtime values into files rendered
-// here, through WriteRuntime, and Render keeps them across re-renders.
+// directories from pcisysfs.DeviceDirs. The rest of the RDMA stack's device
+// classes (infiniband_mad, /dev/infiniband) and every runtime value are the
+// ib simulator's: it writes runtime values into files rendered here, through
+// WriteRuntime, and Render keeps them across re-renders.
 package nicsysfs
 
 import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
@@ -27,7 +30,12 @@ import (
 const (
 	ClassInfiniband = "sys/class/infiniband"
 	ClassNet        = "sys/class/net"
+	ClassVerbs      = "sys/class/infiniband_verbs"
 )
+
+// ABIVersion is ib_uverbs' class-wide file in ClassVerbs, the one file of a
+// class directory that isn't a class link.
+const ABIVersion = "abi_version"
 
 // Kind says which class an entry belongs to.
 type Kind int
@@ -37,7 +45,13 @@ const (
 	RDMA Kind = iota
 	// Netdev is a netdev, under <function>/net.
 	Netdev
+	// Verbs is an RDMA device's verbs device, uverbsN, under
+	// <function>/infiniband_verbs.
+	Verbs
 )
+
+// kinds is every Kind.
+var kinds = []Kind{RDMA, Netdev, Verbs}
 
 // Entry is one RDMA device or netdev and the two places it appears. Both come
 // from this one value, so the PCI-side directory and the class link can't
@@ -53,24 +67,37 @@ type Entry struct {
 	// Class is the class link, relative to the overlay root.
 	Class string
 
+	// rdma is an RDMA device, or the one a verbs device serves.
 	rdma   *nicstate.RDMADevice
 	netdev *nicstate.Netdev
+	// verbs is a verbs device's number, the N of uverbsN.
+	verbs int
 }
 
 // classDir is the class directory of a kind, and subdir the directory below a
 // function that holds entries of that kind.
 func (k Kind) classDir() string {
-	if k == RDMA {
+	switch k {
+	case RDMA:
 		return ClassInfiniband
+	case Netdev:
+		return ClassNet
+	case Verbs:
+		return ClassVerbs
 	}
-	return ClassNet
+	return ""
 }
 
 func (k Kind) subdir() string {
-	if k == RDMA {
+	switch k {
+	case RDMA:
 		return "infiniband"
+	case Netdev:
+		return "net"
+	case Verbs:
+		return "infiniband_verbs"
 	}
-	return "net"
+	return ""
 }
 
 // ClassTarget is the target of the entry's class link, relative to it.
@@ -79,8 +106,10 @@ func (e Entry) ClassTarget() string {
 }
 
 // Plan pairs every RDMA device and netdev of nics with the directory of its
-// function, in the state's order. An entry whose function isn't in dirs is
-// left out and named in the error; the rest still render. nil nics or dirs
+// function, in the state's order, and gives each RDMA device it places a
+// verbs device on the same function, numbered from uverbs0 in that order, as
+// ib_uverbs numbers them in probe order. An entry whose function isn't in dirs
+// is left out and named in the error; the rest still render. nil nics or dirs
 // plan nothing.
 func Plan(nics *nicstate.NICs, dirs map[string]string) ([]Entry, error) {
 	if nics == nil {
@@ -115,6 +144,15 @@ func Plan(nics *nicstate.NICs, dirs map[string]string) ([]Entry, error) {
 	for i := range nics.Netdevs {
 		n := &nics.Netdevs[i]
 		add(Netdev, n.Name, n.Function, Entry{netdev: n})
+	}
+	var devices []Entry
+	for _, e := range out {
+		if e.Kind == RDMA {
+			devices = append(devices, e)
+		}
+	}
+	for n, e := range devices {
+		add(Verbs, "uverbs"+strconv.Itoa(n), e.Function, Entry{rdma: e.rdma, verbs: n})
 	}
 	return out, errors.Join(errs...)
 }
