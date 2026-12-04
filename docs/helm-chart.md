@@ -527,10 +527,10 @@ device classes — CPU topology among them — from served containers. Narrowing
 to the profile's root complexes is not possible: the runtime would have to create
 the mountpoint, and sysfs is read-only in a container, so container creation
 fails outright rather than degrading. Profiles routinely declare root complexes
-the node does not have. With the `NodeNetworkSurfaces` gate on (the default),
-`/sys/bus/pci/drivers` is mounted whole too: on every node with a PCI tree,
-GPU-only profiles such as `gb200` included, served containers see Mokka's
-drivers directory in place of the host's.
+the node does not have. On a node with NIC slots and the `NodeNetworkSurfaces`
+gate on (the default), `/sys/bus/pci/drivers` is mounted whole too, so served
+containers see Mokka's drivers directory in place of the host's. GPU-only
+profiles such as `gb200` keep the host's.
 [#689](https://github.com/NVIDIA/k8s-test-infra/issues/689) tracks removing
 both.
 
@@ -1328,7 +1328,7 @@ discovery and monitoring. Some host-level subsystems are not mocked:
 | What's Missing | Affected Consumer | Impact |
 |----------------|-------------------|--------|
 | `/sys/bus/pci/devices/{busID}` sysfs entries **in a container the mock does not serve** | Any Go consumer | Go's `os` package issues raw syscalls that the `LD_PRELOAD` shim cannot intercept, so a Go binary reads the host's real sysfs. Containers served the `nvidia.com/gpu` CDI spec get the tree bind-mounted at the kernel paths instead; ones reached only by the NRI plugin still see the host's — see [PCI sysfs in containers](#pci-sysfs-in-containers) |
-| The host's other device classes and PCI drivers **in a container the mock does serve** | Anything reading `/sys/devices` or `/sys/bus/pci/drivers` | `/sys/devices` is replaced wholesale, so CPU topology and the container's namespaced sysfs are not visible there. With the `NodeNetworkSurfaces` gate on, `/sys/bus/pci/drivers` is replaced too, so the host's driver bindings aren't visible. Tracked in [#689](https://github.com/NVIDIA/k8s-test-infra/issues/689) |
+| The host's other device classes and PCI drivers **in a container the mock does serve** | Anything reading `/sys/devices` or `/sys/bus/pci/drivers` | `/sys/devices` is replaced wholesale, so CPU topology and the container's namespaced sysfs are not visible there. On a node with NIC slots and the `NodeNetworkSurfaces` gate on, `/sys/bus/pci/drivers` is replaced too, so the host's driver bindings aren't visible. Tracked in [#689](https://github.com/NVIDIA/k8s-test-infra/issues/689) |
 | `/sys/bus/pci/devices/{busID}/numa_node` **in a container the mock does not serve** | Device plugin | NUMA-aware topology hints unavailable there; scheduling works but NUMA affinity not enforced. A served device plugin does get the hints — the renderer writes `numa_node` for every device |
 | `/sys/bus/pci/devices/*/vendor,device,class` **as NFD reads them** (`/host-sys/…`, fixed at link time) | NFD (Node Feature Discovery) | PCI feature labels not auto-detected. `pci-10de.present` is created by NFD from a feature file nvml-mock drops in `nodeLabels.featuresDir` — see [Node Labels](#node-labels) |
 
