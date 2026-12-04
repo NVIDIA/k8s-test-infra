@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  node-agent: on a profile with NIC slots, such as gb300, each Ethernet port is a network interface in the node's network namespace with its declared name and MAC, listed in network/ports under the agent's host path; the NodeNetworkSurfaces feature gate (beta, on) turns it off.
+time: 2026-12-02T18:35:13Z
+custom:
+  Issue: "1440"

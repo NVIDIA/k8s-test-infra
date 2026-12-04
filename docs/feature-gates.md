@@ -41,13 +41,16 @@ The node's RDMA devices then sit on their NICs' functions, with the ports and
 interfaces the NIC declaration resolves, and the profile's `infiniband` block
 is ignored; see
 [RDMA devices on their NICs](components/node-daemon.md#rdma-devices-on-their-nics).
+Each Ethernet port also gets a
+[network interface](components/node-daemon.md#network-ports) in the node's
+network namespace.
 On those nodes, it also gives each PCI function, GPUs included, the files the
 kernel adds (`modalias`, `uevent`, and the `subsystem` and `driver` links) and
 serves `/sys/bus/pci/drivers` to the containers it serves the PCI tree to. A
 GPU-only node renders the same with the gate on or off. Off, the PCI tree holds
 only GPUs and NVSwitches, in the domains the profile declares, without kernel
 files or driver links, containers see the host's `/sys/bus/pci/drivers`, and
-the agent removes what the gate rendered. It keeps
+the agent removes what the gate rendered and creates no network interface. It keeps
 the run-time values software set on the RDMA devices in
 `/var/lib/nvml-mock/state`, so they come back when the gate turns on again.
 Every node reports where its RDMA devices come from under the `rdma-source`

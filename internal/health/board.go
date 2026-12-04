@@ -13,6 +13,14 @@ type Board struct {
 	entries map[string]Probe
 }
 
+// Setter publishes components on a Board. It is all a part that reports
+// its own components gets, so it can't change or read another part's.
+type Setter interface {
+	Set(name string, p Probe)
+}
+
+var _ Setter = (*Board)(nil)
+
 // NewBoard returns an empty Board.
 func NewBoard() *Board { return &Board{entries: map[string]Probe{}} }
 

@@ -111,6 +111,11 @@ func New(cfg Config) *Agent {
 		board:            health.NewBoard(),
 		started:          make(map[string]bool),
 	}
+	for _, sim := range a.simulators {
+		if r, ok := sim.(ComponentReporter); ok {
+			r.UseComponents(a.board)
+		}
+	}
 	if a.events == nil {
 		a.events = noEvents{}
 	}

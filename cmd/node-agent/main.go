@@ -16,6 +16,7 @@ import (
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/imex"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/migcaps"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/netdev"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/numa"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/numatopology"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/nvlink"
@@ -309,6 +310,11 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 			numaSimulator,
 			gpudriver.New(h),
 			pcibus.New(h, pcibus.Options{}),
+			netdev.New(h, netdev.Options{
+				Enabled:         features.Enabled(features.NodeNetworkSurfaces),
+				Events:          events,
+				StagingLockPath: cmd.String("staging-lock-path"),
+			}),
 			crisim.New(h, criOpts),
 			imex.New(h, imex.Options{
 				ProvidedDir:     cmd.String("imex-provided-dir"),

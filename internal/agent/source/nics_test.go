@@ -102,6 +102,11 @@ func resolvedFixture(t *testing.T, rack, name string, configurations string) *ni
 		RDMA: r.Spec.Software.RDMA, Profiles: profiles,
 	})
 	require.NoError(t, err)
+	slots := make([]string, 0, len(r.Spec.Node.Topology.NICs))
+	for _, s := range r.Spec.Node.Topology.NICs {
+		slots = append(slots, s.Slot)
+	}
+	nicstate.StandInPeers(nics, slots)
 	return nics
 }
 
@@ -171,6 +176,11 @@ func TestFileModeConfigurationSwitch(t *testing.T) {
 			}
 			require.Equal(t, function(t, before, "0009:03:00.0"), function(t, &state.NICs, "0009:03:00.0"),
 				"the Data Direct function stays where it was")
+			for _, nd := range state.NICs.Netdevs {
+				if nd.Function == "0000:03:00.0" {
+					require.Equal(t, nicstate.Peer{Switch: "leaf-plane0", Port: "swp1"}, nd.Peer, "the stand-in cables the port")
+				}
+			}
 		})
 	}
 }
