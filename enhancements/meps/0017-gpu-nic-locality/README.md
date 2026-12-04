@@ -82,7 +82,8 @@ and a static Go reader can't see the GPU UUIDs in `/proc/driver/nvidia`.
   restart, a SIGKILL or an uninstall. Mokka's files under `/var/lib/nvml-mock`
   and `/run/nvml-mock` stay after an uninstall, as today; these include the
   simulated `/sys` layer ([D12](#d12-merging-simulated-entries-into-a-hostpath-sys))
-  and `lldpd`'s generated config.
+  and `lldpd`'s generated config. The `ib_core` and `ib_uverbs` kernel modules
+  that the agent may load also stay loaded ([D28](#d28-the-node-agent-loads-the-rdma-core-modules)).
 - No failure in the NIC surfaces blocks GPUs or fails a container (fail open).
 
 ### Non-Goals
@@ -207,6 +208,7 @@ the domain move applies only to nodes with NIC slots ([D5](#d5-pci-addresses-on-
 | D25 | What the gate changes on a GPU-only node | Nothing | Decided |
 | D26 | Simulated RDMA devices in a pod's `/sys/class` | Merge `class/infiniband` and `class/infiniband_verbs` where the node has them; simulated wins a clash, reported as a note and a Warning Event | Decided |
 | D27 | Topograph on `main` | Nothing from Topograph lands on `main` until [NVIDIA/topograph#676](https://github.com/NVIDIA/topograph/pull/676) merges, ideally released; `rdma_topo` is the proof on `main` | Decided |
+| D28 | Loading the RDMA modules | The node agent loads `ib_core` and `ib_uverbs` where needed; fails open; a chart value turns it off | Decided |
 
 ### Rendering the NIC tree
 
@@ -693,8 +695,9 @@ simulators stage in parallel and each prunes what it doesn't own.
 into pods in M1.
 
 The overlay needs the class directory to exist on the node, which happens only
-where the kernel loaded the RDMA modules, and sysfs refuses `mkdir`. Where it
-is missing, the NRI plugin adds no overlay and `sys-overlay` reads `ok: true`
+where the kernel loaded the RDMA modules, and sysfs refuses `mkdir`. The agent
+loads the modules where they are missing ([D28](#d28-the-node-agent-loads-the-rdma-core-modules)). Where the directory is still
+missing, the NRI plugin adds no overlay and `sys-overlay` reads `ok: true`
 with a note that pods reach the simulated RDMA devices by their PCI path.
 
 The NRI plugin and `sys-overlay` treat an interface as a simulated port only if
@@ -714,6 +717,20 @@ PR into Mokka's `main` CI.
 
 [D16](#d16-pinning-topograph-in-the-e2e)'s lock file and fixed pairing table
 still apply, inside the parked PR.
+
+#### D28. The node agent loads the RDMA core modules
+
+[D26](#d26-simulated-rdma-devices-in-a-pods-sysclass)'s class overlays need
+`/sys/class/infiniband` and `/sys/class/infiniband_verbs` on the node, which
+exist only once the kernel has loaded `ib_core` and `ib_uverbs`. GitHub's
+hosted runners already have them (Azure attaches a Mellanox VF); most Linux
+hosts without RDMA hardware don't, so their pods would reach the simulated
+RDMA devices only by PCI path. The modules need no hardware.
+
+| Option | Pros | Cons |
+|---|---|---|
+| **The node agent loads `ib_core` and `ib_uverbs` before it reports ready, on a node with `State.NetworkSurfaces` and simulated RDMA devices whose kernel lacks the class directories. It reads the node's `/lib/modules` read-only and needs `CAP_SYS_MODULE`. A chart value turns it off. It never unloads them: other software may use them, and an idle module costs nothing. If loading fails (no RDMA in the kernel, as on Docker Desktop, or modules blocked), it fails open: `sys-overlay`'s note says which class is missing and why** (recommended, decided) | Full class view on any stock Linux host with no setup; same result on CI and dev hosts | Mokka changes the host kernel's state, and the modules stay after uninstall (documented); one more capability for the agent |
+| Document a manual `modprobe` | Mokka never touches the kernel | Every user must know and run it; most won't, and fidelity silently drops |
 
 ### Test plan
 
@@ -830,8 +847,9 @@ such as hiding `bonding_masters` from consumers.
 
 ## Drawbacks
 
-- Mokka creates kernel objects and runs a daemon on the node for the first
-  time, which widens what an install can affect.
+- Mokka creates kernel objects, runs a daemon and may load kernel modules
+  ([D28](#d28-the-node-agent-loads-the-rdma-core-modules)) on the node for the first time, which widens what an install can
+  affect.
 - Mokka builds LLDP frames itself, so their fidelity rests on a comparison
   with a real switch.
 - The delivery rule needs each consumer opted in, unlike a real node.
