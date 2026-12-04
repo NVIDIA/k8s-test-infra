@@ -585,6 +585,10 @@ imex-binaries-image: ## Build the IMEX binaries image for imex.binaries.image fr
 verify-greptile: ## Validate the .greptile review configuration
 	@bash hack/verify-greptile-config.sh
 
+.PHONY: verify-security-insights
+verify-security-insights: ## Validate .github/security-insights.yml against the pinned OpenSSF Security Insights schema
+	@./hack/verify-security-insights.sh
+
 .PHONY: actionlint
 actionlint: ## Validate GitHub Actions workflows
 	@./hack/actionlint.sh

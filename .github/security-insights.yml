@@ -1,5 +1,5 @@
 # OpenSSF Security Insights, schema v2: https://github.com/ossf/security-insights
-# Validate with: cue vet -d '#SecurityInsights' <spec>/spec security-insights.yml
+# Validate with: make verify-security-insights (CI runs it when this file changes)
 header:
   schema-version: 2.2.0
   last-updated: '2026-12-03'
