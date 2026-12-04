@@ -23,6 +23,7 @@ in MEP-0016.
   - [Ethernet ports and LLDP](#ethernet-ports-and-lldp)
   - [Delivery to node daemons](#delivery-to-node-daemons)
   - [Enablement and testing](#enablement-and-testing)
+  - [Decisions from the integration run](#decisions-from-the-integration-run)
   - [Test plan](#test-plan)
   - [Implementation order](#implementation-order)
 - [Open Questions](#open-questions)
@@ -47,7 +48,9 @@ link, and serves the result to selected node daemons that read the host's
 `/sys` and `/proc`. Each choice below lists its options with pros and cons and
 tags the recommended one. Prototypes ran the recommended options for
 D1–D13 and D17 ([Appendix A](#appendix-a-validation)); D14, D15 and D16 are
-policy and test-harness choices that weren't prototyped.
+policy and test-harness choices that weren't prototyped. D19–D25 settle
+questions that the tracks had each answered their own way, found when all
+M1 changes first ran together on Kind.
 
 ## Motivation
 
@@ -134,7 +137,8 @@ the domain move applies only to nodes with NIC slots ([D5](#d5-pci-addresses-on-
 
 ### Notes/Constraints/Caveats
 
-- **Requirements found by the prototypes**, not decisions: every rendered PCI
+- **Requirements found by the prototypes**, not decisions: on a node with NIC
+  slots ([D25](#d25-what-the-gate-changes-on-a-gpu-only-node)), every rendered PCI
   function, GPUs included, has `config` and `modalias`; GPU functions get a
   `driver` link in their own directory, since Topograph keeps only GPUs bound
   to `nvidia`; `vpd` is owned by root with mode 0600, as the kernel has it.
@@ -188,6 +192,13 @@ the domain move applies only to nodes with NIC slots ([D5](#d5-pci-addresses-on-
 | D16 | Pinning Topograph in the e2e | A lock file with commit and API names; pairs checked against a fixed table from the capture | Proposed |
 | D17 | `rdma_topo` in M1 | `topology` in M1; `check` in M2 | Proposed |
 | D18 | Who owns the node's network objects | A new node-agent simulator, `netdev` | Decided |
+| D19 | `/readyz` components when the surfaces are off | Always listed; off reads `off: <why>`; `rdma-source` always `legacy` or `nic-slots` | Decided |
+| D20 | One rule for "this node gets the network surfaces" | `State.NetworkSurfaces`, set once by the first enricher | Decided |
+| D21 | One health Board, one way to get it | One copy, required `Options.Board`, no fallbacks, a listing test | Decided |
+| D22 | Late ports get their `/sys` link | `netdev` requeues; `sys-overlay` reports unlinked ports | Decided |
+| D23 | The e2e's NIC side | A fixed slot→address table; only the recorded domain move applied | Decided |
+| D24 | Where the code and this MEP disagreed | Tier and rescan: fix the text; host NIC: degrade `pci-domains` | Decided |
+| D25 | What the gate changes on a GPU-only node | Nothing | Decided |
 
 ### Rendering the NIC tree
 
@@ -216,9 +227,9 @@ This layout applies only to a node on the new path ([D2](#d2-legacy-infiniband-b
 There, `ib` touches the renderer's files only through `nicsysfs.WriteRuntime`,
 works on the shared root instead of its own, derives the port GUID from GID 0
 instead of a `port_guid` file (which the kernel doesn't have), and the shims
-read the shared root. The shims need no change. A node on the new path shows
-its RDMA devices to direct readers of Mokka's tree even with `MOCK_IB=off`;
-what hostPath `/sys` consumers see is set by
+read the shared root. The shims need no change. The `MOCK_IB` tier decides
+whether RDMA devices are shown, on both paths; the path decides where they come
+from ([D24](#d24-where-the-code-and-this-mep-disagreed)). What hostPath `/sys` consumers see is set by
 [D12](#d12-merging-simulated-entries-into-a-hostpath-sys). A node on the
 legacy path runs today's `ib` code unchanged.
 
@@ -237,8 +248,9 @@ How the path is chosen: an enricher sets `State.RDMASource` once per
 reconcile, to `nic-slots` when the profile declares NIC slots and the gate is
 on (the default), and to `legacy` otherwise. `pcibus` and `ib` branch on that
 field alone; the `legacy` branch calls today's code. The `MOCK_IB` tier keeps
-its meaning on both paths: it controls the shims and the `mock-ib` daemon, not
-where devices come from. On the new path the profile's `infiniband` block is
+its meaning on both paths: it decides whether RDMA devices are shown, along with
+the shims and the `mock-ib` daemon; the path decides only where the devices come
+from ([D24](#d24-where-the-code-and-this-mep-disagreed)). On the new path the profile's `infiniband` block is
 ignored, and the agent logs that. Profiles with IB but no NIC slots (`a100`,
 `b200`, `gb200`, `h100`) stay on `legacy` whatever the gate says. Decided
 2026-12-02: the gate stays on by default, so `gb300` and `vrnvl72` take the new
@@ -307,11 +319,12 @@ How the remap works (validated):
 | Free domain | A fixed offset; a hash; the lowest free | **The lowest four-hex-digit domain the host doesn't use and the profile doesn't declare, that keeps every derived interface name within 15 characters.** It is kept across restarts in `pci-domains.yaml`. Offsets and hashes break names (`enP4096p3s0f0np0` is 16 characters). On Docker Desktop and x86 hosts, `0000` becomes `0001` |
 | Trigger | An address clash only; the host uses the domain at all | **The host uses the domain at all.** With a clash-only rule, two `pci0000:00` roots merge in an overlay, and DRA gives a host NIC and a simulated NIC the same `pcieRoot` |
 | When it applies | Always; whenever the gate is on; only where merged host `/sys` delivery is on | **Only where merged host `/sys` delivery is on: nodes whose profile declares NIC slots, with the gate ([D15](#d15-how-the-new-behaviour-is-enabled)) on.** The move exists because the merged `/sys` would otherwise mix host and mock entries in one domain. GPU-only profiles get no merged view, so they keep the captured addresses and their bus IDs, board IDs and DRA attributes don't change |
-| Reporting | Logs; Events; status | **`State.PCIDomains`, a never-failing `pci-domains` component in `/readyz`, a Normal `PCIDomainRemapped` and Warning `PCIDomainClash`/`HostNICVisible` Events once per change, and `pci-domains.yaml`.** Rescan on resync and warn; never renumber a running node |
+| Reporting | Logs; Events; status | **`State.PCIDomains`, a never-failing `pci-domains` component in `/readyz`, a Normal `PCIDomainRemapped` and Warning `PCIDomainClash`/`HostNICVisible` Events once per change, and `pci-domains.yaml`.** Domains are chosen at start and when the declaration changes; an unchanged resync doesn't rescan, so a host device added later is seen after the agent restarts ([D24](#d24-where-the-code-and-this-mep-disagreed)). Never renumber a running node |
 | Undo | — | **Moves to M2 with [#1359](https://github.com/NVIDIA/k8s-test-infra/issues/1359), the only comparison that needs it: `collect --mock` records `pci-domains.yaml`, and `diff nic` (later `diff smi`, `diff nvml`) applies the inverse map.** Measured in the prototype: identical results to a run without a move |
 
 With no free domain, or a host Mellanox NIC in a declared domain, the node
-warns and renders the rest. Tests take every expected address from the resolved
+warns, `pci-domains` reads `ok: false` with the reason, and the rest is
+rendered. Tests take every expected address from the resolved
 state; 48 hard-coded `0000` addresses in `tests/e2e/go` change.
 
 ### Ethernet ports and LLDP
@@ -525,15 +538,16 @@ and a Warning Event when it degrades, besides the log line:
 | `rdma-source` | Never; it reports `legacy` or `nic-slots` (D2) |
 | `netdev` | A declared port couldn't be created (D6, D8) |
 | `lldp` | `lldpd` isn't running, or a scale-out port has no named neighbor (D7, D9) |
-| `sys-overlay` | The kernel refuses sysfs as an overlay lower layer, so no merged `/sys` is served (D12) |
+| `sys-overlay` | The kernel refuses sysfs as an overlay lower layer, so no merged `/sys` is served (D12), or a listed port has no `device` link yet (D22) |
 | `procfs-hook` | The hook isn't installed, or timed out on a container (D13) |
 
-Every component is listed under `components` in the agent's `/readyz` after
-the first reconcile. Up is `ok: true`; degraded is `ok: false` with a
-`reason`, and the overall probe still returns 200; a surface that is off on
-the node is `ok: true` with the reason `off: <why>`. `rdma-source` gives
-`nic-slots` or `legacy` as its reason. The e2e asserts that every component is
-up before it checks anything else.
+All six components are listed under `components` in the agent's `/readyz`
+after the first reconcile, whether the surfaces are on or off ([D19](#d19-readyz-components-when-the-network-surfaces-are-off)). Up is
+`ok: true`; degraded is `ok: false` with a `reason`, and the overall probe
+still returns 200; a surface that is off on the node is `ok: true` with the
+reason `off: <why>`. `rdma-source` is never off: it always reads `ok: true`
+with `nic-slots` or `legacy` as its reason. The e2e asserts that every
+component is up before it checks anything else.
 
 #### D16. Pinning Topograph in the e2e
 
@@ -542,7 +556,7 @@ up before it checks anything else.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **`tests/e2e/topograph.lock.json`: repo, PR, full commit, archive checksum, and an `api` block (group, version, resource, kind, values key, plugin label, `lldpd` release). Expected addresses and switch names come from the resolved state; the expected GPU-to-NIC pairs come from a fixed table taken from the GB300 capture, written by NIC slot and GPU index (`nic0`→GPU 1, `nic1`→GPU 0, `nic2`→GPU 3, `nic3`→GPU 2), so a wrong declaration fails the test** (recommended) | A rename is a one-file bump; the domain move doesn't break the table; the pairing is checked against hardware, not against Mokka's own input | Manual bumps while the PR is open; the table is per profile |
+| **`tests/e2e/topograph.lock.json`: repo, PR, full commit, archive checksum, and an `api` block (group, version, resource, kind, values key, plugin label, `lldpd` release). Expected NIC addresses and switch names are fixed in the test too ([D23](#d23-the-e2es-nic-side-comes-from-a-fixed-table-too)); the expected GPU-to-NIC pairs come from a fixed table taken from the GB300 capture, written by NIC slot and GPU index (`nic0`→GPU 1, `nic1`→GPU 0, `nic2`→GPU 3, `nic3`→GPU 2), so a wrong declaration fails the test** (recommended) | A rename is a one-file bump; the domain move doesn't break the table; the pairing is checked against hardware, not against Mokka's own input | Manual bumps while the PR is open; the table is per profile |
 | Track the PR head | Always current | Breaks CI on every upstream push |
 | Vendor Topograph | Offline builds | Large; stale |
 
@@ -553,6 +567,95 @@ up before it checks anything else.
 | **`rdma_topo topology` checked in M1 (closes [#995](https://github.com/NVIDIA/k8s-test-infra/issues/995) with [#1431](https://github.com/NVIDIA/k8s-test-infra/issues/1431)); `rdma_topo check` moves to [#1432](https://github.com/NVIDIA/k8s-test-infra/issues/1432) with config space** (recommended) | Uses what M1 renders; `check` needs ACS capabilities and IOMMU groups | [#995](https://github.com/NVIDIA/k8s-test-infra/issues/995) closes on half its scope |
 | Both in M1 | One issue | Pulls config-space work into M1 |
 
+### Decisions from the integration run
+
+All M1 changes were first run together on Kind before any of them merged. The
+stack worked, but each track had answered a few shared questions its own way,
+and the answers disagreed. These decisions settle them for every track.
+
+#### D19. `/readyz` components when the network surfaces are off
+
+With the gate off, five components read `off: …` and `rdma-source` was
+removed from the list; the feature gate docs said it isn't listed; this MEP
+said every component is always listed.
+
+| Option | Pros | Cons |
+|---|---|---|
+| **All six are always listed after the first reconcile. Off reads `ok: true` with reason `off: <why>`. `rdma-source` is never off: it always reads `ok: true` with `legacy` or `nic-slots`** (recommended, decided) | Matches the contract the e2e asserts; "off" can't be confused with "not wired", which is how a dropped wiring line went unnoticed; `rdma-source` stays the signal for which path runs, which matters most when the gate is off | Removing a component from the board goes away; the gate docs change |
+| Components are absent when off | Smaller `/readyz` on GPU-only nodes | A missing component means either "off" or "broken wiring"; the legacy-path signal disappears exactly when that path runs |
+
+#### D20. One rule for "this node gets the network surfaces"
+
+There were three rules: one part used "NICs declared or kept" plus its own
+last value, one used "declares NIC slots", and `netdev` used "has NICs". They
+disagreed on a rejected declaration.
+
+| Option | Pros | Cons |
+|---|---|---|
+| **One field, `State.NetworkSurfaces`, set once by the first enricher (`pcidomain`): the gate is on and NICs are declared or kept. Every part reads that field and nothing else. A rejected declaration with nothing kept leaves the surfaces on but empty, and the `nics` component says why** (recommended, decided) | One place to change; every component agrees on every node; the gate is read once | Parts that already landed their own rule switch to the field |
+| A shared `State` method each part calls with the gate | No new field | Each part still reads the gate on its own, so they can drift |
+| Keep the three | No work | They already disagree |
+
+#### D21. One health Board and one way to get it
+
+There were several copies of the health board, two ways to receive it, and
+private fallbacks that created a board nobody served, so a dropped wiring line
+passed every test and the component silently left `/readyz`.
+
+| Option | Pros | Cons |
+|---|---|---|
+| **One copy of the board, with `Set` and `Merge` and no `Remove` ([D19](#d19-readyz-components-when-the-network-surfaces-are-off)). The agent builds it; each part gets it as a required `Options.Board` and fails construction on nil. No private fallbacks. A test lists the `/readyz` components after the first reconcile and expects all six. The first M1 change to merge carries the board; the others drop theirs** (recommended, decided) | A wiring mistake fails a test instead of hiding a component | Small edits in tracks 3 and 4 |
+| Keep both wiring styles, add the listing test | Less churn | Two patterns to explain; fallbacks still hide mistakes in unit tests |
+
+#### D22. A port re-created after Apply gets its `/sys` device link
+
+`netdev` re-creates a lost port and rewrites the live ports file outside any
+reconcile, while `sys-overlay` links ports only during Apply. A port that came
+back later never got its `device` link, and `/readyz` stayed green.
+
+| Option | Pros | Cons |
+|---|---|---|
+| **`netdev` requeues the agent after it changes the live ports file, so `sys-overlay` links the port on the next reconcile. `sys-overlay` also reports a listed but unlinked port as `ok: false` and retries** (recommended, decided) | Uses the agent's existing trigger; no new watcher; the degraded state is visible | A whole reconcile per port change, which is rare |
+| `sys-overlay` watches the ports file | Reacts at once | A second trigger path and a watcher to test |
+| Only report it degraded | Least code | Needs a restart to recover |
+
+Running consumers still don't see a port re-created after they started
+([D8](#d8-link-lifecycle-across-agent-restarts),
+[D12](#d12-merging-simulated-entries-into-a-hostpath-sys)); this decision
+covers pods created after the port came back.
+
+#### D23. The e2e's NIC side comes from a fixed table too
+
+[D16](#d16-pinning-topograph-in-the-e2e) made the slot-to-GPU side a fixed
+table, but the NIC side (MAC or address to slot) still came from the agent's
+own resolver, so swapping two NICs' addresses in the profile kept the e2e
+green.
+
+| Option | Pros | Cons |
+|---|---|---|
+| **A fixed slot-to-PF address table from the capture (bus, device, function and declared domain). The test applies only the domain moves the agent recorded in `pci-domains.yaml` and joins Topograph's and `rdma_topo`'s output by address. Switch names come from the stand-in rule as literals** (recommended, decided) | A wrong declaration fails the test; the domain move still works | The e2e no longer needs an exported resolver |
+| Keep the resolver join | Already written | The test can't catch a wrong NIC address |
+
+#### D24. Where the code and this MEP disagreed
+
+| Point | Decision |
+|---|---|
+| With the `MOCK_IB` tier `off`, the new path drops the RDMA devices; this MEP said the tier doesn't decide | **Keep the code; fix the text.** The tier decides whether RDMA devices are shown, on both paths; the path decides where they come from ([D1](#d1-who-renders-the-nic-sysfs-tree), [D2](#d2-legacy-infiniband-block-during-the-transition)) |
+| A visible host Mellanox NIC was only logged; this MEP says it degrades `pci-domains` | **Follow this MEP; the code changes.** `pci-domains` reads `ok: false` with the host NIC's address, plus the `HostNICVisible` Warning Event; the overall probe stays 200. Consumers of the merged `/sys` would otherwise map real and simulated NICs together ([D5](#d5-pci-addresses-on-a-host-that-uses-the-same-domain)) |
+| Domains aren't rescanned on an unchanged resync; this MEP said they are | **Keep the code; fix the text.** Domains are chosen at start and when the declaration changes; a host device added later is seen after the agent restarts ([D5](#d5-pci-addresses-on-a-host-that-uses-the-same-domain)) |
+
+#### D25. What the gate changes on a GPU-only node
+
+With the gate on, a GPU-only node (for example `h100`) got 44 new kernel files
+on its existing PCI functions (`modalias`, `uevent`, `subsystem`, and `driver`
+on GPUs), and the chart mounted the node's network sysfs path there too. The
+Goals say GPU-only users see no change.
+
+| Option | Pros | Cons |
+|---|---|---|
+| **Nothing changes on a GPU-only node: the kernel files and the mount follow [D20](#d20-one-rule-for-this-node-gets-the-network-surfaces)'s rule. Wider kernel-file fidelity for GPU-only profiles becomes its own change later** (recommended, decided) | Matches the Goals; gate on and gate off are identical on GPU-only nodes, which the e2e can assert | GPU-only nodes wait for the kernel files |
+| Keep the kernel files on every node; fix the Goals | GPUs look more real everywhere today | GPU-only users see a change |
+
 ### Test plan
 
 - Unit tests per renderer package against rendered trees, including the
@@ -560,7 +663,7 @@ up before it checks anything else.
 - Topograph's `pkg/pcitopo` and mapping code against a rendered tree in Go
   tests, at the pinned commit.
 - The rendered-level check against the GB300 captures in CI ([#1359](https://github.com/NVIDIA/k8s-test-infra/issues/1359)), with the domain move undone: M2.
-- The e2e ([#1455](https://github.com/NVIDIA/k8s-test-infra/issues/1455)): every health component up first; unmodified Topograph on Kind; pairs against the fixed table from the capture; switch names from the resolved state; a port flap; front-end NICs absent.
+- The e2e ([#1455](https://github.com/NVIDIA/k8s-test-infra/issues/1455)): every health component up first; unmodified Topograph on Kind; pairs and NIC addresses against fixed tables from the capture ([D23](#d23-the-e2es-nic-side-comes-from-a-fixed-table-too)); switch names as literals from the stand-in rule; a port flap; front-end NICs absent; on a GPU-only profile, gate on and gate off look the same ([D25](#d25-what-the-gate-changes-on-a-gpu-only-node)).
 - Once on an x86 GitHub-hosted runner (`ubuntu-latest`) before track 3 merges: the integration prototype, to check the merged `/sys` and the domain move with a host `pci0000:00`.
 - Lifecycle: restart and uninstall leave no links, namespaces or processes.
 
@@ -593,7 +696,7 @@ are PCI work.
 | Track | Task | What it does | Key decisions | Validated by ([Appendix A](#appendix-a-validation)) |
 |---|---|---|---|---|
 | 1 | This MEP | Records the decisions and opens them for review | All | — |
-| 2 | [#1430](https://github.com/NVIDIA/k8s-test-infra/issues/1430) NIC PCI functions | Each NIC port appears as a PCI device: `lspci` shows it with the real vendor, device and class, bound to `mlx5_core`, on the right NUMA node. GPUs also get the `config`, `modalias` and `driver` entries Topograph needs | — | [NIC PCI tree](#nic-pci-tree-data-direct-and-vpd) |
+| 2 | [#1430](https://github.com/NVIDIA/k8s-test-infra/issues/1430) NIC PCI functions | Each NIC port appears as a PCI device: `lspci` shows it with the real vendor, device and class, bound to `mlx5_core`, on the right NUMA node. On nodes with NIC slots, GPUs also get the `config`, `modalias` and `driver` entries Topograph needs ([D25](#d25-what-the-gate-changes-on-a-gpu-only-node)) | — | [NIC PCI tree](#nic-pci-tree-data-direct-and-vpd) |
 | 2 | [#1470](https://github.com/NVIDIA/k8s-test-infra/issues/1470) Move a clashing PCI domain | On a node with NIC slots, if the host already uses a PCI domain the profile declares (Docker Desktop and most Linux hosts use `0000`), Mokka moves its own simulated devices in that domain to a free one, usually `0001`, so they never hide the host's devices in the merged `/sys`. Bus, device and function numbers stay; NVML, DRA and interface names follow the move; the agent reports it. GPU-only profiles never move | [D5](#d5-pci-addresses-on-a-host-that-uses-the-same-domain) on nodes with NIC slots, move a PCI domain the host already uses to a free one<br>[D15](#d15-how-the-new-behaviour-is-enabled) on by default; one gate turns it all off | [PCI domain remap](#pci-domain-remap) |
 | 2 | [#1431](https://github.com/NVIDIA/k8s-test-infra/issues/1431) NIC-to-GPU pairing data | Adds what ties a NIC to its GPU: the PCIe switch ports above each NIC, a Data Direct function in each GPU's PCI domain, and the VPD whose `V3` UUID pairs them, crosswise on GB300 as on the real tray | [D1](#d1-who-renders-the-nic-sysfs-tree) on the new path, one renderer draws the whole NIC tree and `ib` only fills in runtime values | [NIC PCI tree](#nic-pci-tree-data-direct-and-vpd) |
 | 2 | [#1434](https://github.com/NVIDIA/k8s-test-infra/issues/1434) RDMA devices on their NICs, one renderer | Each RDMA device (`mlx5_0`…) points to its NIC's PCI function, as in Linux. On nodes whose profile declares NIC slots, `pcibus` draws the whole NIC tree through a new `nicsysfs` library and `ib` only writes runtime values such as LIDs, which survive a re-render. Every other node, and every node with the gate off, keeps today's `ib` code untouched; the agent reports which path a node runs, and today's InfiniBand tests keep running on the legacy path | [D1](#d1-who-renders-the-nic-sysfs-tree) on the new path, one renderer draws the whole NIC tree and `ib` only fills in runtime values<br>[D2](#d2-legacy-infiniband-block-during-the-transition) profiles with NIC slots take the new path; today's `ib` code stays, unchanged, for every other node and when the gate is off<br>[D3](#d3-runtime-values-across-a-re-render) values set at runtime, such as LIDs, survive a re-render<br>[D4](#d4-front-end-nics) front-end NICs are shown as devices but get no switch | [One renderer](#one-renderer-and-runtime-values) |
@@ -613,6 +716,7 @@ such as hiding `bonding_masters` from consumers.
 
 - **Feature gate** `NodeNetworkSurfaces` (beta, on by default): tracks 2
   ([#1470](https://github.com/NVIDIA/k8s-test-infra/issues/1470)), 3 and 4 need it. The first PR to merge registers it; the others rebase.
+  Parts don't read the gate themselves: they read `State.NetworkSurfaces` ([D20](#d20-one-rule-for-this-node-gets-the-network-surfaces)).
 - **Live ports** (track 4 writes, track 3 reads): the `netdev` simulator
   writes `network/ports` under the agent's host path, one line per port whose veth exists:
   `<ifname> <mac> <function> <switch> <switch-port>`, with `-` for a port
@@ -628,14 +732,15 @@ such as hiding `bonding_masters` from consumers.
 - **Health components** (tracks 2–4 set them, track 5 asserts them):
   `pci-domains` and `rdma-source` (track 2), `sys-overlay` and `procfs-hook`
   (track 3), and `netdev` and `lldp` (track 4), in the `/readyz` form given
-  under [D15](#d15-how-the-new-behaviour-is-enabled). All parts publish
+  under [D15](#d15-how-the-new-behaviour-is-enabled) and [D19](#d19-readyz-components-when-the-network-surfaces-are-off). All parts publish
   through one shared health board that the agent's readiness merges last
-  without changing the overall result. A simulator whose surface degrades
-  stays ready.
-- **NIC slot in the e2e** (track 5): the e2e joins the live ports file to
-  `State.NICs` by MAC, which the domain move doesn't change, and resolves
-  `State.NICs` through an exported resolver. The slot-to-GPU table stays fixed
-  in the test ([D16](#d16-pinning-topograph-in-the-e2e)).
+  without changing the overall result; each part gets it as a required
+  `Options.Board` ([D21](#d21-one-health-board-and-one-way-to-get-it)). A simulator whose surface degrades stays ready.
+- **NIC slot in the e2e** (track 5): the e2e takes each slot's PF address
+  from a fixed table, applies only the domain moves recorded in
+  `pci-domains.yaml`, and joins Topograph's and `rdma_topo`'s output by
+  address ([D23](#d23-the-e2es-nic-side-comes-from-a-fixed-table-too)). The slot-to-GPU table stays fixed in the test
+  ([D16](#d16-pinning-topograph-in-the-e2e)).
 
 ## Open Questions
 
