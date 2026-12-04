@@ -53,7 +53,7 @@ on:
         default: '["gb200"]'
         type: string
       golang_version:
-        description: 'Go version to use (match go.mod / hack/golang-version.sh)'
+        description: 'Go version for setup-go in the test jobs (match hack/golang-version.sh); the nvml-mock image always builds with the Go pinned in its Dockerfile'
         required: true
         type: string
 
