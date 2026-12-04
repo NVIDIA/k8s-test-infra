@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,8 +50,8 @@ func RuntimeOwned(k Kind, rel string) bool {
 const SeedsRelPath = "state/nicsysfs-seeds.json"
 
 // KeptRelPath holds, by path relative to the overlay root, each runtime
-// file's value when Clear took the entries, where a writer had changed it from
-// its seed: the next Render gives it back to a device that is still the same,
+// file's value when Retract or Clear took its entry, where a writer had
+// changed it from its seed: the next Render gives it back to a device that is still the same,
 // so an agent restart keeps runtime values as a re-render does. Render drops
 // each value once it has placed the value's entry.
 const KeptRelPath = "state/nicsysfs-kept.json"
@@ -72,12 +73,19 @@ func loadSeeds(root string) seeds {
 	return s
 }
 
-// keep records in KeptRelPath every runtime file of base whose value differs
-// from its seed, before Clear takes the entries. A value kept earlier for a
-// file that isn't rendered now stays kept.
-func keep(root string, base seeds) error {
+// keep records in KeptRelPath every runtime file of base in an entry about to
+// go (going) whose value differs from its seed, before Retract removes the
+// entry. A value kept earlier for a file that isn't rendered now, or that
+// isn't going, stays kept.
+func keep(root string, base seeds, going func(rel string) bool) error {
 	prev, kept := loadKept(root), seeds{}
 	for rel, record := range base {
+		if !going(rel) {
+			if v := prev[rel]; v != "" {
+				kept[rel] = v
+			}
+			continue
+		}
 		_, seed, _ := strings.Cut(record, "\x1f")
 		cur, err := os.ReadFile(filepath.Join(root, rel))
 		switch {
@@ -86,6 +94,9 @@ func keep(root string, base seeds) error {
 		case err != nil && prev[rel] != "":
 			kept[rel] = prev[rel]
 		}
+	}
+	if maps.Equal(prev, kept) {
+		return nil
 	}
 	return saveKept(root, kept)
 }

@@ -254,9 +254,10 @@ Values that software writes at runtime, such as a LID, a GID or a counter,
 survive a re-render and an agent restart. The renderer records the values it
 seeded in `/var/lib/nvml-mock/state/nicsysfs-seeds.json` and keeps any file
 whose value differs from its seed while the device or interface keeps its
-identity, and a port's values while that port keeps its own. When the agent stops, it saves those values to
-`/var/lib/nvml-mock/state/nicsysfs-kept.json`, and its next start gives them
-back. Writers change a file in place, with one write that never leaves it
+identity, and a port's values while that port keeps its own. When the agent stops, or a
+render removes the device or interface, it saves those values to
+`/var/lib/nvml-mock/state/nicsysfs-kept.json`, and the next render that places
+it gives them back. Writers change a file in place, with one write that never leaves it
 empty, so a reader never sees it missing. An entry that moves to another PCI
 function starts again from its boot values, as a device the kernel
 re-enumerates does. A port that kept its LID keeps it, and the sweep gives the
@@ -267,9 +268,9 @@ back when it returns to them.
 With the InfiniBand mock tier off (`infiniband.mockTier: off`), the node shows
 no RDMA devices from its NIC slots, as it shows none from the `infiniband`
 block. Its NIC functions and Ethernet netdevs still render; the IPoIB
-netdevs, which the InfiniBand driver makes, go with the RDMA devices. Values
-those devices kept at the last agent stop stay saved, so they come back when
-the tier is on again.
+netdevs, which the InfiniBand driver makes, go with the RDMA devices. Their
+runtime values stay saved, after a crash too, so they come back when the tier
+is on again.
 
 The agent reports the source under the `rdma-source` component of `/readyz`,
 `nic-slots` or `legacy`, with the gate on or off, and it never fails the probe.

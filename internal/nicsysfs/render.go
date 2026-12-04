@@ -86,7 +86,11 @@ func Render(o Options) error {
 // directory, so a consumer that enumerates the class never follows a link to
 // nothing. Call it before the PCI functions are pruned, so a function that
 // goes takes no linked entry with it. dirs are the functions whose entry
-// directories are checked for ones without a class link.
+// directories are checked for ones without a class link. It first records,
+// in KeptRelPath, each runtime value a writer changed in the entries it
+// removes, so a later Render gives them back to the same devices, as after
+// Clear: a restart after a crash with the InfiniBand tier off removes the RDMA
+// devices here, not in Clear.
 func Retract(root string, plan []Entry, dirs map[string]string) error {
 	want := make(map[string]Entry, len(plan))
 	byDir := make(map[string]bool, len(plan))
@@ -94,7 +98,16 @@ func Retract(root string, plan []Entry, dirs map[string]string) error {
 		want[e.Class] = e
 		byDir[e.Dir] = true
 	}
-	errs := make([]error, 0, len(kinds)+1)
+	going := func(rel string) bool {
+		for dir := range byDir {
+			if strings.HasPrefix(rel, dir+"/") {
+				return false
+			}
+		}
+		return true
+	}
+	errs := make([]error, 0, len(kinds)+2)
+	errs = append(errs, keep(root, loadSeeds(root), going))
 	for _, k := range kinds {
 		errs = append(errs, retractLinks(root, k, want, byDir, hasVerbs(plan)))
 	}
@@ -328,12 +341,13 @@ func portOf(d *nicstate.RDMADevice, rel string) (nicstate.Port, bool) {
 // Clear removes every entry, the class links and the directories they name,
 // on a node whose RDMA devices no longer come from its NIC slots and when the
 // agent stops. The functions the entries were on are pcisysfs's. It keeps the
-// record of seeded values, and records in KeptRelPath each runtime value a
-// writer changed, so the next Render gives them back to the same devices.
+// record of seeded values, and Retract records in KeptRelPath each runtime
+// value a writer changed, so the next Render gives them back to the same
+// devices.
 func Clear(root string) error {
 	var errs []error
 	if rendered(root) {
-		errs = append(errs, keep(root, loadSeeds(root)), Retract(root, nil, nil))
+		errs = append(errs, Retract(root, nil, nil))
 	}
 	for _, k := range kinds {
 		// Retract keeps the class directories for a render to fill; nothing

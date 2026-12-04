@@ -201,3 +201,32 @@ func TestKeptValuesWaitForTheirDevice(t *testing.T) {
 	}
 	require.NoFileExists(t, filepath.Join(root, KeptRelPath), "every kept value went back to its device")
 }
+
+// An agent that crashed doesn't Clear: when it restarts with the InfiniBand
+// tier off, the render takes the RDMA device and must record its changed
+// values itself, so they come back when the tier is on again. A render that
+// takes nothing records nothing.
+func TestRetractKeepsValuesWithoutClear(t *testing.T) {
+	t.Parallel()
+	all := func() *nicstate.NICs {
+		n := fixtureNICs("0000:0000:0000:0001")
+		n.Netdevs = append(n.Netdevs, nicstate.Netdev{
+			Name: "enp1s0f1", Function: "0000:01:00.0", Address: "02:00:00:00:00:01", LinkLayer: nicstate.LinkLayerEthernet,
+		})
+		return n
+	}
+	root := fixture(t)
+	renderFixture(t, root, all())
+	require.NoError(t, WriteRuntime(root, RDMA, "mlx5_0", "ports/1/lid", "0x12"))
+	renderFixture(t, root, all())
+	require.NoFileExists(t, filepath.Join(root, KeptRelPath), "nothing went, nothing recorded")
+
+	renderFixture(t, root, &nicstate.NICs{Netdevs: all().Netdevs[1:]})
+	require.NoDirExists(t, filepath.Join(root, ClassInfiniband, "mlx5_0"))
+	require.FileExists(t, filepath.Join(root, KeptRelPath))
+	renderFixture(t, root, all())
+	v, err := ReadRuntime(root, RDMA, "mlx5_0", "ports/1/lid")
+	require.NoError(t, err)
+	require.Equal(t, "0x12", v)
+	require.NoFileExists(t, filepath.Join(root, KeptRelPath), "the kept value went back to its device")
+}
