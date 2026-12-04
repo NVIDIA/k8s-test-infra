@@ -5,6 +5,7 @@ package pcibus
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -646,10 +647,81 @@ func TestStageSysfs_NICsWithoutGPUsRenderNoTree(t *testing.T) {
 	state.NodeShape.Topology = agent.PCIeTopology{}
 	require.NoError(t, stageSysfs(h, state, true, nil))
 
-	entries, err := os.ReadDir(h.RootPath(pcisysfs.PCIDevicesRelPath))
-	if err == nil {
-		require.Empty(t, entries)
+	_, err := os.ReadDir(h.RootPath(pcisysfs.PCIDevicesRelPath))
+	require.True(t, os.IsNotExist(err), "no PCI tree: %v", err)
+}
+
+// A root complex only NICs use takes its NUMA node from the first function in
+// it whose node is known, and stays unknown (-1), with no local CPUs, when no
+// function's is: one declared on no node (-1) listed first doesn't leave the
+// others beside it without local CPUs. Each function keeps its own numa_node.
+// The test host has 4 cores per node, so node 0 is CPUs 0-3 and node 1 is 4-7.
+func TestStageSysfs_NICOnlyRootComplexTakesFirstKnownNUMANode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		nodes []int32
+		// cpus is each function's local_cpulist by its position: "" means no
+		// file, and "-" not checked. A real kernel shows a function on no node
+		// every online CPU, while renderLocality gives it its root complex's
+		// CPUs, or none when the root complex's node is unknown too: a known
+		// gap. The all-unknown case pins today's rendering, so the root
+		// complex's node stays -1 rather than defaulting to 0.
+		cpus []string
+	}{
+		{"unknown first", []int32{-1, 1}, []string{"-", "4-7"}},
+		{"first known wins", []int32{-1, 0, 1}, []string{"-", "0-3", "0-3"}},
+		{"all unknown", []int32{-1, -1}, []string{"", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := testHost(t)
+			state := nicState()
+			state.NodeShape.Topology.CoresPerNUMA = 4
+			fns := make([]nicstate.Function, 0, len(tc.nodes))
+			for i, n := range tc.nodes {
+				f := state.NICs.Functions[0]
+				f.Address, f.NUMANode = fmt.Sprintf("0002:%02x:00.0", 3+i), n
+				fns = append(fns, f)
+			}
+			state.NICs.Functions = fns
+			require.NoError(t, stageSysfs(h, state, true, nil))
+
+			for i, f := range fns {
+				got, err := os.ReadFile(h.RootPath(pcisysfs.PCIDevicesRelPath, f.Address, "numa_node"))
+				require.NoError(t, err)
+				require.Equal(t, fmt.Sprintf("%d\n", f.NUMANode), string(got), "%s keeps its own node", f.Address)
+				cpuList := h.RootPath(pcisysfs.PCIDevicesRelPath, f.Address, "local_cpulist")
+				switch tc.cpus[i] {
+				case "-":
+				case "":
+					require.NoFileExists(t, cpuList, "%s: a root complex on no node has no local CPUs", f.Address)
+				default:
+					cpus, err := os.ReadFile(cpuList)
+					require.NoError(t, err)
+					require.Equal(t, tc.cpus[i]+"\n", string(cpus), "%s: the root complex's CPUs", f.Address)
+				}
+			}
+		})
 	}
+}
+
+// A NIC function keeps its own NUMA node in a GPU's root complex: one
+// declared on no node reads -1, not the GPU's node.
+func TestStageSysfs_NICKeepsItsOwnNUMANodeInGPURootComplex(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	state := nicState()
+	f := &state.NICs.Functions[0]
+	f.Address, f.RootComplex, f.NUMANode = "0000:09:00.0", "pci0000:00", -1
+	require.NoError(t, stageSysfs(h, state, true, nil))
+
+	got, err := os.ReadFile(h.RootPath(pcisysfs.PCIDevicesRelPath, "0000:09:00.0", "numa_node"))
+	require.NoError(t, err)
+	require.Equal(t, "-1\n", string(got))
+	gpu, err := os.ReadFile(h.RootPath(pcisysfs.PCIDevicesRelPath, "0000:07:00.0", "numa_node"))
+	require.NoError(t, err)
+	require.Equal(t, "0\n", string(gpu), "the GPU keeps the root complex's node")
 }
 
 // A NIC tree that doesn't fit is logged once, not on every reconcile, and
