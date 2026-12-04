@@ -9,22 +9,54 @@ import (
 	"fmt"
 	"slices"
 
+	"k8s.io/apimachinery/pkg/types"
+
 	mokkav1alpha1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
+	sgpuassignment "github.com/NVIDIA/k8s-test-infra/internal/sgpu/assignment"
+	sgpupolicy "github.com/NVIDIA/k8s-test-infra/internal/sgpu/policy"
 )
 
 // ErrNotPublished reports that the rack's published state does not cover its
-// current spec, or that the profile is not the version the published state
-// names. A reader retries once its cache holds the published inputs.
+// current spec, or that the profile or a runtime policy is not the version the
+// published state names. A reader retries once its cache holds the published
+// inputs.
 var ErrNotPublished = errors.New("the rack's published state does not name these inputs")
 
-// Compile builds the rack's state from the rack and the profile version its
-// published state names. It makes no API calls and copies what it takes from
-// its inputs, so every replica compiles the same state from the same objects.
-func Compile(rack *mokkav1alpha1.SGPURack, profile *mokkav1alpha1.SGPURackProfile) (RackState, error) {
-	if err := checkPublished(rack, profile); err != nil {
+// Input is what a rack's state is compiled from, as the caller's caches hold
+// it.
+type Input struct {
+	Rack    *mokkav1alpha1.SGPURack
+	Profile *mokkav1alpha1.SGPURackProfile
+	// Policies are cached runtime policies, such as those that target the
+	// rack's inventory. Only those the rack's published state lists apply, at
+	// the generations it lists, so a deleted policy still in the cache doesn't.
+	Policies []*mokkav1alpha1.SGPURuntimePolicy
+	// Assignments are the assignment annotations of the rack's bound Nodes,
+	// decoded and keyed by Node UID. They include Nodes that lost the
+	// mokka.nvidia.com/sgpu-node label, which the control plane's filtered
+	// Node cache drops: losing the label releases the binding, and only the
+	// release's tombstone marks the slot releasing.
+	Assignments map[types.UID]sgpuassignment.Assignment
+}
+
+// Compile builds the rack's state from the rack and the profile and runtime
+// policy versions its published state names. It makes no API calls and copies
+// what it takes from its inputs, so every replica compiles the same state from
+// the same objects.
+func Compile(in Input) (RackState, error) {
+	if err := checkPublished(in.Rack, in.Profile); err != nil {
+		return RackState{}, err
+	}
+	policies, err := publishedPolicies(in.Rack, in.Policies)
+	if err != nil {
+		return RackState{}, err
+	}
+	nodes, err := compileNodes(in.Rack, defaultRuntime(in.Profile), policies, in.Assignments)
+	if err != nil {
 		return RackState{}, err
 	}
 
+	rack, profile := in.Rack, in.Profile
 	return RackState{
 		Rack: Rack{
 			Name:                rack.Name,
@@ -35,7 +67,7 @@ func Compile(rack *mokkav1alpha1.SGPURack, profile *mokkav1alpha1.SGPURackProfil
 		},
 		Node:     *profile.Spec.Node.DeepCopy(),
 		Software: profile.Spec.Software.DeepCopy(),
-		Nodes:    compileNodes(rack.Spec.Nodes),
+		Nodes:    nodes,
 	}, nil
 }
 
@@ -56,16 +88,115 @@ func checkPublished(rack *mokkav1alpha1.SGPURack, profile *mokkav1alpha1.SGPURac
 	return nil
 }
 
-// compileNodes copies the rack's slots in index order, each with its GPUs in
-// index order.
-func compileNodes(slots []mokkav1alpha1.SGPURackNode) []mokkav1alpha1.SGPURackNode {
-	nodes := make([]mokkav1alpha1.SGPURackNode, 0, len(slots))
-	for i := range slots {
-		node := *slots[i].DeepCopy()
-		slices.SortFunc(node.GPUs, func(a, b mokkav1alpha1.SGPURackGPU) int { return cmp.Compare(a.Index, b.Index) })
-		nodes = append(nodes, node)
+// publishedPolicies returns the cached runtime policies the rack's published
+// state lists, at the listed generations, and reports ErrNotPublished for a
+// listed policy the cache lacks or holds at another generation.
+func publishedPolicies(
+	rack *mokkav1alpha1.SGPURack,
+	cached []*mokkav1alpha1.SGPURuntimePolicy,
+) ([]*mokkav1alpha1.SGPURuntimePolicy, error) {
+	byUID := make(map[types.UID]*mokkav1alpha1.SGPURuntimePolicy, len(cached))
+	for _, policy := range cached {
+		byUID[policy.UID] = policy
 	}
-	slices.SortFunc(nodes, func(a, b mokkav1alpha1.SGPURackNode) int { return cmp.Compare(a.Index, b.Index) })
 
-	return nodes
+	listed := rack.Status.Published.AcceptedPolicies
+	policies := make([]*mokkav1alpha1.SGPURuntimePolicy, 0, len(listed))
+	for _, published := range listed {
+		policy, found := byUID[published.UID]
+		if !found || policy.Generation != published.Generation {
+			return nil, fmt.Errorf("%w: rack %q publishes SGPURuntimePolicy UID %q at generation %d",
+				ErrNotPublished, rack.Name, published.UID, published.Generation)
+		}
+		policies = append(policies, policy)
+	}
+	return policies, nil
+}
+
+func defaultRuntime(profile *mokkav1alpha1.SGPURackProfile) *mokkav1alpha1.RuntimeState {
+	if profile.Spec.Defaults == nil {
+		return nil
+	}
+	return profile.Spec.Defaults.Runtime
+}
+
+// compileNodes lists every slot in index order. A slot whose binding is being
+// released lists only its Node, at the generation of the release's tombstone;
+// every other slot lists its GPUs in index order, each with its effective
+// runtime.
+func compileNodes(
+	rack *mokkav1alpha1.SGPURack,
+	defaults *mokkav1alpha1.RuntimeState,
+	policies []*mokkav1alpha1.SGPURuntimePolicy,
+	assignments map[types.UID]sgpuassignment.Assignment,
+) ([]Slot, error) {
+	slots := make([]Slot, 0, len(rack.Spec.Nodes))
+	for i := range rack.Spec.Nodes {
+		node := &rack.Spec.Nodes[i]
+		slot := Slot{Index: node.Index, NodeRef: node.NodeRef.DeepCopy()}
+		if generation, releasing := releaseGeneration(node.NodeRef, assignments); releasing {
+			// The release's first write changes neither the binding nor the
+			// rack's published generation, so only the tombstone's generation
+			// orders this state after the bound state it ends.
+			slot.NodeRef.AssignmentGeneration = generation
+			slot.Releasing = true
+			slots = append(slots, slot)
+			continue
+		}
+		gpus, err := compileGPUs(rack, node, defaults, policies)
+		if err != nil {
+			return nil, err
+		}
+		slot.GPUs = gpus
+		slots = append(slots, slot)
+	}
+	slices.SortFunc(slots, func(a, b Slot) int { return cmp.Compare(a.Index, b.Index) })
+
+	return slots, nil
+}
+
+func compileGPUs(
+	rack *mokkav1alpha1.SGPURack,
+	node *mokkav1alpha1.SGPURackNode,
+	defaults *mokkav1alpha1.RuntimeState,
+	policies []*mokkav1alpha1.SGPURuntimePolicy,
+) ([]GPU, error) {
+	gpus := make([]GPU, 0, len(node.GPUs))
+	for _, gpu := range node.GPUs {
+		at := sgpupolicy.Coordinate{
+			RackGroup: rack.Spec.Identity.RackGroup,
+			RackIndex: rack.Spec.Identity.RackIndex,
+			NodeIndex: node.Index,
+			GPUIndex:  gpu.Index,
+		}
+		runtime, err := sgpupolicy.Runtime(defaults, policies, at)
+		if err != nil {
+			return nil, fmt.Errorf("runtime of GPU %d on slot %d of rack %q: %w", gpu.Index, node.Index, rack.Name, err)
+		}
+		gpus = append(gpus, GPU{SGPURackGPU: gpu, Runtime: runtime})
+	}
+	slices.SortFunc(gpus, func(a, b GPU) int { return cmp.Compare(a.Index, b.Index) })
+
+	return gpus, nil
+}
+
+// releaseGeneration returns the generation of the release's tombstone while a
+// binding is being released: the release's first write already left the
+// tombstone on the Node, above the binding's generation, and the rack still
+// binds the Node. A tombstone at the binding's own generation is a rebind that
+// reused it from a lagging cache, not a release.
+func releaseGeneration(
+	ref *mokkav1alpha1.SGPUNodeReference,
+	assignments map[types.UID]sgpuassignment.Assignment,
+) (int64, bool) {
+	if ref == nil || ref.AssignmentGeneration < 1 {
+		return 0, false
+	}
+	recorded, found := assignments[ref.UID]
+	if !found || recorded.NodeUID != ref.UID || !recorded.Tombstone() ||
+		recorded.Generation <= ref.AssignmentGeneration {
+		return 0, false
+	}
+
+	return recorded.Generation, true
 }

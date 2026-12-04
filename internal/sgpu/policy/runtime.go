@@ -70,10 +70,34 @@ func (e *Evaluation) Runtime(
 	defaults *mokkav1alpha1.RuntimeState,
 	at Coordinate,
 ) (mokkav1alpha1.RuntimeState, error) {
-	applied := e.Applied(at)
-	overrides := make([]*mokkav1alpha1.RuntimeState, 0, len(applied))
+	return Runtime(defaults, e.Applied(at), at)
+}
 
-	for _, policy := range applied {
+// Runtime returns the effective runtime state of the GPU at a coordinate from
+// policies an evaluation already accepted, such as the ones a rack's published
+// state lists: the defaults overridden, field by field, by each of them that
+// selects the GPU, from the broadest scope to the narrowest. It never decides
+// acceptance, so a reader applies exactly the policies the leader published.
+// The caller owns the result.
+func Runtime(
+	defaults *mokkav1alpha1.RuntimeState,
+	accepted []*mokkav1alpha1.SGPURuntimePolicy,
+	at Coordinate,
+) (mokkav1alpha1.RuntimeState, error) {
+	selecting := slices.DeleteFunc(slices.Clone(accepted), func(policy *mokkav1alpha1.SGPURuntimePolicy) bool {
+		return !selects(&policy.Spec.TargetRef, at)
+	})
+	// Accepted policies of one scope that select the same GPU set disjoint
+	// fields, so their order within a scope does not change the result.
+	slices.SortStableFunc(selecting, func(a, b *mokkav1alpha1.SGPURuntimePolicy) int {
+		if order := cmp.Compare(scopeOf(&a.Spec.TargetRef), scopeOf(&b.Spec.TargetRef)); order != 0 {
+			return order
+		}
+		return comparePrecedence(a, b)
+	})
+
+	overrides := make([]*mokkav1alpha1.RuntimeState, 0, len(selecting))
+	for _, policy := range selecting {
 		overrides = append(overrides, policy.Spec.Runtime)
 	}
 
@@ -83,4 +107,19 @@ func (e *Evaluation) Runtime(
 	}
 
 	return *runtime, nil
+}
+
+// selects reports whether a target selects the GPU at a coordinate that exists
+// in the inventory: every axis the target lists contains the coordinate's
+// index, and an axis it doesn't list selects every index. Evaluate also bounds
+// listed indexes by each rack group's shape, which decides acceptance but
+// can't change the answer for an accepted policy at an existing coordinate.
+func selects(target *mokkav1alpha1.PolicyTargetRef, at Coordinate) bool {
+	lists := func(indexes []int32, index int32) bool {
+		return len(indexes) == 0 || slices.Contains(indexes, index)
+	}
+
+	return (len(target.RackGroups) == 0 || slices.Contains(target.RackGroups, at.RackGroup)) &&
+		lists(target.RackIndexes, at.RackIndex) && lists(target.NodeIndexes, at.NodeIndex) &&
+		lists(target.GPUIndexes, at.GPUIndex)
 }
