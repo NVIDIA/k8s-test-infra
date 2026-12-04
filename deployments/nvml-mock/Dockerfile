@@ -51,7 +51,7 @@ RUN make build
 # (MEP-0006): the runtime, its CDI hook and nvidia-ctk, taken from the toolkit's
 # own image. Its rpm tree is built on CentOS 7, so the binaries need glibc 2.17
 # or later on the host. Pinned by the multi-architecture index digest.
-FROM nvcr.io/nvidia/k8s/container-toolkit:v1.19.1@sha256:c927adbc9b7755c5cb90022fdcc5c1295f5fe5fe1f38200a2dc65e85632b029c AS container-toolkit
+FROM nvcr.io/nvidia/k8s/container-toolkit:v1.20.2@sha256:58b5a82a618b531747e7c287c91a6c9f346de108fb935050ce356acdacbbc57d AS container-toolkit
 
 # Every nvidia-smi the image ships, one per driver branch, each in a directory
 # named after the driver it came from (/out/<version>/nvidia-smi). A real node's
