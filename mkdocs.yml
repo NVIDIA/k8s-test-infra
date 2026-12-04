@@ -183,4 +183,5 @@ nav:
           - generate-bridge: tools/generate-bridge.md
       - Enhancement Proposals: contributing/enhancements.md
       - Pull Requests: contributing/pull-requests.md
+      - Releases: https://github.com/NVIDIA/k8s-test-infra/blob/main/RELEASE.md
       - Repository Automation: maintainers/repository-automation.md
