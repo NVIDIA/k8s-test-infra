@@ -205,7 +205,7 @@ the domain move applies only to nodes with NIC slots ([D5](#d5-pci-addresses-on-
 | D23 | The e2e's NIC side | A fixed slot→address table; only the recorded domain move applied | Decided |
 | D24 | Where the code and this MEP disagreed | Fix the text: the tier decides, no rescan, a host NIC is a note | Decided |
 | D25 | What the gate changes on a GPU-only node | Nothing | Decided |
-| D26 | Simulated RDMA devices in a pod's `/sys/class` | Merge `class/infiniband` and `class/infiniband_verbs`; simulated wins a clash and `sys-overlay` reports it | Decided |
+| D26 | Simulated RDMA devices in a pod's `/sys/class` | Merge `class/infiniband` and `class/infiniband_verbs` where the node has them; simulated wins a clash, reported as a note and a Warning Event | Decided |
 | D27 | Topograph on `main` | Nothing from Topograph lands on `main` until [NVIDIA/topograph#676](https://github.com/NVIDIA/topograph/pull/676) merges, ideally released; `rdma_topo` is the proof on `main` | Decided |
 
 ### Rendering the NIC tree
@@ -462,7 +462,7 @@ the node's own entries must stay live.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **"Ports" mode: overlay Mokka's layer over `devices` and `bus/pci/devices`, bind the kernel's `devices/virtual` back, and one small overlay per simulated port that adds its `device` link** (recommended) | Host netdevs stay on the kernel's sysfs and never go stale; NFD keeps all host labels, node_exporter is unchanged; no agent refresh loop 3 + ports mounts per consumer, 5 + ports with [D26](#d26-simulated-rdma-devices-in-a-pods-sysclass); a port re-created after the consumer started has no `device` link until it restarts, so an agent restart takes them away from a running consumer ([D8](#d8-link-lifecycle-across-agent-restarts)) |
+| **"Ports" mode: overlay Mokka's layer over `devices` and `bus/pci/devices`, bind the kernel's `devices/virtual` back, and one small overlay per simulated port that adds its `device` link** (recommended) | Host netdevs stay on the kernel's sysfs and never go stale; NFD keeps all host labels, node_exporter is unchanged; no agent refresh loop 3 + ports mounts per consumer, up to 5 + ports with [D26](#d26-simulated-rdma-devices-in-a-pods-sysclass); a port re-created after the consumer started has no `device` link until it restarts, so an agent restart takes them away from a running consumer ([D8](#d8-link-lifecycle-across-agent-restarts)) |
 | One overlay over all of `/sys/devices` | Two mounts | A host netdev deleted and re-created under the same name returns `Stale file handle` |
 | Replace `class/net` with an agent-kept link directory | Follows new ports live | Loses regular files such as `bonding_masters`; needs a netlink watcher |
 | Per-entry bind mounts (earlier PoC) | Works without overlayfs | 2 + 21 mounts on a small VM; a refresh loop; new ports unseen until restaged |
@@ -470,7 +470,7 @@ the node's own entries must stay live.
 
 What the merged `/sys` covers: the PCI tree (`devices` and `bus/pci/devices`),
 one entry per simulated port, and `class/infiniband` and
-`class/infiniband_verbs` ([D26](#d26-simulated-rdma-devices-in-a-pods-sysclass)). A hostPath consumer reaches a simulated port
+`class/infiniband_verbs` where the node has them ([D26](#d26-simulated-rdma-devices-in-a-pods-sysclass)). A hostPath consumer reaches a simulated port
 through the `device` link that its per-port overlay adds, and a simulated RDMA
 device either through its PF, `bus/pci/devices/<bdf>/infiniband/<name>`, which
 is the path Topograph and `rdma_topo` read, or by name in `class/infiniband`.
@@ -547,7 +547,7 @@ and a Warning Event when it degrades, besides the log line:
 | `rdma-source` | Never; it reports `legacy` or `nic-slots` (D2) |
 | `netdev` | A declared port couldn't be created (D6, D8) |
 | `lldp` | `lldpd` isn't running, or a scale-out port has no named neighbor (D7, D9) |
-| `sys-overlay` | The kernel refuses sysfs as an overlay lower layer, so no merged `/sys` is served (D12); a listed port has no `device` link yet (D22); or a simulated entry in `class/infiniband` or `class/infiniband_verbs` clashes with a host one, named in the reason while it keeps serving (D26) |
+| `sys-overlay` | The kernel refuses sysfs as an overlay lower layer, so no merged `/sys` is served (D12), or a listed port has no `device` link yet (D22). A simulated entry in `class/infiniband` or `class/infiniband_verbs` that clashes with a host one is only a note: `ok: true` with the clashing names in the reason, plus the `SysOverlayRDMANameClash` Warning Event (D26) |
 | `procfs-hook` | The hook isn't installed, or timed out on a container (D13) |
 
 All six components are listed under `components` in the agent's `/readyz`
@@ -679,9 +679,23 @@ is fine: simulated ports are real interfaces.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **Merge `class/infiniband` and `class/infiniband_verbs` too. The renderer writes their links into the rendered tree, `sys-overlay` copies them, and the NRI plugin adds two overlays with the simulated layer on top. On a name clash the simulated entry wins (the pod is meant to see the simulated node; the host device stays reachable by its PCI path), and `sys-overlay` reports `ok: false` naming the clashing entries and keeps serving** (recommended, decided) | A pod sees the same RDMA devices as a direct reader of the rendered tree; tools that start from `class/infiniband` work in M1 | Two more overlays; depends on the renderer writing the class links |
+| **Merge `class/infiniband` and `class/infiniband_verbs` too. The renderer writes their links into the rendered tree, `sys-overlay` copies them, and the NRI plugin adds two overlays with the simulated layer on top. On a name clash the simulated entry wins (the pod is meant to see the simulated node; the host device stays reachable by its PCI path), and `sys-overlay` stays `ok: true` with the clashing names in its reason, plus a `SysOverlayRDMANameClash` Warning Event** (recommended, decided; a clash is a note, as for a host NIC in [D24](#d24-where-the-code-and-this-mep-disagreed), because GitHub's hosted runners and Azure VMs carry a real `mlx5_0` and `uverbs0`) | A pod sees the same RDMA devices as a direct reader of the rendered tree; tools that start from `class/infiniband` work in M1 | Two more overlays; depends on the renderer writing the class links |
 | Keep `/sys/class` the node's; document the PCI path | No work | Pods see the host's RDMA devices, or none, under the class names |
 | Number simulated devices after the host's | No clash | Stops matching the capture |
+
+What the renderer writes for this: `class/infiniband/mlx5_N` is already a link
+to `<PF>/infiniband/mlx5_N`. `class/infiniband_verbs` used to be plain
+directories written by `ib`; `nicsysfs` now renders
+`<PF>/infiniband_verbs/uverbsN` (`ibdev`, `abi_version`, `dev` and the device
+link) with its class link, and owns the whole class, because the two
+simulators stage in parallel and each prunes what it doesn't own.
+`class/infiniband_mad` stays with `ib` as plain directories and is not merged
+into pods in M1.
+
+The overlay needs the class directory to exist on the node, which happens only
+where the kernel loaded the RDMA modules, and sysfs refuses `mkdir`. Where it
+is missing, the NRI plugin adds no overlay and `sys-overlay` reads `ok: true`
+with a note that pods reach the simulated RDMA devices by their PCI path.
 
 The NRI plugin and `sys-overlay` treat an interface as a simulated port only if
 it carries `netdev`'s alias, as for the per-port overlays
@@ -727,9 +741,9 @@ conflicts once instead of on every landing. The restack happens once the code
 is ready: no open decisions, an integration run with every gap closed, CI green
 and the review bot clean on every PR. Until then each track keeps its own
 chain of PRs, and shared files stay byte-identical where two tracks carry
-them. At the restack, each PR keeps its commits up to its last human review
-unchanged and folds everything after it into one commit; merging squashes each
-PR anyway. Stacked PRs are not merged by the merge bot.
+them. At the restack, each PR keeps the commits a reviewer has seen, as they are,
+and folds later small fixes into one or two commits; merging squashes each PR
+anyway. Stacked PRs are not merged by the merge bot.
 
 Moved to M2 during review: [#1359](https://github.com/NVIDIA/k8s-test-infra/issues/1359), the rendered-level check against captures, with the `diff` undo of the domain move. It waits on PR [#1353](https://github.com/NVIDIA/k8s-test-infra/pull/1353) and [#1268](https://github.com/NVIDIA/k8s-test-infra/issues/1268), and the e2e's fixed pairing table covers the risk it guarded in M1.
 
