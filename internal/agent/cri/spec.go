@@ -340,6 +340,27 @@ func kernelModuleMounts() []cdiMount {
 	}
 }
 
+// buildNoneSpec returns the nvidia.com/gpu spec that names only "none".
+//
+// A container that sets NVIDIA_VISIBLE_DEVICES=none asks for no GPU, and in CDI
+// mode the NVIDIA runtime resolves that to nvidia.com/gpu=none; with no spec
+// naming it, container creation fails. It lives in its own spec because a
+// device brings its spec's containerEdits along: from buildNvidiaSpec's, a
+// container that asked for no GPU would get the mock driver and the served
+// /sys/devices, which hides the node's /sys/devices/system. CDI rejects a
+// device with no edits, so it carries the placeholder variable nvidia-ctk gives
+// its own none device.
+func buildNoneSpec() cdiSpec {
+	return cdiSpec{
+		CDIVersion: "0.6.0",
+		Kind:       "nvidia.com/gpu",
+		Devices: []cdiDevice{{
+			Name:           "none",
+			ContainerEdits: cdiEdits{Env: []string{"NVCT_EMPTY_DEVICE="}},
+		}},
+	}
+}
+
 // buildNRISpec returns the nvml-mock.nvidia.com/gpu CDI spec consumed by the NRI plugin's
 // cdi injection mode. No hooks or library mounts: the NRI plugin already delivers those via
 // the overlay bind-mount. The module tree is the exception. No overlay mount reaches

@@ -218,7 +218,7 @@ One per simulated component. Each is a package under `internal/agent/`:
 | `imex`                  | Component 4 — NVIDIA IMEX                                       | IMEX channel chardevs + `/proc/devices` overlay                                            | —                                       | —                                                                    |
 | `ib`                 | Component 5 — InfiniBand HCA                                    | IB sysfs tree + libibmock*.so staging + IB CLI tool staging                                | —                                       | `internal/ib/daemon.Server`; optional fabric relay            |
 | `nvlink`                | Component 6 — NVLink fabric / compute domain                    | topology YAML overlay                                                                      | —                                       | —                                                                    |
-| `cdi`                   | Component 7 — CDI surface                                       | —                                                                                          | `nvidia.yaml` + `nvml-mock-nri.yaml`    | —                                                                    |
+| `cdi`                   | Component 7 — CDI surface                                       | —                                                                                          | `nvidia.yaml` + `nvidia-none.yaml` + `nvml-mock-nri.yaml` | —                                                      |
 
 #### Example: `devicedriver.Stage`
 
@@ -371,6 +371,7 @@ Legend: **✓** covered, **~** partial, **✗** gap, **N/A** intentionally out o
 | Surface                                                                     | Consumers                                                                              | Coverage                                              |
 |-----------------------------------------------------------------------------|----------------------------------------------------------------------------------------|-------------------------------------------------------|
 | `/var/run/cdi/nvidia.yaml` — vendor `nvidia.com`, class `gpu`, device `all` | K8s device-plugin CDI strategies, GPU Operator cdi-mode, workload pods via CDI request | ✓ `cdi.Apply` — regenerated from `state.Devices`            |
+| `/var/run/cdi/nvidia-none.yaml` — vendor `nvidia.com`, class `gpu`, device `none`, whose only edit is the empty variable `NVCT_EMPTY_DEVICE` | Containers that set `NVIDIA_VISIBLE_DEVICES=none`, which the NVIDIA runtime resolves to `nvidia.com/gpu=none` in CDI mode | ✓ `cdi.Apply` |
 | `/var/run/cdi/nvml-mock-nri.yaml` — devices referenced by NRI plugin        | `nvml-mock-nri` when injecting via CDI (MEP-0002 direction)                            | ✓ `cdi.Apply`                                               |
 | MIG partition CDI specs (`nvidia.com/mig-1g.5gb=...`)                       | MIG-aware workloads                                                                    | ✗ **gap** — MIG partitioning not simulated end-to-end |
 | CDI hooks (`createContainer`, `startContainer`) referencing helper scripts  | GPU Operator's toolkit hooks                                                           | ✗ **gap** — hook scripts not shipped                  |
