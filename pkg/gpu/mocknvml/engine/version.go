@@ -183,6 +183,13 @@ var functionRegistry = map[string]FunctionVersion{
 	"nvmlDeviceGetAdaptiveTgpModeInfo_v1": {Added: "615.0"},
 	"nvmlDeviceSetAdaptiveTgpMode_v1":     {Added: "615.0"},
 
+	// Performance metric samples report the DLPPC and PFPP power controllers,
+	// which the engine does not model, and nothing in the Kubernetes GPU stack
+	// calls the function, so past the gate it stays a generated stub answering
+	// NOT_SUPPORTED. Absent from libnvidia-ml.so.610.57.04, present from
+	// 615.71.09.
+	"nvmlDevicePerfMetricsGetSamples_v1": {Added: "615.0"},
+
 	// The per-GPU hostname pair landed mid-branch: absent from
 	// libnvidia-ml.so.580.65.06, present from 580.95.05. The minor component
 	// matters here, which is why this entry is not rounded to 580.0.
