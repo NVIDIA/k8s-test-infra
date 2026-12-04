@@ -214,9 +214,14 @@ nri:
           app.kubernetes.io/name: node-data-broker
 ```
 
-The list is empty by default, and an empty selector is refused, because it
-would select every pod that mounts the node's `/sys`. GPU-only users opt
-nothing in, so they see no change.
+The list is empty by default. The chart's schema refuses an empty selector,
+which would select every pod that mounts the node's `/sys`, and any key or
+value that breaks Kubernetes' label rules, at `helm install` or `helm upgrade`.
+A selector that still fails to parse, such as one set outside the chart, is
+dropped with an Error log naming it: the plugin keeps injecting GPUs and
+applying the other selectors and the label, and its `/readyz` fails with the
+reason until the selector is fixed. GPU-only users opt nothing in, so they see
+no change.
 
 A selected container gets the simulated GPUs at `/proc/driver/nvidia`, beside
 the node's own `/proc/driver` entries, so a static Go binary that reads
@@ -244,12 +249,18 @@ The node agent reports the hook as the `procfs-hook` component of its
 | `ok: true`, no reason | The node serves `/proc/driver` to selected containers |
 | `ok: true`, reason `off: …` | The node serves none, because its profile declares no NIC slots or the gate is off |
 | `ok: false`, reason `hook not installed: …` | The agent could not install the hook, so selected containers get nothing. A Warning Event `ProcfsHookUnavailable` on the agent's pod says why |
-| `ok: false`, reason `timed out on container …` | The hook last gave up on a container, which started with the node's own `/proc/driver`. A Warning Event `ProcfsHookTimedOut` names it |
-| `ok: false`, reason `skipped container …` | The hook last skipped a container, for example on a kernel without `openat2` or the mount API of Linux 5.12, and it started with the node's own `/proc/driver`. A Warning Event `ProcfsHookSkipped` says why |
+| `ok: false`, reason `timed out on container …` | The newest hook run gave up on a container, which started with the node's own `/proc/driver`. Every run that gave up has its own Warning Event `ProcfsHookTimedOut` naming the container |
+| `ok: false`, reason `skipped container …` | The newest hook run skipped a container, for example on a kernel without `openat2` or the mount API of Linux 5.12, and it started with the node's own `/proc/driver`. Every run that skipped has its own Warning Event `ProcfsHookSkipped` saying why |
 
 Limitations:
 
 - Only runc is tested. crun and CRI-O run OCI hooks too, but are untested.
+- If containerd's NRI `default_validator` sets
+  `reject_oci_hook_adjustment = true`, selected containers fail to create; do
+  not select node daemons on such nodes. NRI then rejects the whole
+  adjustment, in `validateOCIHooks` of
+  [`plugins/default-validator/default-validator.go`](https://github.com/containerd/nri/blob/v0.12.5/plugins/default-validator/default-validator.go)
+  in the `github.com/containerd/nri` module, v0.12.5.
 - The hook needs Linux 5.12 or later; see
   [what it does](mokka-procfs-hook.md#what-it-does).
 - A pod created while the NRI plugin is down stays unserved until it is
@@ -258,11 +269,16 @@ Limitations:
   restarts containerd when its pod starts and again when it stops, so a
   rollout restarts containerd twice on each node and the NRI plugin with it;
   see [when containerd restarts](node-daemon.md#container-runtime-setup).
-- The agent removes the hook binary only after the NRI plugin stops; see
-  [Command](mokka-procfs-hook.md#command). With
-  `nri.nativeSidecar=false` the two stop in no fixed order, so an uninstall can
-  leave the hook binary under `/var/lib/nvml-mock/procfs-hook`; the plugin
-  never references it once it stops, and the next install replaces it.
+- An uninstall leaves the hook binary under `/var/lib/nvml-mock/procfs-hook`,
+  like the agent's other files there: a container the NRI plugin adjusted
+  just before it stopped may still run it; see
+  [Command](mokka-procfs-hook.md#command). The agent removes the `serving`
+  marker beside it only after the plugin stops. With `nri.nativeSidecar=false`
+  the two stop in no fixed order, so an uninstall can leave the marker too. A
+  reinstall can then inject the old binary from the old marker until the new
+  agent's first Stage replaces both. To clean up, if the agent logged "NRI
+  plugin still running; keeping the procfs hook served" during the uninstall,
+  remove `/var/lib/nvml-mock/procfs-hook/` on that node.
 
 ## Device injection modes
 

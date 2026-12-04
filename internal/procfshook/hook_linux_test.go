@@ -97,6 +97,8 @@ func TestMainAlwaysExitsZero(t *testing.T) { //nolint:paralleltest // subtests s
 	require.NoError(t, os.MkdirAll(filepath.Join(staged, StagedEntry), 0o755))
 	unstaged := t.TempDir()
 	bundle := t.TempDir() // has no rootfs
+	withRootfs := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(withRootfs, "rootfs"), 0o755))
 
 	for _, tc := range []struct {
 		name    string
@@ -104,27 +106,35 @@ func TestMainAlwaysExitsZero(t *testing.T) { //nolint:paralleltest // subtests s
 		stdin   string
 		outcome Outcome
 		detail  string
+		// panics makes the resolver panic for the run.
+		panics bool
 	}{
-		{"unknown flag", []string{"--bogus"}, `{}`, OutcomeSkipped, "bogus"},
-		{"state is not JSON", nil, `not json`, OutcomeSkipped, "decode OCI state"},
-		{"relative bundle", nil, `{"id":"c1","bundle":"rel"}`, OutcomeSkipped, "not an absolute path"},
-		{"nothing staged", []string{"--source=/nonexistent"}, `{"id":"c1","bundle":"` + bundle + `"}`, OutcomeSkipped, "no staged"},
-		{"no rootfs", []string{"--source=" + staged}, `{"id":"c1","bundle":"` + bundle + `"}`, OutcomeSkipped, "open rootfs"},
+		{"unknown flag", []string{"--bogus"}, `{}`, OutcomeSkipped, "bogus", false},
+		{"state is not JSON", nil, `not json`, OutcomeSkipped, "decode OCI state", false},
+		{"relative bundle", nil, `{"id":"c1","bundle":"rel"}`, OutcomeSkipped, "not an absolute path", false},
+		{"nothing staged", []string{"--source=/nonexistent"}, `{"id":"c1","bundle":"` + bundle + `"}`, OutcomeSkipped, "no staged", false},
+		{"no rootfs", []string{"--source=" + staged}, `{"id":"c1","bundle":"` + bundle + `"}`, OutcomeSkipped, "open rootfs", false},
+		{"a panic", []string{"--source=" + staged}, `{"id":"c1","bundle":"` + withRootfs + `"}`, OutcomeSkipped, "panic:", true},
 		{
 			"GPUs never staged before the deadline",
 			[]string{"--source=" + unstaged, "--deadline=100ms", "--wait=10s"},
-			`{"id":"c1","bundle":"` + bundle + `"}`, OutcomeTimedOut, "gave up after 100ms",
+			`{"id":"c1","bundle":"` + bundle + `"}`, OutcomeTimedOut, "gave up after 100ms", false,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			report := filepath.Join(t.TempDir(), ReportName)
+			if tc.panics {
+				saved := openat2
+				t.Cleanup(func() { openat2 = saved })
+				openat2 = func(int, string, *unix.OpenHow) (int, error) { panic("resolver failed") }
+			}
+			reports := t.TempDir()
 			codes := make(chan int, 2)
 			var stderr bytes.Buffer
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
 				// A short deadline, so the watchdog's own exit falls inside the test.
-				args := append([]string{"--report=" + report, "--deadline=" + testDeadline.String()}, tc.args...)
+				args := append([]string{"--reports=" + reports, "--deadline=" + testDeadline.String()}, tc.args...)
 				Main(args, strings.NewReader(tc.stdin), &stderr, func(code int) { codes <- code })
 			}()
 
@@ -134,9 +144,11 @@ func TestMainAlwaysExitsZero(t *testing.T) { //nolint:paralleltest // subtests s
 			case <-time.After(5 * time.Second):
 				t.Fatal("the hook did not exit")
 			}
-			got, ok, err := ReadReport(report)
+			stored, err := ReadReports(reports)
 			require.NoError(t, err)
-			require.True(t, ok)
+			require.Len(t, stored, 1)
+			require.NoError(t, stored[0].Err)
+			got := stored[0].Report
 			require.Equal(t, tc.outcome, got.Outcome)
 			require.Contains(t, got.Detail, tc.detail)
 			if tc.outcome == OutcomeTimedOut {
@@ -150,8 +162,10 @@ func TestMainAlwaysExitsZero(t *testing.T) { //nolint:paralleltest // subtests s
 	}
 }
 
-// testDeadline is the hook deadline of the Main tests that do not time out.
-const testDeadline = 50 * time.Millisecond
+// testDeadline is the hook deadline of the Main tests that do not time out:
+// short, so the watchdog's own exit falls inside the test, and long enough
+// that a busy race-detector run still settles before the watchdog claims it.
+const testDeadline = 500 * time.Millisecond
 
 // The staged tree lands over the container's /proc/driver read-only, with
 // nosuid, nodev and noexec, from the moment it is attached.

@@ -183,7 +183,7 @@ implements its staging, publication, and daemon interfaces.
 | `StagePreparer` | `numa` | `PrepareStage` restores a changed host setup before any simulator stages files, under the staging lock |
 | `Simulator` | all simulators | `Stage` writes artifacts that are not yet externally visible. Idempotent, re-runs on every state change |
 | `Applier` | `numa`, `gpudriver`, `pcibus`, `cri` | `Apply` publishes artifacts that something *outside* the node acts on — containerd, NFD, the GPU Operator validator |
-| `Daemon` | `fabricmanager`, `ib`, `kernellog`, `netdev` | `Run` supervises a long-lived process; `Reload` delivers later state to it without a restart |
+| `Daemon` | `fabricmanager`, `ib`, `kernellog`, `netdev`, `procfs-hook` | `Run` supervises a long-lived process; `Reload` delivers later state to it without a restart |
 
 Each state update runs through enrichment, host preparation, and three waves:
 

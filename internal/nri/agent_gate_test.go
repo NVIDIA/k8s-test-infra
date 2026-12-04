@@ -10,12 +10,15 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/containerd/nri/pkg/api"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
+	"golang.org/x/sys/unix"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/imex"
 	"github.com/NVIDIA/k8s-test-infra/internal/procfshook"
@@ -166,7 +169,7 @@ func TestComputeDomainDaemonIsAdjustedBehindAClosedGate(t *testing.T) {
 
 // A node daemon selected only for the host /sys view gets the procfs hook
 // even while the agent restages, but only while the plugin holds its
-// lifetime lock: without it the agent may remove the binary the hook names.
+// lifetime lock: without it the agent may be withdrawing the hook.
 // Not parallel: it swaps the global logger.
 func TestHostSysHookFollowsThePluginLock(t *testing.T) {
 	core, logs := observer.New(zapcore.WarnLevel)
@@ -185,7 +188,9 @@ func TestHostSysHookFollowsThePluginLock(t *testing.T) {
 	binary := procfshook.BinaryPath(cfg.Inject.HostOverlayPath)
 	require.NoError(t, os.MkdirAll(filepath.Dir(binary), 0o755))
 	require.NoError(t, os.WriteFile(binary, []byte("hook"), 0o755))
-	require.NoError(t, os.WriteFile(procfshook.ServingPath(cfg.Inject.HostOverlayPath), nil, 0o644))
+	serving, err := procfshook.DescribeBinary(binary)
+	require.NoError(t, err)
+	require.NoError(t, procfshook.WriteServing(procfshook.ServingPath(cfg.Inject.HostOverlayPath), serving))
 	plugin := NewPlugin(cfg)
 
 	pod := &api.PodSandbox{Name: "broker", Namespace: "topograph",
@@ -198,14 +203,37 @@ func TestHostSysHookFollowsThePluginLock(t *testing.T) {
 	require.Equal(t, 1, logs.Len())
 
 	// The agent creates the file after the plugin started, as without
-	// native sidecars: the next decision takes the lock.
-	require.NoError(t, staginggate.CreatePluginLock(staginggate.PluginLockPath(cfg.StagingLockPath)))
+	// native sidecars. While the agent holds it to remove the hook, the
+	// plugin decides at once, without a hook, instead of waiting.
+	lockPath := staginggate.PluginLockPath(cfg.StagingLockPath)
+	require.NoError(t, staginggate.CreatePluginLock(lockPath))
 	t.Cleanup(plugin.releasePluginLock)
+	ran, err := staginggate.WhilePluginStopped(lockPath, func() error {
+		decided := make(chan *api.ContainerAdjustment, 1)
+		go func() {
+			adjustment, _, err := plugin.CreateContainer(t.Context(), pod, container)
+			assert.NoError(t, err)
+			decided <- adjustment
+		}()
+		select {
+		case adjustment := <-decided:
+			require.Nil(t, adjustment.GetHooks(), "the agent holds the lock: no hook")
+		case <-time.After(5 * time.Second):
+			t.Fatal("the plugin waited for the agent's lock")
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	require.True(t, ran)
+	require.Equal(t, 2, logs.Len())
+
+	// The next decision takes the lock.
 	adjustment, _, err = plugin.CreateContainer(t.Context(), pod, container)
 	require.NoError(t, err)
-	running, err := staginggate.PluginRunning(staginggate.PluginLockPath(cfg.StagingLockPath))
+	probe, err := os.Open(lockPath)
 	require.NoError(t, err)
-	require.True(t, running, "the agent sees the plugin")
+	t.Cleanup(func() { _ = probe.Close() })
+	require.ErrorIs(t, unix.Flock(int(probe.Fd()), unix.LOCK_EX|unix.LOCK_NB), unix.EWOULDBLOCK, "the agent sees the plugin")
 	require.Len(t, adjustment.GetHooks().GetCreateContainer(), 1, "served behind a closed staging gate")
 	require.Equal(t, binary, adjustment.GetHooks().GetCreateContainer()[0].GetPath())
 }

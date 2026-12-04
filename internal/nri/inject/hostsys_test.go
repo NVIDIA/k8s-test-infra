@@ -26,7 +26,9 @@ func hostSysConfig(t *testing.T, selectors string) Config {
 	binary := procfshook.BinaryPath(cfg.HostOverlayPath)
 	require.NoError(t, os.MkdirAll(filepath.Dir(binary), 0o755))
 	require.NoError(t, os.WriteFile(binary, []byte("hook"), 0o755))
-	require.NoError(t, os.WriteFile(procfshook.ServingPath(cfg.HostOverlayPath), nil, 0o644))
+	serving, err := procfshook.DescribeBinary(binary)
+	require.NoError(t, err)
+	require.NoError(t, procfshook.WriteServing(procfshook.ServingPath(cfg.HostOverlayPath), serving))
 	return cfg
 }
 
@@ -54,6 +56,8 @@ func TestHostSysSelectionRule(t *testing.T) {
 	}{
 		{"label and hostPath /sys", "default", labeled, []Mount{ownSysfs, hostSys}, true, true},
 		{"label without hostPath /sys", "default", labeled, []Mount{ownSysfs}, true, false},
+		{"label set to false", "default", map[string]string{"nvml-mock.nvidia.com/host-sys": "false"}, []Mount{hostSys}, true, false},
+		{"label set to TRUE", "default", map[string]string{"nvml-mock.nvidia.com/host-sys": "TRUE"}, []Mount{hostSys}, true, true},
 		{"selector and hostPath /sys", "topograph", map[string]string{"app.kubernetes.io/name": "node-data-broker"}, []Mount{hostSys}, true, true},
 		{"selector without hostPath /sys", "topograph", map[string]string{"app.kubernetes.io/name": "node-data-broker"}, nil, true, false},
 		{"every key of a selector", "nfd", map[string]string{"app": "nfd", "role": "worker"}, []Mount{hostSys}, true, true},
@@ -62,6 +66,7 @@ func TestHostSysSelectionRule(t *testing.T) {
 		{"hostPath /sys alone", "monitoring", map[string]string{"app": "node-exporter"}, []Mount{hostSys}, true, false},
 		{"hostPath /sys at /sys", "default", labeled, []Mount{{Source: "/sys", Destination: "/sys", Type: "bind"}}, true, true},
 		{"a subdirectory of /sys", "default", labeled, []Mount{{Source: "/sys/class/net", Destination: "/host/net", Type: "bind"}}, true, false},
+		{"a sysfs mount whose source reads /sys", "default", labeled, []Mount{{Source: "/sys", Destination: "/host/sys", Type: "sysfs"}}, true, false},
 		{"Mokka's own pod", "default", labeled, []Mount{hostSys, mokkaRoot}, true, false},
 		{"kube-system", "kube-system", labeled, []Mount{hostSys}, true, false},
 		{"gate off", "default", labeled, []Mount{hostSys}, false, false},
@@ -94,7 +99,7 @@ func TestHostSysGetsTheProcfsHookAndNothingElse(t *testing.T) {
 		Args: []string{
 			binary,
 			"--source=" + filepath.Join(cfg.HostOverlayPath, "driver/proc/driver"),
-			"--report=" + filepath.Join(cfg.HostOverlayPath, "procfs-hook/last-run.json"),
+			"--reports=" + filepath.Join(cfg.HostOverlayPath, "procfs-hook/runs"),
 			"--deadline=2s",
 			"--wait=1.5s",
 		},
@@ -107,21 +112,27 @@ func TestHostSysGetsTheProcfsHookAndNothingElse(t *testing.T) {
 // A node that serves no /proc/driver says no by the agent's marker: a node
 // without NIC slots has none, and one that just stopped serving withdrew it
 // while the binary stays for hooks already handed to the runtime. A hook the
-// runtime cannot run would fail the container, so a missing binary says no
-// too.
+// runtime cannot run would fail the container, so a missing or truncated
+// binary, or a marker that does not say what was installed, says no too.
 func TestNoHookWhereTheNodeServesNone(t *testing.T) {
 	t.Parallel()
 	container := Container{Namespace: "default", Mounts: []Mount{hostSys},
 		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
 
-	for name, remove := range map[string]func(root string) string{
-		"no marker": procfshook.ServingPath,
-		"no binary": procfshook.BinaryPath,
+	for name, breakIt := range map[string]func(t *testing.T, root string){
+		"no marker": func(t *testing.T, root string) { require.NoError(t, os.Remove(procfshook.ServingPath(root))) },
+		"no binary": func(t *testing.T, root string) { require.NoError(t, os.Remove(procfshook.BinaryPath(root))) },
+		"truncated binary": func(t *testing.T, root string) {
+			require.NoError(t, os.Truncate(procfshook.BinaryPath(root), 2))
+		},
+		"marker from before it recorded the binary": func(t *testing.T, root string) {
+			require.NoError(t, os.WriteFile(procfshook.ServingPath(root), nil, 0o644))
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			cfg := hostSysConfig(t, "")
-			require.NoError(t, os.Remove(remove(cfg.HostOverlayPath)))
+			breakIt(t, cfg.HostOverlayPath)
 
 			adjustment, ok := Adjust(cfg, container)
 			require.True(t, ok)
@@ -144,15 +155,27 @@ func TestHostSysAloneIsNotGated(t *testing.T) {
 	require.True(t, Gated(cfg, daemon))
 }
 
-func TestParseHostSysSelectorsRefusesWhatSelectsEverything(t *testing.T) {
+// A selector that does not parse, or that would select everything, is
+// dropped and named; the others still apply.
+func TestParseHostSysSelectorsDropsWhatDoesNotParse(t *testing.T) {
 	t.Parallel()
-	for _, raw := range []string{`[{}]`, `[{"matchLabels": {}}]`} {
-		_, err := ParseHostSysSelectors(raw)
-		require.ErrorContains(t, err, "empty selector", raw)
+	const good = `{"matchLabels": {"app": "nfd"}}`
+	for _, bad := range []string{
+		`{}`,
+		`{"matchLabels": {}}`,
+		`{"matchExpressions": [{"key": "a", "operator": "Bogus"}]}`,
+		`{"matchLabels": {"bad key!": "x"}}`,
+		`"not a selector"`,
+	} {
+		selectors, err := ParseHostSysSelectors(`[` + bad + `, ` + good + `]`)
+		require.ErrorContains(t, err, "host /sys pod selector 0 "+bad, bad)
+		require.Len(t, selectors, 1, bad)
+		require.Equal(t, "app=nfd", selectors[0].String())
 	}
-	_, err := ParseHostSysSelectors(`[{"matchExpressions": [{"key": "a", "operator": "Bogus"}]}]`)
-	require.Error(t, err)
-	selectors, err := ParseHostSysSelectors("  ")
+	selectors, err := ParseHostSysSelectors(`{"matchLabels": {"app": "nfd"}}`)
+	require.Error(t, err, "a single object is not a list")
+	require.Empty(t, selectors)
+	selectors, err = ParseHostSysSelectors("  ")
 	require.NoError(t, err)
 	require.Empty(t, selectors)
 }

@@ -3,9 +3,7 @@
 
 package agent
 
-import (
-	"context"
-)
+import "context"
 
 // Simulator owns one simulated component's reconciliation lifecycle.
 // Stage and Discard are exact inverses.

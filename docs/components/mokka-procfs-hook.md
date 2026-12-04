@@ -48,31 +48,37 @@ a hook that exits non-zero fails the container. At the deadline it exits
 within half a second even if writing its report or log is stuck. A
 container it skips starts with the node's own `/proc/driver`.
 
-After each run it writes the outcome to `--report`. The node agent reads it and
-reports a run that timed out or skipped its container as the `procfs-hook`
-component of `/readyz`, with a Warning Event; see
+After each run it writes the outcome to a file of its own in `--reports`. The
+node agent reads every report there, removes each once recorded, and reports
+each run that timed out or skipped its container with a Warning Event, and the
+newest run as the `procfs-hook` component of `/readyz`; see
 [the component](nri-plugin.md#node-daemons-that-read-the-node).
 
 ## Command
 
 ```text
-mokka-procfs-hook --source=<dir> --report=<file> [--deadline=2s] [--wait=1.5s]
+mokka-procfs-hook --source=<dir> --reports=<dir> [--deadline=2s] [--wait=1.5s]
 ```
 
 | Option | Default | Purpose |
 |---|---|---|
 | `--source` | none | The staged `/proc/driver` to mount: `/var/lib/nvml-mock/driver/proc/driver` |
-| `--report` | none | Where the outcome of the last run is written: `/var/lib/nvml-mock/procfs-hook/last-run.json` |
+| `--reports` | none | The directory the outcome of each run is written to: `/var/lib/nvml-mock/procfs-hook/runs` |
 | `--deadline` | `2s` | When the hook gives up and exits 0. Below the 5-second timeout the plugin sets, after which the runtime would fail the container |
 | `--wait` | `1.5s` | How long it waits for the staged `nvidia/` |
 
 The node agent installs the statically linked executable at
 `/var/lib/nvml-mock/procfs-hook/mokka-procfs-hook`, replacing it atomically,
-and marks the node as serving with `/var/lib/nvml-mock/procfs-hook/serving`.
-The NRI plugin adds the hook only while both are there. When the node stops
-serving, the agent removes the marker at once, so no new container gets the
-hook, and removes the executable only after the NRI plugin stops, because a
-container the plugin has just adjusted may still run it.
+and marks the node as serving with `/var/lib/nvml-mock/procfs-hook/serving`,
+which records the executable's size and SHA-256. The NRI plugin adds the hook
+only while the marker is there and the executable still has that size: a
+truncated one would crash in the runtime and fail the container, so the plugin
+logs a Warning and leaves that container its own `/proc/driver` instead. The
+SHA-256 is there for debugging a node; the plugin does not hash the
+executable. When the node stops serving, the agent removes the marker at
+once, so no new container gets the hook. It never removes the executable,
+because a container the plugin adjusted just before it stopped may still run
+it; the next install replaces it atomically.
 
 The agent copies the node's own `/proc/driver` entries beside the simulated
 ones each time it stages, except those named `nvidia*`, which the GPU simulators own:
