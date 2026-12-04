@@ -42,6 +42,9 @@ site/
 # MkDocs toolchain venv created by `make docs-deps`
 .venv-docs/
 
+# Pinned actionlint binary downloaded by `make actionlint` (hack/actionlint.sh)
+/.cache/
+
 # Terraform local state and per-user inputs. Provider selections remain tracked
 # through .terraform.lock.hcl for reproducible infrastructure tests.
 **/.terraform/
