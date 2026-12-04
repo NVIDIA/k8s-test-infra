@@ -168,7 +168,9 @@ func place(state *agent.State, online []int) placement {
 	}
 	// Fail open: the source resolved and checked this tree with the GPUs, so
 	// a NIC tree that doesn't fit here is a bug, and the GPUs render as they
-	// would without NICs rather than not at all.
+	// would without NICs rather than not at all. This covers withNICs only: a
+	// tree that fits here but fails in pcisysfs.Render still fails the whole
+	// stage, GPUs included.
 	t, i, err := withNICs(p.topo, p.ids, &state.NICs, func(rc agent.RootComplex) string {
 		return localCPUList(state, declaredOr(state, rc), online)
 	})
