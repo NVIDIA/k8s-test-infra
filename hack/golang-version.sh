@@ -25,8 +25,8 @@ DOCKERFILE_ROOT=${SCRIPTS_DIR}/../deployments/devel
 #
 # Matching digit runs instead (`grep -oE "[0-9\.]+"`) breaks on prerelease tags:
 # `1.27rc1` matches twice, and the result reaches the caller as "1.27 1".
-# Consumers require one whitespace-free token — variables.yaml writes it into
-# $GITHUB_OUTPUT and run.sh passes it as a --build-arg.
+# Consumers require one whitespace-free token: variables.yaml writes it into
+# $GITHUB_OUTPUT and the Makefile's test-privileged target uses it as an image tag.
 DOCKERFILE="${DOCKERFILE_ROOT}/Dockerfile"
 if [[ ! -f "${DOCKERFILE}" ]]; then
   echo "error: Go Dockerfile not found: ${DOCKERFILE}" >&2

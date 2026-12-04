@@ -15,8 +15,8 @@
 //
 // hack/golang-version.sh is the single source of truth for the Go toolchain
 // version: .github/workflows/variables.yaml writes its output straight into
-// $GITHUB_OUTPUT, and docs/guides/compute-domain/run.sh passes it as a Docker
-// --build-arg. Both consumers require exactly one whitespace-free token.
+// $GITHUB_OUTPUT, and the Makefile's test-privileged target uses it as a golang
+// image tag. Both consumers require exactly one whitespace-free token.
 //
 // The original implementation extracted the version with `grep -oE "[0-9\.]+"`,
 // which matches *every* run of digits and dots on the line. On a release tag
@@ -123,7 +123,7 @@ func TestGolangVersionParsesTag(t *testing.T) {
 // TestGolangVersionEmitsSingleToken asserts the property the consumers actually
 // depend on, independently of any specific tag: one line, no embedded
 // whitespace. $GITHUB_OUTPUT rejects a bare multiline value, and a
-// space-separated one silently becomes a wrong --build-arg.
+// space-separated one breaks the image reference built from it.
 func TestGolangVersionEmitsSingleToken(t *testing.T) {
 	for _, tag := range []string{"1.26.6", "1.27rc1", "1.28beta2", "1.26.6-bookworm"} {
 		t.Run(tag, func(t *testing.T) {
