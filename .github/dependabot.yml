@@ -54,13 +54,14 @@ updates:
   - package-ecosystem: "docker"
     target-branch: main
     directories:
-    # Golang version
+    # Golang version, read by hack/golang-version.sh
     - "/deployments/devel"
-    # Base images pinned by digest. FROM lines built from a build argument
-    # (golang:${GOLANG_VERSION}) are skipped by Dependabot.
+    # Base images pinned by digest
     - "/deployments/control-plane"
     - "/deployments/imex-binaries"
+    - "/deployments/mokka-kwok"
     - "/deployments/nvml-mock"
+    - "/pkg/gpu/mocknvml"
     - "/tests/mocknvml"
     schedule:
       interval: "weekly"
@@ -71,6 +72,9 @@ updates:
     groups:
       docker-dependencies:
         patterns: ["*"]
+        # One pull request per image across every directory above, so the
+        # golang lines that tests/hack holds to one version move together.
+        group-by: dependency-name
 
   - package-ecosystem: "terraform"
     directory: "/docs/guides/install/aws/eks/terraform"
