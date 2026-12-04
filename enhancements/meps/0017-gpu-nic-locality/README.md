@@ -39,7 +39,9 @@ node itself, not only to pods that opt in. The acceptance test is Topograph's
 GPU-to-NIC mapping ([NVIDIA/topograph#676](https://github.com/NVIDIA/topograph/pull/676)),
 run unchanged on a Kind node with the `gb300` profile and its NICs on Ethernet:
 it must publish each scale-out NIC with its nearest GPU, including the
-crosswise pairing of that tray, and the switch the NIC is cabled to.
+crosswise pairing of that tray, and the switch the NIC is cabled to. Until
+[NVIDIA/topograph#676](https://github.com/NVIDIA/topograph/pull/676) merges, that run stays off Mokka's `main`; `rdma_topo` and Mokka's own
+checks prove the pairing there ([D27](#d27-topograph-code-and-tests-on-main)).
 
 To get there, Mokka renders the NICs' PCI functions, Data Direct functions,
 VPD, RDMA devices and network interfaces from the resolved NIC state
@@ -50,7 +52,8 @@ tags the recommended one. Prototypes ran the recommended options for
 D1–D13 and D17 ([Appendix A](#appendix-a-validation)); D14, D15 and D16 are
 policy and test-harness choices that weren't prototyped. D19–D26 settle
 questions that the tracks had each answered their own way, found when all
-M1 changes first ran together on Kind.
+M1 changes first ran together on Kind; D27 keeps Topograph off `main` until
+its upstream PR merges.
 
 ## Motivation
 
@@ -64,8 +67,11 @@ and a static Go reader can't see the GPU UUIDs in `/proc/driver/nvidia`.
 ### Goals
 
 - Unmodified Topograph, pinned to a commit of [NVIDIA/topograph#676](https://github.com/NVIDIA/topograph/pull/676), publishes a correct
-  mapping on a Kind `gb300` node in Ethernet configuration, in CI on a
-  GitHub-hosted runner ([#1455](https://github.com/NVIDIA/k8s-test-infra/issues/1455)).
+  mapping on a Kind `gb300` node in Ethernet configuration
+  ([#1455](https://github.com/NVIDIA/k8s-test-infra/issues/1455)). Until
+  [NVIDIA/topograph#676](https://github.com/NVIDIA/topograph/pull/676) merges upstream (ideally, is released), this runs off `main`: on a
+  local Kind cluster and in a parked PR's CI, with the evidence in the M1 PRs
+  ([D27](#d27-topograph-code-and-tests-on-main)).
 - `rdma_topo topology` reads the same tree and gives the same pairs
   ([#995](https://github.com/NVIDIA/k8s-test-infra/issues/995)).
 - GPU-only users see no change: their addresses, links and processes stay as
@@ -165,7 +171,7 @@ the domain move applies only to nodes with NIC slots ([D5](#d5-pci-addresses-on-
 | A mock PCI address hides a host device | Domain remap ([D5](#d5-pci-addresses-on-a-host-that-uses-the-same-domain)) |
 | Rendering NICs breaks GPU consumers | GPU-only profiles don't take the new path or the domain move; the existing `pcibus` tests and the unmodified legacy-path CI job; the rendered-level check against captures follows in M2 ([#1359](https://github.com/NVIDIA/k8s-test-infra/issues/1359)) |
 | A consumer's `lldpcli` differs from Mokka's `lldpd` | Pinned release and a stated contract ([D9](#d9-the-nodes-lldpd)) |
-| Topograph's API changes while [NVIDIA/topograph#676](https://github.com/NVIDIA/topograph/pull/676) is open | A lock file pins the commit and the API names ([D16](#d16-pinning-topograph-in-the-e2e)) |
+| Topograph's API changes while [NVIDIA/topograph#676](https://github.com/NVIDIA/topograph/pull/676) is open | Nothing from Topograph lands on `main` until it merges ([D27](#d27-topograph-code-and-tests-on-main)); in the parked PR, a lock file pins the commit and the API names ([D16](#d16-pinning-topograph-in-the-e2e)) |
 | A delivery failure blocks a container | The hook always exits 0; overlays are emitted only after a probe ([D12](#d12-merging-simulated-entries-into-a-hostpath-sys)) |
 
 ## Design Details
@@ -200,6 +206,7 @@ the domain move applies only to nodes with NIC slots ([D5](#d5-pci-addresses-on-
 | D24 | Where the code and this MEP disagreed | Fix the text: the tier decides, no rescan, a host NIC is a note | Decided |
 | D25 | What the gate changes on a GPU-only node | Nothing | Decided |
 | D26 | Simulated RDMA devices in a pod's `/sys/class` | Merge `class/infiniband` and `class/infiniband_verbs`; simulated wins a clash and `sys-overlay` reports it | Decided |
+| D27 | Topograph on `main` | Nothing from Topograph lands on `main` until [NVIDIA/topograph#676](https://github.com/NVIDIA/topograph/pull/676) merges, ideally released; `rdma_topo` is the proof on `main` | Decided |
 
 ### Rendering the NIC tree
 
@@ -562,6 +569,9 @@ component is up before it checks anything else.
 | Track the PR head | Always current | Breaks CI on every upstream push |
 | Vendor Topograph | Offline builds | Large; stale |
 
+The lock file and the fixed pairing table live in the parked Topograph PR, not
+on `main`, until [NVIDIA/topograph#676](https://github.com/NVIDIA/topograph/pull/676) merges ([D27](#d27-topograph-code-and-tests-on-main)).
+
 #### D17. `rdma_topo` in M1
 
 | Option | Pros | Cons |
@@ -677,14 +687,29 @@ The NRI plugin and `sys-overlay` treat an interface as a simulated port only if
 it carries `netdev`'s alias, as for the per-port overlays
 ([D12](#d12-merging-simulated-entries-into-a-hostpath-sys)).
 
+#### D27. Topograph code and tests on `main`
+
+Topograph's GPU-to-NIC mapping is still an open PR ([NVIDIA/topograph#676](https://github.com/NVIDIA/topograph/pull/676)), and it has
+renamed its API twice. A Mokka e2e pinned to it would put an unmerged upstream
+PR into Mokka's `main` CI.
+
+| Option | Pros | Cons |
+|---|---|---|
+| **Nothing from Topograph lands on `main` (lock file, harness, CI job, docs) until [NVIDIA/topograph#676](https://github.com/NVIDIA/topograph/pull/676) merges upstream, ideally in a release. `main` proves the pairing with `rdma_topo` and Mokka's own checks; the Topograph run stays a local Kind check and a parked PR, with its results recorded in the M1 PRs** (recommended, decided) | `main` depends only on released or merged upstream code; no churn from the upstream renames | Topograph's acceptance isn't in `main`'s CI until [NVIDIA/topograph#676](https://github.com/NVIDIA/topograph/pull/676) merges |
+| Land the pinned e2e now (D16 as first written) | CI proves the headline use case | An unmerged upstream PR in `main`'s CI; red jobs while it changes |
+
+[D16](#d16-pinning-topograph-in-the-e2e)'s lock file and fixed pairing table
+still apply, inside the parked PR.
+
 ### Test plan
 
 - Unit tests per renderer package against rendered trees, including the
   crosswise `V3` pairing and every profile with NIC slots.
-- Topograph's `pkg/pcitopo` and mapping code against a rendered tree in Go
+- In the parked Topograph PR, off `main` until [NVIDIA/topograph#676](https://github.com/NVIDIA/topograph/pull/676) merges ([D27](#d27-topograph-code-and-tests-on-main)):
+  Topograph's `pkg/pcitopo` and mapping code against a rendered tree in Go
   tests, at the pinned commit.
 - The rendered-level check against the GB300 captures in CI ([#1359](https://github.com/NVIDIA/k8s-test-infra/issues/1359)), with the domain move undone: M2.
-- The e2e ([#1455](https://github.com/NVIDIA/k8s-test-infra/issues/1455)): every health component up first; unmodified Topograph on Kind; pairs and NIC addresses against fixed tables from the capture ([D23](#d23-the-e2es-nic-side-comes-from-a-fixed-table-too)); switch names as literals from the stand-in rule; a port flap; front-end NICs absent; on a GPU-only profile, gate on and gate off look the same ([D25](#d25-what-the-gate-changes-on-a-gpu-only-node)).
+- The Topograph e2e ([#1455](https://github.com/NVIDIA/k8s-test-infra/issues/1455)), on a local Kind cluster and in the parked PR ([D27](#d27-topograph-code-and-tests-on-main)): every health component up first; unmodified Topograph on Kind; pairs and NIC addresses against fixed tables from the capture ([D23](#d23-the-e2es-nic-side-comes-from-a-fixed-table-too)); switch names as literals from the stand-in rule; a port flap; front-end NICs absent; on a GPU-only profile, gate on and gate off look the same ([D25](#d25-what-the-gate-changes-on-a-gpu-only-node)).
 - Once on an x86 GitHub-hosted runner (`ubuntu-latest`) before track 3 merges: the integration prototype, to check the merged `/sys` and the domain move with a host `pci0000:00`.
 - Lifecycle: restart and uninstall leave no links, namespaces or processes.
 
@@ -692,7 +717,19 @@ it carries `netdev`'s alias, as for the per-port overlays
 
 Tracks 1–4 start in parallel from `main`. Inside a track, tasks land in order,
 one PR per task. Track 5 can be written now, but its tests pass only once
-tracks 2–4 merge.
+tracks 2–4 merge; its Topograph part stays a parked PR until [NVIDIA/topograph#676](https://github.com/NVIDIA/topograph/pull/676) merges
+([D27](#d27-topograph-code-and-tests-on-main)).
+
+Before merging, tracks 2–5 become one stack of dependent PRs in the order
+2 → 4 → 3 → 5, so the shared wiring (`cmd/node-agent/main.go`,
+`internal/agent`, the chart helpers, the live ports package, the docs)
+conflicts once instead of on every landing. The restack happens once the code
+is ready: no open decisions, an integration run with every gap closed, CI green
+and the review bot clean on every PR. Until then each track keeps its own
+chain of PRs, and shared files stay byte-identical where two tracks carry
+them. At the restack, each PR keeps its commits up to its last human review
+unchanged and folds everything after it into one commit; merging squashes each
+PR anyway. Stacked PRs are not merged by the merge bot.
 
 Moved to M2 during review: [#1359](https://github.com/NVIDIA/k8s-test-infra/issues/1359), the rendered-level check against captures, with the `diff` undo of the domain move. It waits on PR [#1353](https://github.com/NVIDIA/k8s-test-infra/pull/1353) and [#1268](https://github.com/NVIDIA/k8s-test-infra/issues/1268), and the e2e's fixed pairing table covers the risk it guarded in M1.
 
@@ -704,7 +741,7 @@ Moved to M2 during review: [#1359](https://github.com/NVIDIA/k8s-test-infra/issu
 | 2. NIC hardware view | A simulated node shows its NICs in the PCI device tree as real hardware does: each port's PCI function with real IDs and driver, the PCIe switches above it, the Data Direct functions next to each GPU and the VPD that says which NIC serves which GPU. Each RDMA device then hangs off its NIC, all drawn by one renderer | [#1430](https://github.com/NVIDIA/k8s-test-infra/issues/1430) → [#1470](https://github.com/NVIDIA/k8s-test-infra/issues/1470) → [#1431](https://github.com/NVIDIA/k8s-test-infra/issues/1431) → [#1434](https://github.com/NVIDIA/k8s-test-infra/issues/1434); [#265](https://github.com/NVIDIA/k8s-test-infra/issues/265) reviewed, no PR | [D1](#d1-who-renders-the-nic-sysfs-tree) on the new path, one renderer draws the whole NIC tree and `ib` only fills in runtime values<br>[D2](#d2-legacy-infiniband-block-during-the-transition) profiles with NIC slots take the new path; today's `ib` code stays, unchanged, for every other node and when the gate is off<br>[D3](#d3-runtime-values-across-a-re-render) values set at runtime, such as LIDs, survive a re-render<br>[D4](#d4-front-end-nics) front-end NICs are shown as devices but get no switch<br>[D5](#d5-pci-addresses-on-a-host-that-uses-the-same-domain) on nodes with NIC slots, move a PCI domain the host already uses to a free one | `main` |
 | 3. Daemons see the simulated node | Node daemons such as Topograph read the node's real `/sys` through a hostPath and GPU UUIDs from `/proc`. Mokka's NRI plugin merges the simulated NICs and GPUs into what selected pods see, without hiding the host's own entries and without ever failing a container | [#1454](https://github.com/NVIDIA/k8s-test-infra/issues/1454) → [#1442](https://github.com/NVIDIA/k8s-test-infra/issues/1442) | [D11](#d11-which-containers-get-the-simulated-surfaces) only pods that mount the node's `/sys` and opt in get the view<br>[D12](#d12-merging-simulated-entries-into-a-hostpath-sys) merge into the host's `/sys` without hiding host entries<br>[D13](#d13-gpu-procfs-for-static-go-readers) a hardened hook adds `/proc/driver` for static Go readers | `main`; a sample live-ports file until track 4 merges; one run on an x86 runner before it merges |
 | 4. Network ports and LLDP | Each simulated Ethernet port becomes a real network interface on the node, cabled to a stand-in switch that announces itself over LLDP, so tools that ask "which switch is this NIC on?" get an answer | [#1440](https://github.com/NVIDIA/k8s-test-infra/issues/1440) → [#1447](https://github.com/NVIDIA/k8s-test-infra/issues/1447) | [D6](#d6-ethernet-port-mechanism) each Ethernet port is a veth<br>[D7](#d7-who-sends-the-switch-side-of-lldp) the agent sends the switch's LLDP frames itself<br>[D8](#d8-link-lifecycle-across-agent-restarts) ports die with the agent and come back when it starts<br>[D9](#d9-the-nodes-lldpd) one `lldpd` 1.0.18 per node, with a Mokka-owned socket<br>[D10](#d10-stand-in-switch-names) each port's switch is a field in the state; a stand-in fills it for now<br>[D18](#d18-who-owns-the-nodes-network-objects) a new `netdev` simulator owns ports and LLDP | `main` |
-| 5. Proof end to end | Unmodified Topograph on Kind publishes the right GPU-to-NIC pairs and switch names for a GB300 Ethernet node, checked against a pairing table from the real tray, after confirming every simulated surface reports healthy; `rdma_topo` reads the same pairs | [#1455](https://github.com/NVIDIA/k8s-test-infra/issues/1455) → [#995](https://github.com/NVIDIA/k8s-test-infra/issues/995) | [D14](#d14-classnetbonding_masters) `bonding_masters`: Topograph fixes it; the e2e reports it clearly<br>[D16](#d16-pinning-topograph-in-the-e2e) pin Topograph in a lock file; check pairs against a fixed table from the capture<br>[D17](#d17-rdma_topo-in-m1) `rdma_topo topology` now, `check` later | Tracks 2–4 to pass |
+| 5. Proof end to end | Unmodified Topograph on Kind publishes the right GPU-to-NIC pairs and switch names for a GB300 Ethernet node, checked against a pairing table from the real tray, after confirming every simulated surface reports healthy; `rdma_topo` reads the same pairs | [#1455](https://github.com/NVIDIA/k8s-test-infra/issues/1455) → [#995](https://github.com/NVIDIA/k8s-test-infra/issues/995) | [D14](#d14-classnetbonding_masters) `bonding_masters`: Topograph fixes it; the e2e reports it clearly<br>[D16](#d16-pinning-topograph-in-the-e2e) pin Topograph in a lock file; check pairs against a fixed table from the capture<br>[D17](#d17-rdma_topo-in-m1) `rdma_topo topology` now, `check` later<br>[D27](#d27-topograph-code-and-tests-on-main) Topograph stays off `main` until it merges upstream | Tracks 2–4 to pass |
 
 All of tracks 2–4 apply [D15](#d15-how-the-new-behaviour-is-enabled) on by default; one gate turns it all off.
 
@@ -726,7 +763,7 @@ are PCI work.
 | 3 | [#1442](https://github.com/NVIDIA/k8s-test-infra/issues/1442) Merged `/sys` | Those pods see the simulated PCI tree, `class/infiniband` and `class/infiniband_verbs` merged into the node's `/sys`, and each simulated interface gets its `device` link to its NIC, while host devices stay live | [D12](#d12-merging-simulated-entries-into-a-hostpath-sys) merge into the host's `/sys` without hiding host entries | [Merged `/sys` and GPU procfs](#merged-sys-and-gpu-procfs); [Node integration](#node-integration-and-lifecycle) |
 | 4 | [#1440](https://github.com/NVIDIA/k8s-test-infra/issues/1440) Ports as network interfaces | A new `netdev` simulator creates a veth per Ethernet port with the declared name and MAC; the far ends live in a namespace the agent holds; ports go away with the agent and come back when it starts; it publishes the list of live ports for track 3 | [D6](#d6-ethernet-port-mechanism) each Ethernet port is a veth<br>[D8](#d8-link-lifecycle-across-agent-restarts) ports die with the agent and come back when it starts<br>[D18](#d18-who-owns-the-nodes-network-objects) a new `netdev` simulator owns ports and LLDP | [Node integration](#node-integration-and-lifecycle); [LLDP over veth](#lldp-over-veth) |
 | 4 | [#1447](https://github.com/NVIDIA/k8s-test-infra/issues/1447) LLDP neighbors | Each port's switch comes from a peer field in the state, filled by a stand-in for now; the agent sends that switch's LLDP announcements on the far ends; one `lldpd` on the node records them for consumers; the node is ready once every scale-out port has a neighbor | [D4](#d4-front-end-nics) front-end NICs are shown as devices but get no switch<br>[D7](#d7-who-sends-the-switch-side-of-lldp) the agent sends the switch's LLDP frames itself<br>[D9](#d9-the-nodes-lldpd) one `lldpd` 1.0.18 per node, with a Mokka-owned socket<br>[D10](#d10-stand-in-switch-names) each port's switch is a field in the state; a stand-in fills it for now | [LLDP over veth](#lldp-over-veth) |
-| 5 | [#1455](https://github.com/NVIDIA/k8s-test-infra/issues/1455) Topograph e2e | Checks every health component is up, then installs pinned, unmodified Topograph on Kind with `gb300` on Ethernet and checks each scale-out NIC's GPU against the fixed crosswise table from the capture, its switch, front-end NICs absent, and a port flap. Stops with a clear message if the node has `bonding_masters` | [D4](#d4-front-end-nics) front-end NICs are shown as devices but get no switch<br>[D14](#d14-classnetbonding_masters) `bonding_masters`: Topograph fixes it; the e2e reports it clearly<br>[D16](#d16-pinning-topograph-in-the-e2e) pin Topograph in a lock file; check pairs against a fixed table from the capture | [Topograph harness](#topograph-harness); [Node integration](#node-integration-and-lifecycle) |
+| 5 | [#1455](https://github.com/NVIDIA/k8s-test-infra/issues/1455) Topograph e2e | Checks every health component is up, then installs pinned, unmodified Topograph on Kind with `gb300` on Ethernet and checks each scale-out NIC's GPU against the fixed crosswise table from the capture, its switch, front-end NICs absent, and a port flap. Stops with a clear message if the node has `bonding_masters`. Stays a parked PR, off `main`, until Topograph's mapping merges upstream ([D27](#d27-topograph-code-and-tests-on-main)) | [D4](#d4-front-end-nics) front-end NICs are shown as devices but get no switch<br>[D14](#d14-classnetbonding_masters) `bonding_masters`: Topograph fixes it; the e2e reports it clearly<br>[D16](#d16-pinning-topograph-in-the-e2e) pin Topograph in a lock file; check pairs against a fixed table from the capture | [Topograph harness](#topograph-harness); [Node integration](#node-integration-and-lifecycle) |
 | 5 | [#995](https://github.com/NVIDIA/k8s-test-infra/issues/995) `rdma_topo` | `rdma_topo topology` lists the same NIC-GPU pairs from the rendered tree | [D17](#d17-rdma_topo-in-m1) `rdma_topo topology` now, `check` later | — |
 
 The prototypes are throwaway code and are not published. Each PR rebuilds
@@ -766,7 +803,7 @@ such as hiding `bonding_masters` from consumers.
 ## Open Questions
 
 - Check the agent's LLDP frames against a capture from a real or emulated switch.
-- Whether the GitHub-hosted runner loads the bonding module (D14); the first CI run answers it.
+- Whether the GitHub-hosted runner loads the bonding module (D14); the parked Topograph PR's first CI run answers it ([D27](#d27-topograph-code-and-tests-on-main)).
 - x86 hosts: answered by the one-off run on `ubuntu-latest` before track 3 merges (Test plan).
 - What to ask MEP-0005 ([PR #916](https://github.com/NVIDIA/k8s-test-infra/pull/916)): update its motivation for GPU Operator v26.7.3, treat node-wide procfs as a later widening of the same hook, and say hostPath `/sys` delivery belongs to MEP-0014 (D13).
 - CRI-O and crun for the procfs hook (D13).
