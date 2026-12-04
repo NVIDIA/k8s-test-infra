@@ -141,7 +141,7 @@ func PCISysfsAtKernelPaths(
 	PCIDriverLinks(ctx, k, pod, KernelPCIDevicesDir, nicCount, gate)
 }
 
-// PCIDriverLinks asserts the driver links lspci -k and Topograph read in dir.
+// PCIDriverLinks asserts the driver links lspci -k reads in dir.
 // The kernel files come with the NodeNetworkSurfaces gate (gate) and only on
 // a node that renders NIC functions: there the first GPU is bound to nvidia
 // and the first ConnectX network function to mlx5_core. Anywhere else, a

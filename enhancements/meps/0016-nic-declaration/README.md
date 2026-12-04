@@ -378,7 +378,7 @@ An SR-IOV operator runs against a simulated node and finds the PFs in their boot
 
 #### Story 5: pairing GPUs with their nearest NIC
 
-A topology tool, such as Topograph, reads PCI sysfs on a simulated GB300 node. It finds each ConnectX-8's Data Direct function next to a GPU, pairs it with the NIC's network function by VPD `V3`, and reports which NIC is nearest each GPU, so a DRA driver can allocate the two together. It gets the same pairs as on the real tray.
+A topology tool, such as rdma-core's `rdma_topo`, reads PCI sysfs on a simulated GB300 node. It finds each ConnectX-8's Data Direct function next to a GPU, pairs it with the NIC's network function by VPD `V3`, and reports which NIC is nearest each GPU, so a DRA driver can allocate the two together. It gets the same pairs as on the real tray.
 
 ### Notes/Constraints/Caveats
 

@@ -378,8 +378,7 @@ func renderDriverBinding(root, devDir, bdf, driver string, kernel bool) error {
 	if !kernel {
 		return nil
 	}
-	// Consumers such as Topograph keep only the GPUs whose own driver link
-	// names nvidia, and lspci -k reads it too.
+	// lspci -k and tools that look for GPUs bound to nvidia read this link.
 	if err := replaceSymlink(driverLink, upToSys(devDir)+"bus/pci/drivers/"+driver); err != nil {
 		return fmt.Errorf("driver link of %s: %w", bdf, err)
 	}
@@ -489,8 +488,8 @@ var kernelFiles = []string{"modalias", "uevent", "subsystem"}
 
 // renderKernelFiles writes, with kernel, the modalias, uevent and subsystem
 // link the kernel creates for every function: module loading and libibverbs
-// match a device by its modalias, and rdma_topo and Topograph skip a function
-// without one. Without kernel it removes them.
+// match a device by its modalias, and rdma_topo skips a function without
+// one. Without kernel it removes them.
 func renderKernelFiles(root, devDir, modalias, uevent string, kernel bool) error {
 	if !kernel {
 		for _, name := range kernelFiles {
