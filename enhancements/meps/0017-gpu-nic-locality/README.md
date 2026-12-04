@@ -197,7 +197,7 @@ the domain move applies only to nodes with NIC slots ([D5](#d5-pci-addresses-on-
 | D21 | One health Board, one way to get it | One copy, required `Options.Board`, no fallbacks, a listing test | Decided |
 | D22 | Late ports get their `/sys` link | `netdev` requeues; `sys-overlay` reports unlinked ports | Decided |
 | D23 | The e2e's NIC side | A fixed slot→address table; only the recorded domain move applied | Decided |
-| D24 | Where the code and this MEP disagreed | Tier and rescan: fix the text; host NIC: degrade `pci-domains` | Decided |
+| D24 | Where the code and this MEP disagreed | Fix the text: the tier decides, no rescan, a host NIC is a note | Decided |
 | D25 | What the gate changes on a GPU-only node | Nothing | Decided |
 
 ### Rendering the NIC tree
@@ -322,9 +322,10 @@ How the remap works (validated):
 | Reporting | Logs; Events; status | **`State.PCIDomains`, a never-failing `pci-domains` component in `/readyz`, a Normal `PCIDomainRemapped` and Warning `PCIDomainClash`/`HostNICVisible` Events once per change, and `pci-domains.yaml`.** Domains are chosen at start and when the declaration changes; an unchanged resync doesn't rescan, so a host device added later is seen after the agent restarts ([D24](#d24-where-the-code-and-this-mep-disagreed)). Never renumber a running node |
 | Undo | — | **Moves to M2 with [#1359](https://github.com/NVIDIA/k8s-test-infra/issues/1359), the only comparison that needs it: `collect --mock` records `pci-domains.yaml`, and `diff nic` (later `diff smi`, `diff nvml`) applies the inverse map.** Measured in the prototype: identical results to a run without a move |
 
-With no free domain, or a host Mellanox NIC in a declared domain, the node
-warns, `pci-domains` reads `ok: false` with the reason, and the rest is
-rendered. Tests take every expected address from the resolved
+With no free domain, the node warns, `pci-domains` reads `ok: false` with the
+reason, and the rest is rendered. A host Mellanox NIC in a declared domain is
+only a note: `pci-domains` stays `ok: true` and the `HostNICVisible` Warning
+Event fires ([D24](#d24-where-the-code-and-this-mep-disagreed)). Tests take every expected address from the resolved
 state; 48 hard-coded `0000` addresses in `tests/e2e/go` change.
 
 ### Ethernet ports and LLDP
@@ -534,7 +535,7 @@ and a Warning Event when it degrades, besides the log line:
 
 | Component | Degrades when |
 |---|---|
-| `pci-domains` | No free domain, or a host Mellanox NIC sits in a declared domain (D5) |
+| `pci-domains` | No free domain (D5). A visible host Mellanox NIC is only a note: `ok: true` plus the `HostNICVisible` Warning Event (D24) |
 | `rdma-source` | Never; it reports `legacy` or `nic-slots` (D2) |
 | `netdev` | A declared port couldn't be created (D6, D8) |
 | `lldp` | `lldpd` isn't running, or a scale-out port has no named neighbor (D7, D9) |
@@ -641,7 +642,7 @@ green.
 | Point | Decision |
 |---|---|
 | With the `MOCK_IB` tier `off`, the new path drops the RDMA devices; this MEP said the tier doesn't decide | **Keep the code; fix the text.** The tier decides whether RDMA devices are shown, on both paths; the path decides where they come from ([D1](#d1-who-renders-the-nic-sysfs-tree), [D2](#d2-legacy-infiniband-block-during-the-transition)) |
-| A visible host Mellanox NIC was only logged; this MEP says it degrades `pci-domains` | **Follow this MEP; the code changes.** `pci-domains` reads `ok: false` with the host NIC's address, plus the `HostNICVisible` Warning Event; the overall probe stays 200. Consumers of the merged `/sys` would otherwise map real and simulated NICs together ([D5](#d5-pci-addresses-on-a-host-that-uses-the-same-domain)) |
+| A visible host Mellanox NIC was only logged; this MEP said it degrades `pci-domains` | **Keep the code; fix the text.** `pci-domains` stays `ok: true` with a note, plus the `HostNICVisible` Warning Event. Nothing joins a host NIC to the simulated devices: after the domain move they sit in different PCI domains, and pairing goes only through declared switch ports and the VPD `V3` UUID. The one real overlap, no free domain, already degrades `pci-domains` through `PCIDomainClash` ([D5](#d5-pci-addresses-on-a-host-that-uses-the-same-domain)). Degrading on a host NIC flagged healthy nodes and failed the e2e on hosts with a ConnectX card. Still to check for track 3: a host `mlx5_*` device or netdev with the same name as a simulated one in the merged `/sys/class` |
 | Domains aren't rescanned on an unchanged resync; this MEP said they are | **Keep the code; fix the text.** Domains are chosen at start and when the declaration changes; a host device added later is seen after the agent restarts ([D5](#d5-pci-addresses-on-a-host-that-uses-the-same-domain)) |
 
 #### D25. What the gate changes on a GPU-only node
@@ -750,6 +751,8 @@ such as hiding `bonding_masters` from consumers.
 - What to ask MEP-0005 ([PR #916](https://github.com/NVIDIA/k8s-test-infra/pull/916)): update its motivation for GPU Operator v26.7.3, treat node-wide procfs as a later widening of the same hook, and say hostPath `/sys` delivery belongs to MEP-0014 (D13).
 - CRI-O and crun for the procfs hook (D13).
 - Whether the values selector in D11 stays once Topograph renders `podLabels`.
+- Whether a host `mlx5_*` device or netdev can share a name with a simulated
+  one in the merged `/sys/class` on a host with its own Mellanox NIC ([D24](#d24-where-the-code-and-this-mep-disagreed)).
 - Whether the merged `/sys` also needs a `class/infiniband` view that keeps the
   host's entries, for hostPath consumers that look RDMA devices up by class
   rather than through their PCI function (D12). No M1 consumer does.
