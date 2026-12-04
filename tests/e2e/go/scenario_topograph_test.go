@@ -7,9 +7,9 @@ package e2e
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,12 +21,12 @@ import (
 	. "github.com/onsi/gomega"
 	"sigs.k8s.io/yaml"
 
-	"github.com/NVIDIA/k8s-test-infra/internal/agent/source"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/config"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/harness"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/helm"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/kube"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/runner"
+	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/gb300"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/topograph"
 )
 
@@ -41,9 +41,6 @@ const (
 	// next refresh publishes it.
 	topographTimeout = 3 * time.Minute
 
-	// The NIC configuration the GB300 pairing table holds for.
-	topographNICConfiguration = "eth-multiplane"
-
 	// Node paths the node agent publishes: the live ports its netdev
 	// simulator writes under its host path, and the socket of the node's
 	// lldpd.
@@ -52,6 +49,16 @@ const (
 
 	// The file Topograph trips over when the bonding module is loaded.
 	bondingMasters = "/sys/class/net/bonding_masters"
+
+	// brokerSelector, brokerContainer and brokerSysPath are how Topograph's
+	// chart runs its node-data-broker: its pods' label, its container, and
+	// where it mounts the node's /sys.
+	brokerSelector  = "app.kubernetes.io/name=node-data-broker"
+	brokerContainer = "node-data-broker"
+	brokerSysPath   = "/host/sys"
+
+	// connectX8Device is the PCI device ID of a ConnectX-8 PF.
+	connectX8Device = "0x1023"
 )
 
 // nicSurfaceComponents are the node agent's /readyz components for the
@@ -59,16 +66,10 @@ const (
 // failing the probe, so the e2e checks them by name before anything else.
 var nicSurfaceComponents = []string{"pci-domains", "rdma-source", "netdev", "lldp", "sys-overlay", "procfs-hook"}
 
-// rdmaSourceNICSlots is what rdma-source reports on a node whose RDMA devices
-// come from its NIC slots rather than the legacy infiniband block.
-const rdmaSourceNICSlots = "nic-slots"
-
-// topographNode is a simulated node the scenario checks.
-type topographNode struct {
-	name      string
-	container string
-	agent     kube.PodRef
-}
+// topographNode is a simulated node the scenario checks, with the nvml-mock
+// pod whose node agent answers its /readyz and runs the lldpd the broker
+// reads: the same as the rdma_topo spec's.
+type topographNode = rdmaTopoNode
 
 // Unmodified Topograph, pinned in tests/e2e/topograph.lock.json, publishes the
 // GPU-to-NIC mapping of a gb300 node whose ConnectX-8 NICs run on Ethernet:
@@ -131,7 +132,7 @@ var _ = Describe("Topograph GPU-to-NIC mapping on gb300 Ethernet", Label("topogr
 
 	It("reports every NIC surface up in the node agent's /readyz", func(ctx SpecContext) {
 		for _, n := range nodes {
-			Eventually(func() error { return nicSurfacesUp(ctx, h, n.agent) }).WithContext(ctx).
+			Eventually(func() error { return componentsUp(ctx, h, n.agent, nicSurfaceComponents) }).WithContext(ctx).
 				WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
 				Should(Succeed(), "node %s", n.name)
 		}
@@ -153,6 +154,12 @@ var _ = Describe("Topograph GPU-to-NIC mapping on gb300 Ethernet", Label("topogr
 		installTopograph(ctx, h, lock, socketGroup(ctx, nodes[0]))
 	})
 
+	It("serves the broker the simulated PCI tree in the /sys it mounts", func(ctx SpecContext) {
+		for _, n := range nodes {
+			brokerSeesScaleOutPFs(ctx, h, n, gb300.NewNode(domainMoves(ctx, n)))
+		}
+	})
+
 	It("publishes each scale-out NIC with the GPU the GB300 capture pairs it with, and its switch", func(ctx SpecContext) {
 		for _, n := range nodes {
 			expected := expectedNode(ctx, h, n)
@@ -166,7 +173,7 @@ var _ = Describe("Topograph GPU-to-NIC mapping on gb300 Ethernet", Label("topogr
 	It("drops a NIC whose port goes down at the next refresh, and publishes it again once it is up", func(ctx SpecContext) {
 		n := nodes[0]
 		expected := expectedNode(ctx, h, n)
-		i := slices.IndexFunc(expected.Ports, topograph.Port.ScaleOut)
+		i := slices.IndexFunc(expected.Ports, expected.ScaleOut)
 		Expect(i).NotTo(Equal(-1), "%s has no scale-out port", n.name)
 		port := expected.Ports[i].Interface
 
@@ -199,44 +206,6 @@ func simulatedNodes(ctx context.Context, h *harness.Harness) []topographNode {
 	return nodes
 }
 
-// nicSurfacesUp checks the node agent's /readyz on pod for every NIC surface
-// component, and that the node takes its RDMA devices from its NIC slots.
-func nicSurfacesUp(ctx context.Context, h *harness.Harness, pod kube.PodRef) error {
-	r, err := nodeAgentReadyz(ctx, h, pod.Pod)
-	if err != nil {
-		return err
-	}
-	var problems []string
-	for _, name := range nicSurfaceComponents {
-		raw, ok := r.Components[name]
-		if !ok {
-			problems = append(problems, name+": missing")
-			continue
-		}
-		var c struct {
-			OK     bool   `json:"ok"`
-			Reason string `json:"reason"`
-		}
-		if err := json.Unmarshal(raw, &c); err != nil {
-			return fmt.Errorf("parse /readyz component %s: %w: %s", name, err, raw)
-		}
-		switch {
-		case !c.OK:
-			problems = append(problems, fmt.Sprintf("%s: degraded: %s", name, c.Reason))
-		case strings.HasPrefix(c.Reason, "off:"):
-			// Off is healthy on a node without NIC slots, but Topograph
-			// needs every surface on this one.
-			problems = append(problems, fmt.Sprintf("%s: %s", name, c.Reason))
-		case name == "rdma-source" && c.Reason != rdmaSourceNICSlots:
-			problems = append(problems, fmt.Sprintf("%s: %q, want %q", name, c.Reason, rdmaSourceNICSlots))
-		}
-	}
-	if len(problems) > 0 {
-		return fmt.Errorf("%s: %s", pod.Pod, strings.Join(problems, "; "))
-	}
-	return nil
-}
-
 // socketGroup is the group that owns the node lldpd's socket, which the
 // broker joins to read it.
 func socketGroup(ctx context.Context, n topographNode) int {
@@ -251,9 +220,12 @@ func socketGroup(ctx context.Context, n topographNode) int {
 
 // installTopograph installs the pinned chart with only the nic-topology addon
 // configured: the broker on every simulated node, reading the node lldpd's
-// socket, in a namespace that admits its hostPath volumes.
+// socket, in a namespace that admits its hostPath volumes. It removes what a
+// failed run left installed first, so the broker starts on the current node
+// state rather than upgrading in place.
 func installTopograph(ctx context.Context, h *harness.Harness, lock topograph.Lock, gid int) {
 	GinkgoHelper()
+	uninstallTopograph(ctx, h, lock)
 	image, chart := config.TopographImage(), config.TopographChart()
 	Expect(image).NotTo(BeEmpty(), "E2E_TOPOGRAPH_IMAGE is unset; build it with make topograph-image")
 	Expect(chart).NotTo(BeEmpty(), "E2E_TOPOGRAPH_CHART is unset; make topograph-image unpacks it")
@@ -300,35 +272,27 @@ metadata:
 	})).To(Succeed(), "install Topograph")
 }
 
-// uninstallTopograph removes the release, its namespace and the addon's CRD,
-// which the chart may leave behind.
+// uninstallTopograph removes the release, if there is one, its namespace and
+// the addon's CRD, which the chart may leave behind.
 func uninstallTopograph(ctx context.Context, h *harness.Harness, lock topograph.Lock) {
 	GinkgoHelper()
-	Expect(h.Helm.Uninstall(ctx, topographRelease, topographNamespace)).To(Succeed(), "uninstall Topograph")
+	// Helm keeps a release as secrets labelled with its name and owner.
+	out, err := h.Kube.KubectlCombined(ctx, "get", "secret", "-n", topographNamespace,
+		"-l", "owner=helm,name="+topographRelease, "-o", "name", "--ignore-not-found")
+	Expect(err).NotTo(HaveOccurred(), "find the Topograph release: %s", out)
+	if strings.Contains(out, "secret/") {
+		Expect(h.Helm.Uninstall(ctx, topographRelease, topographNamespace)).To(Succeed(), "uninstall Topograph")
+	}
 	for _, obj := range [][]string{{"namespace", topographNamespace}, {"crd", lock.API.CRDName()}} {
 		out, err := h.Kube.KubectlCombined(ctx, "delete", obj[0], obj[1], "--ignore-not-found", "--wait")
 		Expect(err).NotTo(HaveOccurred(), "delete %s %s: %s", obj[0], obj[1], out)
 	}
 }
 
-// domainMoves is the node's record of the PCI domains it renders as others;
-// none when the node keeps a record of none.
-func domainMoves(ctx context.Context, n topographNode) map[string]string {
-	GinkgoHelper()
-	if res, err := runner.RunQuiet(ctx, "docker", "exec", n.container, "test", "-e", topograph.DomainMovesFile); err != nil {
-		Expect(res.ExitCode).To(Equal(1), "test -e %s on %s: %s", topograph.DomainMovesFile, n.name, res.Combined())
-		return nil
-	}
-	res, err := runner.RunQuiet(ctx, "docker", "exec", n.container, "cat", topograph.DomainMovesFile)
-	Expect(err).NotTo(HaveOccurred(), "read %s on %s: %s", topograph.DomainMovesFile, n.name, res.Combined())
-	moves, err := topograph.ParseDomainMoves([]byte(res.Stdout))
-	Expect(err).NotTo(HaveOccurred(), "node %s", n.name)
-	return moves
-}
-
-// expectedNode is what node n should publish, from Mokka's state rather than
-// from Topograph: its live ports, the NIC slot of each, from the NIC state
-// the node agent resolves, and its GPUs by the index that state gives them.
+// expectedNode is what node n should publish, from the GB300 tables rather
+// than from Topograph or Mokka's NIC declaration: the tray's scale-out PFs
+// and GPUs at the addresses the node renders after its domain moves, joined
+// to its live ports by address.
 func expectedNode(ctx context.Context, h *harness.Harness, n topographNode) topograph.Node {
 	GinkgoHelper()
 	uid, err := h.Kube.KubectlCombined(ctx, "get", "node", n.name, "-o", "jsonpath={.metadata.uid}")
@@ -339,37 +303,7 @@ func expectedNode(ctx context.Context, h *harness.Harness, n topographNode) topo
 	ports, err := topograph.ParsePorts(res.Stdout)
 	Expect(err).NotTo(HaveOccurred(), "parse %s on %s", livePortsFile, n.name)
 
-	document, err := h.Kube.ConfigMapData(ctx, nvmlMockNamespace, "nvml-mock-config", "config.yaml")
-	Expect(err).NotTo(HaveOccurred(), "read the nvml-mock config")
-	nics, err := source.ResolveNICs([]byte(document), n.name)
-	Expect(err).NotTo(HaveOccurred(), "resolve the NIC state of %s", n.name)
-	for _, inst := range nics.Instances {
-		if _, paired := topograph.GB300EthernetPairs[inst.Slot]; paired {
-			Expect(inst.Configuration).To(Equal(topographNICConfiguration),
-				"slot %s: the pairing table holds for %s; install nvml-mock with tests/e2e/ci/nvml-mock-topograph.values.yaml",
-				inst.Slot, topographNICConfiguration)
-		}
-	}
-	slots := make(map[string]string, len(nics.Netdevs))
-	for _, d := range nics.Netdevs {
-		slots[strings.ToLower(d.Address)] = d.Slot
-	}
-	// The resolved state holds the declared GPU addresses; Topograph reads
-	// them after the agent moves any domain the host uses.
-	moves := domainMoves(ctx, n)
-	gpus := make(map[string]int, len(nics.GPUs))
-	for _, g := range nics.GPUs {
-		gpus[topograph.MoveDomain(g.Address, moves)] = int(g.Index)
-	}
-	Expect(gpus).NotTo(BeEmpty(), "the resolved NIC state of %s has no GPU", n.name)
-
-	return topograph.Node{
-		Name:  n.name,
-		UID:   strings.TrimSpace(uid),
-		Ports: ports,
-		Slots: slots,
-		GPUs:  gpus,
-	}
+	return topograph.NewGB300Node(n.name, strings.TrimSpace(uid), ports, domainMoves(ctx, n))
 }
 
 // publishedProblems compares the NodeNICTopology published for n with what
@@ -385,10 +319,46 @@ func publishedProblems(ctx context.Context, h *harness.Harness, lock topograph.L
 	}
 	for _, t := range list.Items {
 		if t.Spec.NodeRef.Name == n.Name {
-			return n.Problems(t, topograph.GB300EthernetPairs, down), nil
+			return n.Problems(t, gb300.Pairs, down), nil
 		}
 	}
 	return nil, errors.New("no " + lock.API.Kind + " for node " + n.Name + " yet")
+}
+
+// brokerSeesScaleOutPFs checks that the broker on node n finds every GB300
+// scale-out PF of node, as a ConnectX-8 function, in the node's /sys it
+// mounts. Kind's own /sys has none, so a broker the NRI plugin didn't select
+// for the merged /sys fails here, before the mapping does.
+func brokerSeesScaleOutPFs(ctx context.Context, h *harness.Harness, n topographNode, node gb300.Node) {
+	GinkgoHelper()
+	broker := brokerPodOnNode(ctx, h, n.name)
+	argv := make([]string, 0, 1+len(node.PFs))
+	argv = append(argv, "cat")
+	for _, addr := range slices.Sorted(maps.Keys(node.PFs)) {
+		argv = append(argv, brokerSysPath+"/bus/pci/devices/"+addr+"/device")
+	}
+	res, err := h.Kube.ExecQuiet(ctx, broker, argv...)
+	Expect(err).NotTo(HaveOccurred(), "the broker %s on %s has no simulated PCI tree in %s: "+
+		"is it selected for the merged /sys? %s", broker.Pod, n.name, brokerSysPath, res.Combined())
+	devices := strings.Fields(res.Stdout)
+	Expect(devices).To(HaveLen(len(node.PFs)), "broker %s on %s", broker.Pod, n.name)
+	Expect(devices).To(HaveEach(connectX8Device), "broker %s on %s", broker.Pod, n.name)
+}
+
+// brokerPodOnNode is Topograph's running broker pod on node.
+func brokerPodOnNode(ctx context.Context, h *harness.Harness, node string) kube.PodRef {
+	GinkgoHelper()
+	names, err := h.Kube.RunningPodNames(ctx, topographNamespace, brokerSelector)
+	Expect(err).NotTo(HaveOccurred())
+	for _, name := range names {
+		on, err := h.Kube.PodNode(ctx, topographNamespace, name)
+		Expect(err).NotTo(HaveOccurred())
+		if on == node {
+			return kube.PodRef{Namespace: topographNamespace, Pod: name, Container: brokerContainer}
+		}
+	}
+	Fail(fmt.Sprintf("no running Topograph broker on %s among %v", node, names))
+	return kube.PodRef{}
 }
 
 // setLink acts on the node end of a port because that is the end Topograph's

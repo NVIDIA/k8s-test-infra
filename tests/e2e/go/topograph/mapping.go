@@ -8,17 +8,22 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/gb300"
 )
 
-// GB300EthernetPairs is the GPU each GB300 ConnectX-8 NIC slot serves through
-// its Data Direct function, by NIC slot and GPU index, as the GB300 Ethernet
-// tray capture pairs them: crosswise, so nic0 serves GPU 1. Each NIC shares
-// its VPD V3 key with one Data Direct function, and that function shares a
-// PCIe switch with one GPU (tests/hardware-captures/gb300-roce/node-a,
-// pci-vpd-fields.txt and pci-all-functions.txt). It is written down here
-// rather than read from Mokka's NIC declaration, so a declaration that pairs
-// them wrongly fails the e2e.
-var GB300EthernetPairs = map[string]int{"nic0": 1, "nic1": 0, "nic2": 3, "nic3": 2}
+// switchPrefix names the stand-in switches the GB300 scale-out ports are
+// cabled to: function K of each NIC carries port pK, which goes to plane K's
+// leaf.
+const switchPrefix = "leaf-plane"
+
+// GB300Switch is the stand-in switch the port of the scale-out PF at addr is
+// cabled to: leaf-plane<K> for function K. Only Topograph reports a switch,
+// so the shared GB300 tables don't carry it.
+func GB300Switch(addr string) string {
+	_, fn, _ := strings.Cut(addr, ".")
+	return switchPrefix + fn
+}
 
 // MappingDataDirect is the mapping mode of a NIC paired with a GPU through a
 // Data Direct function that shares its VPD V3 key.
@@ -34,13 +39,6 @@ type Port struct {
 	Switch     string
 	SwitchPort string
 }
-
-// noPeer marks a port without an LLDP neighbor, such as a front-end port.
-const noPeer = "-"
-
-// ScaleOut reports whether the port has a switch, which only scale-out ports
-// have.
-func (p Port) ScaleOut() bool { return p.Switch != noPeer }
 
 // ParsePorts parses the live-ports file: one port per line,
 // "<ifname> <mac> <function> <switch> <switch-port>", "-" for a port without a
@@ -99,31 +97,42 @@ type NIC struct {
 	BestGPUs    []GPU  `json:"bestGpus"`
 }
 
-// GPU is matched by its address alone: the node's resolved NIC state, which
-// gives each GPU the index the pairing table names, has no UUIDs.
+// GPU is matched by its address alone: gb300.GPUs, which gives each GPU the
+// index the pairing table names, has no UUIDs.
 type GPU struct {
 	PCIAddress string `json:"pciAddress"`
 }
 
-// Node is what the e2e knows about a node without asking Topograph: its live
-// ports, the NIC slot each port belongs to, and its GPUs by index.
+// Node is what the e2e knows about a node without asking Topograph or
+// Mokka's NIC declaration: its live ports, and the GB300 tables at the
+// addresses the node renders. Every scale-out PF in the tables must be a live
+// port.
 type Node struct {
+	gb300.Node
 	Name string
 	UID  string
 	// Ports are the node agent's live ports.
 	Ports []Port
-	// Slots maps a port's MAC to its NIC slot, from Mokka's resolved NIC
-	// state. MACs don't change when the node agent moves a PCI domain.
-	Slots map[string]string
-	// GPUs maps each GPU's normalized PCI address to its index in the node's
-	// resolved NIC state.
-	GPUs map[string]int
 }
 
-// Problems lists every way t differs from what the node should publish:
-// each scale-out port not in down, keyed by its function, with its interface,
-// its switch and the one GPU pairs gives its slot, through Data Direct; no
-// front-end port, no port in down, and nothing else.
+// NewGB300Node is the GB300 node name, with uid and its live ports, that
+// renders the domains in moves as others: the GB300 tables with each address
+// moved as the node agent recorded.
+func NewGB300Node(name, uid string, ports []Port, moves map[string]string) Node {
+	return Node{Node: gb300.NewNode(moves), Name: name, UID: uid, Ports: ports}
+}
+
+// ScaleOut reports whether p is the port of a GB300 scale-out PF.
+func (n Node) ScaleOut(p Port) bool {
+	_, ok := n.PFs[p.Function]
+	return ok
+}
+
+// Problems lists every way t differs from what the node should publish: the
+// port of each GB300 scale-out PF not in down, keyed by its function, with
+// its interface, the switch GB300Switch gives it and the one GPU pairs
+// gives its slot, through Data Direct; no other port, no port in down, and
+// nothing else.
 func (n Node) Problems(t NodeNICTopology, pairs map[string]int, down map[string]bool) []string {
 	out := n.ownerProblems(t)
 	published := make(map[string]NIC, len(t.Status.NICs))
@@ -131,7 +140,9 @@ func (n Node) Problems(t NodeNICTopology, pairs map[string]int, down map[string]
 		published[strings.ToLower(addr)] = nic
 	}
 	covered := map[string]bool{}
+	live := make(map[string]bool, len(n.Ports))
 	for _, p := range n.Ports {
+		live[p.Function] = true
 		got, ok := published[p.Function]
 		delete(published, p.Function)
 		out = append(out, n.livePortProblems(p, got, ok, pairs, down, covered)...)
@@ -139,16 +150,31 @@ func (n Node) Problems(t NodeNICTopology, pairs map[string]int, down map[string]
 	for _, addr := range slices.Sorted(maps.Keys(published)) {
 		out = append(out, fmt.Sprintf("%s (%s) is published but is not a live port", addr, published[addr].Interface))
 	}
+	out = append(out, n.missingPorts(live)...)
 	return append(out, uncoveredSlots(pairs, covered, down)...)
+}
+
+// missingPorts lists the GB300 scale-out PFs that aren't live ports, so a
+// node that creates only some of a slot's ports, or puts them at other
+// addresses, fails even when Topograph publishes what it finds.
+func (n Node) missingPorts(live map[string]bool) []string {
+	var out []string
+	for _, addr := range slices.Sorted(maps.Keys(n.PFs)) {
+		if !live[addr] {
+			out = append(out, fmt.Sprintf("scale-out PF %s of slot %s is not a live port", addr, n.PFs[addr]))
+		}
+	}
+	return out
 }
 
 // livePortProblems checks the live port p against what Topograph publishes
 // at its function (got, when ok), and marks p's slot in covered.
 func (n Node) livePortProblems(p Port, got NIC, ok bool, pairs map[string]int, down, covered map[string]bool) []string {
+	slot, scaleOut := n.PFs[p.Function]
 	switch {
-	case !p.ScaleOut():
+	case !scaleOut:
 		if ok {
-			return []string{fmt.Sprintf("front-end port %s (%s) is published; a port without a switch must not be", p.Interface, p.Function)}
+			return []string{fmt.Sprintf("port %s (%s) is published but is not a GB300 scale-out PF", p.Interface, p.Function)}
 		}
 	case down[p.Interface]:
 		if ok {
@@ -157,10 +183,8 @@ func (n Node) livePortProblems(p Port, got NIC, ok bool, pairs map[string]int, d
 	case !ok:
 		return []string{fmt.Sprintf("port %s (%s) is not published", p.Interface, p.Function)}
 	default:
-		if slot, known := n.Slots[p.MAC]; known {
-			covered[slot] = true
-		}
-		return n.portProblems(p, got, pairs)
+		covered[slot] = true
+		return n.portProblems(p, slot, got, pairs)
 	}
 	return nil
 }
@@ -194,12 +218,9 @@ func (n Node) ownerProblems(t NodeNICTopology) []string {
 	return out
 }
 
-// portProblems checks what Topograph publishes for the live scale-out port p.
-func (n Node) portProblems(p Port, got NIC, pairs map[string]int) []string {
-	slot, known := n.Slots[p.MAC]
-	if !known {
-		return []string{fmt.Sprintf("port %s (MAC %s) belongs to no NIC slot in Mokka's NIC state", p.Interface, p.MAC)}
-	}
+// portProblems checks what Topograph publishes for p, the live port of a
+// scale-out PF of slot.
+func (n Node) portProblems(p Port, slot string, got NIC, pairs map[string]int) []string {
 	var out []string
 	add := func(format string, args ...any) {
 		out = append(out, fmt.Sprintf("%s (%s): ", p.Function, p.Interface)+fmt.Sprintf(format, args...))
@@ -207,8 +228,8 @@ func (n Node) portProblems(p Port, got NIC, pairs map[string]int) []string {
 	if got.Interface != p.Interface {
 		add("interface %q, want %q", got.Interface, p.Interface)
 	}
-	if got.SwitchName != p.Switch {
-		add("switch %q, want %q", got.SwitchName, p.Switch)
+	if want := GB300Switch(p.Function); got.SwitchName != want {
+		add("switch %q, want %q", got.SwitchName, want)
 	}
 	if got.MappingMode != MappingDataDirect {
 		add("mapping mode %q, want %q", got.MappingMode, MappingDataDirect)
@@ -226,28 +247,4 @@ func (n Node) portProblems(p Port, got NIC, pairs map[string]int) []string {
 		add("%s", p)
 	}
 	return out
-}
-
-// GPUProblem says how the GPU at addr differs from GPU want, the one the
-// pairing table gives slot, if it does. The GPU's index comes from the node's
-// resolved NIC state, never from the consumer under test.
-func (n Node) GPUProblem(slot, addr string, want int) string {
-	got, ok := n.GPUs[NormalizeBusID(addr)]
-	switch {
-	case !ok:
-		return fmt.Sprintf("slot %s: GPU at %s is not a GPU of the node's resolved NIC state", slot, addr)
-	case got != want:
-		return fmt.Sprintf("slot %s: GPU %d at %s, want GPU %d", slot, got, NormalizeBusID(addr), want)
-	}
-	return ""
-}
-
-// NormalizeBusID turns a PCI address into the DDDD:BB:DD.F form, lowercase:
-// nvidia-smi prints an eight-digit domain, Topograph and sysfs four.
-func NormalizeBusID(id string) string {
-	id = strings.ToLower(strings.TrimSpace(id))
-	if dom, rest, ok := strings.Cut(id, ":"); ok && len(dom) > 4 {
-		id = dom[len(dom)-4:] + ":" + rest
-	}
-	return id
 }

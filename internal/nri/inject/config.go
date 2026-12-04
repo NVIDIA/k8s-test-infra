@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/labels"
+
 	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
 	"github.com/NVIDIA/k8s-test-infra/internal/imex"
 	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
@@ -77,7 +79,8 @@ type Config struct {
 
 	// Host /sys — node daemons that read the node through a hostPath /sys
 	// and opt in get the simulated node there (MEP-0014). NodeNetworkSurfaces
-	// is the feature gate's value; a pod opts in with the label.
+	// is the feature gate's value; the label and the selectors are the two
+	// ways a pod opts in.
 	NodeNetworkSurfaces bool
 	HostSysLabel        string
 	// NodeSysfsPath is the node's /sys as this plugin sees it, through a
@@ -95,7 +98,8 @@ type Config struct {
 	// bind back over the merged /sys; a kernel built without NUMA has none.
 	// Its class/infiniband and class/infiniband_verbs exist whenever the
 	// node's do, which says whether each RDMA class can be stacked.
-	OwnSysfsPath string
+	OwnSysfsPath     string
+	HostSysSelectors []labels.Selector
 
 	// ComputeDomain topology — NodeName gives the mock NVML engine's per-node
 	// overlay its lookup key, so every mock GPU reports the node's clique and

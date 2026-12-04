@@ -63,3 +63,20 @@ func TestReregisterWarningsAreThrottled(t *testing.T) {
 	require.False(t, warnings.allow(start.Add(reregisterWarnInterval-time.Millisecond)))
 	require.True(t, warnings.allow(start.Add(reregisterWarnInterval)))
 }
+
+// A plugin that dropped part of its configuration keeps injecting, but is not
+// ready, so the pod says what was dropped.
+func TestDroppedConfigurationFailsReadiness(t *testing.T) {
+	t.Parallel()
+	cfg := DefaultConfig()
+	cfg.Dropped = "host /sys pod selector 0: bad"
+	plugin := NewPlugin(cfg)
+	plugin.health.setRegistered(true)
+	readiness := plugin.Readiness()
+	require.False(t, readiness.OK)
+	require.Equal(t, "injecting, but configuration was dropped: host /sys pod selector 0: bad", readiness.Reason)
+
+	plugin = NewPlugin(DefaultConfig())
+	plugin.health.setRegistered(true)
+	require.True(t, plugin.Readiness().OK)
+}

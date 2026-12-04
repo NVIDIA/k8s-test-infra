@@ -4,12 +4,16 @@
 package topograph
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/gb300"
 )
 
 func TestRepositoryLockIsValid(t *testing.T) {
@@ -62,18 +66,15 @@ func TestParsePorts(t *testing.T) {
 		{Interface: "enp3s0f0np0", MAC: "02:aa:00:00:00:01", Function: "0001:03:00.0", Switch: "leaf-plane0", SwitchPort: "swp1"},
 		{Interface: "enP22p1s0f0np0", MAC: "02:aa:00:00:00:09", Function: "0016:01:00.0", Switch: "-", SwitchPort: "-"},
 	}, ports)
-	require.True(t, ports[0].ScaleOut())
-	require.False(t, ports[1].ScaleOut())
 
 	_, err = ParsePorts("enp3s0f0np0 02:aa:00:00:00:01 0001:03:00.0 leaf-plane0\n")
 	require.ErrorContains(t, err, "line 1")
 }
 
-func TestNormalizeBusID(t *testing.T) {
+func TestGB300Switch(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, "0009:06:00.0", NormalizeBusID("00000009:06:00.0"))
-	require.Equal(t, "0009:06:00.0", NormalizeBusID("0009:06:00.0"))
-	require.Equal(t, "000a:06:00.0", NormalizeBusID(" 0000000A:06:00.0 "))
+	require.Equal(t, "leaf-plane0", GB300Switch("0012:03:00.0"))
+	require.Equal(t, "leaf-plane2", GB300Switch("0001:03:00.2"))
 }
 
 // node is two GPUs, a scale-out port on each of two slots paired crosswise,
@@ -86,8 +87,10 @@ func node() (Node, map[string]int) {
 			{Interface: "enP2p3s0f0np0", MAC: "02:00:00:00:00:02", Function: "0002:03:00.0", Switch: "leaf-plane0", SwitchPort: "swp2"},
 			{Interface: "enP22p1s0f0np0", MAC: "02:00:00:00:00:03", Function: "0016:01:00.0", Switch: "-", SwitchPort: "-"},
 		},
-		Slots: map[string]string{"02:00:00:00:00:01": "nic0", "02:00:00:00:00:02": "nic1", "02:00:00:00:00:03": "nic4"},
-		GPUs:  map[string]int{"0008:06:00.0": 0, "0009:06:00.0": 1},
+		Node: gb300.Node{
+			PFs:  map[string]string{"0001:03:00.0": "nic0", "0002:03:00.0": "nic1"},
+			GPUs: map[string]int{"0008:06:00.0": 0, "0009:06:00.0": 1},
+		},
 	}, map[string]int{"nic0": 1, "nic1": 0}
 }
 
@@ -119,11 +122,11 @@ func TestProblems(t *testing.T) {
 			a.BestGPUs, b.BestGPUs = b.BestGPUs, a.BestGPUs
 			p.Status.NICs["0001:03:00.0"], p.Status.NICs["0002:03:00.0"] = a, b
 		}, "GPU 0 at 0008:06:00.0, want GPU 1"},
-		"GPU outside the resolved state": {func(p *NodeNICTopology) {
+		"GPU outside the GB300 GPUs": {func(p *NodeNICTopology) {
 			nic := p.Status.NICs["0001:03:00.0"]
 			nic.BestGPUs = []GPU{{PCIAddress: "0019:06:00.0"}}
 			p.Status.NICs["0001:03:00.0"] = nic
-		}, "GPU at 0019:06:00.0 is not a GPU of the node's resolved NIC state"},
+		}, "GPU at 0019:06:00.0 is not one of the node's GB300 GPUs"},
 		"two best GPUs": {func(p *NodeNICTopology) {
 			nic := p.Status.NICs["0001:03:00.0"]
 			nic.BestGPUs = append(nic.BestGPUs, GPU{PCIAddress: "0008:06:00.0"})
@@ -141,7 +144,7 @@ func TestProblems(t *testing.T) {
 		}, `switch "leaf-plane1", want "leaf-plane0"`},
 		"front-end NIC published": {func(p *NodeNICTopology) {
 			p.Status.NICs["0016:01:00.0"] = NIC{Interface: "enP22p1s0f0np0"}
-		}, "front-end port enP22p1s0f0np0"},
+		}, "port enP22p1s0f0np0 (0016:01:00.0) is published but is not a GB300 scale-out PF"},
 		"scale-out NIC missing": {func(p *NodeNICTopology) {
 			delete(p.Status.NICs, "0002:03:00.0")
 		}, "enP2p3s0f0np0 (0002:03:00.0) is not published"},
@@ -162,6 +165,9 @@ func TestProblems(t *testing.T) {
 		"not owned by the node": {func(p *NodeNICTopology) {
 			p.Metadata.OwnerReferences = nil
 		}, "is not owned by Node worker-0"},
+		"owned by a deleted node of the same name": {func(p *NodeNICTopology) {
+			p.Metadata.OwnerReferences = []OwnerReference{{Kind: "Node", Name: "worker-0", UID: "uid-old"}}
+		}, "is not owned by Node worker-0"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -170,6 +176,93 @@ func TestProblems(t *testing.T) {
 			require.Contains(t, strings.Join(n.Problems(p, pairs, nil), "\n"), tc.want)
 		})
 	}
+}
+
+func TestProblemsSwitchIsTheTables(t *testing.T) {
+	t.Parallel()
+	n, pairs := node()
+	// The live ports name the stand-in's switches; the table decides.
+	for i := range n.Ports {
+		if n.ScaleOut(n.Ports[i]) {
+			n.Ports[i].Switch = "spine-plane0"
+		}
+	}
+	p := published(n)
+	for addr, nic := range p.Status.NICs {
+		nic.SwitchName = "spine-plane0"
+		p.Status.NICs[addr] = nic
+	}
+	require.Contains(t, strings.Join(n.Problems(p, pairs, nil), "\n"), `switch "spine-plane0", want "leaf-plane0"`)
+}
+
+func TestProblemsPortOutsideTable(t *testing.T) {
+	t.Parallel()
+	n, pairs := node()
+	// A port at an address the tray has no scale-out PF at must not be
+	// published, whatever switch it reaches.
+	delete(n.PFs, "0002:03:00.0")
+	require.Contains(t, strings.Join(n.Problems(published(n), pairs, nil), "\n"),
+		"port enP2p3s0f0np0 (0002:03:00.0) is published but is not a GB300 scale-out PF")
+}
+
+func TestProblemsMissingPort(t *testing.T) {
+	t.Parallel()
+	n, pairs := node()
+	// The node created one port of nic1 but not its second, and Topograph
+	// publishes only what it finds.
+	n.PFs["0002:03:00.1"] = "nic1"
+	require.Equal(t, []string{"scale-out PF 0002:03:00.1 of slot nic1 is not a live port"},
+		n.Problems(published(n), pairs, nil))
+}
+
+// gb300Published is the NodeNICTopology a GB300 node renders when its NIC
+// declaration puts each slot at the address of declared[slot]: Topograph
+// pairs each PF with the GPU of the slot declared there.
+func gb300Published(n Node, moves map[string]string, declared map[string]string) NodeNICTopology {
+	t := published(n)
+	t.Status.NICs = map[string]NIC{}
+	for _, p := range n.Ports {
+		gpu := ""
+		for addr, index := range gb300.GPUs {
+			if index == gb300.Pairs[declared[n.PFs[p.Function]]] {
+				gpu = gb300.MoveDomain(addr, moves)
+			}
+		}
+		t.Status.NICs[p.Function] = NIC{Interface: p.Interface, SwitchName: GB300Switch(p.Function), MappingMode: MappingDataDirect,
+			BestGPUs: []GPU{{PCIAddress: gpu}}}
+	}
+	return t
+}
+
+func TestProblemsSwappedDeclaration(t *testing.T) {
+	t.Parallel()
+	moves := map[string]string{"0000": "0001"}
+	ports := make([]Port, 0, len(gb300.PFs))
+	for _, addr := range slices.Sorted(maps.Keys(gb300.PFs)) {
+		ports = append(ports, Port{Interface: "if-" + addr, Function: gb300.MoveDomain(addr, moves)})
+	}
+	n := NewGB300Node("worker-0", "uid-0", ports, moves)
+	same := map[string]string{"nic0": "nic0", "nic1": "nic1", "nic2": "nic2", "nic3": "nic3"}
+	require.Empty(t, n.Problems(gb300Published(n, moves, same), gb300.Pairs, nil))
+
+	// nic0 and nic1 declared at each other's addresses, each with its own
+	// V3 key: every PF of both pairs with the other slot's GPU.
+	swapped := map[string]string{"nic0": "nic1", "nic1": "nic0", "nic2": "nic2", "nic3": "nic3"}
+	got := n.Problems(gb300Published(n, moves, swapped), gb300.Pairs, nil)
+	require.Len(t, got, 8)
+	require.Contains(t, strings.Join(got, "\n"), "0001:03:00.0 (if-0000:03:00.0): slot nic0: GPU 0 at 0008:06:00.0, want GPU 1")
+}
+
+func TestNewGB300NodeMovesDomains(t *testing.T) {
+	t.Parallel()
+	ports := []Port{{Interface: "enp3s0f2np2", Function: "0001:03:00.2"}}
+	n := NewGB300Node("worker-0", "uid-0", ports, map[string]string{"0000": "0001"})
+	require.Equal(t, "worker-0", n.Name)
+	require.Equal(t, "uid-0", n.UID)
+	require.Equal(t, ports, n.Ports)
+	require.Equal(t, "nic0", n.PFs["0001:03:00.2"])
+	require.NotContains(t, n.PFs, "0000:03:00.2")
+	require.True(t, n.ScaleOut(ports[0]))
 }
 
 func TestProblemsPortDown(t *testing.T) {
@@ -190,29 +283,6 @@ func TestProblemsSlotOutsideTable(t *testing.T) {
 	got := strings.Join(n.Problems(published(n), map[string]int{"nic0": 1, "nic2": 3}, nil), "\n")
 	require.Contains(t, got, "slot nic1 has no GPU in the pairing table")
 	require.Contains(t, got, "no published port of slot nic2")
-}
-
-func TestGPUProblemMatchesAnyDomainWidth(t *testing.T) {
-	t.Parallel()
-	n, _ := node()
-	require.Empty(t, n.GPUProblem("nic0", "00000009:06:00.0", 1))
-	require.Equal(t, "slot nic0: GPU 1 at 0009:06:00.0, want GPU 0", n.GPUProblem("nic0", "0009:06:00.0", 0))
-}
-
-func TestDomainMoves(t *testing.T) {
-	t.Parallel()
-	moves, err := ParseDomainMoves([]byte("remaps:\n- {from: \"0000\", to: \"0001\", reason: synthetic}\n"))
-	require.NoError(t, err)
-	require.Equal(t, map[string]string{"0000": "0001"}, moves)
-	require.Equal(t, "0001:03:00.0", MoveDomain("00000000:03:00.0", moves))
-	require.Equal(t, "0008:06:00.0", MoveDomain("0008:06:00.0", moves))
-
-	none, err := ParseDomainMoves(nil)
-	require.NoError(t, err)
-	require.Empty(t, none)
-
-	_, err = ParseDomainMoves([]byte("remaps:\n- {from: \"0\", to: \"0001\"}\n"))
-	require.Error(t, err)
 }
 
 func TestMergeValuesKeepsNestedKeys(t *testing.T) {

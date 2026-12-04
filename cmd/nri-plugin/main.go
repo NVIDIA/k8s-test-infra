@@ -269,6 +269,11 @@ func hostSysFlags(defaults nri.Config) []cli.Flag {
 			Sources: cli.EnvVars("MOKKA_NRI_STALE_PORTS_PATH"),
 			Usage:   "file where the plugin lists, for the node agent's Warning Event, the running containers that need a restart to see their re-created ports; empty lists none",
 		},
+		&cli.StringFlag{
+			Name:    "host-sys-pod-selectors",
+			Sources: cli.EnvVars("MOKKA_NRI_HOST_SYS_POD_SELECTORS"),
+			Usage:   "JSON list of Kubernetes label selectors; a pod matching any of them is selected as if it carried the host-sys label",
+		},
 	}
 }
 
@@ -282,6 +287,14 @@ func configFrom(cmd *cli.Command) (nri.Config, error) {
 	mode, err := inject.ParseDeviceInjectionMode(cmd.String("device-injection-mode"))
 	if err != nil {
 		return nri.Config{}, err
+	}
+
+	// Fail open: a selector that does not parse is dropped, and Dropped
+	// makes readiness say so, rather than stopping GPU injection on the node.
+	selectors, selectorErr := inject.ParseHostSysSelectors(cmd.String("host-sys-pod-selectors"))
+	dropped := ""
+	if selectorErr != nil {
+		dropped = selectorErr.Error()
 	}
 
 	memoryNodes := ""
@@ -299,6 +312,7 @@ func configFrom(cmd *cli.Command) (nri.Config, error) {
 		AgentStagedURL:  cmd.String("agent-staged-url"),
 		StagingLockPath: cmd.String("staging-lock-path"),
 		StalePortsPath:  cmd.String("stale-ports-path"),
+		Dropped:         dropped,
 		Inject: inject.Config{
 			HostOverlayPath:       cmd.String("overlay-host-path"),
 			ContainerOverlayPath:  cmd.String("overlay-mount-path"),
@@ -319,6 +333,7 @@ func configFrom(cmd *cli.Command) (nri.Config, error) {
 			NodeNetworkSurfaces:   features.Enabled(features.NodeNetworkSurfaces),
 			HostSysLabel:          cmd.String("host-sys-label"),
 			NodeSysfsPath:         cmd.String("node-sysfs-path"),
+			HostSysSelectors:      selectors,
 		},
 	}, nil
 }
@@ -346,6 +361,10 @@ func run(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	if cfg.Dropped != "" {
+		logger.Error("dropping host /sys pod selectors that do not parse; the others and the host-sys label still apply, and readiness fails until they are fixed",
+			zap.String("dropped", cfg.Dropped))
+	}
 
 	logger.Info("starting nri plugin",
 		zap.String("overlay_host_path", cfg.Inject.HostOverlayPath),
@@ -356,6 +375,7 @@ func run(ctx context.Context, cmd *cli.Command) error {
 		zap.Bool("node_network_surfaces", cfg.Inject.NodeNetworkSurfaces),
 		zap.String("host_sys_label", cfg.Inject.HostSysLabel),
 		zap.String("node_sysfs_path", cfg.Inject.NodeSysfsPath),
+		zap.String("host_sys_pod_selectors", cmd.String("host-sys-pod-selectors")),
 	)
 	if cfg.Inject.NodeNetworkSurfaces && cfg.Inject.NodeSysfsPath == "" {
 		// The chart leaves it unset on GPU-only nodes, which have no ports.
