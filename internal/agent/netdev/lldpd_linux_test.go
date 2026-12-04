@@ -76,6 +76,32 @@ func TestExecLLDPDStartsAgainAfterItExits(t *testing.T) {
 	require.NoFileExists(t, l.opts.Socket, "a clean stop removes the socket")
 }
 
+// The socket's directory stays closed to everyone but its owner until the
+// socket is secured, so no one connects while lldpd still owns it.
+func TestExecLLDPDOpensTheSocketDirectoryOnlyOnceSecured(t *testing.T) {
+	t.Parallel()
+	l := testLLDPD(t)
+	dir := filepath.Dir(l.opts.Socket)
+	require.NoError(t, os.MkdirAll(dir, 0o777))
+	require.NoError(t, os.Chmod(dir, 0o777))
+	var whileStarting os.FileMode
+	l.answers = func(context.Context) error {
+		info, err := os.Stat(dir)
+		if err != nil {
+			return err
+		}
+		whileStarting = info.Mode().Perm()
+		return nil
+	}
+	_, err := l.Start(t.Context(), []string{"enp3s0f0np0"})
+	require.NoError(t, err)
+	defer l.Stop()
+	require.Equal(t, os.FileMode(0o700), whileStarting, "closed until the socket is secured")
+	info, err := os.Stat(dir)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o755), info.Mode().Perm(), "open once it is")
+}
+
 // The socket and its lock file belong to root and the configured group, with
 // mode 0660, whoever lldpd left them to; only root can give them away.
 func TestExecLLDPDGivesTheSocketToRootAndItsGroup(t *testing.T) {

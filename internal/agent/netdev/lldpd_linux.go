@@ -128,13 +128,20 @@ func (l *execLLDPD) Start(ctx context.Context, ifaces []string) (<-chan error, e
 	return done, nil
 }
 
-// prepare makes the socket's directory, removes what a killed lldpd left,
-// and writes lldpd's configuration into confDir, whose path it returns. It refuses a
-// socket another lldpd still serves.
+// prepare makes the socket's directory and closes it to everyone but root,
+// removes what a killed lldpd left, and writes lldpd's configuration into
+// confDir, whose path it returns. It refuses a socket another lldpd still
+// serves.
 func (l *execLLDPD) prepare() (string, error) {
 	dir := filepath.Dir(l.opts.Socket)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, socketDirClosed); err != nil {
 		return "", fmt.Errorf("lldpd socket directory: %w", err)
+	}
+	// lldpd binds its socket for its unprivileged user before awaitSocket
+	// can give it to root; the closed directory keeps that user's uid on
+	// the host from connecting in between.
+	if err := l.socketDir(socketDirClosed); err != nil {
+		return "", err
 	}
 	if socketInUse(l.opts.Socket) {
 		return "", fmt.Errorf("another lldpd serves %s", l.opts.Socket)
@@ -174,10 +181,10 @@ func removeSocket(socket string) error {
 }
 
 // awaitSocket waits until lldpd answers on its socket, then gives the socket
-// and its lock file to root and the configured group, with mode 0660. lldpd
-// hands both to its unprivileged user once it has bound the socket, so
-// changing them any earlier could be undone; left so, any host account with
-// that uid could reconfigure lldpd.
+// and its lock file to root and the configured group, with mode 0660, and
+// only then opens their directory. lldpd hands both to its unprivileged user
+// once it has bound the socket, so changing them any earlier could be undone;
+// left so, any host account with that uid could reconfigure lldpd.
 func (l *execLLDPD) awaitSocket(ctx context.Context, done <-chan error) error {
 	ctx, cancel := context.WithTimeout(ctx, lldpdStartTimeout)
 	defer cancel()
@@ -198,6 +205,25 @@ func (l *execLLDPD) awaitSocket(ctx context.Context, done <-chan error) error {
 	}
 	if err := l.secure(l.opts.Socket + ".lock"); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	return l.socketDir(socketDirOpen)
+}
+
+// The socket directory's modes: closed while lldpd starts, open once the
+// socket is root's and its group's.
+const (
+	socketDirClosed os.FileMode = 0o700
+	socketDirOpen   os.FileMode = 0o755
+)
+
+// socketDir gives the socket's directory to the socket's owner, with mode.
+func (l *execLLDPD) socketDir(mode os.FileMode) error {
+	dir := filepath.Dir(l.opts.Socket)
+	if err := os.Chown(dir, l.owner, -1); err != nil {
+		return fmt.Errorf("owner of %s: %w", dir, err)
+	}
+	if err := os.Chmod(dir, mode); err != nil {
+		return fmt.Errorf("mode of %s: %w", dir, err)
 	}
 	return nil
 }
