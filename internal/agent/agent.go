@@ -31,12 +31,14 @@ type Agent struct {
 	log             *zap.Logger
 	shutdownTimeout time.Duration
 	stagingLockPath string
+	board           *health.Board
 	// enrichRetryFirst is the first delay before a failed enrichment is retried.
 	enrichRetryFirst time.Duration
-	live             atomic.Pointer[health.Probe] // last Stage wave outcome, served on /healthz
-	staged           atomic.Bool                  // latest Stage wave completed; false while restaging and during teardown
-	applied          atomic.Bool                  // an Apply wave has returned, successfully or not
-	nicStatus        atomic.Pointer[string]       // what the node does about an ignored NIC declaration, if one was
+	live             atomic.Pointer[health.Probe]   // last Stage wave outcome, served on /healthz
+	staged           atomic.Bool                    // latest Stage wave completed; false while restaging and during teardown
+	applied          atomic.Bool                    // an Apply wave has returned, successfully or not
+	nicStatus        atomic.Pointer[string]         // what the node does about an ignored NIC declaration, if one was
+	pciDomains       atomic.Pointer[PCIDomainState] // what the node did about declared PCI domains its host uses, last reconcile
 	events           Events
 
 	// Daemons launch into this group from reconcile but bind to supervisorCtx,
@@ -71,6 +73,16 @@ type Events interface {
 const (
 	ReasonNICDeclarationIgnored  = "NICDeclarationIgnored"
 	ReasonNICDeclarationResolved = "NICDeclarationResolved"
+	// ReasonPCIDomainRemapped: a declared PCI domain renders as a free one
+	// because the host uses it.
+	ReasonPCIDomainRemapped = "PCIDomainRemapped"
+	// ReasonPCIDomainClash: the node renders a PCI domain the host uses, as
+	// no free domain fits or the host took it while the node ran.
+	ReasonPCIDomainClash = "PCIDomainClash"
+	// ReasonHostNICVisible: a host Mellanox NIC sits in a declared PCI
+	// domain, so a consumer of a merged /sys sees it beside the simulated
+	// NICs.
+	ReasonHostNICVisible = "HostNICVisible"
 )
 
 type noEvents struct{}
@@ -92,6 +104,7 @@ func New(cfg Config) *Agent {
 		stagingLockPath:  cfg.StagingLockPath,
 		enrichRetryFirst: enrichRetryFirst,
 		events:           cfg.Events,
+		board:            health.NewBoard(),
 		started:          make(map[string]bool),
 	}
 	if a.events == nil {
@@ -148,8 +161,11 @@ func (a *Agent) Readiness() health.Probe {
 	// A bad NIC declaration degrades the node rather than failing it: its GPUs
 	// still serve, so readiness stays up and says what the node does instead.
 	if status := a.nicStatus.Load(); status != nil && *status != "" {
-		probe.Components["nics"] = health.Probe{OK: true, Reason: *status}
+		probe.Components[NICsComponent] = health.Probe{OK: true, Reason: *status}
 	}
+	// Fail-open surfaces, such as pci-domains, say whether they are whole,
+	// never failing the probe.
+	a.board.Merge(&probe)
 	return probe
 }
 
@@ -273,6 +289,7 @@ func (a *Agent) requeues(ctx context.Context) <-chan struct{} {
 // while the daemons and Apply publish nothing NRI reads when it decides.
 func (a *Agent) reconcile(ctx context.Context, state *State) error {
 	a.reportNICs(state)
+	a.reportPCIDomains(state)
 	if err := a.withStagingLock(ctx, func() error {
 		return a.stage(ctx, state)
 	}); err != nil {
@@ -468,5 +485,38 @@ func (a *Agent) reportNICs(state *State) {
 	case prev != nil && *prev != "":
 		a.log.Info("NIC declaration resolved")
 		a.events.Normal(ReasonNICDeclarationResolved, "NIC declaration resolved")
+	}
+}
+
+// NICsComponent is the /readyz component that says why the node ignored its
+// NIC declaration, present only while it does.
+const NICsComponent = "nics"
+
+// PCIDomainsComponent is the /readyz component that reports the node's PCI
+// domain moves.
+const PCIDomainsComponent = "pci-domains"
+
+// reportPCIDomains publishes what the node did about declared PCI domains its
+// host uses on /readyz, where a clash degrades the component, never the probe
+// (fail open), and logs and records an Event for each remap or
+// problem the previous State didn't have, so each is reported once.
+func (a *Agent) reportPCIDomains(state *State) {
+	cur := state.PCIDomains
+	a.board.Set(PCIDomainsComponent, cur.Status())
+	prev := a.pciDomains.Swap(&cur)
+	if prev == nil {
+		prev = &PCIDomainState{}
+	}
+	for _, r := range cur.Remaps {
+		if !slices.ContainsFunc(prev.Remaps, func(p PCIDomainRemap) bool { return p.From == r.From && p.To == r.To }) {
+			a.log.Info(r.Message())
+			a.events.Normal(ReasonPCIDomainRemapped, r.Message())
+		}
+	}
+	for _, p := range cur.Problems {
+		if !slices.ContainsFunc(prev.Problems, p.same) {
+			a.log.Warn(p.Message)
+			a.events.Warning(p.Reason, p.Message)
+		}
 	}
 }

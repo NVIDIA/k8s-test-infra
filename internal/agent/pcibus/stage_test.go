@@ -511,6 +511,7 @@ func nicState() *agent.State {
 		PCI: nicstate.PCIID{VendorID: "15b3", DeviceID: "1023"}, Subsystem: nicstate.PCIID{VendorID: "15b3", DeviceID: "0208"},
 		Class: "0x020000", Revision: "0x00", Driver: "mlx5_core",
 	}}}
+	state.NetworkSurfaces = true
 	return state
 }
 
@@ -576,7 +577,7 @@ func TestStageSysfs_NICWithoutSubsystemKeepsZeros(t *testing.T) {
 // up, until a tree that fits clears it.
 func TestSimulator_ReasonWhileNICsDoNotFit(t *testing.T) {
 	h := testHost(t)
-	sim := New(h, Options{NICs: true, KernelFiles: true})
+	sim := New(h, Options{})
 	state := nicState()
 	state.NICs.Functions[0].Address = state.Devices[0].PCIBusID
 	require.NoError(t, sim.Stage(t.Context(), state))

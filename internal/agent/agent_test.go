@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -701,6 +702,65 @@ func TestReadinessShowsASimulatorsReason(t *testing.T) {
 	require.True(t, probe.OK)
 	require.Equal(t, health.Probe{OK: true, Reason: "NIC functions left out"}, probe.Components["pcibus"])
 	require.Equal(t, health.Probe{OK: true}, probe.Components["gpudriver"])
+}
+
+// The pci-domains component says what the node did about declared PCI
+// domains its host uses, after the first reconcile: off, a remap, a host NIC
+// it notes, or a clash it renders anyway, which degrades the component and
+// never the probe. Each
+// remap and problem is recorded as an Event once, however many States repeat
+// it.
+func TestReadinessReportsPCIDomains(t *testing.T) {
+	t.Parallel()
+
+	remap := PCIDomainRemap{From: "0000", To: "0001", Reason: "the host uses it (3 functions, first 0000:00:00.0)"}
+	nic := PCIDomainProblem{Reason: ReasonHostNICVisible, Message: "host function 0000:03:00.0 is a Mellanox NIC"}
+	clash := PCIDomainProblem{Reason: ReasonPCIDomainClash, Message: "the host now uses PCI domain 0001 (1 function)", Subject: "0001"}
+	updates := make(chan Update, 4)
+	updates <- Update{State: &State{PCIDomains: PCIDomainState{Off: "the profile declares no NIC slots"}}, At: time.Now()}
+	events := &recordedEvents{}
+	a := New(Config{
+		Simulators: []Simulator{readySim{"gpudriver", true}}, Source: &chanSource{ch: updates},
+		Log: zap.NewNop(), Events: events,
+	})
+	_, listed := a.Readiness().Components[PCIDomainsComponent]
+	require.False(t, listed, "nothing to say before the first reconcile")
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+
+	component := func() health.Probe { return a.Readiness().Components[PCIDomainsComponent] }
+	require.Eventually(t, func() bool { return component().Reason != "" }, time.Second, time.Millisecond)
+	require.Equal(t, health.Probe{OK: true, Reason: "off: the profile declares no NIC slots"}, component())
+
+	updates <- Update{State: &State{PCIDomains: PCIDomainState{Remaps: []PCIDomainRemap{remap}, Problems: []PCIDomainProblem{nic}}}, At: time.Now()}
+	require.Eventually(t, func() bool { return len(events.list()) == 2 }, time.Second, time.Millisecond)
+	require.Equal(t, health.Probe{OK: true, Reason: "PCI domain 0000 renders as 0001: the host uses it (3 functions, first 0000:00:00.0); " +
+		nic.Message}, component(), "a host NIC is a note: after the move it sits apart from the simulated devices")
+	remap.Reason = "the host used it when the node started"
+	updates <- Update{State: &State{PCIDomains: PCIDomainState{Remaps: []PCIDomainRemap{remap}, Problems: []PCIDomainProblem{nic, clash}}}, At: time.Now()}
+	want := health.Probe{OK: false, Reason: "PCI domain 0000 renders as 0001: the host used it when the node started; " +
+		nic.Message + "; " + clash.Message}
+	require.Eventually(t, func() bool { return component().Reason == want.Reason }, time.Second, time.Millisecond)
+	require.Equal(t, want, component())
+	require.True(t, a.Readiness().OK, "a clash never fails readiness")
+	// The component is set before the Events are recorded.
+	require.Eventually(t, func() bool { return len(events.list()) == 3 }, time.Second, time.Millisecond)
+	require.Equal(t, []string{
+		"Normal " + ReasonPCIDomainRemapped + ": PCI domain 0000 renders as 0001: the host uses it (3 functions, first 0000:00:00.0)",
+		"Warning " + ReasonHostNICVisible + ": " + nic.Message,
+		"Warning " + ReasonPCIDomainClash + ": " + clash.Message,
+	}, events.list())
+
+	// The same clash with another host function count is not a new one.
+	recount := clash
+	recount.Message = "the host now uses PCI domain 0001 (2 functions)"
+	updates <- Update{State: &State{PCIDomains: PCIDomainState{Remaps: []PCIDomainRemap{remap}, Problems: []PCIDomainProblem{nic, recount}}}, At: time.Now()}
+	require.Eventually(t, func() bool { return strings.Contains(component().Reason, recount.Message) }, time.Second, time.Millisecond)
+	require.Len(t, events.list(), 3)
+
+	cancel()
+	require.NoError(t, <-done)
 }
 
 // recordedEvents keeps the Events an agent records.

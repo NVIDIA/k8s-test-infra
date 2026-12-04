@@ -14,6 +14,7 @@ import (
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcidomain"
 	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
 )
 
@@ -286,4 +287,21 @@ func TestReady_SurvivesDiscard(t *testing.T) {
 	// Discard removes staged artifacts but does not withdraw published ones;
 	// Revoke runs first during teardown and clears readiness.
 	require.True(t, sim.Ready(), "Discard does not reset ready flag")
+}
+
+// A stage with a move records it, with the declared domains it was chosen
+// for; a later stage on the same host that moves nothing removes the record,
+// so no capture undoes a move the node no longer makes.
+func TestStage_RemovesThePCIDomainRecordWhenNothingMoves(t *testing.T) {
+	h := testHost(t)
+	sim := New(h, Options{})
+	moved := stateWithTopology()
+	require.NoError(t, pcidomain.Apply(moved, pcidomain.Map{0: 1}))
+	moved.PCIDomains = agent.PCIDomainState{Remaps: []agent.PCIDomainRemap{{From: "0000", To: "0001", Reason: "the host uses it"}}}
+	require.NoError(t, sim.Stage(t.Context(), moved))
+	record := h.RootPath(pcidomain.RecordFile)
+	require.Equal(t, pcidomain.Map{0: 1}, pcidomain.Recorded(record, []uint16{0}))
+
+	require.NoError(t, sim.Stage(t.Context(), stateWithTopology()))
+	require.NoFileExists(t, record)
 }

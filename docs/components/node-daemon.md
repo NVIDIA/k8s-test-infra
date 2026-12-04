@@ -27,7 +27,7 @@ outlive a reconcile.
 |---|----------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `gpudriver` | Character devices, the mock NVML library, [`nvidia-smi`](#which-nvidia-smi-a-node-runs), procfs entries, the engine config, and a bind mount of the driver tree at `/run/nvidia/driver`, the path GPU Operator expects |
 | `numa` | A [NUMA filesystem tree](#numa-simulation) for kubelet and topology reporters, plus kubelet configuration |
-| `pcibus` | A fake `/sys/bus/pci/devices` tree, the `libmockfs.so` shim, and the NFD feature file that lets Node Feature Discovery label the node. With the `NodeNetworkSurfaces` [feature gate](../feature-gates.md) on, every function carries `modalias`, `uevent` and its `driver` link (GPUs bind to `nvidia`), and on a profile with NIC slots the tree also holds each NIC function the NIC declaration resolves, with its IDs, class, NUMA node and driver |
+| `pcibus` | A fake `/sys/bus/pci/devices` tree, the `libmockfs.so` shim, and the NFD feature file that lets Node Feature Discovery label the node. With the `NodeNetworkSurfaces` [feature gate](../feature-gates.md) on, on a profile with NIC slots, every function carries `modalias`, `uevent` and its `driver` link (GPUs bind to `nvidia`), and the tree also holds each NIC function the NIC declaration resolves, with its IDs, class, NUMA node and driver. A GPU-only profile renders the same with the gate on or off |
 | `cri` | Two CDI specs that containerd uses to inject mock GPUs into workload containers, and the [container runtime setup](#container-runtime-setup) that registers the `nvidia` handler. While IMEX is staged, the GPU spec also mounts `nvidia-imex` and `nvidia-imex-ctl`, as the NVIDIA Container Toolkit does on a real GB200 or GB300 node, with `nvidia-imex.real` beside Mokka's `nvidia-imex` shim |
 | `imex` | On every profile: a `/proc/devices` overlay and the capability file the DRA compute-domain plugin reads. On multi-node NVLink profiles also the IMEX `channel0` character device, plus `nvidia-imex` and `nvidia-imex-ctl` from a pinned archive: delivered by the chart's `imex.binaries.image`, or downloaded from NVIDIA into a node cache while the `IMEXDownload` [feature gate](../feature-gates.md) is on. A node without the archive stays ready and stages no IMEX, as a real node without the IMEX package |
 | `nvlink` | The ComputeDomain topology document, which gives the node its NVLink fabric identity. Staged in the overlay for NRI-injected containers and beside the driver tree's `config.yaml`, where the mock library finds it in a process that mounts only the driver root, such as the DRA driver's kubelet plugin |
@@ -77,7 +77,7 @@ implements its staging, publication, and daemon interfaces.
 
 | Interface | Implemented by | Purpose |
 |---|---|---|
-| `Enricher` | the NUMA topology enricher, registered only with NUMA simulation enabled | `Enrich` reads the node, never changes it, and writes only the state fields it owns |
+| `Enricher` | the PCI domain enricher, first; then the NUMA topology enricher, registered only with NUMA simulation enabled | `Enrich` reads the node and never changes it. It writes the state fields it owns; the PCI domain enricher also rewrites every address and name derived from one, so it runs before anything reads them |
 | `StagePreparer` | `numa` | `PrepareStage` restores a changed host setup before any simulator stages files, under the staging lock |
 | `Simulator` | all simulators | `Stage` writes artifacts that are not yet externally visible. Idempotent, re-runs on every state change |
 | `Applier` | `numa`, `gpudriver`, `pcibus`, `cri` | `Apply` publishes artifacts that something *outside* the node acts on — containerd, NFD, the GPU Operator validator |
@@ -110,6 +110,56 @@ keeps the last fully enriched state, and the agent retries the enrichment with
 a delay that starts at 5 seconds and doubles up to 5 minutes. Before the first
 success, nothing is staged. Simulators share enriched fields, so none of them
 ever sees a state with some of those fields missing.
+
+### PCI domains the host already uses
+
+A profile declares the PCI addresses of the hardware it was captured from, and
+most hosts use domain `0000` too. A node whose profile declares NIC slots
+shows its simulated functions to workloads in one `/sys` with the host's, where
+a simulated function would hide a host function on the same address and two
+`pci0000:00` root complexes would merge. So, on such a node with the
+`NodeNetworkSurfaces` [feature gate](../feature-gates.md) on, the PCI domain
+enricher runs first and renders each declared domain the host uses at all as a
+free one. Bus, device and function numbers stay. The free domain is the lowest
+four-hex-digit domain that neither the host nor the profile uses and that
+keeps every interface name derived from an address within 15 characters, so
+on `gb300`, on Docker Desktop and most hosts, `0000` renders as `0001`. The
+domains the profile uses include the engine config's, such as NVLink switch
+addresses.
+
+The enricher rewrites the whole state, so every surface shows the same
+addresses: the PCI tree, mock NVML's PCI info and PCIe topology, the root
+complexes DRA reads as `pcieRoot`, and the NIC interface names derived from an
+address (`enp3s0f0np0` becomes `enP1p3s0f0np0`). The node agent's own
+container reads the rewritten profile too, so `nvidia-smi` and `nvml-mock-ctl`
+run there show the moved addresses. A GPU without a declared `board_id`
+reports the board ID mock NVML derives from its address, so a moved GPU's
+board ID moves with it. GPU-only profiles keep their declared addresses
+whatever the host uses.
+
+`pcibus` records the moves in `/var/lib/nvml-mock/pci-domains.yaml`, with the
+declared domains they were chosen for, and a restarted agent keeps them while
+the host still avoids the domain it moved to; one that can't read the host's
+`/sys` keeps them all and moves nothing else. A node whose profile declares
+another set of domains ignores the record and chooses as a fresh node on that
+host would, so the choice depends on the host and the profile only. A record
+that can't be read is ignored with a warning.
+A running agent never renumbers its node, not even when it rejects a new NIC
+declaration. When a new state shows that the host now uses a domain the node
+renders, it keeps it and reports the clash. A profile that declares no root
+complex hangs its devices off `pci0000:00`, and that root moves with them; it
+then counts as a declared root complex on NUMA node 0, so its functions show
+that node's `local_cpulist` where a flat tree shows none. No shipped profile
+with NIC slots is flat. The
+agent reports what it did under the `pci-domains` component of `/readyz`,
+which is `off` with the reason on a node the move doesn't apply to, and never
+fails the probe. It also records Events on its pod once per change:
+
+| Event | Type | When |
+|---|---|---|
+| `PCIDomainRemapped` | Normal | A declared domain renders as another |
+| `PCIDomainClash` | Warning | The node renders a domain the host uses: no free domain fits, the host took it while the node ran, or the host's `/sys` can't be read. The component is degraded. A clash about the same domain is not reported again when only the host's function count changes |
+| `HostNICVisible` | Warning | A host Mellanox NIC sits in a declared domain, so a consumer of a merged `/sys` sees it beside the simulated NICs. After the move it sits in a domain apart from them and pairs with none, so the component stays OK and notes it with its address |
 
 With NUMA simulation enabled, the NUMA topology enricher reads the node's real
 CPUs and RAM and resolves one layout in `State.NodeShape.NUMA`. The NUMA
@@ -173,7 +223,7 @@ Both probes are served on port 9091 and answer different questions:
 | Probe | Passes when | Reports |
 |---|---|---|
 | `/healthz` | the last `Stage` wave completed without error | the simulators that failed. Recovers on the next successful staging |
-| `/readyz` | every simulator reports itself ready | which simulator is not serving, under `nics` why the profile's NIC declaration was ignored, if it was, and under `pcibus` why the NIC functions don't render beside the GPUs, if they don't. Neither fails the probe: the node still serves its GPUs |
+| `/readyz` | every simulator reports itself ready | which simulator is not serving, under `nics` why the profile's NIC declaration was ignored, if it was, under `pcibus` why the NIC functions don't render beside the GPUs, if they don't, and under `pci-domains` what the node did about declared PCI domains the host uses. None of these fails the probe: the node still serves its GPUs |
 
 Neither consults the state source. Liveness reflects what staging did, not
 whether new state can be fetched — so an unreachable source leaves the node

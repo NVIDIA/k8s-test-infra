@@ -20,6 +20,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/numatopology"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/nvlink"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcibus"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcidomain"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/podevents"
 	"github.com/urfave/cli/v3"
 	"go.uber.org/zap"
@@ -253,7 +254,6 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	pciOpts := networkSurfaces(features.Enabled(features.NodeNetworkSurfaces), &criOpts)
 
 	// TODO: we should consider keeping runtime state in /var/ dir so it naturally gets reset on container restart
 	if err := resetRuntimeOverrides(h, log); err != nil {
@@ -298,8 +298,10 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
-	// With NUMA disabled, nothing reads the node's CPU and memory layout.
-	var enrichers []agent.Enricher
+	// PCI domains move first: every later enricher and simulator reads the
+	// addresses the node renders. With NUMA disabled, nothing reads the
+	// node's CPU and memory layout.
+	enrichers := []agent.Enricher{pcidomain.NewEnricher(h, features.Enabled(features.NodeNetworkSurfaces))}
 	if cmd.Bool("numa-simulation") {
 		enrichers = append(enrichers, numatopology.NewEnricher(h))
 	}
@@ -311,7 +313,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		Simulators: []agent.Simulator{
 			numaSimulator,
 			gpudriver.New(h),
-			pcibus.New(h, pciOpts),
+			pcibus.New(h, pcibus.Options{}),
 			crisim.New(h, criOpts),
 			imex.New(h, imex.Options{
 				ProvidedDir:     cmd.String("imex-provided-dir"),
@@ -347,14 +349,6 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	g.Go(func() error { return healthSrv.Run(gctx) })
 	g.Go(func() error { return a.Run(gctx) })
 	return g.Wait()
-}
-
-// networkSurfaces applies the NodeNetworkSurfaces feature gate: the NIC
-// functions and kernel files in the PCI tree, and the drivers directory served
-// beside it. It returns the pcibus options and sets cri's.
-func networkSurfaces(on bool, cri *crisim.Options) pcibus.Options {
-	cri.PCIDrivers = on
-	return pcibus.Options{NICs: on, KernelFiles: on}
 }
 
 // criOptions builds the cri simulator's options: without --container-runtime

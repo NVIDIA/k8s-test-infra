@@ -506,12 +506,12 @@ read-only at the kernel paths:
 |---|---|
 | `/var/lib/nvml-mock/sys/devices` | `/sys/devices` |
 | `/var/lib/nvml-mock/sys/bus/pci/devices` | `/sys/bus/pci/devices` |
-| `/var/lib/nvml-mock/sys/bus/pci/drivers` | `/sys/bus/pci/drivers`, with the `NodeNetworkSurfaces` [feature gate](feature-gates.md) on |
+| `/var/lib/nvml-mock/sys/bus/pci/drivers` | `/sys/bus/pci/drivers`, with the `NodeNetworkSurfaces` [feature gate](feature-gates.md) on, on a node whose profile declares NIC slots |
 
 Mount the first two together. The entries under `sys/bus/pci/devices` are relative symlinks
 into `../../../devices/pciDDDD:BB`, so mounting that directory alone yields
 entries that list but whose every attribute read fails with `ENOENT`. With the
-gate on, each function's `driver` link points into `sys/bus/pci/drivers`, which
+gate on, on a node with NIC slots, each function's `driver` link points into `sys/bus/pci/drivers`, which
 lists the functions each driver binds; it hides the host's PCI drivers the same
 way the lookup directory hides its devices.
 

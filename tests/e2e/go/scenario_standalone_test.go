@@ -304,6 +304,10 @@ var _ = Describe("nvml-mock standalone", Ordered, func() {
 					config.NodeNetworkSurfaces())
 			})
 
+			It("renders the PCI tree off the domains the host uses", Label("pcisysfs", "pci-domains"), func(ctx SpecContext) {
+				requirePCIDomainsMoved(ctx, h, pod)
+			})
+
 			It("renders the kernel-module surface", Label("kmod"), func(ctx SpecContext) {
 				assertions.KernelModules(ctx, h.Kube, pod, p.IBEnabled())
 			})
