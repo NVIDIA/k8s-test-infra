@@ -137,7 +137,6 @@ func TestRender_EmptyPortNeverOverlapsASibling(t *testing.T) {
 	for bdf, buses := range map[string][3]byte{
 		"0009:02:00.0": {0x02, 0x03, 0x03},
 		"0009:02:01.0": {0x02, 0x04, 0x04},
-		"0009:03:00.0": {0x03, 0x00, 0x00},
 	} {
 		b, err := os.ReadFile(filepath.Join(dir, PCIDevicesRelPath, bdf, "config"))
 		require.NoError(t, err)
@@ -230,6 +229,13 @@ func TestRender_VPD(t *testing.T) {
 	require.Equal(t, vpd, b)
 	require.NoFileExists(t, filepath.Join(dir, PCIDevicesRelPath, "0008:03:00.1", "vpd"))
 
+	// A vpd whose mode changed goes back to root-only on the next render.
+	require.NoError(t, os.Chmod(path, 0o644))
+	require.NoError(t, Render(Options{Topology: topo, Identities: ids, OverlayRoot: dir, KernelFiles: true}))
+	info, err = os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+
 	nic.VPD = nil
 	ids["0008:03:00.0"] = nic
 	require.NoError(t, Render(Options{Topology: topo, Identities: ids, OverlayRoot: dir, KernelFiles: true}))
@@ -242,10 +248,11 @@ func TestRender_VPD(t *testing.T) {
 func TestEncodeVPD(t *testing.T) {
 	t.Parallel()
 
-	b, err := EncodeVPD(map[string]string{"name": "NIC", "V3": "ab", "SN": "S1", "PN": "P1"})
+	// EC follows PN in the specification's order but precedes it alphabetically.
+	b, err := EncodeVPD(map[string]string{"name": "NIC", "V3": "ab", "SN": "S1", "EC": "E1", "PN": "P1"})
 	require.NoError(t, err)
-	want := []byte{0x82, 3, 0, 'N', 'I', 'C', 0x90, 20, 0,
-		'P', 'N', 2, 'P', '1', 'S', 'N', 2, 'S', '1', 'V', '3', 2, 'a', 'b', 'R', 'V', 2, 0, 0, 0x78}
+	want := []byte{0x82, 3, 0, 'N', 'I', 'C', 0x90, 25, 0,
+		'P', 'N', 2, 'P', '1', 'E', 'C', 2, 'E', '1', 'S', 'N', 2, 'S', '1', 'V', '3', 2, 'a', 'b', 'R', 'V', 2, 0, 0, 0x78}
 	var sum byte
 	for _, c := range want[:len(want)-3] {
 		sum += c
@@ -267,4 +274,21 @@ func TestRender_FlatTopologyNeedsNoBusNumbers(t *testing.T) {
 
 	topo := &PCIeTopology{RootComplexes: []RootComplex{{ID: "pci0000:00", Devices: []string{"gpu0"}}}}
 	require.NoError(t, Render(Options{Topology: topo, OverlayRoot: t.TempDir()}))
+}
+
+// A root port declared without IDs has no subsystem ID capability, so it
+// reports subsystem 0000:0000 rather than an NVIDIA GPU's default.
+func TestRender_UndeclaredBridgeKeepsZeroSubsystem(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	topo, ids := tree()
+	ids["0008:00:00.0"] = PCI{BusID: "0008:00:00.0", Class: 0x060400, Bridge: true, Driver: "pcieport"}
+	require.NoError(t, Render(Options{Topology: topo, Identities: ids, OverlayRoot: dir, KernelFiles: true}))
+
+	for _, name := range []string{"subsystem_vendor", "subsystem_device"} {
+		got, err := os.ReadFile(filepath.Join(dir, PCIDevicesRelPath, "0008:00:00.0", name))
+		require.NoError(t, err)
+		require.Equal(t, "0x0000\n", string(got), name)
+	}
 }

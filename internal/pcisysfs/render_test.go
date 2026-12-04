@@ -619,7 +619,7 @@ func TestRender_NoVGPUCapabilityByDefault(t *testing.T) {
 
 // A NIC function carries its own revision, driver and NUMA node, and every
 // function, GPUs included, gets the modalias, uevent and subsystem link the
-// kernel creates: rdma_topo and Topograph skip a function without them.
+// kernel creates: rdma_topo skips a function without them.
 func TestRender_FunctionIdentityAndDriverBinding(t *testing.T) {
 	t.Parallel()
 

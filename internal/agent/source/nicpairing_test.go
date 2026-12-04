@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,8 +16,8 @@ import (
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 )
 
-// Each network function pairs with the GPU its slot serves the way Topograph
-// and rdma_topo pair them on a real node. On a slot with Data Direct, by the
+// Each network function pairs with the GPU its slot serves the way rdma_topo
+// pairs them on a real node. On a slot with Data Direct, by the
 // V3 its VPD shares with a Data Direct function, then by the GPU below the
 // same PCIe switch as that function; on gb300 that pairing is crosswise, a NIC
 // in one GPU's domain serving the other GPU. A slot without Data Direct, as
@@ -54,7 +55,7 @@ func TestNICsPairWithTheirGPUsByV3(t *testing.T) {
 				return strings.Split(rel, "/")
 			}
 
-			dataDirect := map[string]string{} // V3 -> Data Direct function
+			dataDirect := map[string]string{}  // V3 -> Data Direct function
 			hasDataDirect := map[string]bool{} // slot -> it has one
 			for _, f := range state.NICs.Functions {
 				if f.Type == "dataDirect" {
@@ -66,7 +67,6 @@ func TestNICsPairWithTheirGPUsByV3(t *testing.T) {
 			for _, in := range state.NICs.Instances {
 				slotGPUs[in.Slot] = in.GPUs
 			}
-
 
 			byV3, byNUMA := 0, 0
 			for _, f := range state.NICs.Functions {
@@ -128,7 +128,7 @@ func gpuBelowTheSwitchOf(path []string, gpus []nicstate.GPU, realPath func(strin
 	return nil
 }
 
-// decodeVPD reads a vpd file as lspci and Topograph do: the identifier string
+// decodeVPD reads a vpd file as lspci and rdma_topo do: the identifier string
 // as "name", then the read-only keywords, checking the RV checksum on the way.
 func decodeVPD(t *testing.T, b []byte) map[string]string {
 	t.Helper()
@@ -186,12 +186,17 @@ func requireBusesNest(t *testing.T, dir string, lo, hi byte) {
 		if err != nil {
 			continue // not a function: an attribute or a class directory
 		}
-		bus := cfg[0x18]
+		// The bus comes from the address: in a type 0 header 0x18 is BAR2.
+		parsed, err := strconv.ParseUint(e.Name()[5:7], 16, 8)
+		require.NoError(t, err, e.Name())
+		addrBus := byte(parsed)
+		require.Truef(t, lo <= addrBus && addrBus <= hi, "%s: bus %02x outside %02x-%02x", e.Name(), addrBus, lo, hi)
 		if cfg[0x0e]&0x7f != 1 {
 			continue
 		}
+		bus := cfg[0x18]
+		require.Equalf(t, addrBus, bus, "%s: primary bus", e.Name())
 		sec, sub := cfg[0x19], cfg[0x1a]
-		require.Truef(t, lo <= bus && bus <= hi, "%s: primary bus %02x outside %02x-%02x", e.Name(), bus, lo, hi)
 		require.Truef(t, bus < sec && sec <= sub && sub <= hi, "%s: buses %02x-%02x below primary %02x within %02x-%02x",
 			e.Name(), sec, sub, bus, lo, hi)
 		for _, r := range ranges {
@@ -206,10 +211,16 @@ func requireBusesNest(t *testing.T, dir string, lo, hi byte) {
 // without renders with the renderer's NVIDIA default, device 0000.
 func TestShippedRootPortsDeclareTheirIDs(t *testing.T) {
 	for _, profile := range []string{"gb300", "vrnvl72"} {
-		state, _ := stageNode(t, profile, "[]", true)
+		state, h := stageNode(t, profile, "[]", true)
 		require.NotEmpty(t, state.NICs.RootPorts, profile)
 		for _, rp := range state.NICs.RootPorts {
 			require.NotNil(t, rp.ID, "%s: root port %s", profile, rp.Address)
+			dev := filepath.Join(h.Root, "sys/bus/pci/devices", rp.Address)
+			for _, f := range []struct{ file, want string }{{"device", rp.ID.DeviceID}, {"vendor", rp.ID.VendorID}} {
+				got, err := os.ReadFile(filepath.Join(dev, f.file))
+				require.NoError(t, err)
+				require.Equal(t, "0x"+f.want+"\n", string(got), "%s: root port %s %s", profile, rp.Address, f.file)
+			}
 		}
 	}
 }
