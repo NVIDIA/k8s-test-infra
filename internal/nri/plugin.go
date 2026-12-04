@@ -56,9 +56,6 @@ func (p *Plugin) Readiness() health.Probe {
 	if probe := p.health.readiness(); !probe.OK {
 		return probe
 	}
-	if p.cfg.Dropped != "" {
-		return health.Unhealthy("injecting, but configuration was dropped: %s", p.cfg.Dropped)
-	}
 	lock, reason := p.agentAccess(context.Background())
 	if reason != "" {
 		return health.Unhealthy("not injecting new containers: %s", reason)

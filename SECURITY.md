@@ -103,7 +103,7 @@ On nodes whose profile declares NIC slots, with the `NodeNetworkSurfaces`
 feature gate on, the NRI plugin has the container runtime run the
 `mokka-procfs-hook` binary, as root, while it sets up a selected container:
 only one whose pod mounts the node's `/sys` through a `hostPath` and opts in
-by label or by the chart's pod selectors, outside `kube-system` and Mokka's
+by label, outside `kube-system` and Mokka's
 own pods. The hook resolves the container's `/proc/driver` with
 `openat2(RESOLVE_IN_ROOT)`, so the image's symlinks cannot point it at the
 node, refuses a target off procfs, and attaches a read-only, `nosuid`,
