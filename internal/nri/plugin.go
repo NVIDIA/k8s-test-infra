@@ -56,6 +56,9 @@ func (p *Plugin) Readiness() health.Probe {
 	if probe := p.health.readiness(); !probe.OK {
 		return probe
 	}
+	if p.cfg.Dropped != "" {
+		return health.Unhealthy("injecting, but configuration was dropped: %s", p.cfg.Dropped)
+	}
 	lock, reason := p.agentAccess(context.Background())
 	if reason != "" {
 		return health.Unhealthy("not injecting new containers: %s", reason)
@@ -297,7 +300,7 @@ func (p *Plugin) createContainer(ctx context.Context, pod *api.PodSandbox, conta
 	}
 
 	// Before the decision, so the agent sees this plugin before it could
-	// remove a hook binary the decision points the runtime at.
+	// withdraw the hook's serving marker.
 	p.takePluginLock(zap.L().Debug)
 	adjustment, ok := inject.Adjust(p.cfg.Inject, candidate)
 	if !ok {
@@ -305,8 +308,9 @@ func (p *Plugin) createContainer(ctx context.Context, pod *api.PodSandbox, conta
 		return nil, nil, nil
 	}
 	if len(adjustment.Hooks) > 0 && !p.holdsPluginLock() {
-		// Without the lock the agent may remove a hook binary this plugin
-		// has just pointed the runtime at, which fails the container.
+		// Without the lock the agent may be withdrawing the hook's serving
+		// marker; the container keeps its own /proc/driver, as it would a
+		// moment later.
 		zap.L().Warn("not holding the NRI plugin lock; leaving the container's /proc/driver as it is",
 			zap.String("namespace", pod.GetNamespace()), zap.String("pod", pod.GetName()), zap.String("container", container.GetName()))
 		adjustment.Hooks = nil

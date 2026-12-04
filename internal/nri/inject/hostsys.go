@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,25 +75,36 @@ func hostSysMounts(cfg Config, container Container) []string {
 // refuses a spec mount inside /proc, so a hook makes the mount instead.
 //
 // The node agent marks a node that serves the view and installs the binary
-// there; it withdraws the marker as soon as the node stops serving, and
-// removes the binary only after this plugin stops. A node without NIC slots
-// says no by the marker's absence, and injecting a hook the runtime cannot
-// run would fail the container, so the reference is emitted only while both
-// are there.
+// there. It withdraws the marker as soon as the node stops serving, or, when
+// the agent itself stops, once this plugin stops. It never removes the
+// binary; the next install replaces it. A node without NIC slots says no by
+// the marker's absence. Injecting a hook the runtime cannot run would fail
+// the container, so the reference is emitted only while the binary has the
+// size the marker records.
 func attachProcfsHook(cfg Config, container Container, adjustment *Adjustment) {
 	binary := procfshook.BinaryPath(cfg.HostOverlayPath)
-	for _, required := range []string{procfshook.ServingPath(cfg.HostOverlayPath), binary} {
-		if _, err := os.Stat(required); err != nil {
-			zap.L().Debug("this node serves no /proc/driver; the container keeps its own",
-				zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Error(err))
-			return
+	want, err := procfshook.ReadServing(procfshook.ServingPath(cfg.HostOverlayPath))
+	if errors.Is(err, fs.ErrNotExist) {
+		zap.L().Debug("this node serves no /proc/driver; the container keeps its own",
+			zap.String("namespace", container.Namespace), zap.String("container", container.Name))
+		return
+	}
+	if err == nil {
+		var info fs.FileInfo
+		if info, err = os.Stat(binary); err == nil && info.Size() != want.Size {
+			err = fmt.Errorf("the procfs hook binary has %d bytes, the node agent installed %d (sha256 %s)", info.Size(), want.Size, want.SHA256)
 		}
+	}
+	if err != nil {
+		zap.L().Warn("the procfs hook is not as the node agent installed it; the container keeps its own /proc/driver",
+			zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Error(err))
+		return
 	}
 	adjustment.Hooks = append(adjustment.Hooks, Hook{
 		Path: binary,
 		Args: procfshook.Args(binary, procfshook.Options{
 			Source:   procfshook.SourcePath(cfg.HostOverlayPath),
-			Report:   procfshook.ReportPath(cfg.HostOverlayPath),
+			Reports:  procfshook.ReportsPath(cfg.HostOverlayPath),
 			Deadline: procfshook.Deadline,
 			Wait:     procfshook.Wait,
 		}),
@@ -113,26 +125,38 @@ type Hook struct {
 
 // ParseHostSysSelectors reads the chart's pod selectors: a JSON list of
 // Kubernetes label selectors, each with matchLabels, matchExpressions or
-// both. An empty selector would select every pod with a hostPath /sys, so it
-// is refused.
+// both. It fails open: it returns every selector that parses, and an error
+// naming each one it dropped. An empty selector would select every pod with
+// a hostPath /sys, so it is dropped too. A list that is not JSON gives no
+// selectors.
 func ParseHostSysSelectors(raw string) ([]labels.Selector, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
 	}
-	var specs []metav1.LabelSelector
+	var specs []json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &specs); err != nil {
 		return nil, fmt.Errorf("host /sys pod selectors: %w", err)
 	}
 	selectors := make([]labels.Selector, 0, len(specs))
-	for i := range specs {
-		if len(specs[i].MatchLabels) == 0 && len(specs[i].MatchExpressions) == 0 {
-			return nil, errors.New("host /sys pod selectors: an empty selector would select every pod; give each matchLabels or matchExpressions")
-		}
-		selector, err := metav1.LabelSelectorAsSelector(&specs[i])
+	var dropped []error
+	for i, rawSpec := range specs {
+		selector, err := parseHostSysSelector(rawSpec)
 		if err != nil {
-			return nil, fmt.Errorf("host /sys pod selector %d: %w", i, err)
+			dropped = append(dropped, fmt.Errorf("host /sys pod selector %d %s: %w", i, rawSpec, err))
+			continue
 		}
 		selectors = append(selectors, selector)
 	}
-	return selectors, nil
+	return selectors, errors.Join(dropped...)
+}
+
+func parseHostSysSelector(raw json.RawMessage) (labels.Selector, error) {
+	var spec metav1.LabelSelector
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		return nil, err
+	}
+	if len(spec.MatchLabels) == 0 && len(spec.MatchExpressions) == 0 {
+		return nil, errors.New("an empty selector would select every pod; give each matchLabels or matchExpressions")
+	}
+	return metav1.LabelSelectorAsSelector(&spec)
 }

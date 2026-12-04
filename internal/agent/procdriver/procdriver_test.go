@@ -4,6 +4,8 @@
 package procdriver
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -22,7 +24,7 @@ import (
 
 // nicNode is the state of a node whose profile declares NIC slots.
 func nicNode() *agent.State {
-	return &agent.State{NICs: nicstate.NICs{Instances: []nicstate.Instance{{}}}}
+	return &agent.State{NetworkSurfaces: true, NICs: nicstate.NICs{Instances: []nicstate.Instance{{}}}}
 }
 
 type fixture struct {
@@ -54,10 +56,27 @@ func newFixture(t *testing.T) fixture {
 }
 
 func (f fixture) simulator(enabled bool) *Simulator {
-	return New(f.host, Options{
+	return must(New(f.host, Options{
 		Enabled: enabled, HookSource: f.hookSource, ProcDriver: f.procDriver,
-		PluginLockPath: f.pluginLock, Events: f.events, Poll: time.Millisecond,
-	})
+		PluginLockPath: f.pluginLock, Events: f.events, Board: health.NewBoard(),
+		Poll: time.Millisecond,
+	}))
+}
+
+func must(sim *Simulator, err error) *Simulator {
+	if err != nil {
+		panic(err)
+	}
+	return sim
+}
+
+// A simulator without a Board would leave /readyz without its component,
+// and every test would still pass, so construction fails instead.
+func TestABoardIsRequired(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, err := New(f.host, Options{HookSource: f.hookSource, ProcDriver: f.procDriver})
+	require.ErrorContains(t, err, "Board is required")
 }
 
 func (f fixture) staged(rel string) string {
@@ -108,7 +127,10 @@ func TestServesANodeWithNICSlots(t *testing.T) {
 	require.FileExists(t, f.staged("nvidia/gpus/0008:06:00.0/information"))
 	require.NoFileExists(t, f.staged("nvidia/version"), "the node's own nvidia/ is never mirrored")
 	require.Equal(t, "gpu0/gi1/access 22\n", read(t, f.staged("nvidia-caps/mig-minors")), "nor its nvidia-caps/")
-	require.FileExists(t, procfshook.ServingPath(f.host.Root))
+	serving, err := procfshook.ReadServing(procfshook.ServingPath(f.host.Root))
+	require.NoError(t, err)
+	require.Equal(t, procfshook.Serving{Size: int64(len("hook v1")), SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("hook v1")))}, serving,
+		"the marker records the installed binary")
 
 	// The node drops an entry; the next pass drops it too and keeps the GPUs.
 	require.NoError(t, os.Remove(filepath.Join(f.procDriver, "rtc")))
@@ -119,7 +141,7 @@ func TestServesANodeWithNICSlots(t *testing.T) {
 	// A profile edit that drops the NIC slots withdraws the hook.
 	require.NoError(t, sim.Stage(t.Context(), &agent.State{}))
 	require.NoFileExists(t, procfshook.ServingPath(f.host.Root))
-	require.NoFileExists(t, procfshook.BinaryPath(f.host.Root))
+	require.FileExists(t, procfshook.BinaryPath(f.host.Root), "the binary stays for hooks already handed to the runtime")
 	require.NoFileExists(t, f.staged("snd/cards"))
 	require.FileExists(t, f.staged("nvidia/gpus/0008:06:00.0/information"))
 	require.FileExists(t, f.staged("nvidia-caps/mig-minors"), "the other simulators' entries stay")
@@ -185,10 +207,13 @@ func TestDiscardKeepsTheHookWhileThePluginRuns(t *testing.T) {
 	require.NoFileExists(t, f.staged("rtc"))
 	require.DirExists(t, procfshook.SourcePath(f.host.Root), "running containers have the directory bound")
 
+	// Once the plugin stops, the marker goes, so a plugin that starts later
+	// injects nothing. The binary stays: a container the plugin adjusted just
+	// before it stopped may not have run its hook yet.
 	require.NoError(t, plugin.Close())
 	require.NoError(t, sim.Discard(t.Context()))
-	require.NoFileExists(t, procfshook.BinaryPath(f.host.Root))
 	require.NoFileExists(t, procfshook.ServingPath(f.host.Root))
+	require.FileExists(t, procfshook.BinaryPath(f.host.Root))
 }
 
 // A run that leaves its container with the node's own /proc/driver degrades
@@ -209,22 +234,22 @@ func TestReportsAHookThatTimedOutOrSkipped(t *testing.T) {
 			f := newFixture(t)
 			sim := f.simulator(true)
 			require.NoError(t, sim.Stage(t.Context(), nicNode()))
-			reportPath := procfshook.ReportPath(f.host.Root)
+			reports := procfshook.ReportsPath(f.host.Root)
 			at := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
 
-			require.NoError(t, procfshook.WriteReport(reportPath, procfshook.Report{
+			require.NoError(t, procfshook.WriteReport(reports, procfshook.Report{
 				Time: at, Container: "c1", Outcome: tc.outcome, Detail: tc.detail,
 			}))
-			sim.readReport()
-			sim.readReport()
+			sim.readReports()
+			sim.readReports()
 			reason := tc.verb + " container c1 at " + at.Format(time.RFC3339) + ": " + tc.detail
 			require.Equal(t, health.Probe{Reason: reason}, component(sim))
 			require.Equal(t, []string{"Warning " + tc.event + ": the procfs hook " + reason}, f.events.list(), "one Event per run")
 
-			require.NoError(t, procfshook.WriteReport(reportPath, procfshook.Report{
+			require.NoError(t, procfshook.WriteReport(reports, procfshook.Report{
 				Time: at.Add(time.Second), Container: "c2", Outcome: procfshook.OutcomeMounted,
 			}))
-			sim.readReport()
+			sim.readReports()
 			require.Equal(t, health.OK(), component(sim), "a later run that mounts clears it")
 		})
 	}
@@ -235,14 +260,56 @@ func TestReportsAHookThatTimedOutOrSkipped(t *testing.T) {
 func TestIgnoresARunFromBeforeTheAgentStarted(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	require.NoError(t, procfshook.WriteReport(procfshook.ReportPath(f.host.Root), procfshook.Report{
+	reports := procfshook.ReportsPath(f.host.Root)
+	require.NoError(t, procfshook.WriteReport(reports, procfshook.Report{
 		Time: time.Now().Add(-time.Minute), Container: "c1", Outcome: procfshook.OutcomeTimedOut, Detail: "gave up after 2s",
 	}))
 	sim := f.simulator(true)
 	require.NoError(t, sim.Stage(t.Context(), nicNode()))
-	sim.readReport()
+	sim.readReports()
 	require.Equal(t, health.OK(), component(sim))
 	require.NotContains(t, f.events.list(), "Warning "+ReasonTimedOut)
+	stored, err := procfshook.ReadReports(reports)
+	require.NoError(t, err)
+	require.Empty(t, stored, "the stale report is removed too")
+}
+
+// Runs that finish between two reads each get their Event, and the component
+// follows the newest. An unreadable report is dropped, not met again.
+func TestReportsEveryRunBetweenTwoReads(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	sim := f.simulator(true)
+	require.NoError(t, sim.Stage(t.Context(), nicNode()))
+	reports := procfshook.ReportsPath(f.host.Root)
+	at := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	for i, r := range []procfshook.Report{
+		{Time: at, Container: "c1", Outcome: procfshook.OutcomeSkipped, Detail: "no rootfs"},
+		{Time: at.Add(time.Second), Container: "c2", Outcome: procfshook.OutcomeTimedOut, Detail: "gave up after 2s"},
+		{Time: at.Add(2 * time.Second), Container: "c3", Outcome: procfshook.OutcomeMounted},
+	} {
+		require.NoError(t, procfshook.WriteReport(reports, r), i)
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(reports, "0-1.json"), []byte("{"), 0o644))
+
+	sim.readReports()
+	require.Equal(t, []string{
+		"Warning " + ReasonSkipped + ": the procfs hook skipped container c1 at " + at.Format(time.RFC3339) + ": no rootfs",
+		"Warning " + ReasonTimedOut + ": the procfs hook timed out on container c2 at " + at.Add(time.Second).Format(time.RFC3339) + ": gave up after 2s",
+	}, f.events.list())
+	require.Equal(t, health.OK(), component(sim), "the newest run mounted")
+	stored, err := procfshook.ReadReports(reports)
+	require.NoError(t, err)
+	require.Empty(t, stored, "every report is removed once recorded")
+
+	// An older run whose report lands only now gets its Event, but the
+	// component keeps following the newest run.
+	require.NoError(t, procfshook.WriteReport(reports, procfshook.Report{
+		Time: at.Add(time.Second / 2), Container: "c4", Outcome: procfshook.OutcomeSkipped, Detail: "no rootfs",
+	}))
+	sim.readReports()
+	require.Len(t, f.events.list(), 3)
+	require.Equal(t, health.OK(), component(sim), "an older run does not override the newest")
 }
 
 // A node that never installed the hook, such as a GPU-only one, has nothing
@@ -250,11 +317,11 @@ func TestIgnoresARunFromBeforeTheAgentStarted(t *testing.T) {
 func TestNothingToRemoveWhereNothingWasInstalled(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	sim := New(f.host, Options{
-		HookSource: f.hookSource, ProcDriver: f.procDriver, Events: f.events,
+	sim := must(New(f.host, Options{
+		HookSource: f.hookSource, ProcDriver: f.procDriver, Events: f.events, Board: health.NewBoard(),
 		// A lock that cannot be probed: asking would fail.
 		PluginLockPath: filepath.Join(f.hookSource, "not-a-directory", "lock"),
-	})
+	}))
 	require.NoError(t, sim.Stage(t.Context(), &agent.State{}))
 	require.NoError(t, sim.Discard(t.Context()))
 }

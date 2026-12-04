@@ -64,7 +64,8 @@ and on every node with the gate off. The other network components read
 On nodes whose profile declares NIC slots, the gate also has the NRI plugin
 serve the simulated GPUs at `/proc/driver/nvidia` to the containers it
 [selects as node daemons](components/nri-plugin.md#node-daemons-that-read-the-node).
-Turning it off returns those containers to the node's own `/proc/driver`.
+Turning it off changes only containers created afterwards: they get the node's
+own `/proc/driver`, and running ones keep the simulated GPUs until they restart.
 
 ## Set gates
 

@@ -487,7 +487,7 @@
           "properties": {
             "podSelectors": {
               "type": "array",
-              "description": "Kubernetes label selectors; a pod matching any is selected as if it carried the host-sys label. An empty selector would select every pod, so each needs matchLabels or matchExpressions.",
+              "description": "Kubernetes label selectors; a pod matching any is selected as if it carried the host-sys label. An empty selector would select every pod, so each needs matchLabels or matchExpressions. Keys and values follow Kubernetes' label rules.",
               "items": {
                 "type": "object",
                 "additionalProperties": false,
@@ -496,7 +496,8 @@
                   "matchLabels": {
                     "type": "object",
                     "minProperties": 1,
-                    "additionalProperties": { "type": "string" }
+                    "propertyNames": { "$ref": "#/$defs/labelKey" },
+                    "additionalProperties": { "$ref": "#/$defs/labelValue" }
                   },
                   "matchExpressions": {
                     "type": "array",
@@ -506,9 +507,9 @@
                       "additionalProperties": false,
                       "required": ["key", "operator"],
                       "properties": {
-                        "key": { "type": "string", "minLength": 1 },
+                        "key": { "$ref": "#/$defs/labelKey" },
                         "operator": { "enum": ["In", "NotIn", "Exists", "DoesNotExist"] },
-                        "values": { "type": "array", "items": { "type": "string" } }
+                        "values": { "type": "array", "items": { "$ref": "#/$defs/labelValue" } }
                       },
                       "allOf": [
                         {
@@ -923,6 +924,21 @@
         { "type": "integer", "minimum": 0 },
         { "type": "string", "pattern": "^[0-9]+%$" }
       ]
+    },
+    "labelKey": {
+      "$comment": "Kubernetes' label key rules, from IsQualifiedName in k8s.io/apimachinery/pkg/util/validation: an optional DNS-subdomain prefix of at most 253 characters and a slash, then a name of at most 63 characters. The second pattern bounds the prefix.",
+      "description": "A Kubernetes label key, such as app.kubernetes.io/name.",
+      "type": "string",
+      "allOf": [
+        { "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$" },
+        { "pattern": "^([^/]{1,253}/)?[^/]+$" }
+      ]
+    },
+    "labelValue": {
+      "$comment": "Kubernetes' label value rules, from IsValidLabelValue in k8s.io/apimachinery/pkg/util/validation: empty, or at most 63 characters that start and end with a letter or digit.",
+      "description": "A Kubernetes label value.",
+      "type": "string",
+      "pattern": "^(([A-Za-z0-9][-A-Za-z0-9_.]{0,61})?[A-Za-z0-9])?$"
     },
     "nic": {
       "$comment": "Generated from the NIC CRDs by TestValuesSchemaFollowsTheCRDs in internal/nic/declaration; rerun it with UPDATE=1.",

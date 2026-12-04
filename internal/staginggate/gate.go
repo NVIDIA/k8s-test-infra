@@ -85,9 +85,8 @@ func (l *Lock) Close() error {
 
 // PluginFileName is the lock the NRI plugin holds, shared, for as long as it
 // runs, beside FileName. The node agent uses it to tell whether the plugin
-// can still inject a reference to something the agent staged, such as the
-// procfs hook binary: removing that while the plugin runs fails every
-// container the plugin has just pointed at it.
+// still runs: it withdraws the procfs hook's serving marker only once the
+// plugin has stopped, so the node keeps serving across an agent restart.
 const PluginFileName = "nri-plugin.lock"
 
 // PluginLockPath returns the plugin lock that sits beside the staging lock at
@@ -107,15 +106,24 @@ func CreatePluginLock(path string) error {
 	return file.Close()
 }
 
+// ErrPluginLockBusy is HoldPlugin's error while the node agent holds the
+// plugin lock exclusively, in WhilePluginStopped.
+var ErrPluginLockBusy = errors.New("the node agent holds the NRI plugin lock")
+
 // HoldPlugin takes the plugin's shared lock for the life of the returned
-// Lock. It fails while the file does not exist yet.
+// Lock. It never waits, since the plugin calls it while deciding on a
+// container: it fails while the file does not exist yet, and with
+// ErrPluginLockBusy while the agent holds the lock exclusively.
 func HoldPlugin(path string) (*Lock, error) {
 	file, err := os.Open(filepath.Clean(path))
 	if err != nil {
 		return nil, fmt.Errorf("open plugin lock %s: %w", path, err)
 	}
-	if err := unix.Flock(int(file.Fd()), unix.LOCK_SH); err != nil {
+	if err := unix.Flock(int(file.Fd()), unix.LOCK_SH|unix.LOCK_NB); err != nil {
 		_ = file.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return nil, fmt.Errorf("lock %s: %w", path, ErrPluginLockBusy)
+		}
 		return nil, fmt.Errorf("lock %s: %w", path, err)
 	}
 	return &Lock{file: file}, nil
@@ -123,7 +131,9 @@ func HoldPlugin(path string) (*Lock, error) {
 
 // WhilePluginStopped runs fn only if no plugin holds the lock at path, and
 // holds the lock exclusively while fn runs, so a plugin that starts meanwhile
-// waits for fn before it decides on a container. It reports whether fn ran. A
+// cannot take it: HoldPlugin fails without waiting, and that container gets
+// no hook, as when the file is missing; the next decision tries again. It
+// reports whether fn ran. A
 // missing file means no plugin ever ran beside this agent, and one that
 // starts now injects nothing until the agent creates the file.
 func WhilePluginStopped(path string, fn func() error) (bool, error) {
@@ -143,25 +153,4 @@ func WhilePluginStopped(path string, fn func() error) (bool, error) {
 		return false, fmt.Errorf("probe plugin lock %s: %w", path, err)
 	}
 	return true, fn()
-}
-
-// PluginRunning reports whether a plugin holds the lock at path. A missing
-// file means no plugin ever ran beside this agent.
-func PluginRunning(path string) (bool, error) {
-	file, err := os.Open(filepath.Clean(path))
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("open plugin lock %s: %w", path, err)
-	}
-	defer func() { _ = file.Close() }() // releases the probe's own lock
-	err = unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-	if errors.Is(err, unix.EWOULDBLOCK) {
-		return true, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("probe plugin lock %s: %w", path, err)
-	}
-	return false, nil
 }

@@ -78,8 +78,8 @@ type Options struct {
 	PluginLockPath string
 	// Events records on the node agent's pod; nil records nothing.
 	Events agent.Events
-	// Board is where the procfs-hook component of /readyz goes; nil keeps
-	// it to the simulator.
+	// Board is where the procfs-hook component of /readyz goes. It is
+	// required: a simulator without one would leave /readyz silently.
 	Board *health.Board
 	// ProcDriver is the node's /proc/driver.
 	ProcDriver string
@@ -97,9 +97,12 @@ type Simulator struct {
 	off string
 	// unavailable says why the hook could not be installed, empty when it is.
 	unavailable string
-	// lastRun is the hook run last read; failed says why it left its
-	// container with the node's own /proc/driver, empty when it did not.
-	lastRun time.Time
+	// started is when this agent started: a report of a run before it was
+	// handled by the agent before. newest is the time of the newest run
+	// recorded, and failed says why that run left its container with the
+	// node's own /proc/driver, empty when it did not.
+	started time.Time
+	newest  time.Time
 	failed  string
 }
 
@@ -108,8 +111,11 @@ var (
 	_ agent.Daemon    = (*Simulator)(nil)
 )
 
-// New returns the simulator for h.
-func New(h *host.Host, opts Options) *Simulator {
+// New returns the simulator for h. It fails without a Board.
+func New(h *host.Host, opts Options) (*Simulator, error) {
+	if opts.Board == nil {
+		return nil, errors.New("procfs-hook: a health Board is required")
+	}
 	if opts.HookSource == "" {
 		opts.HookSource = DefaultHookSource
 	}
@@ -122,11 +128,7 @@ func New(h *host.Host, opts Options) *Simulator {
 	if opts.Events == nil {
 		opts.Events = noEvents{}
 	}
-	if opts.Board == nil {
-		opts.Board = health.NewBoard()
-	}
-	// A report from before this agent started was handled by the one before.
-	return &Simulator{host: h, opts: opts, off: "not staged yet", lastRun: time.Now()}
+	return &Simulator{host: h, opts: opts, off: "not staged yet", started: time.Now()}, nil
 }
 
 // Name implements agent.Simulator.
@@ -161,7 +163,7 @@ func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 	switch {
 	case !s.opts.Enabled:
 		s.withdraw("the NodeNetworkSurfaces feature gate is off")
-	case !state.DeclaresNICSlots():
+	case !state.NetworkSurfaces:
 		s.withdraw("the profile declares no NIC slots")
 	default:
 		s.serve()
@@ -177,14 +179,22 @@ func (s *Simulator) serve() {
 		zap.L().Warn("mirroring the node's /proc/driver entries failed; selected containers see only the simulated GPUs there",
 			zap.String("source", s.opts.ProcDriver), zap.Error(err))
 	}
-	err := fsutil.Copy(s.opts.HookSource, procfshook.BinaryPath(s.host.Root), 0o755)
+	binary := procfshook.BinaryPath(s.host.Root)
+	err := fsutil.Copy(s.opts.HookSource, binary, 0o755)
 	if err == nil {
-		// The plugin injects the hook only while this marker is there.
-		err = fsutil.Write(procfshook.ServingPath(s.host.Root), nil, 0o644)
-	} else if rerr := removeIfPresent(procfshook.ServingPath(s.host.Root)); rerr != nil {
+		// The plugin injects the hook only while this marker is there, and
+		// only while the binary still has the size it records.
+		var serving procfshook.Serving
+		if serving, err = procfshook.DescribeBinary(binary); err == nil {
+			err = procfshook.WriteServing(procfshook.ServingPath(s.host.Root), serving)
+		}
+	}
+	if err != nil {
 		// A binary from an earlier install may still be there; without the
 		// marker the plugin stops injecting it, as the report says.
-		err = errors.Join(err, rerr)
+		if rerr := removeIfPresent(procfshook.ServingPath(s.host.Root)); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
 	}
 	s.setUnavailable(err)
 }
@@ -194,7 +204,7 @@ func (s *Simulator) manifest() string {
 }
 
 // withdraw stops serving: without the marker the plugin injects nothing
-// from now on. The binary goes once the plugin has stopped.
+// from now on. The binary stays; see removeHook.
 func (s *Simulator) withdraw(reason string) {
 	if s.setOff(reason) {
 		zap.L().Info("not serving /proc/driver to node daemons", zap.String("reason", reason))
@@ -217,7 +227,7 @@ func (s *Simulator) clear() error {
 	return errors.Join(
 		pruneMirror(procfshook.SourcePath(s.host.Root), s.manifest(), nil),
 		removeIfPresent(s.manifest()),
-		removeIfPresent(procfshook.ReportPath(s.host.Root)),
+		os.RemoveAll(procfshook.ReportsPath(s.host.Root)),
 		s.removeHook(),
 	)
 }
@@ -234,21 +244,25 @@ func removeIfPresent(path string) error {
 	return nil
 }
 
-// removeHook removes the marker and the binary once no NRI plugin runs
-// beside this agent. A plugin that is still running may have just injected a
-// reference to the binary, and a hook the runtime cannot execute fails the
-// container. While the plugin runs, both stay: across an agent restart the
-// node keeps serving, and the hook waits for the agent to stage the GPUs
-// again. On a pod that stops, the plugin stops first and the agent then
-// removes both. The removal holds the plugin lock, so a plugin that starts
-// meanwhile decides only once the marker is gone.
+// removeHook removes the marker once no NRI plugin runs beside this agent,
+// so no new container gets the hook. While the plugin runs, the marker
+// stays: across an agent restart the node keeps serving, and the hook waits
+// for the agent to stage the GPUs again. On a pod that stops, the plugin
+// stops first and the agent then removes the marker. The removal holds the
+// plugin lock, so a plugin that starts meanwhile decides only once the
+// marker is gone.
+//
+// The binary always stays. A container the plugin adjusted just before it
+// stopped may not have run its hook yet, and a hook the runtime cannot
+// execute fails the container. Without the marker the plugin never injects
+// it, and the next Stage replaces it atomically.
 func (s *Simulator) removeHook() error {
-	if !exists(procfshook.ServingPath(s.host.Root)) && !exists(procfshook.BinaryPath(s.host.Root)) {
-		return nil // never installed here, as on a GPU-only node
+	if !exists(procfshook.ServingPath(s.host.Root)) {
+		return nil // not serving, as on a GPU-only node
 	}
 	remove := func() error {
-		if err := errors.Join(removeIfPresent(procfshook.ServingPath(s.host.Root)), removeIfPresent(procfshook.BinaryPath(s.host.Root))); err != nil {
-			return fmt.Errorf("remove procfs hook: %w", err)
+		if err := removeIfPresent(procfshook.ServingPath(s.host.Root)); err != nil {
+			return fmt.Errorf("remove the procfs hook marker: %w", err)
 		}
 		return nil
 	}
@@ -260,19 +274,19 @@ func (s *Simulator) removeHook() error {
 		return err
 	}
 	if !removed {
-		zap.L().Info("NRI plugin still running; keeping the procfs hook it may have injected")
+		zap.L().Info("NRI plugin still running; keeping the procfs hook served")
 	}
 	return nil
 }
 
-// Run implements agent.Daemon: it reads the hook's run report, so a hook
+// Run implements agent.Daemon: it reads the hook's run reports, so a hook
 // that timed out on a container is reported rather than only logged on the
 // node.
 func (s *Simulator) Run(ctx context.Context) error {
 	ticker := time.NewTicker(s.opts.Poll)
 	defer ticker.Stop()
 	for {
-		s.readReport()
+		s.readReports()
 		select {
 		case <-ctx.Done():
 			return nil
@@ -281,39 +295,61 @@ func (s *Simulator) Run(ctx context.Context) error {
 	}
 }
 
-// Reload implements agent.Daemon; the report path does not depend on State.
+// Reload implements agent.Daemon; the report directory does not depend on State.
 func (s *Simulator) Reload(context.Context, *agent.State) error { return nil }
 
-func (s *Simulator) readReport() {
-	r, ok, err := procfshook.ReadReport(procfshook.ReportPath(s.host.Root))
+// readReports records every report the hook runs left, oldest first, and
+// removes each once recorded, so every run that left its container without
+// the simulated GPUs gets its Event, however many finish between two reads.
+func (s *Simulator) readReports() {
+	stored, err := procfshook.ReadReports(procfshook.ReportsPath(s.host.Root))
 	if err != nil {
-		zap.L().Warn("reading the procfs hook report", zap.Error(err))
+		zap.L().Warn("reading the procfs hook reports", zap.Error(err))
+		return
+	}
+	if len(stored) == 0 {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !ok || !r.Time.After(s.lastRun) {
-		return
-	}
-	s.lastRun = r.Time
 	defer s.publish()
+	for _, r := range stored {
+		switch {
+		case r.Err != nil:
+			zap.L().Warn("dropping an unreadable procfs hook report", zap.Error(r.Err))
+		case r.Time.After(s.started):
+			s.record(r.Report)
+		}
+		if err := removeIfPresent(r.Path); err != nil {
+			zap.L().Warn("removing a recorded procfs hook report", zap.Error(err))
+		}
+	}
+}
+
+// record takes one hook run into the Events and, unless a newer run is
+// recorded already, into the component; s.mu is held. A run's report can land
+// after a newer run's, as hooks run side by side.
+func (s *Simulator) record(r procfshook.Report) {
 	// Every skip has a cause that recurs, such as a kernel without openat2
 	// or the mount API, so a skip degrades the surface just as a timeout
 	// does, until a later run mounts.
+	failed := ""
 	switch r.Outcome {
 	case procfshook.OutcomeTimedOut:
-		s.failed = fmt.Sprintf("timed out on container %s at %s: %s", r.Container, r.Time.Format(time.RFC3339), r.Detail)
+		failed = fmt.Sprintf("timed out on container %s at %s: %s", r.Container, r.Time.Format(time.RFC3339), r.Detail)
 		zap.L().Warn("procfs hook timed out; the container keeps its own /proc/driver",
 			zap.String("container", r.Container), zap.String("detail", r.Detail))
-		s.opts.Events.Warning(ReasonTimedOut, "the procfs hook "+s.failed)
+		s.opts.Events.Warning(ReasonTimedOut, "the procfs hook "+failed)
 	case procfshook.OutcomeSkipped:
-		s.failed = fmt.Sprintf("skipped container %s at %s: %s", r.Container, r.Time.Format(time.RFC3339), r.Detail)
+		failed = fmt.Sprintf("skipped container %s at %s: %s", r.Container, r.Time.Format(time.RFC3339), r.Detail)
 		zap.L().Warn("procfs hook skipped a container; it keeps its own /proc/driver",
 			zap.String("container", r.Container), zap.String("detail", r.Detail))
-		s.opts.Events.Warning(ReasonSkipped, "the procfs hook "+s.failed)
+		s.opts.Events.Warning(ReasonSkipped, "the procfs hook "+failed)
 	default:
-		s.failed = ""
 		zap.L().Debug("procfs hook served a container", zap.String("container", r.Container), zap.String("detail", r.Detail))
+	}
+	if r.Time.After(s.newest) {
+		s.newest, s.failed = r.Time, failed
 	}
 }
 

@@ -8,6 +8,8 @@ package procfshook
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -160,3 +162,32 @@ func fdPath(fd int) string { return "/proc/self/fd/" + strconv.Itoa(fd) }
 // closeFD closes an O_PATH descriptor. Closing one cannot lose data, so the
 // error only matters for a leak, and the hook exits within seconds.
 func closeFD(fd int) { _ = unix.Close(fd) }
+
+// attach runs fn, which attaches the mount, unless the run timed out first,
+// and reports whether it ran. It holds the lock through fn, so the watchdog
+// cannot report a timeout for a container that then gets the mount: a run
+// reported as timed out has attached nothing.
+func (s *settle) attach(fn func() error) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.settled {
+		return false, nil
+	}
+	s.settled = true
+	return true, fn()
+}
+
+// waitStaged waits until the agent has staged the GPUs below source, or
+// until. A container created while the agent restages them would otherwise
+// start without; binding the directory anyway still shows them once staged.
+func waitStaged(source string, until time.Time) bool {
+	for {
+		if _, err := os.Stat(filepath.Join(source, StagedEntry)); err == nil {
+			return true
+		}
+		if !time.Now().Before(until) {
+			return false
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}

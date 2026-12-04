@@ -6,13 +6,11 @@ package staginggate
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"golang.org/x/sys/unix"
 )
 
 func TestStagingLockExcludesAdjustments(t *testing.T) {
@@ -74,7 +72,8 @@ func TestExclusiveGivesUpWhenContextEnds(t *testing.T) {
 }
 
 // The agent removes what the plugin may point at only while no plugin runs,
-// and a plugin that starts meanwhile waits until the removal is done.
+// and a plugin that starts meanwhile cannot take the lock until the removal
+// is done.
 func TestWhilePluginStoppedExcludesThePlugin(t *testing.T) {
 	t.Parallel()
 
@@ -82,6 +81,8 @@ func TestWhilePluginStoppedExcludesThePlugin(t *testing.T) {
 	ran, err := WhilePluginStopped(path, func() error { return nil })
 	require.NoError(t, err)
 	require.True(t, ran, "no plugin ever ran")
+	_, err = HoldPlugin(path)
+	require.Error(t, err, "the plugin cannot create the file on its read-only mount")
 
 	require.NoError(t, CreatePluginLock(path))
 	held, err := HoldPlugin(path)
@@ -92,37 +93,11 @@ func TestWhilePluginStoppedExcludesThePlugin(t *testing.T) {
 	require.NoError(t, held.Close())
 
 	ran, err = WhilePluginStopped(path, func() error {
-		probe, err := os.Open(path)
-		require.NoError(t, err)
-		defer func() { _ = probe.Close() }()
-		require.ErrorIs(t, unix.Flock(int(probe.Fd()), unix.LOCK_SH|unix.LOCK_NB), unix.EWOULDBLOCK,
-			"a plugin starting now must wait")
+		// A plugin deciding now fails at once rather than waiting.
+		_, err := HoldPlugin(path)
+		require.ErrorIs(t, err, ErrPluginLockBusy)
 		return errors.New("removal failed")
 	})
 	require.True(t, ran)
 	require.EqualError(t, err, "removal failed")
-}
-
-func TestPluginRunningFollowsThePluginLock(t *testing.T) {
-	t.Parallel()
-
-	path := PluginLockPath(filepath.Join(t.TempDir(), FileName))
-	running, err := PluginRunning(path)
-	require.NoError(t, err)
-	require.False(t, running, "no plugin ever ran")
-
-	_, err = HoldPlugin(path)
-	require.Error(t, err, "the plugin cannot create the file on its read-only mount")
-
-	require.NoError(t, CreatePluginLock(path))
-	held, err := HoldPlugin(path)
-	require.NoError(t, err)
-	running, err = PluginRunning(path)
-	require.NoError(t, err)
-	require.True(t, running)
-
-	require.NoError(t, held.Close())
-	running, err = PluginRunning(path)
-	require.NoError(t, err)
-	require.False(t, running, "a stopped plugin releases the lock")
 }

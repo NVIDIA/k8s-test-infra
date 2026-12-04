@@ -279,9 +279,12 @@ func configFrom(cmd *cli.Command) (nri.Config, error) {
 		return nri.Config{}, err
 	}
 
-	selectors, err := inject.ParseHostSysSelectors(cmd.String("host-sys-pod-selectors"))
-	if err != nil {
-		return nri.Config{}, err
+	// Fail open: a selector that does not parse is dropped, and Dropped
+	// makes readiness say so, rather than stopping GPU injection on the node.
+	selectors, selectorErr := inject.ParseHostSysSelectors(cmd.String("host-sys-pod-selectors"))
+	dropped := ""
+	if selectorErr != nil {
+		dropped = selectorErr.Error()
 	}
 
 	memoryNodes := ""
@@ -298,6 +301,7 @@ func configFrom(cmd *cli.Command) (nri.Config, error) {
 		PluginIndex:     cmd.String("plugin-index"),
 		AgentStagedURL:  cmd.String("agent-staged-url"),
 		StagingLockPath: cmd.String("staging-lock-path"),
+		Dropped:         dropped,
 		Inject: inject.Config{
 			HostOverlayPath:       cmd.String("overlay-host-path"),
 			ContainerOverlayPath:  cmd.String("overlay-mount-path"),
@@ -344,6 +348,10 @@ func run(ctx context.Context, cmd *cli.Command) error {
 
 	if err != nil {
 		return err
+	}
+	if cfg.Dropped != "" {
+		logger.Error("dropping host /sys pod selectors that do not parse; the others and the host-sys label still apply, and readiness fails until they are fixed",
+			zap.String("dropped", cfg.Dropped))
 	}
 
 	logger.Info("starting nri plugin",

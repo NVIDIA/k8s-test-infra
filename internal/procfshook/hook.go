@@ -21,8 +21,9 @@ import (
 type Options struct {
 	// Source is the staged /proc/driver on the node.
 	Source string
-	// Report is where the run's outcome goes; empty reports nothing.
-	Report string
+	// Reports is the directory the run's outcome goes to; empty reports
+	// nothing.
+	Reports string
 	// Deadline is when the hook gives up and exits 0.
 	Deadline time.Duration
 	// Wait is how long the hook waits for the agent to stage the GPUs below
@@ -36,7 +37,7 @@ func Args(binary string, opts Options) []string {
 	return []string{
 		binary,
 		"--source=" + opts.Source,
-		"--report=" + opts.Report,
+		"--reports=" + opts.Reports,
 		"--deadline=" + opts.Deadline.String(),
 		"--wait=" + opts.Wait.String(),
 	}
@@ -52,7 +53,7 @@ func Main(args []string, stdin io.Reader, stderr io.Writer, exit func(int)) {
 	flags := flag.NewFlagSet(BinaryName, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.StringVar(&opts.Source, "source", "", "staged /proc/driver on the node")
-	flags.StringVar(&opts.Report, "report", "", "where to report the outcome of this run")
+	flags.StringVar(&opts.Reports, "reports", "", "the directory to report the outcome of this run to")
 	flags.DurationVar(&opts.Deadline, "deadline", opts.Deadline, "give up and exit 0 after this long; below the runtime's hook timeout")
 	flags.DurationVar(&opts.Wait, "wait", opts.Wait, "how long to wait for the staged GPUs before binding anyway")
 
@@ -71,8 +72,8 @@ func Main(args []string, stdin io.Reader, stderr io.Writer, exit func(int)) {
 			r.Time = time.Now().UTC()
 			r.Container = container.Load().(string)
 			logf(stderr, "container %s: %s: %s", r.Container, r.Outcome, r.Detail)
-			if opts.Report != "" {
-				if err := WriteReport(opts.Report, r); err != nil {
+			if opts.Reports != "" {
+				if err := WriteReport(opts.Reports, r); err != nil {
 					logf(stderr, "report: %v", err)
 				}
 			}
@@ -135,18 +136,6 @@ func (s *settle) claim() bool {
 	return true
 }
 
-// attach runs fn, which attaches the mount, unless the run timed out first,
-// and reports whether it ran.
-func (s *settle) attach(fn func() error) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.settled {
-		return false, nil
-	}
-	s.settled = true
-	return true, fn()
-}
-
 // rootfsPath returns the container's root filesystem: root.path from the
 // bundle's config.json, relative to the bundle unless absolute. containerd
 // keeps it at <bundle>/rootfs; CRI-O elsewhere. A bundle without config.json
@@ -193,21 +182,6 @@ func decodeState(stdin io.Reader) (ociState, error) {
 		return st, fmt.Errorf("OCI state bundle %q is not an absolute path", st.Bundle)
 	}
 	return st, nil
-}
-
-// waitStaged waits until the agent has staged the GPUs below source, or
-// until. A container created while the agent restages them would otherwise
-// start without; binding the directory anyway still shows them once staged.
-func waitStaged(source string, until time.Time) bool {
-	for {
-		if _, err := os.Stat(filepath.Join(source, StagedEntry)); err == nil {
-			return true
-		}
-		if !time.Now().Before(until) {
-			return false
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
 }
 
 func logf(w io.Writer, format string, args ...any) {
