@@ -363,8 +363,9 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 	}
 
 	// The release replaces the assignment with the tombstone that fences its
-	// generation, and drops the labels in the same write. While another manager
-	// holds a label value or the annotation, it drops only the labels Mokka alone
+	// generation, and drops the assigned and clique labels in the same write;
+	// the recorded label stays with the tombstone. While another manager holds
+	// a label value or the annotation, it drops only the labels Mokka alone
 	// owns and keeps the assignment, so the binding stays identifiable on the
 	// Node until the other manager lets go.
 	annotations := map[string]any{sgpumetadata.AssignmentAnnotation: tombstone}
@@ -387,7 +388,7 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 			return outcome, conflict
 		}
 	}
-	payload, err := nodeApplyPayload(node, nil, annotations)
+	payload, err := nodeApplyPayload(node, recordedLabel(annotations), annotations)
 	if err != nil {
 		return c.failCleanup(outcome, err, exactBindingPresent)
 	}
@@ -562,7 +563,7 @@ func sortOutcomes(outcomes []Outcome) {
 //nolint:cyclop // The predicate intentionally checks every exact identity component.
 func MatchesBinding(node *corev1.Node, rack *mokkav1alpha1.SGPURack, slot *mokkav1alpha1.SGPURackNode) bool {
 	if node == nil || rack == nil || slot == nil || !slot.BoundTo(node.Name, node.UID) ||
-		node.Labels[sgpumetadata.AssignedLabel] != "true" {
+		node.Labels[sgpumetadata.AssignedLabel] != "true" || node.Labels[sgpumetadata.AssignmentRecordedLabel] != "true" {
 		return false
 	}
 	clique, hasClique := cliqueValue(rack)
@@ -578,7 +579,7 @@ func MatchesBinding(node *corev1.Node, rack *mokkav1alpha1.SGPURack, slot *mokka
 	if err != nil || !assignment.Describes(rack, slot) {
 		return false
 	}
-	projectionLabels := map[string]any{sgpumetadata.AssignedLabel: "true"}
+	projectionLabels := map[string]any{sgpumetadata.AssignedLabel: "true", sgpumetadata.AssignmentRecordedLabel: "true"}
 	if hasClique {
 		projectionLabels[sgpumetadata.CliqueLabel] = clique
 	}
@@ -591,10 +592,12 @@ func projectionLabels(
 	rack *mokkav1alpha1.SGPURack,
 	state assignmentState,
 ) (map[string]any, []string) {
-	labels := map[string]any{sgpumetadata.AssignedLabel: "true"}
-	incompatible := make([]string, 0, 2)
-	if value, exists := node.Labels[sgpumetadata.AssignedLabel]; exists && value != "true" {
-		incompatible = append(incompatible, sgpumetadata.AssignedLabel)
+	labels := map[string]any{sgpumetadata.AssignedLabel: "true", sgpumetadata.AssignmentRecordedLabel: "true"}
+	incompatible := make([]string, 0, 3)
+	for _, key := range []string{sgpumetadata.AssignedLabel, sgpumetadata.AssignmentRecordedLabel} {
+		if value, exists := node.Labels[key]; exists && value != "true" {
+			incompatible = append(incompatible, key)
+		}
 	}
 	if clique, hasClique := cliqueValue(rack); hasClique {
 		labels[sgpumetadata.CliqueLabel] = clique
@@ -808,10 +811,11 @@ func mokkaOwnedFields(node *corev1.Node, fields []managedMetadataField) []string
 // CompactManagedFields retains only ownership of projection metadata keys.
 // The informer does not need the rest of a Node's potentially large field set.
 func CompactManagedFields(entries []metav1.ManagedFieldsEntry) []metav1.ManagedFieldsEntry {
-	relevant := []managedMetadataField{
-		{section: "annotations", key: sgpumetadata.AssignmentAnnotation},
-		{section: "labels", key: sgpumetadata.AssignedLabel},
-		{section: "labels", key: sgpumetadata.CliqueLabel},
+	labelKeys := sgpumetadata.ProjectionLabelKeys()
+	relevant := make([]managedMetadataField, 0, 1+len(labelKeys))
+	relevant = append(relevant, managedMetadataField{section: "annotations", key: sgpumetadata.AssignmentAnnotation})
+	for _, key := range labelKeys {
+		relevant = append(relevant, managedMetadataField{section: "labels", key: key})
 	}
 	compacted := make([]metav1.ManagedFieldsEntry, 0, len(entries))
 	for _, entry := range entries {
@@ -878,6 +882,16 @@ func retainedCleanupFields(node *corev1.Node, assignment string) []string {
 		retained = append(retained, sgpumetadata.CliqueLabel)
 	}
 	return sortedUnique(retained)
+}
+
+// recordedLabel keeps AssignmentRecordedLabel on a Node while an apply keeps
+// an assignment annotation on it, the tombstone included, so replicas still
+// find the Node after it loses mokka.nvidia.com/sgpu-node=true.
+func recordedLabel(annotations map[string]any) map[string]any {
+	if len(annotations) == 0 {
+		return nil
+	}
+	return map[string]any{sgpumetadata.AssignmentRecordedLabel: "true"}
 }
 
 func sortedUnique(fields []string) []string {
