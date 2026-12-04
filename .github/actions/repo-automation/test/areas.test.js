@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 
 const { deriveAreaLabels } = require("../src/areas.js");
+const { configuredPatterns, probes } = require("./helpers/path-pattern-probes.js");
 
 function areaConfig(rules) {
   return { schemaVersion: 1, areas: rules };
@@ -188,4 +189,30 @@ test("bounds changed paths, area rules, patterns, and labels", async (t) => {
   for (const [name, callback, expected] of cases) {
     await t.test(name, () => assert.throws(callback, expected));
   }
+});
+
+test("every configured path pattern has pinned expectations", () => {
+  const patterns = configuredPatterns();
+  assert.notEqual(patterns.length, 0);
+  assert.deepEqual(patterns.filter((pattern) => probes(pattern) === null), []);
+});
+
+test("matches each configured path pattern as pinned", async (t) => {
+  for (const pattern of configuredPatterns()) {
+    await t.test(pattern, () => {
+      for (const [path, matches] of probes(pattern) ?? []) {
+        assert.deepEqual(
+          deriveAreaLabels([path], areaConfig([{ paths: [pattern], labels: ["area/probe"] }])),
+          matches ? ["area/probe"] : [],
+          path,
+        );
+      }
+    });
+  }
+});
+
+// Glob libraries differ on an empty trailing portion such as "docs/", so it is
+// rejected before any pattern sees it.
+test("rejects a changed path with an empty trailing portion", () => {
+  assert.throws(() => deriveAreaLabels(["docs/"], currentAreas), TypeError);
 });
