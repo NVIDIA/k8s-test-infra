@@ -173,6 +173,7 @@ deps-verify: ## Re-download every module into a throwaway cache and re-verify it
 	exit $$status
 
 CRDS_OUT     := deployments/mokka-crds/helm/mokka-crds/templates
+CRD_DOCS_OUT := docs/crd-reference.md
 API_PKG_PATH := ./api/...
 # The bridge generator reads go-nvml's nvml.go and nvml.h. Their module cache path
 # is version-stamped, so resolve it here instead of hardcoding the pinned version.
@@ -180,7 +181,7 @@ GO_NVML_MOD  := github.com/NVIDIA/go-nvml
 MOKKA_CODEGEN := ./hack/update-mokka-codegen.sh
 
 .PHONY: gen
-gen: tools ## Generate machine-controlled code
+gen: tools crd-docs ## Generate machine-controlled code and the Control Plane API reference
 	@echo "Generating NVML Bridge.."
 	@go mod download $(GO_NVML_MOD)
 	@GO_NVML_DIR=$$(go list -m -f '{{.Dir}}' $(GO_NVML_MOD)) go generate ./pkg/gpu/mocknvml/bridge/...
@@ -195,14 +196,15 @@ gen: tools ## Generate machine-controlled code
 	@$(MOKKA_CODEGEN)
 
 .PHONY: gen-check
-gen-check: gen ## Check whether all generated code is up to date
+gen-check: gen ## Check whether all generated files are up to date
 	@git diff --quiet HEAD -- \
 		./pkg/gpu/mocknvml/bridge/ \
 		./api/ \
 		./pkg/generated/ \
-		$(CRDS_OUT) || { \
-		echo "ERROR: generated code is out of date. Run 'make gen' and commit the result."; \
-		git diff -- ./api/ $(CRDS_OUT); \
+		$(CRDS_OUT) \
+		$(CRD_DOCS_OUT) || { \
+		echo "ERROR: generated files are out of date. Run 'make gen' and commit the result."; \
+		git diff -- ./api/ $(CRDS_OUT) $(CRD_DOCS_OUT); \
 		exit 1; }
 
 DIST_DIR ?= dist
@@ -525,17 +527,18 @@ helm-docs: ## Generate the published nvml-mock Helm values reference
 
 .PHONY: crd-docs
 crd-docs: ## Generate the Control Plane API reference documentation
-	$(GO_CMD) run github.com/elastic/crd-ref-docs@$(CRD_REF_DOCS_VERSION) \
+	@echo "Generating the Control Plane API reference into $(CRD_DOCS_OUT).."
+	@$(GO_CMD) run github.com/elastic/crd-ref-docs@$(CRD_REF_DOCS_VERSION) \
 		--config hack/crd-ref-docs-config.yaml \
 		--source-path api/v1alpha1 \
 		--output-path docs \
 		--renderer markdown \
 		--output-mode single \
 		--max-depth 20
-	awk 'BEGIN { print "<!--"; print "SPDX-License-Identifier: Apache-2.0"; print "SPDX-FileCopyrightText: Copyright 2026 NVIDIA CORPORATION"; print "-->"; print "" } { print }' docs/out.md > docs/crd-reference.md.tmp
-	perl -0pi -e 's/\n+\z/\n/' docs/crd-reference.md.tmp
-	mv docs/crd-reference.md.tmp docs/crd-reference.md
-	unlink docs/out.md
+	@awk 'BEGIN { print "<!--"; print "SPDX-License-Identifier: Apache-2.0"; print "SPDX-FileCopyrightText: Copyright 2026 NVIDIA CORPORATION"; print "-->"; print "" } { print }' docs/out.md > $(CRD_DOCS_OUT).tmp
+	@perl -0pi -e 's/\n+\z/\n/' $(CRD_DOCS_OUT).tmp
+	@mv $(CRD_DOCS_OUT).tmp $(CRD_DOCS_OUT)
+	@unlink docs/out.md
 
 # Drives the built libnvidia-ml.so through go-nvml over the real C ABI.
 # Docker-based, hence separate from the `go test` run.
