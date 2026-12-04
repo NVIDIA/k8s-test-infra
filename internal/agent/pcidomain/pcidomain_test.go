@@ -201,6 +201,10 @@ func TestAddrAndIfName(t *testing.T) {
 	require.Equal(t, "000a:06:00.0", m.Addr("0008:06:00.0"))
 	require.Equal(t, "pci0001:00", m.Addr("pci0000:00"))
 	require.Equal(t, "0001:03", m.Addr("0000:03"))
+	require.Equal(t, "00000001:05:00.0", m.Addr("00000000:05:00.0"), "NVML's eight-digit domain, width kept")
+	require.Equal(t, "0000000A:1B:00.0", m.Addr("00000008:1B:00.0"), "case kept")
+	require.Equal(t, "00010000:05:00.0", m.Addr("00010000:05:00.0"), "past a domain")
+	require.Equal(t, "10000:00:00.0", m.Addr("10000:00:00.0"), "a VMD domain")
 	require.Equal(t, "0002:03:00.0", m.Addr("0002:03:00.0"))
 	require.Equal(t, "mlx5_0", m.Addr("mlx5_0"))
 	require.Empty(t, m.Addr(""))
@@ -262,6 +266,8 @@ nvlink:
   device_links:
     - index: 0
       links: [{link: 1, remote_pci_bus_id: "0000:05:00.0"}]
+    - index: 1
+      links: [{link: 0, remote_index: 0, remote_pci_bus_id: "00000000:1A:00.0"}]
 nics: {slots: [{name: nic0, address: "0000:03:00.0"}]}
 `)
 	out, err := applyEngine(raw, Map{0: 1})
@@ -277,6 +283,8 @@ nics: {slots: [{name: nic0, address: "0000:03:00.0"}]}
 	require.Equal(t, "0001:05:00.0", dig(got, "nvlink", "switches", 0, "bdf"))
 	require.Equal(t, "0001:05:00.0", dig(got, "nvlink", "links", 0, "remote_pci_bus_id"))
 	require.Equal(t, "0001:05:00.0", dig(got, "nvlink", "device_links", 0, "links", 0, "remote_pci_bus_id"))
+	require.Equal(t, "00000001:1A:00.0", dig(got, "nvlink", "device_links", 1, "links", 0, "remote_pci_bus_id"),
+		"a peer GPU in NVML's eight-digit form moves with it")
 	require.Equal(t, "0000:03:00.0", dig(got, "nics", "slots", 0, "address"), "the NIC declaration is the source's, not mock NVML's")
 	require.Contains(t, string(out), "memory_bytes: 18446744073709551615")
 	require.Contains(t, string(out), "device_id: 0x2941")

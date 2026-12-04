@@ -244,22 +244,35 @@ func summary(fs []Function) string {
 }
 
 // Domain is the domain of a PCI address, root complex ID (pciDDDD:BB) or
-// DDDD:BB prefix; false unless it starts with four hex digits and a colon.
+// DDDD:BB prefix; false unless it starts with four hex digits and a colon, or
+// eight that fit a domain, as NVML writes a bus ID (00000000:05:00.0).
 func Domain(s string) (uint16, bool) {
 	s = strings.TrimPrefix(strings.ToLower(s), "pci")
-	if len(s) < 5 || s[4] != ':' {
+	n := domainDigits(s)
+	if n == 0 {
 		return 0, false
 	}
-	v, err := strconv.ParseUint(s[:4], 16, 16)
+	v, err := strconv.ParseUint(s[:n], 16, 16)
 	if err != nil {
 		return 0, false
 	}
 	return uint16(v), true
 }
 
+// domainDigits is the number of digits of the domain s starts with: four or
+// eight before a colon, else 0.
+func domainDigits(s string) int {
+	for _, n := range []int{4, 8} {
+		if len(s) > n && s[n] == ':' {
+			return n
+		}
+	}
+	return 0
+}
+
 // Addr rewrites the domain of an address, root complex ID (pciDDDD:BB) or
-// DDDD:BB prefix, keeping the rest and its case; anything else is returned
-// unchanged.
+// DDDD:BB prefix, keeping the rest, its case and the domain's width; anything
+// else is returned unchanged.
 func (m Map) Addr(s string) string {
 	d, ok := Domain(s)
 	if !ok {
@@ -269,14 +282,13 @@ func (m Map) Addr(s string) string {
 	if !ok {
 		return s
 	}
-	format := "%04x"
+	rest := strings.TrimPrefix(strings.ToLower(s), "pci")
+	i, n := len(s)-len(rest), domainDigits(rest)
+	verb := "x"
 	if s == strings.ToUpper(s) && s != strings.ToLower(s) {
-		format = "%04X"
+		verb = "X"
 	}
-	if i := len(s) - len(strings.TrimPrefix(strings.ToLower(s), "pci")); i > 0 {
-		return s[:i] + fmt.Sprintf(format, to) + s[i+4:]
-	}
-	return fmt.Sprintf(format, to) + s[4:]
+	return s[:i] + fmt.Sprintf("%0*"+verb, n, to) + s[i+n:]
 }
 
 // ifNamePath matches systemd's path-based PCI interface names: a prefix, then
