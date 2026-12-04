@@ -1454,6 +1454,9 @@ type NVLinkLinkConfig struct {
 	// index. When set it takes precedence over RemotePCIBusID for peer
 	// resolution.
 	RemoteIndex *int `json:"remote_index,omitempty"`
+	// RemotePort optionally sets the link/port number on the remote endpoint
+	// (reported by NVML_FI_DEV_NVLINK_REMOTE_NVLINK_ID, field 146).
+	RemotePort *int `json:"remote_port,omitempty"`
 }
 
 // PCIeTopologyConfig describes the root-complex / NUMA layout consumed by the

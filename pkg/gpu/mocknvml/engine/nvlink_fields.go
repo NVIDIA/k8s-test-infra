@@ -45,7 +45,8 @@ const (
 	// Remote NVLink id (NVML_FI_DEV_NVLINK_REMOTE_NVLINK_ID): the link number
 	// on the far end. `nvidia-smi nvlink -R` reads this per link in addition to
 	// the remote PCI info; without it the line falls back to "Not Supported".
-	// On an NVSwitch fabric every GPU link lands on switch port/link 0.
+	// PCIe-enumerable switches (HGX A100/H100, device_id set) report per-link
+	// switch ports; non-PCI switches (GB200/GB300 NVL) report 0.
 	fiNvlinkRemoteNvlinkID = 146
 
 	// NVLinks connected to an NVSwitch (NVML_FI_DEV_NVSWITCH_CONNECTED_LINK_COUNT).
@@ -205,11 +206,10 @@ func (d *ConfigurableDevice) GetNvLinkFieldValue(fieldID, scopeID uint32) (Field
 		}
 		return FieldValueUnsupported, 0, nvml.ERROR_NOT_SUPPORTED
 
-	// `nvlink -R`: remote NVLink id. Every switch-attached GPU link reaches
-	// the far end at link 0 (mirrors the FFFFFFFF:FF:FF.0 remote PCI sentinel).
+	// `nvlink -R`: remote NVLink id (switch port on HGX, 0 on NVL/non-PCI switches).
 	case fiNvlinkRemoteNvlinkID:
 		if l, ok := f.Link(d.index, link); ok && l.Active {
-			return FieldValueUint, 0, nvml.SUCCESS
+			return FieldValueUint, uint64(l.RemotePort), nvml.SUCCESS
 		}
 		return FieldValueUnsupported, 0, nvml.ERROR_NOT_SUPPORTED
 
