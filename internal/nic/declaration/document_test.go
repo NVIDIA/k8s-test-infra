@@ -79,7 +79,7 @@ func TestDocumentRawRules(t *testing.T) {
 	for doc, want := range map[string]string{
 		"nics:\n  slots:\n  - slot: nic0\n    profile: cx9-vr\n    devices: [{name: network, rootComplex: pci0001:00, address: \"0001:00:01\"}]\n": `nics.slots[0].devices[0]: missing required field "numaNode"`,
 		"nic_configurations:\n- slots: [nic0, nic0]\n  configuration: eth\n":                                                                       "nic_configurations[0].slots[1]: repeats nic_configurations[0].slots[0]",
-		"nic_configurations:\n- slots: [nic0]\n":                                                                                                   `nic_configurations[0]: missing required field "configuration"`,
+		"nic_configurations:\n- slots: [nic0]\n": `nic_configurations[0]: missing required field "configuration"`,
 		"nics:\n  slots:\n  - slot: nic0\n    profile: cx9-vr\n    devices:\n    - {name: network, rootComplex: pci0001:00, address: \"0001:00:01\", numaNode: 0}\n    - {name: network, rootComplex: pci0001:00, address: \"0001:00:02\", numaNode: 0}\n": "nics.slots[0].devices[1]: repeats nics.slots[0].devices[0]",
 		"nics:\n  rootPorts:\n  - {address: \"0001:00:00.0\"}\n": `nics.rootPorts[0]: missing required field "rootComplex"`,
 	} {

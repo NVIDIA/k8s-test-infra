@@ -189,13 +189,13 @@ func TestReportNamesEveryValueLeftOut(t *testing.T) {
 		"GetCpuAffinity(8)": ok([]any{uint64(1<<64 - 1)}),
 		"GetMemoryInfo_v2":  ok(map[string]any{"Free": 7, "Used": 1, "Reserved": 2, "Total": 10, "Version": 33554472}),
 		"GetBrand":          ok(14),
-		"GetTemperature(0)": call{Ret: "ERROR_NOT_SUPPORTED"},
+		"GetTemperature(0)": {Ret: "ERROR_NOT_SUPPORTED"},
 	})
 	mock := dumpOf(map[string]call{
 		"GetCpuAffinity(8)": ok([]any{uint64(1023)}),
 		"GetMemoryInfo_v2":  ok(map[string]any{"Free": 8, "Used": 0, "Reserved": 2, "Total": 10, "Version": 33554472}),
 		"GetBrand":          ok(14),
-		"GetTemperature(0)": call{Ret: "ERROR_NOT_SUPPORTED"},
+		"GetTemperature(0)": {Ret: "ERROR_NOT_SUPPORTED"},
 	})
 
 	var out bytes.Buffer

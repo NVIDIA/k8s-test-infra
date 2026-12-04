@@ -140,7 +140,9 @@ type GpuInstanceTable struct{ handleStore[nvml.GpuInstance] }
 // ComputeInstanceTable maps C handles to MIG compute instances, playing the
 // same role for nvmlComputeInstance_t that GpuInstanceTable does for GPU
 // instances.
-type ComputeInstanceTable struct{ handleStore[nvml.ComputeInstance] }
+type ComputeInstanceTable struct {
+	handleStore[nvml.ComputeInstance]
+}
 
 // maxMIGInstances caps each instance table, generously: a board offers at most
 // eight GPU instances and eight compute instances within each. The cap exists
