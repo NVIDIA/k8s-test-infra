@@ -147,7 +147,9 @@ not created. The chart mounts the host's
 `/run/nvml-mock/lldpd` into the daemon at the same path. The socket and its
 lock file belong to root, with mode 0660 and the group
 `nodeAgent.lldp.socketGroup` (root by default), so a
-non-root reader adds that group to its `supplementalGroups`. Anyone who can use
+non-root reader adds that group to its `supplementalGroups`. While `lldpd`
+starts, the directory is root-only, so `lldpcli` from another user fails
+until `lldpd` is up. Anyone who can use
 the socket can also reconfigure this `lldpd`. `lldpd` stops with the daemon,
 and `netdev` starts it again when it exits, or when it leaves three reads of
 its neighbors in a row unanswered.

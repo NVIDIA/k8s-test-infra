@@ -73,7 +73,8 @@ writes that switch's LLDP frames on the port's far end through a raw
 the host's network namespace, limited to those ports. `lldpd` stops with the
 agent. Its control socket, `/run/nvml-mock/lldpd/lldpd.socket` on the host,
 and the socket's lock file belong to root with mode 0660, whatever user
-`lldpd` gives them. The socket is read-write: a member of its group, `nodeAgent.lldp.socketGroup` (root
+`lldpd` gives them. Their directory stays root-only (0700) while `lldpd`
+starts and opens (0755) only after that. The socket is read-write: a member of its group, `nodeAgent.lldp.socketGroup` (root
 only by default), can reconfigure that `lldpd`, for example to send LLDP on
 the node's real NICs. Setting the `NodeNetworkSurfaces` feature gate to
 `false` turns all of this off. No component uses another host namespace.
