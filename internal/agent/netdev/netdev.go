@@ -126,7 +126,8 @@ type Simulator struct {
 	linkEvents chan linkEvent
 	// check is how often Run checks the ports; tests shorten it.
 	check time.Duration
-	// portsChanged tells Run that the live ports' names changed.
+	// portsChanged tells Run that the live scale-out ports' names, or a
+	// port's switch, changed.
 	portsChanged chan struct{}
 
 	mu sync.Mutex
@@ -284,6 +285,7 @@ func (s *Simulator) reconcile(want []liveports.Port) map[string]string {
 		zap.L().Error("network ports not reconciled", zap.Error(err))
 		return failAll(want, err)
 	}
+	s.recable(want)
 	kept := keep(want, existing)
 	if err := s.withdraw(want, kept, existing); err != nil {
 		return failAll(slices.DeleteFunc(slices.Clone(want), func(p liveports.Port) bool { return kept[p.Name] }), err)
@@ -393,10 +395,7 @@ func failAll(want []liveports.Port, err error) map[string]string {
 // which a port that gains or loses its switch under the same name does too.
 func (s *Simulator) setLive(ports []liveports.Port) error {
 	if !slices.Equal(scaleOutPortNames(s.live), scaleOutPortNames(ports)) {
-		select {
-		case s.portsChanged <- struct{}{}:
-		default:
-		}
+		s.signalPortsChanged()
 	}
 	s.live = ports
 	data, err := liveports.Marshal(ports)
@@ -413,6 +412,43 @@ func (s *Simulator) setLive(ports []liveports.Port) error {
 	}
 	s.written = data
 	return nil
+}
+
+func (s *Simulator) signalPortsChanged() {
+	select {
+	case s.portsChanged <- struct{}{}:
+	default:
+	}
+}
+
+// recable sends, for each live or away port that keeps its name but gets
+// another switch or switch port in ports, the old switch's shutdown LLDPDU,
+// so the neighbor's listener drops it at once instead of listing both until
+// the TTL ends, then the new switch's announcement, and has lldpd's
+// neighbors read again soon; s.mu is held.
+func (s *Simulator) recable(ports []liveports.Port) {
+	for _, p := range ports {
+		old, ok := portNamed(s.live, p.Name)
+		if !ok {
+			old, ok = portNamed(s.away, p.Name)
+		}
+		if !ok {
+			continue
+		}
+		if old.Switch != p.Switch || old.SwitchPort != p.SwitchPort {
+			s.sendLLDP(old, 0)
+			s.sendLLDP(p, lldpTTL)
+			s.signalPortsChanged()
+		}
+	}
+}
+
+func portNamed(ports []liveports.Port, name string) (liveports.Port, bool) {
+	i := slices.IndexFunc(ports, func(p liveports.Port) bool { return p.Name == name })
+	if i < 0 {
+		return liveports.Port{}, false
+	}
+	return ports[i], true
 }
 
 // fileChanged says whether the live-ports file differs from what the agent
@@ -524,7 +560,8 @@ func (s *Simulator) Run(ctx context.Context) error {
 // replaced finds nothing missing.
 func (s *Simulator) onLinkEvent(ctx context.Context, ev linkEvent) {
 	if ev.Far && ev.Running && !ev.Deleted {
-		// A switch port that comes up announces itself at once.
+		// A new or recreated port would otherwise wait up to the 30 s
+		// announcement interval for its neighbor, and /readyz with it.
 		s.announce(ev.Name, lldpTTL)
 		return
 	}

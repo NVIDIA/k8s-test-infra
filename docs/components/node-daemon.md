@@ -140,12 +140,17 @@ lldpcli -u /run/nvml-mock/lldpd/lldpd.socket show neighbors
 
 The socket lives in a directory of Mokka's own, so it never meets a node's own
 `lldpd` at `/run/lldpd.socket`; a node that runs its own keeps it, and that one
-hears the stand-in switches too. The chart mounts the host's
-`/run/nvml-mock/lldpd` into the daemon at the same path. The socket has mode
-0660 and the group `nodeAgent.lldp.socketGroup` (root by default), so a
+hears the stand-in switches too. Keep `configure system interface description`
+off in a node's own `lldpd`: it rewrites the alias `netdev` recognises its
+ports by, and `netdev` then takes them for foreign links and reports them as
+not created. The chart mounts the host's
+`/run/nvml-mock/lldpd` into the daemon at the same path. The socket and its
+lock file belong to root, with mode 0660 and the group
+`nodeAgent.lldp.socketGroup` (root by default), so a
 non-root reader adds that group to its `supplementalGroups`. Anyone who can use
 the socket can also reconfigure this `lldpd`. `lldpd` stops with the daemon,
-and `netdev` starts it again when it exits.
+and `netdev` starts it again when it exits, or when it leaves three reads of
+its neighbors in a row unanswered.
 
 The daemon's image ships `lldpd` 1.0.18, built from Debian trixie's source
 package without SNMP or XML. Its `lldpcli` protocol is part of Mokka's

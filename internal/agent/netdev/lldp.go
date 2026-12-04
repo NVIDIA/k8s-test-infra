@@ -6,6 +6,7 @@ package netdev
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"fmt"
 	"net"
 )
 
@@ -20,6 +21,9 @@ const (
 	lldpTTL = 120
 	// minFrame is the shortest Ethernet frame without its FCS.
 	minFrame = 60
+	// maxIDLen is the longest chassis ID, port ID or system name 802.1AB
+	// allows, in octets; the TLV length field couldn't hold much more.
+	maxIDLen = 255
 )
 
 // TLV types.
@@ -54,8 +58,15 @@ func switchChassis(name string) net.HardwareAddr {
 // lldpdu is the LLDP data unit the switch at the far end of a port sends:
 // switchName's chassis, port switchPort, held for ttl seconds. A TTL of 0 is
 // a shutdown LLDPDU, which tells the neighbor to drop the switch at once; it
-// carries only the mandatory TLVs.
-func lldpdu(switchName, switchPort string, ttl uint16) []byte {
+// carries only the mandatory TLVs. A switch or port name longer than
+// 802.1AB allows gets no LLDPDU.
+func lldpdu(switchName, switchPort string, ttl uint16) ([]byte, error) {
+	if len(switchName) > maxIDLen {
+		return nil, fmt.Errorf("switch name is %d octets, LLDP allows %d", len(switchName), maxIDLen)
+	}
+	if len(switchPort) > maxIDLen {
+		return nil, fmt.Errorf("switch port name is %d octets, LLDP allows %d", len(switchPort), maxIDLen)
+	}
 	var b []byte
 	b = appendTLV(b, tlvChassisID, append([]byte{chassisIDMAC}, switchChassis(switchName)...))
 	b = appendTLV(b, tlvPortID, append([]byte{portIDIfName}, switchPort...))
@@ -69,7 +80,7 @@ func lldpdu(switchName, switchPort string, ttl uint16) []byte {
 		caps := binary.BigEndian.AppendUint16(nil, capBridge|capRouter)
 		b = appendTLV(b, tlvCapabilities, binary.BigEndian.AppendUint16(caps, capRouter))
 	}
-	return appendTLV(b, tlvEnd, nil)
+	return appendTLV(b, tlvEnd, nil), nil
 }
 
 func appendTLV(b []byte, typ int, value []byte) []byte {

@@ -46,7 +46,7 @@ const (
 var lldpdEnv = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
 
 func newLLDPD(opts lldpdOptions) lldpdRunner {
-	l := &execLLDPD{opts: opts, confDir: os.TempDir()}
+	l := &execLLDPD{opts: opts, confDir: os.TempDir(), owner: 0}
 	l.command = func(conf string, ifaces []string) *exec.Cmd {
 		cmd := exec.Command("nsenter", "--net="+opts.NodeNetNS, "--",
 			lldpdPath, "-d", "-u", opts.Socket, "-O", conf, "-I", strings.Join(ifaces, ","))
@@ -68,6 +68,9 @@ type execLLDPD struct {
 	// confDir holds lldpd's configuration: a directory of the agent's own,
 	// so nothing but the socket lands on the host.
 	confDir string
+	// owner owns the socket and its lock file: root. Tests that don't run
+	// as root use their own uid.
+	owner int
 	// command is lldpd's command line, and answers whether lldpd serves
 	// its socket; tests replace both.
 	command func(conf string, ifaces []string) *exec.Cmd
@@ -170,9 +173,11 @@ func removeSocket(socket string) error {
 	return nil
 }
 
-// awaitSocket waits until lldpd answers on its socket, then gives the
-// socket the configured group. lldpd sets the socket's owner and mode itself
-// once it has bound it, so changing them any earlier could be undone.
+// awaitSocket waits until lldpd answers on its socket, then gives the socket
+// and its lock file to root and the configured group, with mode 0660. lldpd
+// hands both to its unprivileged user once it has bound the socket, so
+// changing them any earlier could be undone; left so, any host account with
+// that uid could reconfigure lldpd.
 func (l *execLLDPD) awaitSocket(ctx context.Context, done <-chan error) error {
 	ctx, cancel := context.WithTimeout(ctx, lldpdStartTimeout)
 	defer cancel()
@@ -188,11 +193,22 @@ func (l *execLLDPD) awaitSocket(ctx context.Context, done <-chan error) error {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	if err := os.Chown(l.opts.Socket, -1, l.opts.SocketGroup); err != nil {
-		return fmt.Errorf("socket group: %w", err)
+	if err := l.secure(l.opts.Socket); err != nil {
+		return err
 	}
-	if err := os.Chmod(l.opts.Socket, 0o660); err != nil {
-		return fmt.Errorf("socket mode: %w", err)
+	if err := l.secure(l.opts.Socket + ".lock"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// secure gives f to the socket's owner and group, with mode 0660.
+func (l *execLLDPD) secure(f string) error {
+	if err := os.Chown(f, l.owner, l.opts.SocketGroup); err != nil {
+		return fmt.Errorf("owner of %s: %w", f, err)
+	}
+	if err := os.Chmod(f, 0o660); err != nil {
+		return fmt.Errorf("mode of %s: %w", f, err)
 	}
 	return nil
 }

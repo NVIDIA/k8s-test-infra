@@ -1531,6 +1531,17 @@ tests:
           path: spec.template.spec.initContainers[0].command
           content: --lldpd-socket-group=1000650000
 
+  # 4294967295 is -1 as a 32-bit group, which chown reads as "unchanged".
+  - it: should refuse an lldpd socket group past the largest group ID
+    set:
+      gpu:
+        profile: gb300
+      nodeAgent:
+        lldp:
+          socketGroup: 4294967295
+    asserts:
+      - failedTemplate: {}
+
   - it: should mount the lldpd socket directory on a profile with NIC slots
     set:
       gpu:
@@ -1566,6 +1577,33 @@ tests:
       - notContains:
           path: spec.template.spec.initContainers[0].command
           content: --lldpd-socket=/run/nvml-mock/lldpd/lldpd.socket
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: lldpd-socket
+            hostPath:
+              path: /run/nvml-mock/lldpd
+              type: DirectoryOrCreate
+
+  # With the gate off the agent runs no lldpd: nodes get no socket directory.
+  - it: should not mount the lldpd socket directory with NodeNetworkSurfaces off
+    set:
+      gpu:
+        profile: gb300
+      featureGates:
+        NodeNetworkSurfaces: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.initContainers[0].command
+          content: --lldpd-socket=/run/nvml-mock/lldpd/lldpd.socket
+      - notContains:
+          path: spec.template.spec.initContainers[0].command
+          content: --lldpd-socket-group=0
+      - notContains:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          content:
+            name: lldpd-socket
+            mountPath: /run/nvml-mock/lldpd
       - notContains:
           path: spec.template.spec.volumes
           content:
