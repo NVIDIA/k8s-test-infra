@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -44,23 +45,40 @@ type Options struct {
 // ib tree never writes there; it has a directory of its own.
 func Render(o Options) error {
 	plan, planErr := Plan(o.NICs, o.Dirs)
-	errs := make([]error, 0, len(plan)+3)
+	errs := make([]error, 0, len(plan)+4)
 	errs = append(errs, planErr, Retract(o.Root, plan, o.Dirs))
 
+	errs = append(errs, renderABIVersion(o.Root, plan))
 	base, kept := loadSeeds(o.Root), loadKept(o.Root)
 	next := seeds{}
 	for _, e := range plan {
 		errs = append(errs, renderEntry(o.Root, e, o.NodeDesc, base, kept, next))
 	}
-	// The kept values, and the seeds they are kept against, wait for a render
-	// that places entries: one before the PCI tree is back would drop them.
-	if len(plan) == 0 && len(kept) > 0 {
-		return errors.Join(errs...)
+	// The records of an entry this render doesn't place wait for it: a render
+	// before the PCI tree is back, or one with the InfiniBand tier off, which
+	// places the Ethernet netdevs alone, would otherwise reset the RDMA
+	// devices' values when they come back. Identity still decides whether a
+	// record applies, so one whose device never returns does no harm.
+	unplaced := func(rel string) bool {
+		for _, e := range plan {
+			if strings.HasPrefix(rel, e.Dir+"/") {
+				return false
+			}
+		}
+		return true
 	}
-	errs = append(errs, saveSeeds(o.Root, next))
-	if err := os.Remove(filepath.Join(o.Root, KeptRelPath)); err != nil && !os.IsNotExist(err) {
-		errs = append(errs, err)
+	waiting := seeds{}
+	for rel, record := range base {
+		if unplaced(rel) {
+			next[rel] = record
+		}
 	}
+	for rel, v := range kept {
+		if unplaced(rel) {
+			waiting[rel] = v
+		}
+	}
+	errs = append(errs, saveSeeds(o.Root, next), saveKept(o.Root, waiting))
 	return errors.Join(errs...)
 }
 
@@ -76,16 +94,31 @@ func Retract(root string, plan []Entry, dirs map[string]string) error {
 		want[e.Class] = e
 		byDir[e.Dir] = true
 	}
-	return errors.Join(
-		retractLinks(root, RDMA, want, byDir),
-		retractLinks(root, Netdev, want, byDir),
-		retractOrphans(root, dirs, byDir),
-	)
+	errs := make([]error, 0, len(kinds)+1)
+	for _, k := range kinds {
+		errs = append(errs, retractLinks(root, k, want, byDir, hasVerbs(plan)))
+	}
+	return errors.Join(append(errs, retractOrphans(root, dirs, byDir))...)
+}
+
+// hasVerbs reports whether plan holds a verbs device.
+func hasVerbs(plan []Entry) bool {
+	return slices.ContainsFunc(plan, func(e Entry) bool { return e.Kind == Verbs })
+}
+
+// renderABIVersion writes ClassVerbs' class-wide ABI version while plan
+// holds a verbs device; Retract removes it once none is left.
+func renderABIVersion(root string, plan []Entry) error {
+	if !hasVerbs(plan) {
+		return nil
+	}
+	return writeIfChanged(filepath.Join(root, ClassVerbs, ABIVersion), "6\n")
 }
 
 // retractLinks removes each class link of kind k that want doesn't hold, or
-// holds with another target, then the entry directory it named.
-func retractLinks(root string, k Kind, want map[string]Entry, byDir map[string]bool) error {
+// holds with another target, then the entry directory it named. ClassVerbs'
+// ABI version stays while verbs says the plan holds a verbs device.
+func retractLinks(root string, k Kind, want map[string]Entry, byDir map[string]bool, verbs bool) error {
 	class := filepath.Join(root, k.classDir())
 	entries, err := os.ReadDir(class)
 	if err != nil && !os.IsNotExist(err) {
@@ -93,6 +126,9 @@ func retractLinks(root string, k Kind, want map[string]Entry, byDir map[string]b
 	}
 	errs := []error{os.MkdirAll(class, 0o755)}
 	for _, de := range entries {
+		if k == Verbs && verbs && de.Name() == ABIVersion && de.Type().IsRegular() {
+			continue
+		}
 		errs = append(errs, retractLink(root, k, de, want, byDir))
 	}
 	return errors.Join(errs...)
@@ -137,7 +173,7 @@ func removeIfEmpty(dir string) {
 func retractOrphans(root string, dirs map[string]string, byDir map[string]bool) error {
 	var errs []error
 	for _, fn := range dirs {
-		for _, k := range []Kind{RDMA, Netdev} {
+		for _, k := range kinds {
 			sub := filepath.Join(fn, k.subdir())
 			entries, err := os.ReadDir(filepath.Join(root, sub))
 			if err != nil {
@@ -159,9 +195,12 @@ func retractOrphans(root string, dirs map[string]string, byDir map[string]bool) 
 // in its directory that the entry no longer has are removed.
 func renderEntry(root string, e Entry, nodeDesc string, base, kept, next seeds) error {
 	var files []file
-	if e.Kind == RDMA {
+	switch e.Kind {
+	case RDMA:
 		files = rdmaFiles(e.rdma, nodeDesc)
-	} else {
+	case Verbs:
+		files = verbsFiles(e.verbs, e.rdma)
+	default:
 		files = netdevFiles(e.netdev)
 	}
 	keep := map[string]bool{}
@@ -296,7 +335,7 @@ func Clear(root string) error {
 	if rendered(root) {
 		errs = append(errs, keep(root, loadSeeds(root)), Retract(root, nil, nil))
 	}
-	for _, k := range []Kind{RDMA, Netdev} {
+	for _, k := range kinds {
 		// Retract keeps the class directories for a render to fill; nothing
 		// will now.
 		if err := os.Remove(filepath.Join(root, k.classDir())); err != nil && !os.IsNotExist(err) {
@@ -311,9 +350,9 @@ func Clear(root string) error {
 	return errors.Join(errs...)
 }
 
-// rendered reports whether either class directory exists under root.
+// rendered reports whether any class directory exists under root.
 func rendered(root string) bool {
-	for _, k := range []Kind{RDMA, Netdev} {
+	for _, k := range kinds {
 		if _, err := os.Lstat(filepath.Join(root, k.classDir())); err == nil {
 			return true
 		}

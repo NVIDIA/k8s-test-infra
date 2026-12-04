@@ -51,8 +51,8 @@ const SeedsRelPath = "state/nicsysfs-seeds.json"
 // KeptRelPath holds, by path relative to the overlay root, each runtime
 // file's value when Clear took the entries, where a writer had changed it from
 // its seed: the next Render gives it back to a device that is still the same,
-// so an agent restart keeps runtime values as a re-render does. Render removes
-// it once it has placed entries.
+// so an agent restart keeps runtime values as a re-render does. Render drops
+// each value once it has placed the value's entry.
 const KeptRelPath = "state/nicsysfs-kept.json"
 
 // seeds is the boot value last seeded into each runtime file.
@@ -73,24 +73,37 @@ func loadSeeds(root string) seeds {
 }
 
 // keep records in KeptRelPath every runtime file of base whose value differs
-// from its seed, before Clear takes the entries.
+// from its seed, before Clear takes the entries. A value kept earlier for a
+// file that isn't rendered now stays kept.
 func keep(root string, base seeds) error {
-	kept := seeds{}
+	prev, kept := loadKept(root), seeds{}
 	for rel, record := range base {
 		_, seed, _ := strings.Cut(record, "\x1f")
 		cur, err := os.ReadFile(filepath.Join(root, rel))
-		if err == nil && string(cur) != seed+"\n" {
+		switch {
+		case err == nil && string(cur) != seed+"\n":
 			kept[rel] = string(cur)
+		case err != nil && prev[rel] != "":
+			kept[rel] = prev[rel]
 		}
 	}
+	return saveKept(root, kept)
+}
+
+// saveKept writes the kept values, or removes the record when there are none.
+func saveKept(root string, kept seeds) error {
+	path := filepath.Join(root, KeptRelPath)
 	if len(kept) == 0 {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 		return nil
 	}
 	b, err := json.Marshal(kept)
 	if err != nil {
 		return err
 	}
-	return fsutil.Write(filepath.Join(root, KeptRelPath), b, 0o644)
+	return fsutil.Write(path, b, 0o644)
 }
 
 // loadKept is the record keep wrote; empty when there is none.

@@ -232,7 +232,10 @@ interfaces below the NIC's PCI function in `/var/lib/nvml-mock/sys`, the tree
 that also holds the GPUs, so a consumer walking from a device finds its NIC
 and the GPU beside it. A port's `device` link targets the function at
 `bus/pci/devices/<bdf>`, and the interface names are the ones the declaration
-resolves. `ib` renders the device classes beside them, the `infiniband_mad` class and
+resolves. Each RDMA device also gets its verbs device, `uverbsN` in
+`infiniband_verbs/` on the same function, and `sys/class/infiniband` and
+`sys/class/infiniband_verbs` hold links to them, as the kernel lays them out.
+`ib` renders the other device classes beside them, the `infiniband_mad` class and
 the `umad` and `issm` files only where `software.rdma.umad` loads `ib_umad`,
 with `umadMode`, starts `mock-ib` on these devices and gives each InfiniBand port its LID and the subnet manager's
 before the daemon starts or restarts. Each RDMA device's `node_desc` is `<node> <device>`, as `rdma-ndd` sets it,
@@ -257,22 +260,35 @@ back. Writers change a file in place, with one write that never leaves it
 empty, so a reader never sees it missing. An entry that moves to another PCI
 function starts again from its boot values, as a device the kernel
 re-enumerates does. A port that kept its LID keeps it, and the sweep gives the
-other ports LIDs no port holds.
+other ports LIDs no port holds. Both files stay in `/var/lib/nvml-mock/state`
+when the node leaves its NIC slots or the gate turns off, so the values come
+back when it returns to them.
 
 With the InfiniBand mock tier off (`infiniband.mockTier: off`), the node shows
 no RDMA devices from its NIC slots, as it shows none from the `infiniband`
 block. Its NIC functions and Ethernet netdevs still render; the IPoIB
-netdevs, which the InfiniBand driver makes, go with the RDMA devices.
+netdevs, which the InfiniBand driver makes, go with the RDMA devices. Values
+those devices kept at the last agent stop stay saved, so they come back when
+the tier is on again.
 
 The agent reports the source under the `rdma-source` component of `/readyz`,
-`nic-slots` or `legacy`, which never fails the probe. It also logs the source
-and records a Normal Event, `RDMASourceSelected`, on its pod when the source
-changes, the first time included. On the NIC slots, the Event says when the
-profile's `infiniband` block is ignored, and on a node that shows no RDMA
-devices it says why. A declaration the agent rejects keeps
-the node on the source it had, which a restarted agent reads from
-`/var/lib/nvml-mock/state/rdma-source`; the agent's teardown removes only the
-copy the NRI plugin reads, `/var/lib/nvml-mock/rdma-source`.
+`nic-slots` or `legacy`, with the gate on or off, and it never fails the probe.
+It also logs the source and records a Normal Event, `RDMASourceSelected`, on
+its pod when the source or its reason changes, the first time included. On the
+NIC slots, the Event says when the profile's `infiniband` block is ignored, and
+on a node that shows no RDMA devices it says why. A node is on its NIC slots
+exactly when it shows its network surfaces: the gate is on and the profile
+declares NIC slots, or the agent kept the NICs last resolved. A declaration the
+agent rejects, with nothing kept, leaves the node on its NIC slots with no
+NICs, and the `nics` component says why. The agent records the source for the
+NRI plugin in `/var/lib/nvml-mock/rdma-source`, which its teardown removes; a
+node on the legacy path has none, since a missing one reads as `legacy`.
+
+Not yet: `nvidia-smi topo -m` lists the NICs once their `device` links
+resolve, but mock NVML doesn't answer the GPU-NIC and NIC-NIC cells from the
+PCI layout, so they don't match the captured node (`NODE` and `SYS`, and `PIX`
+between NIC4 and NIC5 on `gb300`) until
+[#1433](https://github.com/NVIDIA/k8s-test-infra/issues/1433) lands.
 
 ## Health
 

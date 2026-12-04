@@ -807,6 +807,36 @@ func TestReadinessReportsRDMASource(t *testing.T) {
 	require.NoError(t, <-done)
 }
 
+// A node with no RDMA source, as with the NodeNetworkSurfaces gate off, where
+// no enricher decides one, reports no rdma-source component and no Event.
+func TestReadinessWithoutRDMASource(t *testing.T) {
+	t.Parallel()
+
+	state := State{}
+	state.NodeShape.Network.IBEnabled = true
+	updates := make(chan Update, 1)
+	updates <- Update{State: &state, At: time.Now()}
+	events := &recordedEvents{}
+	// Stage runs after the reconcile reports the source, so a staged State
+	// was reported.
+	sim := &requeueSim{readySim: readySim{name: "gpudriver", ready: true}, staged: make(chan *State, 1)}
+	a := New(Config{Simulators: []Simulator{sim}, Source: &chanSource{ch: updates}, Log: zap.NewNop(), Events: events})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+
+	select {
+	case <-sim.staged:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the State was never staged")
+	}
+	require.NotContains(t, a.Readiness().Components, RDMASourceComponent)
+	require.Empty(t, events.list())
+
+	cancel()
+	require.NoError(t, <-done)
+}
+
 // recordedEvents keeps the Events an agent records.
 type recordedEvents struct {
 	mu     sync.Mutex

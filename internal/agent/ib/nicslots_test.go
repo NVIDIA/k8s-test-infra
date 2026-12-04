@@ -75,9 +75,10 @@ func TestSweepPortsSkipsAnUnplacedDevice(t *testing.T) {
 	}
 	state := &agent.State{NICs: nicstate.NICs{Devices: []nicstate.RDMADevice{ib("mlx5_0"), ib("mlx5_1"), ib("mlx5_2")}}}
 	state.Node.NodeName = "node-a"
-	all := sweepPorts(state, state.NICs.Devices, true)
-	some := sweepPorts(state, []nicstate.RDMADevice{ib("mlx5_0"), ib("mlx5_2")}, true)
-	require.Equal(t, []sweepPort{all[0], all[2]}, some)
+	// The legacy tree's LIDs for node-a's ports 0 and 2 of 3, read once from
+	// a run; counted over the two placed ports alone they would be 0x7126
+	// and 0x7127.
+	require.Equal(t, []sweepPort{{device: "mlx5_0", port: 1, lid: 0x7009}, {device: "mlx5_2", port: 1, lid: 0x700b}},
+		sweepPorts(state, []nicstate.RDMADevice{ib("mlx5_0"), ib("mlx5_2")}, true))
 	require.Empty(t, sweepPorts(state, state.NICs.Devices, false))
 }
-

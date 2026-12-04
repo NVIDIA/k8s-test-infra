@@ -159,3 +159,45 @@ func TestRuntimeValuesFollowThePort(t *testing.T) {
 		require.Equal(t, want, v, "%s: another port starts from boot", rel)
 	}
 }
+
+// With the InfiniBand tier off the node renders its Ethernet netdevs and no
+// RDMA devices. The values an RDMA device kept across a graceful restart wait
+// for it, through restarts in that state, and come back when the tier is on
+// again.
+func TestKeptValuesWaitForTheirDevice(t *testing.T) {
+	t.Parallel()
+	all := func() *nicstate.NICs {
+		n := fixtureNICs("0000:0000:0000:0001")
+		n.Netdevs = append(n.Netdevs, nicstate.Netdev{
+			Name: "enp1s0f1", Function: "0000:01:00.0", Address: "02:00:00:00:00:01", LinkLayer: nicstate.LinkLayerEthernet,
+		})
+		return n
+	}
+	tierOff := func() *nicstate.NICs {
+		return &nicstate.NICs{Netdevs: all().Netdevs[1:]}
+	}
+	root := fixture(t)
+	renderFixture(t, root, all())
+	require.NoError(t, WriteRuntime(root, RDMA, "mlx5_0", "ports/1/lid", "0x12"))
+	require.NoError(t, WriteRuntime(root, Netdev, "enp1s0f1", "statistics/rx_bytes", "7"))
+
+	require.NoError(t, Clear(root))
+	renderFixture(t, root, tierOff())
+	require.NoDirExists(t, filepath.Join(root, ClassInfiniband, "mlx5_0"))
+	require.NoError(t, WriteRuntime(root, Netdev, "enp1s0f1", "statistics/rx_bytes", "9"))
+	require.NoError(t, Clear(root))
+	renderFixture(t, root, tierOff())
+	require.NoError(t, Clear(root))
+	renderFixture(t, root, all())
+
+	for _, c := range []struct {
+		k         Kind
+		name, rel string
+		want      string
+	}{{RDMA, "mlx5_0", "ports/1/lid", "0x12"}, {Netdev, "enp1s0f1", "statistics/rx_bytes", "9"}} {
+		v, err := ReadRuntime(root, c.k, c.name, c.rel)
+		require.NoError(t, err)
+		require.Equal(t, c.want, v, "%s/%s", c.name, c.rel)
+	}
+	require.NoFileExists(t, filepath.Join(root, KeptRelPath), "every kept value went back to its device")
+}
