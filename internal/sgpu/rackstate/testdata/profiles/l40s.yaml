@@ -1,0 +1,58 @@
+# A profile with several root complexes: eight L40S PCIe GPUs per Node, two
+# under each of four root complexes, split across two NUMA nodes.
+apiVersion: mokka.nvidia.com/v1alpha1
+kind: SGPURackProfile
+metadata:
+  name: l40s
+spec:
+  rack:
+    nodesPerRack: 2
+  node:
+    gpus:
+      count: 8
+      model:
+        vendor: nvidia.com
+        product: L40S
+        productName: NVIDIA L40S
+        architecture: ada_lovelace
+        computeCapability:
+          major: 8
+          minor: 9
+      memory:
+        capacity: 48Gi
+      pci:
+        vendorID: "10de"
+        deviceID: "26b9"
+        subsystemVendorID: "10de"
+        subsystemDeviceID: "1851"
+        maxLink:
+          generation: 4
+          width: 16
+      power:
+        managementSupported: true
+        limitsMilliWatts:
+          minimum: 100000
+          default: 350000
+          maximum: 350000
+    host:
+      cpu:
+        vendor: amd.com
+        product: EPYC 9454
+        architecture: amd64
+        cores: 96
+      memory:
+        capacity: 1536Gi
+    topology:
+      gpuSlots:
+        - {index: 0, pciAddress: "0000:17:00.0", rootComplex: pci0000:15, numaNode: 0, hostProcessorIndex: 0}
+        - {index: 1, pciAddress: "0000:18:00.0", rootComplex: pci0000:15, numaNode: 0, hostProcessorIndex: 0}
+        - {index: 2, pciAddress: "0000:31:00.0", rootComplex: pci0000:30, numaNode: 0, hostProcessorIndex: 0}
+        - {index: 3, pciAddress: "0000:32:00.0", rootComplex: pci0000:30, numaNode: 0, hostProcessorIndex: 0}
+        - {index: 4, pciAddress: "0000:b1:00.0", rootComplex: pci0000:b0, numaNode: 1, hostProcessorIndex: 1}
+        - {index: 5, pciAddress: "0000:b2:00.0", rootComplex: pci0000:b0, numaNode: 1, hostProcessorIndex: 1}
+        - {index: 6, pciAddress: "0000:ca:00.0", rootComplex: pci0000:c9, numaNode: 1, hostProcessorIndex: 1}
+        - {index: 7, pciAddress: "0000:cb:00.0", rootComplex: pci0000:c9, numaNode: 1, hostProcessorIndex: 1}
+  software:
+    driverVersion: 580.65.06
+    nvmlVersion: 13.580.65.06
+    cudaVersion: "13.0"

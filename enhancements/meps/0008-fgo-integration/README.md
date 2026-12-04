@@ -1075,23 +1075,33 @@ POST /v1alpha1/racks/state:batchGet
 }
 ```
 
-The response has one entry per requested rack, in request order. Facts that every Node of the rack shares sit on the rack, and each slot lists its bound Node and its GPUs. A slot whose binding is being released lists only its Node, marked `releasing`. Two Nodes and one GPU are shown, and most hardware fields are left out:
+The response has one entry per requested rack, in request order. Each entry describes the rack in the profile's declarative terms. `rack` holds the rack's name, UID and published generation, the profile's rack shape and the rack's identity. `node` and `software` are the profile's blocks. `nodes` lists the rack's slots as `SGPURack` stores them, each with its bound Node, the Node's assignment generation and its GPUs. A Node's state on the per-Node endpoint is the same document with only its slot. A rack has a GPU fabric only when its profile declares `gpuFabric`. A slot whose binding is being released lists only its Node, marked `releasing`. Two Nodes and one GPU are shown, and most hardware fields are left out:
 
 ```json
 {
   "apiVersion": "v1alpha1",
   "racks": [
     {
-      "rack": {"name": "dev-ci-0-3f9c2a17b04e", "uid": "<rack UID>"},
-      "rackPublishedGeneration": 13,
+      "rack": {
+        "name": "dev-ci-0-3f9c2a17b04e",
+        "uid": "<rack UID>",
+        "publishedGeneration": 13,
+        "nodesPerRack": 18,
+        "identity": {"rackGroup": "ci", "rackIndex": 0, "fabricUUID": "<fabric UUID>", "cliqueID": 0}
+      },
+      "node": {
+        "gpus": {
+          "count": 4,
+          "model": {"productName": "NVIDIA GB300 NVL", "architecture": "blackwell", "computeCapability": {"major": 10, "minor": 0}},
+          "memory": {"capacity": "288Gi"}
+        },
+        "topology": {"gpuFabric": {"type": "NVLink", "generation": 5, "domain": {"scope": "Rack", "gpuCount": 72}}}
+      },
       "software": {"driverVersion": "570.124.06", "cudaVersion": "12.8"},
-      "gpuModel": {"productName": "NVIDIA GB300 NVL", "architecture": "blackwell", "computeCapability": "10.0", "memory": "288Gi"},
-      "fabric": {"fabricUUID": "<fabric UUID>", "cliqueID": 0},
       "nodes": [
         {
           "index": 0,
-          "node": {"name": "kwok-node-17", "uid": "<Node UID>"},
-          "assignmentGeneration": 3,
+          "nodeRef": {"name": "kwok-node-17", "uid": "<Node UID>", "assignmentGeneration": 3},
           "gpus": [
             {
               "index": 0,
@@ -1114,8 +1124,7 @@ The response has one entry per requested rack, in request order. Facts that ever
         },
         {
           "index": 1,
-          "node": {"name": "kwok-node-18", "uid": "<Node UID>"},
-          "assignmentGeneration": 2,
+          "nodeRef": {"name": "kwok-node-18", "uid": "<Node UID>", "assignmentGeneration": 2},
           "releasing": true
         }
       ]
