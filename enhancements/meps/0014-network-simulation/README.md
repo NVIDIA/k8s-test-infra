@@ -388,13 +388,14 @@ whether it performs discovery, allocation, or execution.
 | Interface | Proposed mechanism | What it enables | Where it works |
 |---|---|---|---|
 | **Device nodes** | Create character-device nodes under `/dev/infiniband/` with non-conflicting device numbers | Device-node discovery and allocation through CDI and kubelet | Anywhere |
-| **Linux network interfaces** | Create dummy interfaces with declared MAC addresses and link state | Network-interface discovery through sysfs and rtnetlink | Anywhere |
+| **Linux network interfaces** | Create a veth pair per Ethernet port: the node end carries the declared name and MAC, and the far end sits in a network namespace only the agent holds, where the switch would be | Network-interface discovery through sysfs and rtnetlink | Anywhere |
 | **RDMA userspace and kernel interfaces** | Mock userspace verbs responses through `libibmockverbs.so`; the host's RDMA subsystem where the kernel supports it | Device queries such as `ibv_devinfo`; on suitable hosts, some discovery and allocation workflows | Mock verbs: anywhere. Kernel RDMA subsystem: not on Mac with Docker Desktop |
 
 Mokka creates `/dev/infiniband/*` character-device nodes for consumers that
 inspect or allocate them, but creating these nodes does not register
-functioning RDMA hardware with the kernel. Dummy interfaces, by contrast, are
-genuine kernel network interfaces that respond to sysfs and rtnetlink queries.
+functioning RDMA hardware with the kernel. The veth node ends, by contrast,
+are genuine kernel network interfaces that respond to sysfs and rtnetlink
+queries, and the far ends give a stand-in switch somewhere to send frames from.
 They have no underlying PCI device, so Mokka provides the corresponding PCI
 relationship through its simulated sysfs view when consumers require it.
 
@@ -492,7 +493,7 @@ Docker Desktop.
 
 We propose NRI-mounted filesystem views, combined with complementary
 mechanisms rather than competing alternatives: mock libraries for NVML and
-supported userspace RDMA interfaces; character-device nodes and dummy network
+supported userspace RDMA interfaces; character-device nodes and veth network
 interfaces where consumers require kernel-visible objects; and a generic
 topology interface for cluster-wide consumers such as Topograph. Together they
 preserve
@@ -895,7 +896,7 @@ topology.
 | Surface | Expected behaviour | Acceptance criterion | Scope |
 |---|---|---|---|
 | **RDMA device nodes**: `/dev/infiniband/`: `uverbsN`, `umadN`, `issmN`, `rdma_cm` | Character-device nodes exist for each declared RDMA device | Declared device nodes have valid character-device numbers, do not conflict with genuine devices, and are visible to workloads that claim them; a pod that claims a NIC sees only that NIC's nodes. Opening the nodes for RDMA operations is not required | Initial (N3) |
-| **Linux network interfaces**: `ip link`, `/sys/class/net/<if>/` | Each declared RoCE NIC has a network interface with its declared MAC | `ip link show <if>` reports the declared MAC and operational state; a pod in its own network namespace reads its own interfaces, not the node's | Initial (N1) |
+| **Linux network interfaces**: `ip link`, `/sys/class/net/<if>/` | Each Ethernet port, front-end ports included, has a network interface with its declared MAC | `ip link show <if>` reports the declared MAC and operational state; a pod in its own network namespace reads its own interfaces, not the node's | Initial (N1) |
 | **Link events**: netdev events | Port state changes on RoCE interfaces raise netdev events | Taking a RoCE port down changes its interface's `carrier` and emits a link event that netlink listeners receive | Initial (H1) |
 | **RDMA netlink**: `rdma link show`, RDMA events | — | Not provided: it reports only devices the host kernel registers | Out of scope |
 

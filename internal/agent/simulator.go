@@ -5,6 +5,8 @@ package agent
 
 import (
 	"context"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/health"
 )
 
 // Simulator owns one simulated component's reconciliation lifecycle.
@@ -72,4 +74,12 @@ type DaemonStarter interface {
 // the rest of the tree instead of being written while NRI decides.
 type Requeuer interface {
 	Requeue() <-chan struct{}
+}
+
+// ComponentReporter is a Simulator that reports fail-open components of its
+// own on /readyz, such as a surface that degrades without failing the node.
+// The agent calls UseComponents once, in New, before any Stage; the
+// components it sets are shown without changing the probe's verdict.
+type ComponentReporter interface {
+	UseComponents(health.Setter)
 }

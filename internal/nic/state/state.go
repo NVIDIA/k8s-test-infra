@@ -248,4 +248,18 @@ type Netdev struct {
 	SwitchID  string
 	Width     int32
 	LaneSpeed v1alpha1.LaneSpeed
+	// Peer is the switch port the netdev is cabled to, the neighbor it
+	// hears over LLDP; zero when it has none.
+	Peer Peer
 }
+
+// Peer is a switch port a netdev is cabled to.
+type Peer struct {
+	// Switch is the switch's name, as its LLDP frames give it.
+	Switch string
+	// Port is the switch's name for its port, such as swp1.
+	Port string
+}
+
+// None reports whether the netdev has no peer.
+func (p Peer) None() bool { return p.Switch == "" }

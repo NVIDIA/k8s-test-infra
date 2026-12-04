@@ -106,6 +106,13 @@ func resolveDocument(cfg *engine.YAMLConfig, node string, doc *declaration.Docum
 	if err := checkUniqueAddresses(cfg, nics); err != nil {
 		return nil, err
 	}
+	// File mode has no fabric to cable the ports to switches, so a stand-in
+	// gives each its peer.
+	slots := make([]string, 0, len(doc.Slots))
+	for _, s := range doc.Slots {
+		slots = append(slots, s.Slot)
+	}
+	nicstate.StandInPeers(nics, slots)
 	return nics, nil
 }
 

@@ -62,13 +62,19 @@ what it degrades without failing, such as an ignored NIC declaration. The
 other containers, the optional NRI sidecar included, mount no token. The node
 agent runs privileged to use bidirectional mount propagation; the other chart
 containers are not privileged. The node pod shares the host's PID namespace to
-restart containerd; no component uses another host namespace.
+restart containerd, and through it the node agent enters the host's network
+namespace (`/proc/1/ns/net`): on a profile whose NICs have Ethernet ports,
+such as the default `gb300`, it creates one veth per declared port there. It
+marks each one with the alias `nvml-mock: simulated Ethernet port` and never
+changes or deletes a link without it, and the kernel removes every one when
+the agent process exits. Setting the `NodeNetworkSurfaces` feature gate to
+`false` turns this off. No component uses another host namespace.
 
 Privilege is scoped per container:
 
 | Container            | Security context                                               | Filesystem                              | User                |
 |----------------------|----------------------------------------------------------------|-----------------------------------------|---------------------|
-| `node-agent`         | privileged                                                     | writable, to stage the mock driver tree | image default       |
+| `node-agent`         | privileged; enters the host network namespace                  | writable, to stage the mock driver tree | image default       |
 | `allocation-watcher` | drops `ALL`; disallows privilege escalation                    | `readOnlyRootFilesystem`                | image default       |
 | `control-plane`      | drops `ALL`; `RuntimeDefault` seccomp; no privilege escalation | `readOnlyRootFilesystem`                | non-root, UID 65532 |
 | `nvml-mock-nri`      | capabilities not dropped; no privilege escalation              | writable                                | root (UID 0)        |

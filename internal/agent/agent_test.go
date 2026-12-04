@@ -894,3 +894,26 @@ func (r *recordedEvents) list() []string {
 	defer r.mu.Unlock()
 	return slices.Clone(r.events)
 }
+
+// reportingSim reports a fail-open component of its own.
+type reportingSim struct {
+	readySim
+	components health.Setter
+}
+
+func (r *reportingSim) UseComponents(s health.Setter) { r.components = s }
+
+// A degraded fail-open surface names itself on /readyz without failing it,
+// over the simulator's own entry of that name.
+func TestReadinessShowsReportedComponentsWithoutFailing(t *testing.T) {
+	t.Parallel()
+	netdev := &reportingSim{readySim: readySim{"netdev", true}}
+	a := New(Config{Simulators: []Simulator{readySim{"gpudriver", true}, netdev}, Log: zap.NewNop()})
+	require.NotNil(t, netdev.components, "the agent hands its components over in New")
+
+	netdev.components.Set("netdev", health.Probe{Reason: "1 of 2 network ports not created"})
+	probe := a.Readiness()
+	require.True(t, probe.OK)
+	require.True(t, probe.Components["gpudriver"].OK)
+	require.Equal(t, health.Probe{Reason: "1 of 2 network ports not created"}, probe.Components["netdev"])
+}

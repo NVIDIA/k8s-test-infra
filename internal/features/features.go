@@ -42,10 +42,12 @@ const (
 	// Shows the NICs a node's profile declares to the software on the node,
 	// on every node whose profile declares NIC slots: their PCI functions in
 	// the rendered PCI tree, among the other network surfaces. On a node with
-	// NIC slots, every PCI function gets the files the kernel adds to it, and
-	// served containers get /sys/bus/pci/drivers; a GPU-only node renders the
-	// same with the gate on or off. Off, the PCI tree holds only GPUs and
-	// NVSwitches, without kernel files or driver links.
+	// NIC slots, every PCI function gets the files the kernel adds to it,
+	// served containers get /sys/bus/pci/drivers, and each Ethernet port gets
+	// a network interface in the node's network namespace; a GPU-only node
+	// renders the same with the gate on or off. Off, the PCI tree holds only
+	// GPUs and NVSwitches, without kernel files or driver links, and the agent
+	// creates no network interface.
 	NodeNetworkSurfaces featuregate.Feature = "NodeNetworkSurfaces"
 )
 
