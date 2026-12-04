@@ -314,14 +314,17 @@ awk '$5 == "/proc/driver" { print $6 }' /proc/self/mountinfo | grep -q '^ro,' &&
 			// #1442. The same node daemon also finds the simulated PCI tree in
 			// the /sys it mounts: each GPU's function under bus/pci/devices,
 			// beside every one of the node's own, which an overlay that replaced
-			// the directory would lose. An unlabelled pod reads only the node's.
+			// the directory would lose. An unlabelled pod reads only the node's,
+			// and so does a selected one without NIC slots or with the
+			// NodeNetworkSurfaces gate off.
 			It("merges the simulated PCI tree into selected node daemons' /sys", Label("host-sys"), func(ctx SpecContext) {
 				node := workers[0]
 				addrs := p.PCIAddresses()
 				Expect(addrs).NotTo(BeEmpty(), "profile %s lists no PCI addresses", p.Name)
 				present := "for a in " + strings.Join(addrs, " ") + "; do test -e /sys/bus/pci/devices/$a/vendor || exit 1; done"
 				absent := "for a in " + strings.Join(addrs, " ") + "; do test ! -e /sys/bus/pci/devices/$a || exit 1; done"
-				if p.DeclaresNICSlots() {
+				served := config.NodeNetworkSurfaces() && p.DeclaresNICSlots()
+				if served {
 					waitOnNode(ctx, node.Container, nriSysLayerReady, "the node agent never served the merged /sys")
 				}
 
@@ -336,10 +339,10 @@ awk '$5 == "/proc/driver" { print $6 }' /proc/self/mountinfo | grep -q '^ro,' &&
 
 				selected := nriHostSysWorkload("nri-merged-sys-selected", node.Name, true)
 				selectedPod := applyNRIWorkload(ctx, h, selected.Render(), selected.Name)
-				if !p.DeclaresNICSlots() {
+				if !served {
 					res, err := h.Kube.ExecSh(ctx, selectedPod, absent)
 					Expect(err).NotTo(HaveOccurred(),
-						"a profile without NIC slots must not merge /sys, even for a selected pod:\n%s", res.Combined())
+						"a profile without NIC slots, or the gate off, must not merge /sys, even for a selected pod:\n%s", res.Combined())
 					return
 				}
 				res, err = h.Kube.ExecSh(ctx, selectedPod, present+` &&
