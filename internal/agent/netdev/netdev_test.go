@@ -112,7 +112,8 @@ func newSim(t *testing.T, enabled bool) (*Simulator, *fakeLinks, *recordedEvents
 	t.Helper()
 	fake := newFakeLinks()
 	ev := &recordedEvents{}
-	s := New(host.New(t.TempDir()), Options{Enabled: enabled, Events: ev})
+	s, err := New(host.New(t.TempDir()), Options{Enabled: enabled, Events: ev, Board: health.NewBoard()})
+	require.NoError(t, err)
 	s.open = func(chan<- linkEvent) (links, error) { return fake, nil }
 	return s, fake, ev
 }
@@ -120,7 +121,7 @@ func newSim(t *testing.T, enabled bool) (*Simulator, *fakeLinks, *recordedEvents
 // ethernetState is a node with one scale-out Ethernet port, one front-end
 // Ethernet port and one IPoIB netdev.
 func ethernetState() *agent.State {
-	return &agent.State{NICs: nicstate.NICs{
+	return &agent.State{NetworkSurfaces: true, NICs: nicstate.NICs{
 		Instances: []nicstate.Instance{{Slot: "nic0", GPUs: []int32{0}}, {Slot: "frontend0"}},
 		Netdevs: []nicstate.Netdev{
 			{Name: "enp3s0f0np0", Function: "0000:03:00.0", Slot: "nic0", LinkLayer: nicstate.LinkLayerEthernet,
@@ -136,7 +137,7 @@ func ethernetState() *agent.State {
 // component is a /readyz component as the agent shows it.
 func component(s *Simulator, n string) health.Probe {
 	var p health.Probe
-	s.board.(*health.Board).Merge(&p)
+	s.board.Merge(&p)
 	return p.Components[n]
 }
 
@@ -189,7 +190,7 @@ func TestNothingRunsWithoutEthernetPortsOrWithTheGateOff(t *testing.T) {
 	}{
 		"gate off":   {false, ethernetState(), "off: the NodeNetworkSurfaces feature gate is off"},
 		"no slots":   {true, &agent.State{}, "off: the profile declares no NIC slots"},
-		"InfiniBand": {true, &agent.State{NICs: nicstate.NICs{Instances: []nicstate.Instance{{Slot: "nic0"}}}}, "off: no Ethernet ports, the node's NICs run InfiniBand"},
+		"InfiniBand": {true, &agent.State{NetworkSurfaces: true, NICs: nicstate.NICs{Instances: []nicstate.Instance{{Slot: "nic0"}}}}, "off: no Ethernet ports, the node's NICs run InfiniBand"},
 	} {
 		t.Run(caseName, func(t *testing.T) {
 			t.Parallel()
@@ -377,6 +378,42 @@ func TestADeletedPortIsCreatedAgain(t *testing.T) {
 	s.linkEvents <- linkEvent{Name: "enp3s0f0np0", Far: true, Deleted: true}
 	require.Eventually(t, func() bool { return fake.creates("enp3s0f0np0") == 2 }, time.Second, time.Millisecond)
 	require.True(t, component(s, name).OK)
+}
+
+// A port Run adds to the live-ports file requeues, so the parts that read
+// the file during a reconcile see it; one it creates again without changing
+// the file doesn't.
+func TestAPortThatJoinsTheFileLaterRequeues(t *testing.T) {
+	t.Parallel()
+	s, fake, _ := newSim(t, true)
+	s.check = 10 * time.Millisecond
+	fake.setForeign("enp3s0f0np0", true)
+	require.NoError(t, s.Stage(t.Context(), ethernetState()))
+	runSim(t, s)
+	requeued := func() bool {
+		select {
+		case <-s.Requeue():
+			return true
+		default:
+			return false
+		}
+	}
+	require.Never(t, requeued, 50*time.Millisecond, time.Millisecond, "Stage's own file doesn't requeue")
+
+	fake.setForeign("enp3s0f0np0", false)
+	require.Eventually(t, requeued, time.Second, time.Millisecond)
+	require.Len(t, readPorts(t, s), 2)
+
+	fake.set("enP22p1s0f0np0", nil)
+	require.Eventually(t, func() bool { return fake.creates("enP22p1s0f0np0") == 2 }, time.Second, time.Millisecond)
+	require.Never(t, requeued, 50*time.Millisecond, time.Millisecond, "the file still lists it")
+}
+
+// Without the agent's board, the netdev component would never reach /readyz.
+func TestNewNeedsTheBoard(t *testing.T) {
+	t.Parallel()
+	_, err := New(host.New(t.TempDir()), Options{Enabled: true})
+	require.ErrorContains(t, err, "Board is required")
 }
 
 // A port that couldn't be created is created once the link in its way goes.

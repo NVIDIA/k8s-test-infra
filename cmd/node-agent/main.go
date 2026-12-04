@@ -305,16 +305,24 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	events, stopEvents := podEvents(log)
 	defer stopEvents()
 
+	// Fail-open surfaces publish their /readyz components here.
+	board := health.NewBoard()
+	netdevSim, err := netdev.New(h, netdev.Options{
+		Enabled:         features.Enabled(features.NodeNetworkSurfaces),
+		Events:          events,
+		Board:           board,
+		StagingLockPath: cmd.String("staging-lock-path"),
+	})
+	if err != nil {
+		return err
+	}
 	a := agent.New(agent.Config{
+		Board: board,
 		Simulators: []agent.Simulator{
 			numaSimulator,
 			gpudriver.New(h),
 			pcibus.New(h, pcibus.Options{}),
-			netdev.New(h, netdev.Options{
-				Enabled:         features.Enabled(features.NodeNetworkSurfaces),
-				Events:          events,
-				StagingLockPath: cmd.String("staging-lock-path"),
-			}),
+			netdevSim,
 			crisim.New(h, criOpts),
 			imex.New(h, imex.Options{
 				ProvidedDir:     cmd.String("imex-provided-dir"),

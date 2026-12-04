@@ -66,9 +66,9 @@ const checkInterval = 30 * time.Second
 const lockTimeout = 10 * time.Second
 
 var (
-	_ agent.Simulator         = (*Simulator)(nil)
-	_ agent.Daemon            = (*Simulator)(nil)
-	_ agent.ComponentReporter = (*Simulator)(nil)
+	_ agent.Simulator = (*Simulator)(nil)
+	_ agent.Daemon    = (*Simulator)(nil)
+	_ agent.Requeuer  = (*Simulator)(nil)
 )
 
 // Options configures the simulator.
@@ -81,6 +81,9 @@ type Options struct {
 	NodeNetNS string
 	// Events records Events on the agent's pod; nil records none.
 	Events agent.Events
+	// Board is where the netdev component of /readyz goes, the board the
+	// agent serves. It is required: New fails without it.
+	Board *health.Board
 	// StagingLockPath is the agent's staging lock (package staginggate),
 	// which Run holds while it changes ports between reconciles, as the
 	// agent does while it stages; empty takes no lock.
@@ -92,10 +95,12 @@ type Simulator struct {
 	path   string // the live-ports file
 	opts   Options
 	events agent.Events
-	// board is where the netdev component of /readyz goes: the agent's,
-	// once UseComponents gives it, and a board of the simulator's own until
-	// then.
-	board health.Setter
+	// board is where the netdev component of /readyz goes.
+	board *health.Board
+	// requeue asks the agent to reconcile again after Run changed the
+	// live-ports file, so the parts that read it during a reconcile see
+	// the change.
+	requeue chan struct{}
 	// open opens the links, and exclusive takes the staging lock; tests
 	// replace them.
 	open      func(events chan<- linkEvent) (links, error)
@@ -133,8 +138,12 @@ type Simulator struct {
 	reported string
 }
 
-// New returns a netdev Simulator.
-func New(h *host.Host, opts Options) *Simulator {
+// New returns a netdev Simulator. It fails without opts.Board, so a
+// simulator whose component /readyz wouldn't show is never built.
+func New(h *host.Host, opts Options) (*Simulator, error) {
+	if opts.Board == nil {
+		return nil, errors.New("netdev: Options.Board is required")
+	}
 	if opts.NodeNetNS == "" {
 		opts.NodeNetNS = DefaultNodeNetNS
 	}
@@ -146,13 +155,14 @@ func New(h *host.Host, opts Options) *Simulator {
 		path:       liveports.Path(h.Root),
 		opts:       opts,
 		events:     events,
-		board:      health.NewBoard(),
+		board:      opts.Board,
+		requeue:    make(chan struct{}, 1),
 		linkEvents: make(chan linkEvent, 256),
 		check:      checkInterval,
 		exclusive:  exclusive,
 	}
 	s.open = func(ev chan<- linkEvent) (links, error) { return openLinks(opts.NodeNetNS, ev) }
-	return s
+	return s, nil
 }
 
 func exclusive(ctx context.Context, path string) (io.Closer, error) {
@@ -168,9 +178,10 @@ type noEvents struct{}
 func (noEvents) Warning(string, string) {}
 func (noEvents) Normal(string, string)  {}
 
-// UseComponents takes where the netdev component of /readyz goes; the agent
-// calls it before any Stage.
-func (s *Simulator) UseComponents(c health.Setter) { s.board = c }
+// Requeue delivers a value each time Run changes the live-ports file, as
+// when it creates a lost port again; requests coalesce until the agent takes
+// one.
+func (s *Simulator) Requeue() <-chan struct{} { return s.requeue }
 
 // Name returns the simulator's stable identifier.
 func (s *Simulator) Name() string { return name }
@@ -199,7 +210,7 @@ func (s *Simulator) desired(state *agent.State) ([]liveports.Port, string) {
 	switch {
 	case !s.opts.Enabled:
 		return nil, "off: the NodeNetworkSurfaces feature gate is off"
-	case state.NICs.Empty():
+	case !state.NetworkSurfaces:
 		return nil, "off: the profile declares no NIC slots"
 	}
 	var ports []liveports.Port
@@ -528,7 +539,8 @@ func (s *Simulator) moved(existing map[string]link) string {
 // has no link at all on its own, which changes no file, and reconciles under
 // the staging lock, as Stage does, only when the live-ports file has to
 // change: NRI makes no decision while the lock is held, so a port that stays
-// blocked must not take it on every check.
+// blocked must not take it on every check. A changed file then requeues, so
+// the parts that read it during a reconcile see the ports it now lists.
 func (s *Simulator) resync(ctx context.Context) {
 	if !s.repair() {
 		return
@@ -552,9 +564,16 @@ func (s *Simulator) resync(ctx context.Context) {
 	if !s.staged {
 		return
 	}
+	before := s.written
 	s.failed = s.reconcile(s.want)
 	s.report()
 	s.publish()
+	if !bytes.Equal(before, s.written) {
+		select {
+		case s.requeue <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // repair creates each declared port that has no link of either end, and says

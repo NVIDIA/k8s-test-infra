@@ -62,6 +62,10 @@ type Config struct {
 	// Events records what an operator should see on the node agent's pod.
 	// Nil records nothing.
 	Events Events
+	// Board holds the components of fail-open surfaces, which Readiness
+	// shows without failing; the parts that set them get it at
+	// construction. Nil gives the agent a board of its own.
+	Board *health.Board
 }
 
 // Events records Kubernetes Events on the node agent's pod.
@@ -108,13 +112,11 @@ func New(cfg Config) *Agent {
 		stagingLockPath:  cfg.StagingLockPath,
 		enrichRetryFirst: enrichRetryFirst,
 		events:           cfg.Events,
-		board:            health.NewBoard(),
+		board:            cfg.Board,
 		started:          make(map[string]bool),
 	}
-	for _, sim := range a.simulators {
-		if r, ok := sim.(ComponentReporter); ok {
-			r.UseComponents(a.board)
-		}
+	if a.board == nil {
+		a.board = health.NewBoard()
 	}
 	if a.events == nil {
 		a.events = noEvents{}

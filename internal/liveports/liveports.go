@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package liveports is the live-ports file: the simulated Ethernet ports that
-// exist on a node right now, as the node agent's netdev simulator writes them
-// and the NRI plugin reads them. While the node agent is staged, a port is
-// listed only while its network interface is in the node's network
-// namespace, so a reader can rely on every listed name being a real link
-// there. When the agent dies, as on a SIGKILL, the kernel removes the
-// interfaces at once, but the file keeps its lines until the next agent's
-// first Stage empties or rewrites it. A reader therefore checks the agent's
-// /stagedz first, as the NRI plugin does: it stays closed until then.
+// exist on a node right now, as the node agent's netdev simulator writes them.
+// While the node agent is staged, a port is listed only while its network
+// interface is in the node's network namespace, so a reader can rely on every
+// listed name being a real link there. When the agent dies, as on a SIGKILL,
+// the kernel removes the interfaces at once, but the file keeps its lines
+// until the next agent's first Stage empties or rewrites it. A part of the
+// agent reads it during a reconcile, after Stage; any other reader checks the
+// agent's /stagedz first, which stays closed until then.
 //
 // The file sits at RelPath under the node agent's host path, one line per
 // port:
