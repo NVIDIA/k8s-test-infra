@@ -270,12 +270,14 @@ var _ = Describe("nvml-mock node-wide NRI injection", Label("nri"), Ordered, fun
 
 			// #1454. A node daemon that mounts the node's /sys and carries the
 			// opt-in label finds the simulated GPUs at /proc/driver/nvidia,
-			// read-only, on a profile with NIC slots. Without the label, or on a
-			// profile without NIC slots, it keeps the node's own /proc/driver,
-			// which on a Kind node has no nvidia entry.
+			// read-only, on a profile with NIC slots. Without the label, on a
+			// profile without NIC slots, or with the NodeNetworkSurfaces gate
+			// off, it keeps the node's own /proc/driver, which on a Kind node
+			// has no nvidia entry.
 			It("shows the simulated GPUs at /proc/driver to selected node daemons", Label("host-sys"), func(ctx SpecContext) {
 				node := workers[0]
-				if p.DeclaresNICSlots() {
+				served := config.NodeNetworkSurfaces() && p.DeclaresNICSlots()
+				if served {
 					waitProcfsHookServing(ctx, node.Container)
 				}
 
@@ -287,10 +289,10 @@ var _ = Describe("nvml-mock node-wide NRI injection", Label("nri"), Ordered, fun
 
 				selected := nriHostSysWorkload("nri-host-sys-selected", node.Name, true)
 				selectedPod := applyNRIWorkload(ctx, h, selected.Render(), selected.Name)
-				if !p.DeclaresNICSlots() {
+				if !served {
 					res, err := h.Kube.ExecSh(ctx, selectedPod, `test ! -e /proc/driver/nvidia`)
 					Expect(err).NotTo(HaveOccurred(),
-						"a profile without NIC slots must not serve /proc/driver, even to a selected pod:\n%s", res.Combined())
+						"a profile without NIC slots, or the gate off, must not serve /proc/driver, even to a selected pod:\n%s", res.Combined())
 					return
 				}
 				res, err = h.Kube.ExecSh(ctx, selectedPod,

@@ -49,7 +49,9 @@ func Adjust(cfg Config, container Container) (Adjustment, bool) {
 	return adjustment, true
 }
 
-// build adds each selected surface to one adjustment.
+// build puts every selected surface into one adjustment, because NRI takes a
+// single adjustment from the plugin per container: a container selected for
+// GPUs and as a node daemon gets both in it.
 func build(cfg Config, container Container, sel selection) Adjustment {
 	// IMEX channels are plain device nodes. Mounting the overlay for them alone
 	// would let mock NVML enumerate every GPU on the node.
