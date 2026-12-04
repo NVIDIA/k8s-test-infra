@@ -393,6 +393,13 @@ The live-ports file, the delivery and the frame sender stay as they are.
 After a SIGKILL, a stale `lldpd` socket costs Topograph one failed refresh; it
 keeps its previous record and succeeds on the next one.
 
+The integration run measured the cost: a selected container that is running
+when the agent restarts or is upgraded drops from 18 to 0 `device` links, while
+`/readyz` stays green. This lifecycle stays. Selected node daemons must be
+restarted after an agent restart or upgrade, and the user docs say so. The NRI
+plugin reports it: a Warning Event names the running selected containers whose
+ports were re-created after they started.
+
 #### D9. The node's `lldpd`
 
 `lldpcli` 1.0.18 against `lldpd` 1.0.23 returns an empty list with exit 0, and
