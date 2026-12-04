@@ -48,7 +48,7 @@ link, and serves the result to selected node daemons that read the host's
 `/sys` and `/proc`. Each choice below lists its options with pros and cons and
 tags the recommended one. Prototypes ran the recommended options for
 D1–D13 and D17 ([Appendix A](#appendix-a-validation)); D14, D15 and D16 are
-policy and test-harness choices that weren't prototyped. D19–D25 settle
+policy and test-harness choices that weren't prototyped. D19–D26 settle
 questions that the tracks had each answered their own way, found when all
 M1 changes first ran together on Kind.
 
@@ -199,6 +199,7 @@ the domain move applies only to nodes with NIC slots ([D5](#d5-pci-addresses-on-
 | D23 | The e2e's NIC side | A fixed slot→address table; only the recorded domain move applied | Decided |
 | D24 | Where the code and this MEP disagreed | Fix the text: the tier decides, no rescan, a host NIC is a note | Decided |
 | D25 | What the gate changes on a GPU-only node | Nothing | Decided |
+| D26 | Simulated RDMA devices in a pod's `/sys/class` | Merge `class/infiniband` and `class/infiniband_verbs`; simulated wins a clash and `sys-overlay` reports it | Decided |
 
 ### Rendering the NIC tree
 
@@ -454,19 +455,19 @@ the node's own entries must stay live.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **"Ports" mode: overlay Mokka's layer over `devices` and `bus/pci/devices`, bind the kernel's `devices/virtual` back, and one small overlay per simulated port that adds its `device` link** (recommended) | Host netdevs stay on the kernel's sysfs and never go stale; NFD keeps all host labels, node_exporter is unchanged; no agent refresh loop | 3 + ports mounts per consumer; a port re-created after the consumer started has no `device` link until it restarts, so an agent restart takes them away from a running consumer ([D8](#d8-link-lifecycle-across-agent-restarts)) |
+| **"Ports" mode: overlay Mokka's layer over `devices` and `bus/pci/devices`, bind the kernel's `devices/virtual` back, and one small overlay per simulated port that adds its `device` link** (recommended) | Host netdevs stay on the kernel's sysfs and never go stale; NFD keeps all host labels, node_exporter is unchanged; no agent refresh loop 3 + ports mounts per consumer, 5 + ports with [D26](#d26-simulated-rdma-devices-in-a-pods-sysclass); a port re-created after the consumer started has no `device` link until it restarts, so an agent restart takes them away from a running consumer ([D8](#d8-link-lifecycle-across-agent-restarts)) |
 | One overlay over all of `/sys/devices` | Two mounts | A host netdev deleted and re-created under the same name returns `Stale file handle` |
 | Replace `class/net` with an agent-kept link directory | Follows new ports live | Loses regular files such as `bonding_masters`; needs a netlink watcher |
 | Per-entry bind mounts (earlier PoC) | Works without overlayfs | 2 + 21 mounts on a small VM; a refresh loop; new ports unseen until restaged |
 | Overmount the node's own `/sys` (harness) | No NRI work | Changes every pod on the node; static copy misses new links |
 
-In this mode `class/net` and `class/infiniband` stay the kernel's. A hostPath
-consumer reaches a simulated port through the `device` link that its per-port
-overlay adds, and a simulated RDMA device through its PF,
-`bus/pci/devices/<bdf>/infiniband/<name>`. That is the path Topograph and
-`rdma_topo` read; Topograph looks in `class/infiniband` only as a fallback
-when no name matches. A merged `class/infiniband` is not part of M1 (Open
-Questions).
+What the merged `/sys` covers: the PCI tree (`devices` and `bus/pci/devices`),
+one entry per simulated port, and `class/infiniband` and
+`class/infiniband_verbs` ([D26](#d26-simulated-rdma-devices-in-a-pods-sysclass)). A hostPath consumer reaches a simulated port
+through the `device` link that its per-port overlay adds, and a simulated RDMA
+device either through its PF, `bus/pci/devices/<bdf>/infiniband/<name>`, which
+is the path Topograph and `rdma_topo` read, or by name in `class/infiniband`.
+`class/net` stays the kernel's: simulated ports are real interfaces there.
 
 Agent rules:
 
@@ -539,7 +540,7 @@ and a Warning Event when it degrades, besides the log line:
 | `rdma-source` | Never; it reports `legacy` or `nic-slots` (D2) |
 | `netdev` | A declared port couldn't be created (D6, D8) |
 | `lldp` | `lldpd` isn't running, or a scale-out port has no named neighbor (D7, D9) |
-| `sys-overlay` | The kernel refuses sysfs as an overlay lower layer, so no merged `/sys` is served (D12), or a listed port has no `device` link yet (D22) |
+| `sys-overlay` | The kernel refuses sysfs as an overlay lower layer, so no merged `/sys` is served (D12); a listed port has no `device` link yet (D22); or a simulated entry in `class/infiniband` or `class/infiniband_verbs` clashes with a host one, named in the reason while it keeps serving (D26) |
 | `procfs-hook` | The hook isn't installed, or timed out on a container (D13) |
 
 All six components are listed under `components` in the agent's `/readyz`
@@ -642,7 +643,7 @@ green.
 | Point | Decision |
 |---|---|
 | With the `MOCK_IB` tier `off`, the new path drops the RDMA devices; this MEP said the tier doesn't decide | **Keep the code; fix the text.** The tier decides whether RDMA devices are shown, on both paths; the path decides where they come from ([D1](#d1-who-renders-the-nic-sysfs-tree), [D2](#d2-legacy-infiniband-block-during-the-transition)) |
-| A visible host Mellanox NIC was only logged; this MEP said it degrades `pci-domains` | **Keep the code; fix the text.** `pci-domains` stays `ok: true` with a note, plus the `HostNICVisible` Warning Event. Nothing joins a host NIC to the simulated devices: after the domain move they sit in different PCI domains, and pairing goes only through declared switch ports and the VPD `V3` UUID. The one real overlap, no free domain, already degrades `pci-domains` through `PCIDomainClash` ([D5](#d5-pci-addresses-on-a-host-that-uses-the-same-domain)). Degrading on a host NIC flagged healthy nodes and failed the e2e on hosts with a ConnectX card. Still to check for track 3: a host `mlx5_*` device or netdev with the same name as a simulated one in the merged `/sys/class` |
+| A visible host Mellanox NIC was only logged; this MEP said it degrades `pci-domains` | **Keep the code; fix the text.** `pci-domains` stays `ok: true` with a note, plus the `HostNICVisible` Warning Event. Nothing joins a host NIC to the simulated devices: after the domain move they sit in different PCI domains, and pairing goes only through declared switch ports and the VPD `V3` UUID. The one real overlap, no free domain, already degrades `pci-domains` through `PCIDomainClash` ([D5](#d5-pci-addresses-on-a-host-that-uses-the-same-domain)). Degrading on a host NIC flagged healthy nodes and failed the e2e on hosts with a ConnectX card. Name clashes in `/sys/class`: [D26](#d26-simulated-rdma-devices-in-a-pods-sysclass) |
 | Domains aren't rescanned on an unchanged resync; this MEP said they are | **Keep the code; fix the text.** Domains are chosen at start and when the declaration changes; a host device added later is seen after the agent restarts ([D5](#d5-pci-addresses-on-a-host-that-uses-the-same-domain)) |
 
 #### D25. What the gate changes on a GPU-only node
@@ -656,6 +657,25 @@ Goals say GPU-only users see no change.
 |---|---|---|
 | **Nothing changes on a GPU-only node: the kernel files and the mount follow [D20](#d20-one-rule-for-this-node-gets-the-network-surfaces)'s rule. Wider kernel-file fidelity for GPU-only profiles becomes its own change later** (recommended, decided) | Matches the Goals; gate on and gate off are identical on GPU-only nodes, which the e2e can assert | GPU-only nodes wait for the kernel files |
 | Keep the kernel files on every node; fix the Goals | GPUs look more real everywhere today | GPU-only users see a change |
+
+#### D26. Simulated RDMA devices in a pod's `/sys/class`
+
+The merged `/sys` first covered only the PCI tree and one entry per port, and
+every `/sys/class/*` stayed the node's own. A selected pod therefore never saw
+the simulated RDMA devices in `class/infiniband` or `class/infiniband_verbs`: it
+saw the host's (a real `mlx5_0` on a host with a ConnectX card), or nothing.
+The simulated devices were reachable only through their PCI path. `class/net`
+is fine: simulated ports are real interfaces.
+
+| Option | Pros | Cons |
+|---|---|---|
+| **Merge `class/infiniband` and `class/infiniband_verbs` too. The renderer writes their links into the rendered tree, `sys-overlay` copies them, and the NRI plugin adds two overlays with the simulated layer on top. On a name clash the simulated entry wins (the pod is meant to see the simulated node; the host device stays reachable by its PCI path), and `sys-overlay` reports `ok: false` naming the clashing entries and keeps serving** (recommended, decided) | A pod sees the same RDMA devices as a direct reader of the rendered tree; tools that start from `class/infiniband` work in M1 | Two more overlays; depends on the renderer writing the class links |
+| Keep `/sys/class` the node's; document the PCI path | No work | Pods see the host's RDMA devices, or none, under the class names |
+| Number simulated devices after the host's | No clash | Stops matching the capture |
+
+The NRI plugin and `sys-overlay` treat an interface as a simulated port only if
+it carries `netdev`'s alias, as for the per-port overlays
+([D12](#d12-merging-simulated-entries-into-a-hostpath-sys)).
 
 ### Test plan
 
@@ -703,7 +723,7 @@ are PCI work.
 | 2 | [#1434](https://github.com/NVIDIA/k8s-test-infra/issues/1434) RDMA devices on their NICs, one renderer | Each RDMA device (`mlx5_0`…) points to its NIC's PCI function, as in Linux. On nodes whose profile declares NIC slots, `pcibus` draws the whole NIC tree through a new `nicsysfs` library and `ib` only writes runtime values such as LIDs, which survive a re-render. Every other node, and every node with the gate off, keeps today's `ib` code untouched; the agent reports which path a node runs, and today's InfiniBand tests keep running on the legacy path | [D1](#d1-who-renders-the-nic-sysfs-tree) on the new path, one renderer draws the whole NIC tree and `ib` only fills in runtime values<br>[D2](#d2-legacy-infiniband-block-during-the-transition) profiles with NIC slots take the new path; today's `ib` code stays, unchanged, for every other node and when the gate is off<br>[D3](#d3-runtime-values-across-a-re-render) values set at runtime, such as LIDs, survive a re-render<br>[D4](#d4-front-end-nics) front-end NICs are shown as devices but get no switch | [One renderer](#one-renderer-and-runtime-values) |
 | 2 | [#265](https://github.com/NVIDIA/k8s-test-infra/issues/265) PCIe topology tracker | Checks what M1 leaves open and records it on the tracking issue; no code | — | — |
 | 3 | [#1454](https://github.com/NVIDIA/k8s-test-infra/issues/1454) Who gets the view, and GPU `/proc` | Picks the pods that get the simulated view: they mount the node's `/sys` and carry a Mokka label or match a selector in chart values. Gives them `/proc/driver/nvidia`, where static Go programs read GPU UUIDs, through a hardened container hook that never fails a container | [D11](#d11-which-containers-get-the-simulated-surfaces) only pods that mount the node's `/sys` and opt in get the view<br>[D13](#d13-gpu-procfs-for-static-go-readers) a hardened hook adds `/proc/driver` for static Go readers | [Merged `/sys` and GPU procfs](#merged-sys-and-gpu-procfs); MEP-0005's hook ([PR #916](https://github.com/NVIDIA/k8s-test-infra/pull/916)) |
-| 3 | [#1442](https://github.com/NVIDIA/k8s-test-infra/issues/1442) Merged `/sys` | Those pods see the simulated PCI tree merged into the node's `/sys`, and each simulated interface gets its `device` link to its NIC, while host devices stay live | [D12](#d12-merging-simulated-entries-into-a-hostpath-sys) merge into the host's `/sys` without hiding host entries | [Merged `/sys` and GPU procfs](#merged-sys-and-gpu-procfs); [Node integration](#node-integration-and-lifecycle) |
+| 3 | [#1442](https://github.com/NVIDIA/k8s-test-infra/issues/1442) Merged `/sys` | Those pods see the simulated PCI tree, `class/infiniband` and `class/infiniband_verbs` merged into the node's `/sys`, and each simulated interface gets its `device` link to its NIC, while host devices stay live | [D12](#d12-merging-simulated-entries-into-a-hostpath-sys) merge into the host's `/sys` without hiding host entries | [Merged `/sys` and GPU procfs](#merged-sys-and-gpu-procfs); [Node integration](#node-integration-and-lifecycle) |
 | 4 | [#1440](https://github.com/NVIDIA/k8s-test-infra/issues/1440) Ports as network interfaces | A new `netdev` simulator creates a veth per Ethernet port with the declared name and MAC; the far ends live in a namespace the agent holds; ports go away with the agent and come back when it starts; it publishes the list of live ports for track 3 | [D6](#d6-ethernet-port-mechanism) each Ethernet port is a veth<br>[D8](#d8-link-lifecycle-across-agent-restarts) ports die with the agent and come back when it starts<br>[D18](#d18-who-owns-the-nodes-network-objects) a new `netdev` simulator owns ports and LLDP | [Node integration](#node-integration-and-lifecycle); [LLDP over veth](#lldp-over-veth) |
 | 4 | [#1447](https://github.com/NVIDIA/k8s-test-infra/issues/1447) LLDP neighbors | Each port's switch comes from a peer field in the state, filled by a stand-in for now; the agent sends that switch's LLDP announcements on the far ends; one `lldpd` on the node records them for consumers; the node is ready once every scale-out port has a neighbor | [D4](#d4-front-end-nics) front-end NICs are shown as devices but get no switch<br>[D7](#d7-who-sends-the-switch-side-of-lldp) the agent sends the switch's LLDP frames itself<br>[D9](#d9-the-nodes-lldpd) one `lldpd` 1.0.18 per node, with a Mokka-owned socket<br>[D10](#d10-stand-in-switch-names) each port's switch is a field in the state; a stand-in fills it for now | [LLDP over veth](#lldp-over-veth) |
 | 5 | [#1455](https://github.com/NVIDIA/k8s-test-infra/issues/1455) Topograph e2e | Checks every health component is up, then installs pinned, unmodified Topograph on Kind with `gb300` on Ethernet and checks each scale-out NIC's GPU against the fixed crosswise table from the capture, its switch, front-end NICs absent, and a port flap. Stops with a clear message if the node has `bonding_masters` | [D4](#d4-front-end-nics) front-end NICs are shown as devices but get no switch<br>[D14](#d14-classnetbonding_masters) `bonding_masters`: Topograph fixes it; the e2e reports it clearly<br>[D16](#d16-pinning-topograph-in-the-e2e) pin Topograph in a lock file; check pairs against a fixed table from the capture | [Topograph harness](#topograph-harness); [Node integration](#node-integration-and-lifecycle) |
@@ -751,11 +771,6 @@ such as hiding `bonding_masters` from consumers.
 - What to ask MEP-0005 ([PR #916](https://github.com/NVIDIA/k8s-test-infra/pull/916)): update its motivation for GPU Operator v26.7.3, treat node-wide procfs as a later widening of the same hook, and say hostPath `/sys` delivery belongs to MEP-0014 (D13).
 - CRI-O and crun for the procfs hook (D13).
 - Whether the values selector in D11 stays once Topograph renders `podLabels`.
-- Whether a host `mlx5_*` device or netdev can share a name with a simulated
-  one in the merged `/sys/class` on a host with its own Mellanox NIC ([D24](#d24-where-the-code-and-this-mep-disagreed)).
-- Whether the merged `/sys` also needs a `class/infiniband` view that keeps the
-  host's entries, for hostPath consumers that look RDMA devices up by class
-  rather than through their PCI function (D12). No M1 consumer does.
 - Gaps to raise with Topograph, none posted yet: `bonding_masters` (D14); an
   Ethernet PF without RDMA maps to `none`; an empty `lldpcli` reply passes
   silently (D9); one unreadable VPD fails the node; the docs say Pod Security
