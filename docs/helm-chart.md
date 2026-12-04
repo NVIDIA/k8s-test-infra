@@ -396,6 +396,12 @@ $ cat /var/lib/nvml-mock/sys/devices/pci0000:00/0000:07:00.0/numa_node
 0
 ```
 
+The driver root mirrors a node root, so the simulator renders the same tree a
+second time under it, at `/var/lib/nvml-mock/driver/sys/...`, for consumers that
+see the node only through the driver root. See
+[PCIe Root Complex (DRA driver)](#pcie-root-complex-dra-driver) for how the NVIDIA
+DRA driver can read it.
+
 ### Defaults per profile
 
 | Profile | Root complexes | NUMA nodes | GPUs per root | NVSwitch bridges |
@@ -1330,8 +1336,17 @@ The driver resolves PCIe root complex topology by `readlink()`-ing
 `/sys/bus/pci/devices/{busID}`, and it is a Go binary, so `libmockfs.so` cannot
 redirect that read to the rendered tree. A container served the `nvidia.com/gpu`
 CDI spec gets the tree at that path and resolves the root; one the mock does not
-serve reads the node's real sysfs and logs the warning above. GPUs are fully
-allocatable either way — only the `dra.k8s.io/pcieRoot` attribute is affected.
+serve reads the node's real sysfs and logs the warning above. The GPU kubelet
+plugin is such a container: with `PassthroughSupport` off it sees the node only
+through the driver root. GPUs are fully allocatable either way; only the
+`resource.kubernetes.io/pcieRoot` and `numaNode` attributes are affected.
+
+The driver root mirrors a node root and carries the tree at `sys/`, so the
+plugin publishes both attributes once `NVIDIA_DRA_SYSFS_ROOT=/driver-root/sys`
+points it there. A real node does not set that variable, so it is an interim
+override, not part of the default install; the
+[DRA guide](guides/dra.md#optional-pcie-roots-and-numa-nodes-interim-override)
+shows it.
 
 **What its absence blocks:** DRA topology-aware scheduling that uses `pcieRoot`
 to align devices on the same PCIe root complex — for example, co-scheduling a GPU
@@ -1339,7 +1354,8 @@ with an SR-IOV virtual function (VF) from the same root for optimal data path
 locality. Without `pcieRoot`, ResourceClaims that express cross-device topology
 constraints cannot be validated.
 
-Confirming the attribute end-to-end against the pinned driver version is tracked
+The `dra-topology` e2e spec checks both attributes against the pinned driver
+version with that override applied; topology-aware scheduling on them is tracked
 in [#265](https://github.com/NVIDIA/k8s-test-infra/issues/265). Note the upstream
 constraint the shape of the tree has to satisfy: `deviceattribute` rejects a
 symlink whose resolved target does not start with `devices/pci`, so the mock's
@@ -1379,7 +1395,8 @@ docker exec "$NODE_CONTAINER" cat /var/lib/nvml-mock/driver/config/config.yaml
 kubectl -n nvidia logs -l app.kubernetes.io/name=dra-driver-nvidia-gpu --tail=100
 ```
 
-**PCIe root warnings from DRA driver**: See [Known Limitations](#known-limitations).
+**PCIe root warnings from DRA driver**: The GPU kubelet plugin is reading the
+node's real sysfs; see [PCIe Root Complex (DRA driver)](#pcie-root-complex-dra-driver).
 
 **Privileged pods blocked**: Your cluster may have PodSecurity or OPA/Gatekeeper
 policies blocking `privileged: true` or `hostPID: true`. KIND allows both by

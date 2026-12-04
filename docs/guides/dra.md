@@ -94,6 +94,35 @@ kubectl get resourceslices -o json | jq '[.items[].spec.devices // [] | length] 
 
 Each device the driver publishes came from Mokka answering NVML on that node.
 
+### Optional: PCIe roots and NUMA nodes (interim override)
+
+With the install above, the GPUs publish no `resource.kubernetes.io/pcieRoot`
+or `numaNode`. The GPU kubelet plugin reads both from its own `/sys`, which
+lists the node's real devices and none of Mokka's. Mokka mirrors its PCI tree
+into the driver root, at `/var/lib/nvml-mock/driver/sys`, as a node root holds
+`/sys`, and the plugin's `NVIDIA_DRA_SYSFS_ROOT` variable can point it there.
+
+A real node does not set this variable, so treat it as an interim override, to
+drop once the plugin reads the tree at its own `/sys`. It needs Mokka 0.9.0 or
+later, or a build from main.
+
+```bash
+helm upgrade nvidia-dra-driver nvidia/dra-driver-nvidia-gpu \
+  --version 0.5.0 \
+  --namespace nvidia \
+  --reuse-values \
+  --set 'kubeletPlugin.containers.gpus.env[0].name=NVIDIA_DRA_SYSFS_ROOT' \
+  --set 'kubeletPlugin.containers.gpus.env[0].value=/driver-root/sys' \
+  --wait --timeout 180s
+
+kubectl get resourceslices -o json | jq -c '.items[].spec.devices[]
+  | (.basic.attributes // .attributes)
+  | {bus: ."resource.kubernetes.io/pciBusID".string,
+     pcieRoot: ."resource.kubernetes.io/pcieRoot".string,
+     numaNode: ."resource.kubernetes.io/numaNode".int}'
+# {"bus":"0008:06:00.0","pcieRoot":"pci0008:00","numaNode":0} ... one line per GPU
+```
+
 ## Step 5 — Schedule a pod that claims a GPU
 
 ```bash

@@ -98,8 +98,10 @@ func (s *Simulator) Discard(_ context.Context) error {
 
 	// Emptied rather than removed: the CDI spec mounts these directories, and a
 	// container holding one keeps the inode it started with.
-	if err := pcisysfs.Clear(s.host.Root); err != nil {
-		errs = append(errs, fmt.Errorf("clear pci sysfs: %w", err))
+	for _, root := range []string{s.host.Root, s.host.RootPath(driverRootRelPath)} {
+		if err := pcisysfs.Clear(root); err != nil {
+			errs = append(errs, fmt.Errorf("clear pci sysfs under %s: %w", root, err))
+		}
 	}
 
 	// Remove staged shim files.

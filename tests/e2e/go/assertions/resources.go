@@ -87,6 +87,28 @@ func WaitResourceSlicePerNode(ctx context.Context, k *kube.Client, driver string
 		), "per-node %s ResourceSlice device count", driver)
 }
 
+// WaitResourceSliceTopology polls until every device driver publishes carries
+// resource.kubernetes.io/pcieRoot and numaNode, and each node's devices sit on
+// exactly wantNUMA. The driver resolves both from the PCI tree the node agent
+// renders under the driver root, so a missing attribute means that tree did
+// not reach the driver (#1373).
+func WaitResourceSliceTopology(ctx context.Context, k *kube.Client, driver string, wantNUMA []int, timeout, poll time.Duration) {
+	ginkgo.GinkgoHelper()
+	ginkgo.By(fmt.Sprintf("waiting for every %s device to publish pcieRoot and numaNode on NUMA nodes %v", driver, wantNUMA))
+	gomega.Eventually(func() ([]string, error) {
+		published, err := k.ResourceSliceGPUTopology(ctx, driver)
+		if err != nil {
+			return nil, err
+		}
+		devices := make([]DRADevice, 0, len(published))
+		for _, d := range published {
+			devices = append(devices, DRADevice{Node: d.Node, Device: d.Device, PCIeRoot: d.PCIeRoot, NUMANode: d.NUMANode})
+		}
+		return DRATopologyProblems(devices, wantNUMA), nil
+	}).WithContext(ctx).WithTimeout(timeout).WithPolling(poll).
+		Should(gomega.BeEmpty(), "%s ResourceSlice topology attributes", driver)
+}
+
 // WaitPodPhase polls until a pod reaches the given phase.
 func WaitPodPhase(ctx context.Context, k *kube.Client, ns, name, phase string, timeout, poll time.Duration) {
 	ginkgo.GinkgoHelper()

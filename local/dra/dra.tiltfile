@@ -11,12 +11,22 @@ _REPO_RESOURCE = 'nvidia'
 _CHART = 'nvidia/dra-driver-nvidia-gpu'
 _CHART_VERSION = '0.5.0'
 
+# The second file is an interim override the dra-topology spec needs and a real
+# node does not set; its header says when to drop it.
+_VALUES = [
+    'local/dra/dra-driver.values.yaml',
+    'local/dra/dra-driver.sysfs-root.values.yaml',
+]
+
 def install(nvml_mock_releases):
+    flags = ['--create-namespace', '--version', _CHART_VERSION, '--timeout', '300s']
+    for values in _VALUES:
+        flags += ['--values', values]
     helm_resource(
         'nvidia-dra-driver',
         _CHART,
         namespace='nvidia',
-        flags=['--create-namespace', '--version', _CHART_VERSION, '--values', 'local/dra/dra-driver.values.yaml', '--timeout', '300s'],
+        flags=flags,
         resource_deps=[_REPO_RESOURCE] + nvml_mock_releases,
         labels=['dra'],
     )

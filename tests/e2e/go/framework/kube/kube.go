@@ -754,10 +754,58 @@ func (c *Client) draAllocatedDevices(ctx context.Context, ref PodRef) ([]draDevi
 	return refs, nil
 }
 
-// draAttributes is a ResourceSlice device's attribute map; only string values
-// are read.
+// DRADeviceTopology is where one published device sits on its node, as the
+// driver resolved it from the node's PCI sysfs. An empty PCIeRoot or a nil
+// NUMANode means the driver published the device without that attribute.
+type DRADeviceTopology struct {
+	Node     string
+	Device   string
+	PCIeRoot string
+	NUMANode *int64
+}
+
+// ResourceSliceGPUTopology returns the PCIe root and NUMA node of every device
+// driver publishes. It reads the API server's preferred resource.k8s.io
+// version, as DRAAllocatedGPUUUIDs does.
+func (c *Client) ResourceSliceGPUTopology(ctx context.Context, driver string) ([]DRADeviceTopology, error) {
+	var published draSliceList
+	if err := c.getJSON(ctx, &published, "resourceslices.resource.k8s.io"); err != nil {
+		return nil, err
+	}
+	return published.topologyOf(driver), nil
+}
+
+// topologyOf reads the standard topology attributes off each device driver
+// publishes.
+func (l draSliceList) topologyOf(driver string) []DRADeviceTopology {
+	var devices []DRADeviceTopology
+	for _, it := range l.Items {
+		if it.Spec.Driver != driver {
+			continue
+		}
+		for _, d := range it.Spec.Devices {
+			attrs := d.Attributes
+			if attrs == nil {
+				attrs = d.Basic.Attributes
+			}
+			t := DRADeviceTopology{Node: it.Spec.NodeName, Device: d.Name}
+			if a, ok := attrs["resource.kubernetes.io/pcieRoot"]; ok && a.String != nil {
+				t.PCIeRoot = *a.String
+			}
+			if a, ok := attrs["resource.kubernetes.io/numaNode"]; ok {
+				t.NUMANode = a.Int
+			}
+			devices = append(devices, t)
+		}
+	}
+	return devices
+}
+
+// draAttributes is a ResourceSlice device's attribute map; only string and
+// int values are read.
 type draAttributes map[string]struct {
 	String *string `json:"string"`
+	Int    *int64  `json:"int"`
 }
 
 // DescribePod returns `kubectl describe pod` output (failure classification,
