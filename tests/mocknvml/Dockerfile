@@ -11,11 +11,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-ARG GOLANG_VERSION=1.27.4
 # Named by both the build and the runtime stage.
 ARG LIB_VERSION=550.54.15
 ARG GOPROXY=https://proxy.golang.org,direct
-FROM golang:${GOLANG_VERSION} AS lib-builder
+FROM golang:1.27.4@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666 AS lib-builder
 
 ARG GOPROXY
 ENV GOPROXY=${GOPROXY} \
@@ -47,7 +46,7 @@ ARG LIB_VERSION
 RUN make clean && make LIB_VERSION=${LIB_VERSION} BUILD_TAGS=nopadding
 
 # Build the test binary
-FROM golang:${GOLANG_VERSION} AS test-builder
+FROM golang:1.27.4@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666 AS test-builder
 
 ARG GOPROXY
 ENV GOPROXY=${GOPROXY} \
