@@ -124,10 +124,11 @@ inspect the remaining finalizers and control-plane logs, and resolve the reporte
 cleanup conflict. Do not force-remove finalizers.
 
 Verify the drain before changing the Helm release. The first command must
-produce no objects. The second must produce no Node names: it checks the two
-projection identity markers and any fields still owned by the
-`mokka-controller` server-side apply manager. A clique-only label owned by
-another manager is deliberately not treated as Mokka projection state.
+produce no objects. The second must produce no Node names: it lists the Nodes
+the control plane still assigns. A released Node keeps an unassigned
+`mokka.nvidia.com/sgpu-assignment` tombstone with its latest assignment
+generation, so a later assignment of that Node never reuses an older one; the
+next step removes the tombstones.
 
 ```bash
 kubectl get \
@@ -135,8 +136,7 @@ kubectl get \
   --no-headers \
   -o 'custom-columns=KIND:.kind,NAME:.metadata.name,FINALIZERS:.metadata.finalizers'
 
-kubectl get nodes --show-managed-fields=true \
-  -o go-template='{{range .items}}{{$node := .metadata.name}}{{if or (index .metadata.labels "mokka.nvidia.com/sgpu-assigned") (index .metadata.annotations "mokka.nvidia.com/sgpu-assignment")}}{{printf "%s\n" $node}}{{else}}{{range .metadata.managedFields}}{{if eq .manager "mokka-controller"}}{{printf "%s\n" $node}}{{end}}{{end}}{{end}}{{end}}'
+kubectl get nodes --selector=mokka.nvidia.com/sgpu-assigned --no-headers -o name
 ```
 
 Only after both checks are empty may the control plane be disabled or its
@@ -150,6 +150,19 @@ helm upgrade "$MOKKA_RELEASE" deployments/nvml-mock/helm/nvml-mock \
 
 # Or uninstall the complete nvml-mock release instead.
 helm uninstall "$MOKKA_RELEASE" --namespace "$MOKKA_NAMESPACE"
+```
+
+Then remove the tombstones, which nothing reads once the control plane is gone,
+and check that no field owned by the `mokka-controller` server-side apply
+manager remains. The second command must produce no Node names. A clique-only
+label owned by another manager is deliberately not treated as Mokka projection
+state.
+
+```bash
+kubectl annotate nodes --all mokka.nvidia.com/sgpu-assignment-
+
+kubectl get nodes --show-managed-fields=true \
+  -o go-template='{{range .items}}{{$node := .metadata.name}}{{range .metadata.managedFields}}{{if eq .manager "mokka-controller"}}{{printf "%s\n" $node}}{{end}}{{end}}{{end}}'
 ```
 
 Profiles, runtime policies, and the retained CRDs may remain for a later
@@ -290,8 +303,21 @@ For each successfully projected binding the control plane owns only:
 
 - `mokka.nvidia.com/sgpu-assigned=true`;
 - `nvidia.com/gpu.clique=<fabric UUID>.<clique ID>`;
-- `mokka.nvidia.com/sgpu-assignment`, compact JSON containing exact inventory,
-  rack, profile revision, coordinate, and Node UID data.
+- `mokka.nvidia.com/sgpu-assignment`, compact JSON containing the Node UID, its
+  assignment generation, the exact rack and coordinate, and the lowest rack
+  published generation a reader may serve with it.
+
+Each binding records the Node's assignment generation in
+`spec.nodes[].nodeRef.assignmentGeneration`, a counter that grows each time the
+Node is bound, moved or released. The control plane writes the annotation only
+after the rack's published state covers the binding, so a reader never pairs a
+new binding with older rack state. A profile or runtime policy change advances
+the rack's published state without writing the Node. When the control plane
+releases a Node, it removes the two labels and replaces the annotation with an
+unassigned tombstone that keeps the Node's latest assignment generation. If the
+leader stops between the rack and Node writes, the next leader finishes the
+change from what the rack and the Node store. An assignment generation never
+repeats or goes down.
 
 ## Override runtime state
 
@@ -375,9 +401,11 @@ metadata are reported and never overwritten. A runtime policy's `Accepted`
 condition names the reason it does not apply.
 
 Shrinking capacity, deleting an inventory or rack, losing eligibility, and
-replacing a Node UID remove the exact old projection before clearing a live
-binding. Cleanup removes only control-plane-owned keys whose assignment annotation
-still names that binding; incompatible values are preserved and retried. If the exact
+replacing a Node UID release the exact old projection before clearing a live
+binding: the release removes the control-plane-owned labels and leaves the
+tombstone. Cleanup releases only a projection whose assignment annotation still
+names that binding or an older state of its Node; incompatible values are
+preserved and retried. If the exact
 Node UID no longer exists, cleanup may proceed without touching a same-name
 replacement. The singleton ClusterRoleBinding ensures only the owning release
 has cluster permissions. Within that release, its namespace-local Lease
@@ -398,6 +426,4 @@ heartbeat-based reclamation, Node lease, or cross-rack switch graph. The only
 Lease is Kubernetes leader election. A rack's
 [published state](crd-reference.md#sgpurackpublication) in `SGPURack.status.published`
 advances when a Node is bound, moved or released, and when an inventory, profile
-or runtime policy change alters the inputs the rack's state is built from. The
-assignment generation in
-`spec.nodes[].nodeRef.assignmentGeneration` stays unset.
+or runtime policy change alters the inputs the rack's state is built from.

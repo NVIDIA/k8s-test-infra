@@ -402,6 +402,14 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 			return finishRackReconcile(key.InventoryName, &key, observed, result)
 		})
 	}
+	// A binding whose Node records a newer state, such as the tombstone of a
+	// cleanup the allocation took back, needs a new assignment generation. Group
+	// reconciles skip retained bindings, so the whole inventory is revisited.
+	resumeSupersededAssignment := func(outcome sgpuprojection.Outcome) {
+		if outcome.Reason == sgpuprojection.ReasonAssignmentSuperseded {
+			controller.queues.inventories.Add(outcome.InventoryName)
+		}
+	}
 	controller.reconcileProjection = func(ctx context.Context, key projectionKey) error {
 		var err error
 		switch key.mode {
@@ -420,11 +428,13 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 			if !key.fresh && projection.Ready(cleanupFor(rack, *slot, sgpurelease.NodeIneligible)) {
 				return nil
 			}
+			var outcome sgpuprojection.Outcome
 			if key.fresh {
-				_, err = projection.ProjectFresh(ctx, key.rackName, key.nodeIndex)
+				outcome, err = projection.ProjectFresh(ctx, key.rackName, key.nodeIndex)
 			} else {
-				_, err = projection.Project(ctx, key.rackName, key.nodeIndex)
+				outcome, err = projection.Project(ctx, key.rackName, key.nodeIndex)
 			}
+			resumeSupersededAssignment(outcome)
 			controller.queues.addStatus(statusKey{kind: statusRack, name: rack.Name, uid: rack.UID})
 			controller.queues.addStatus(statusKey{kind: statusInventory, name: rack.Spec.InventoryRef.Name, uid: rack.Spec.InventoryRef.UID})
 		case projectionCleanup:
@@ -473,6 +483,7 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 				}
 				return retryErr
 			})
+			resumeSupersededAssignment(outcome)
 			if err == nil && outcome.State == sgpuprojection.StateCleaned {
 				// Retiring or shrinking racks resumes in the inventory reconcile; a
 				// released binding only needs its group reallocated.
@@ -841,12 +852,13 @@ func processNext[T comparable](
 }
 
 // routineRequeue reports whether a reconciliation failed only because the
-// informer view moved while it ran; its rate-limited retry is routine rather
-// than a failure.
+// informer view moved while it ran or had not caught up with the API server;
+// its rate-limited retry is routine rather than a failure.
 func routineRequeue(err error) bool {
 	return errors.Is(err, sgpuinventory.ErrRackCacheStale) ||
 		errors.Is(err, sgpuinventory.ErrAllocationInputChanged) ||
-		errors.Is(err, sgpustatus.ErrManifestBehind)
+		errors.Is(err, sgpustatus.ErrManifestBehind) ||
+		errors.Is(err, sgpuprojection.ErrNodeCacheStale)
 }
 
 // keyField formats a queue key for log entries. %+v names the fields of plain
