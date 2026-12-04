@@ -53,6 +53,7 @@ compare="$(grep -m1 -F "[$version]: " "$changelog" | sed 's/^[^ ]* //')"
 
 nvml_mock="$(image_digest "ghcr.io/nvidia/nvml-mock:$version")"
 control_plane="$(image_digest "ghcr.io/nvidia/mokka-control-plane:$version")"
+kwok="$(image_digest "ghcr.io/nvidia/mokka-kwok:$version")"
 chart_nvml_mock="$(chart_digest nvml-mock)"
 chart_crds="$(chart_digest mokka-crds)"
 
@@ -61,7 +62,7 @@ SUMMARY
 
 ## Artifacts
 
-- \`ghcr.io/nvidia/nvml-mock:$version\` (\`$nvml_mock\`) and \`ghcr.io/nvidia/mokka-control-plane:$version\` (\`$control_plane\`): linux/amd64 and linux/arm64, signed with cosign (keyless), with SPDX SBOM attestations
+- \`ghcr.io/nvidia/nvml-mock:$version\` (\`$nvml_mock\`), \`ghcr.io/nvidia/mokka-control-plane:$version\` (\`$control_plane\`) and \`ghcr.io/nvidia/mokka-kwok:$version\` (\`$kwok\`): linux/amd64 and linux/arm64, signed with cosign (keyless), with SPDX SBOM attestations
 - \`oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock\` (\`$chart_nvml_mock\`) and \`oci://ghcr.io/nvidia/k8s-test-infra/chart/mokka-crds\` (\`$chart_crds\`), version $version, signed with cosign
 
 \`\`\`bash
@@ -75,7 +76,7 @@ cosign verify ghcr.io/nvidia/nvml-mock:$version \\
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 \`\`\`
 
-This tag moves \`nvml-mock:latest\` and both images' \`$minor\` tags to $version. \`mokka-control-plane:latest\` follows \`main\` builds.
+This tag moves \`nvml-mock:latest\` and the \`$minor\` tags of \`nvml-mock\` and \`mokka-control-plane\` to $version. \`mokka-control-plane:latest\` and \`mokka-kwok:latest\` follow \`main\` builds, and \`mokka-kwok\` has no \`$minor\` tag.
 
 ## Changelog
 
