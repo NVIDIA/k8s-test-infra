@@ -34,6 +34,7 @@ outlive a reconcile.
 | `fabricmanager` | A stand-in for `nv-fabricmanager`, which on a real NVSwitch platform must register GPUs before they are usable                                           |
 | `ib` | The RDMA device classes (`/sys/class/infiniband`, `infiniband_mad`, `infiniband_verbs`, `/dev/infiniband`), the IB shims and CLI tools, and the `mock-ib` daemon serving UMAD and verbs. On a node whose RDMA devices come from its NIC slots, the devices sit on their NICs' PCI functions; see [RDMA devices on their NICs](#rdma-devices-on-their-nics) |
 | `kernellog` | Announces injected Xids on the node's kernel log, the way a driver's printk does                                                                         |
+| `netdev` | On a profile with NIC slots, a [network interface per Ethernet port](#network-ports) in the node's network namespace, and the live-ports file that lists them |
 
 ### Which nvidia-smi a node runs
 
@@ -69,6 +70,56 @@ pinned checksum, so any source will do: Launchpad, the Ubuntu archive, or one
 added to the `NVIDIA_SMI_615_URLS` build argument. `make nvidia-smi-smoke` runs each of them
 against the mock NVML without a cluster.
 
+### Network ports
+
+On a node whose profile declares NIC slots, `netdev` turns each Ethernet port
+in the node's resolved NIC state into a real network interface, so `ip link`
+and netlink consumers find it with its declared name and MAC. Each port is one
+end of a veth pair in the node's network namespace, with the alias
+`nvml-mock: simulated Ethernet port`. The other end sits where the switch
+would be, in a network namespace only the daemon holds. `netdev` never touches
+a link without the alias: a real link with a port's name stays as it is, and
+that port is reported as not created.
+
+The ports live as long as the daemon's process. A crash, a `SIGKILL` or an
+uninstall leaves no links on the node, and the daemon creates the ports again
+when it starts, with new interface indexes. A port that something else deletes
+comes back at once, and one that couldn't be created is tried again every 30
+seconds. A port moved into a pod's network namespace, as dranet does, stays
+there and is not created again; one that comes back is down, as the kernel
+leaves a moved link, until something sets it up. A daemon restart, such as an
+upgrade, a crash or a rollout restart, takes a moved port out of its pod for
+good: its far end goes with the old daemon's namespace, which deletes the pair,
+and the new daemon creates the port again in the node's namespace
+([#1167](https://github.com/NVIDIA/k8s-test-infra/issues/1167) tracks restart
+behavior). Two daemons on a node would replace each other's ports, so the chart refuses a rollout with `maxSurge` on a profile
+with NIC slots while the feature gate is on.
+
+`netdev` lists the ports in the node's network namespace in `network/ports`
+under the daemon's host path, `/var/lib/nvml-mock`, one line per port:
+
+```text
+# ifname mac function switch switch-port
+enp3s0f0np0 02:6e:1f:3a:9c:10 0000:03:00.0 leaf-plane0 swp1
+enP22p1s0f0np0 02:4d:88:05:b2:7e 0016:01:00.0 - -
+```
+
+`function` is the PCI address of the NIC function the port is on, and `switch`
+and `switch-port` the switch port it is cabled to, `-` for none. Until a
+generated fabric cables the node, a stand-in gives each port of a NIC that
+serves GPUs a leaf per plane, the same on every node: `leaf-plane<K>` for the
+port's physical port `pK`, at switch port `swp<n>`, where `n` is its slot's
+place among the node's NIC slots. Front-end NICs, which serve no GPU, get no
+switch. The file never lists a port whose interface doesn't exist; Go readers
+use `internal/liveports`, whose package documentation says how to read it.
+
+A port that can't be created never fails the daemon: the `netdev` component of
+`/readyz` turns `ok: false` and names it, and a `NetworkPortNotCreated`
+Warning Event on the daemon's pod says why. While the file can't be written,
+no port is deleted and the file stays as it was, and the component says so
+too. The
+`NodeNetworkSurfaces` [feature gate](../feature-gates.md) turns all of it off.
+
 ## The reconcile lifecycle
 
 The state source builds the desired state from the profile; it never reads the
@@ -81,7 +132,7 @@ implements its staging, publication, and daemon interfaces.
 | `StagePreparer` | `numa` | `PrepareStage` restores a changed host setup before any simulator stages files, under the staging lock |
 | `Simulator` | all simulators | `Stage` writes artifacts that are not yet externally visible. Idempotent, re-runs on every state change |
 | `Applier` | `numa`, `gpudriver`, `pcibus`, `cri` | `Apply` publishes artifacts that something *outside* the node acts on — containerd, NFD, the GPU Operator validator |
-| `Daemon` | `fabricmanager`, `ib`, `kernellog` | `Run` supervises a long-lived process; `Reload` delivers later state to it without a restart |
+| `Daemon` | `fabricmanager`, `ib`, `kernellog`, `netdev` | `Run` supervises a long-lived process; `Reload` delivers later state to it without a restart |
 
 Each state update runs through enrichment, host preparation, and three waves:
 
@@ -298,7 +349,7 @@ Both probes are served on port 9091 and answer different questions:
 | Probe | Passes when | Reports |
 |---|---|---|
 | `/healthz` | the last `Stage` wave completed without error | the simulators that failed. Recovers on the next successful staging |
-| `/readyz` | every simulator reports itself ready | which simulator is not serving, under `nics` why the profile's NIC declaration was ignored, if it was, under `pcibus` why the NIC functions don't render beside the GPUs, if they don't, under `ib` which RDMA devices it leaves out because `pcibus` couldn't place them, under `rdma-source` where the RDMA devices come from, and under `pci-domains` what the node did about declared PCI domains the host uses. None of these fails the probe: the node still serves its GPUs |
+| `/readyz` | every simulator reports itself ready | which simulator is not serving, under `nics` why the profile's NIC declaration was ignored, if it was, under `pcibus` why the NIC functions don't render beside the GPUs, if they don't, under `ib` which RDMA devices it leaves out because `pcibus` couldn't place them, under `rdma-source` where the RDMA devices come from, and under `pci-domains` what the node did about declared PCI domains the host uses. None of these fails the probe: the node still serves its GPUs. Fail-open surfaces, such as `netdev`, set a component each on the agent's `health.Board`: `ok: true` while the surface is whole, `ok: false` with a reason while it is degraded, and `ok: true` with a reason starting `off:` on a node without it, such as `off: the profile declares no NIC slots`. They never fail the probe |
 
 Neither consults the state source. Liveness reflects what staging did, not
 whether new state can be fetched — so an unreachable source leaves the node

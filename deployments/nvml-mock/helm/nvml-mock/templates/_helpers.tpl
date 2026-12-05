@@ -886,6 +886,22 @@ omit the flag and let every gate keep its default.
 {{- join "," $pairs -}}
 {{- end }}
 
+{{/*
+"true" while the NodeNetworkSurfaces gate is on, empty while it is off. A gate
+set by name wins over AllBeta; with neither, the gate keeps its Beta default,
+on. Keep in step with internal/features.
+*/}}
+{{- define "nvml-mock.nodeNetworkSurfaces" -}}
+{{- $gates := .Values.featureGates | default dict -}}
+{{- $on := true -}}
+{{- if hasKey $gates "NodeNetworkSurfaces" -}}
+{{- $on = eq (toString (get $gates "NodeNetworkSurfaces")) "true" -}}
+{{- else if hasKey $gates "AllBeta" -}}
+{{- $on = eq (toString (get $gates "AllBeta")) "true" -}}
+{{- end -}}
+{{- if $on -}}true{{- end -}}
+{{- end }}
+
 {{/* TODO(#1331): Use the StatefulSet ordinal to name the sole replica until the chart supports multiple replicas. */}}
 {{- define "nvml-mock.kwokDataPlaneName" -}}mokka-kwok-data-plane{{- end -}}
 

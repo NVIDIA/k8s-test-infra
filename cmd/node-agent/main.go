@@ -16,6 +16,7 @@ import (
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/imex"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/migcaps"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/netdev"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/numa"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/numatopology"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/nvlink"
@@ -304,11 +305,24 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	events, stopEvents := podEvents(log)
 	defer stopEvents()
 
+	// Fail-open surfaces publish their /readyz components here.
+	board := health.NewBoard()
+	netdevSim, err := netdev.New(h, netdev.Options{
+		Enabled:         features.Enabled(features.NodeNetworkSurfaces),
+		Events:          events,
+		Board:           board,
+		StagingLockPath: cmd.String("staging-lock-path"),
+	})
+	if err != nil {
+		return err
+	}
 	a := agent.New(agent.Config{
+		Board: board,
 		Simulators: []agent.Simulator{
 			numaSimulator,
 			gpudriver.New(h),
 			pcibus.New(h, pcibus.Options{}),
+			netdevSim,
 			crisim.New(h, criOpts),
 			imex.New(h, imex.Options{
 				ProvidedDir:     cmd.String("imex-provided-dir"),
