@@ -279,10 +279,9 @@ func sweepPorts(state *agent.State, placed []nicstate.RDMADevice, simulating boo
 // sweepLIDs is the mock subnet manager's sweep: every InfiniBand port the
 // renderer shows without a LID gets its LID, and the SM's LID with it. A port
 // that has one keeps it, and a port that needs one takes a LID of the node's
-// bucket that no port holds, so a kept LID never repeats. Reload sweeps on the
-// Stage barrier, while the renderer writes nothing. Run's first sweep runs in
-// the daemon goroutine and can overlap the next reconcile's render; a port
-// that render leaves without a LID gets one on the next Reload sweep.
+// bucket that no port holds, so a kept LID never repeats. Start and Reload
+// sweep on the Stage barrier, while the renderer writes nothing and before
+// the Apply wave publishes the tree.
 func (s *Simulator) sweepLIDs() {
 	ports, root := s.sweep.Load(), s.ibRootPath.Load()
 	if ports == nil || root == nil {

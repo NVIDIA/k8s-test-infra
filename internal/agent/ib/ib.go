@@ -71,9 +71,10 @@ type Options struct {
 }
 
 var (
-	_ agent.Simulator = (*Simulator)(nil)
-	_ agent.Daemon    = (*Simulator)(nil)
-	_ agent.Reasoner  = (*Simulator)(nil)
+	_ agent.Simulator     = (*Simulator)(nil)
+	_ agent.Daemon        = (*Simulator)(nil)
+	_ agent.DaemonStarter = (*Simulator)(nil)
+	_ agent.Reasoner      = (*Simulator)(nil)
 )
 
 // Simulator fakes the InfiniBand HCAs (Host Channel Adapters) absent on
@@ -322,13 +323,20 @@ func removeStaged(h *host.Host, srcDir, dstRel string) error {
 // so a malformed tree cannot spin it hot.
 const serverRestartBackoff = 2 * time.Second
 
+// Start runs the mock subnet manager's first sweep, in every mode: sysfs mode
+// has no daemon, and its readers still expect a LID on an InfiniBand port.
+// The agent calls it on the Stage barrier, before Run and before the Apply
+// wave, so the copy of the NIC tree an applier publishes already holds the
+// LIDs; Run, on its own goroutine, would race that copy.
+func (s *Simulator) Start(_ context.Context, _ *agent.State) error {
+	s.sweepLIDs()
+	return nil
+}
+
 // Run serves UMAD and verbs until ctx is cancelled, rebuilding the daemon
 // whenever Reload reports a changed IB shape. The agent calls this on the Stage
-// barrier, so the tree it scans already exists.
+// barrier, after Start, so the tree it scans already exists and holds LIDs.
 func (s *Simulator) Run(ctx context.Context) error {
-	// In every mode: sysfs mode has no daemon, and its readers still expect
-	// a LID on an InfiniBand port.
-	s.sweepLIDs()
 	if s.opts.Mode != ModeFull {
 		return nil
 	}
