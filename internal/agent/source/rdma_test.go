@@ -52,7 +52,7 @@ func boot(prefix string, gate bool) *node {
 }
 
 // reconcile runs one reconcile as the agent does: both Stages concurrently,
-// then, on the barrier, the daemon hook (Run's first call, Reload after).
+// then, on the barrier, the daemon hook (Start and Run first, Reload after).
 func (n *node) reconcile(t *testing.T, state *agent.State, first bool) {
 	t.Helper()
 	for _, e := range n.enrich {
@@ -66,7 +66,8 @@ func (n *node) reconcile(t *testing.T, state *agent.State, first bool) {
 	require.NoError(t, errs[0])
 	require.NoError(t, errs[1])
 	if first {
-		require.NoError(t, n.ib.Run(t.Context())) // sysfs mode: SM sweep, then returns
+		require.NoError(t, n.ib.Start(t.Context(), state)) // the SM sweep
+		require.NoError(t, n.ib.Run(t.Context()))          // sysfs mode: returns
 	} else {
 		require.NoError(t, n.ib.Reload(t.Context(), state))
 	}

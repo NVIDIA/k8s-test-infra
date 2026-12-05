@@ -403,9 +403,10 @@ func (a *Agent) stage(ctx context.Context, state *State) error {
 	return nil
 }
 
-// supervise launches each Daemon's Run once and delivers later States via
-// Reload. Once, because a daemon owns a socket or port that a second instance
-// would fight over rather than converge with.
+// supervise launches each Daemon's Run once, after its Start if it has one,
+// and delivers later States via Reload. Once, because a daemon owns a socket
+// or port that a second instance would fight over rather than converge with.
+// Start and Reload run here, before the Apply wave; Run runs on its own.
 func (a *Agent) supervise(ctx context.Context, state *State) {
 	for _, sim := range a.simulators {
 		d, ok := sim.(Daemon)
@@ -424,6 +425,12 @@ func (a *Agent) supervise(ctx context.Context, state *State) {
 
 		a.started[sim.Name()] = true
 		a.log.Info("starting simulator daemon", zap.String("simulator", sim.Name()))
+		if s, ok := sim.(DaemonStarter); ok {
+			// Non-fatal, as a failed Reload is: Run still starts.
+			if err := s.Start(ctx, state); err != nil {
+				a.log.Error("daemon start failed", zap.String("simulator", sim.Name()), zap.Error(err))
+			}
+		}
 		a.supervisor.Go(func() error {
 			if err := d.Run(a.supervisorCtx); err != nil {
 				a.log.Error("simulator daemon exited", zap.String("simulator", sim.Name()), zap.Error(err))

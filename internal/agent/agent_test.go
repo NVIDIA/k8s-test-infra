@@ -552,6 +552,43 @@ func (f *failingStageDaemon) Stage(_ context.Context, _ *State) error {
 	return errors.New("stage error")
 }
 
+// startingDaemon is a Daemon with a Start, which records whether Run had
+// already been launched when it ran.
+type startingDaemon struct {
+	mockDaemon
+	startErr     error
+	startedAfter atomic.Bool
+}
+
+func (s *startingDaemon) Start(_ context.Context, _ *State) error {
+	s.record("start")
+	s.startedAfter.Store(s.runCalls.Load() > 0)
+	return s.startErr
+}
+
+// TestSupervise_StartRunsBeforeRunAndApply pins Start to the first reconcile's
+// barrier: after Stage, before Run is launched and before the Apply wave
+// publishes what Start wrote, and never again. A failed Start still starts
+// Run.
+func TestSupervise_StartRunsBeforeRunAndApply(t *testing.T) {
+	for _, startErr := range []error{nil, errors.New("start error")} {
+		sim := &startingDaemon{mockDaemon: mockDaemon{name: "daemon"}, startErr: startErr}
+		a := newAgentWith(t, sim,
+			Update{State: &State{Generation: 1}, At: time.Now()},
+			Update{State: &State{Generation: 2}, At: time.Now()},
+		)
+		runAgent(t, a)
+
+		require.Equal(t,
+			[]string{"stage", "start", "apply", "stage", "reload", "apply"},
+			sim.callLog(),
+		)
+		require.False(t, sim.startedAfter.Load(), "Start must run before Run is launched")
+		require.Equal(t, int32(1), sim.runCalls.Load())
+		require.True(t, a.Liveness().OK)
+	}
+}
+
 // TestAgentLiveness_Recovery verifies liveness passes again once Stage succeeds.
 func TestAgentLiveness_Recovery(t *testing.T) {
 	sim := &mockSimApplier{name: "test"}

@@ -57,6 +57,15 @@ type Daemon interface {
 	Reload(ctx context.Context, state *State) error
 }
 
+// DaemonStarter is an optional part of a Daemon: Start runs once, on the Stage
+// barrier of the first successful reconcile, before Run is launched and before
+// the Apply wave, as Reload does on later reconciles. A daemon does there what
+// appliers must see on the first reconcile too, which Run, on its own
+// goroutine, can't promise. Start must not block.
+type DaemonStarter interface {
+	Start(ctx context.Context, state *State) error
+}
+
 // Requeuer is implemented by simulators whose Stage publishes work they finish
 // in the background, such as a download. Each value on Requeue reconciles the
 // latest State again, so that work is staged under the same staging lock as
