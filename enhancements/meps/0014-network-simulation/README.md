@@ -218,6 +218,7 @@ and planes.
 |---|---|---|
 | InfiniBand switches, ports and links | Subnet Administration queries; directed-route management queries where supported | Topograph's InfiniBand provider |
 | Fabric topology and state from external topology services | Fabric management APIs (e.g., NVIDIA Minerva for Spectrum-X), cloud-provider topology APIs where available, or topology files | Topograph's fabric and cloud providers |
+| The Ethernet switch and switch port each NIC is cabled to | LLDP neighbours, as the node's `lldpd` lists them | Topograph's GPU-to-NIC mapping on Ethernet fabrics |
 
 Topograph uses fabric information to publish node topology labels and Slurm
 topology. Schedulers and placement systems can then use this information to
@@ -908,7 +909,7 @@ topology.
 | **Topograph integration** | Topograph builds node labels and scheduler topology from the generic interface | Topograph consumes the generic topology and publishes the expected node labels and scheduler-visible topology. Changes converge to the latest revision without applying stale results | Initial (T3) |
 | **Live InfiniBand discovery**: `ibnetdiscover`, `iblinkinfo` | An adapter such as `mock-ib` answers management queries for the declared fabric | `ibnetdiscover` walks the same switches and links that the generic interface describes | Later |
 | **Subnet-manager queries and remote counters**: `saquery`, `perfquery` | — | Not provided: diagnostics only; no use case reads them | Out of scope |
-| **Ethernet neighbours**: LLDP | — | Not provided: no use case reads them | Out of scope |
+| **Ethernet neighbours**: LLDP | Provided on scale-out ports by an agent-sent LLDPDU and one supervised `lldpd` per node | `lldpcli show neighbors` lists, on each scale-out port, the switch and switch port the node's NIC state names; front-end ports have none | Initial (N1, D14) |
 | **Fabric-management and cloud topology APIs**: UFM, NetQ, cloud topology APIs such as EC2's | An adapter answers the provider's API from the generated topology | The consumer's production integration reads the same topology that the generic interface describes | Later |
 | **NVLink partition management**: NMX | — | Not provided: dynamic partition management is outside this proposal ([2.3](#23-which-network)) | Out of scope |
 
@@ -1101,6 +1102,7 @@ names the mechanisms each use case needs, linked to [Chapter 4](#4-proposed-desi
 | D12c | Topograph's cloud `*-sim` providers read a topology model that Mokka generates from its inventory, and label nodes by the cloud's placement | **Enables:** testing Topograph's cloud providers<br>**Blocks:** —<br>**Workaround:** hand-written models for `*-sim` providers | Topograph | — | [Cluster declaration](#42-cluster-configuration-and-topology), [topology adapter](#433-fabric-topology-discovery) | Any | Later; needs consumer confirmation |
 | D12d | Topograph's production `aws` provider reads a local stand-in for the EC2 topology API, and labels nodes by the cloud's placement | **Enables:** testing Topograph's real AWS provider<br>**Blocks:** —<br>**Workaround:** the generated model for `aws-sim` (D12c) | Topograph | — | [Topology adapter](#433-fabric-topology-discovery) | Any | Later |
 | D13 | Topograph follows several clique types per GPU as they change, and publishes them for the GPU DRA driver | **Enables:** testing Topograph's clique types<br>**Blocks:** —<br>**Workaround:** none until the NVML API exists | Topograph | [FSD: Multiple Accelerator Clique Support](https://docs.google.com/document/d/1iZUAzVxkx2JMurjpHm4sxvsM-15FJkpRfp1EUeYDRAs) | [Topology generation](#42-cluster-configuration-and-topology) | Any | Later |
+| D14 | Topograph maps each GPU to its scale-out NIC on Ethernet fabrics and names the switch that NIC is cabled to, from the NIC's LLDP neighbour; it drops a NIC that has none | **Enables:** testing Topograph's GPU-to-NIC mapping on Ethernet<br>**Blocks:** —<br>**Workaround:** none | Topograph | [NVIDIA/topograph#676](https://github.com/NVIDIA/topograph/pull/676), open upstream; the Topograph release it lands in is named here once tagged | [Network interfaces](#432-kernel-visible-interfaces), with a root `lldpd` in the host network namespace on nodes with scale-out Ethernet ports and the `lldpd` binary in every agent image | Any | Epic N |
 
 #### PLACE
 

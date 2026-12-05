@@ -106,6 +106,7 @@ Kubernetes: `>= 1.28.0-0`
 | nodeAgent.livenessProbe | object | `{"httpGet":{"path":"/healthz","port":"health"}}` | Liveness probe; /healthz fails when the last Stage wave failed. Set to null to disable. |
 | nodeAgent.livenessProbe.httpGet.path | string | `"/healthz"` | Liveness probe endpoint path. |
 | nodeAgent.livenessProbe.httpGet.port | string | `"health"` | Liveness probe endpoint port name or number. |
+| nodeAgent.lldp.socketGroup | int | `0` | Numeric group of the node's lldpd socket, for a non-root reader that adds it to its `supplementalGroups`; 0 lets only root use it. |
 | nodeAgent.logging | object | `{"format":"json","level":"info"}` | Node-agent logging settings and lifecycle behavior. |
 | nodeAgent.logging.format | string | `"json"` | Log encoding for the node agent. |
 | nodeAgent.logging.level | string | `"info"` | Log level for the node agent. |

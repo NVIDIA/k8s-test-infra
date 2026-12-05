@@ -34,7 +34,7 @@ outlive a reconcile.
 | `fabricmanager` | A stand-in for `nv-fabricmanager`, which on a real NVSwitch platform must register GPUs before they are usable                                           |
 | `ib` | The RDMA device classes (`/sys/class/infiniband`, `infiniband_mad`, `infiniband_verbs`, `/dev/infiniband`), the IB shims and CLI tools, and the `mock-ib` daemon serving UMAD and verbs. On a node whose RDMA devices come from its NIC slots, the devices sit on their NICs' PCI functions; see [RDMA devices on their NICs](#rdma-devices-on-their-nics) |
 | `kernellog` | Announces injected Xids on the node's kernel log, the way a driver's printk does                                                                         |
-| `netdev` | On a profile with NIC slots, a [network interface per Ethernet port](#network-ports) in the node's network namespace, and the live-ports file that lists them |
+| `netdev` | On a profile with NIC slots, a [network interface per Ethernet port](#network-ports) in the node's network namespace, the live-ports file that lists them, and an `lldpd` that lists each scale-out port's [LLDP neighbor](#lldp-neighbors) |
 
 ### Which nvidia-smi a node runs
 
@@ -119,6 +119,56 @@ Warning Event on the daemon's pod says why. While the file can't be written,
 no port is deleted and the file stays as it was, and the component says so
 too. The
 `NodeNetworkSurfaces` [feature gate](../feature-gates.md) turns all of it off.
+
+### LLDP neighbors
+
+Each port with a switch, a scale-out port, hears that switch over LLDP, as a
+cabled port would: the daemon sends the switch's frames on the port's far end
+every 30 seconds, and a shutdown frame when it stops cleanly, so listeners drop
+the neighbor at once. A frame names the switch as system name and the switch
+port as port ID and description, with the system description
+`Mokka stand-in switch`. A port moved into a pod keeps hearing its switch.
+Front-end ports get no frames.
+
+On a node with a scale-out port, `netdev` also runs one `lldpd` in the node's
+network namespace, limited to the scale-out ports, so a node daemon can ask it
+which switch each port is on:
+
+```shell
+lldpcli -u /run/nvml-mock/lldpd/lldpd.socket show neighbors
+```
+
+The socket lives in a directory of Mokka's own, so it never meets a node's own
+`lldpd` at `/run/lldpd.socket`; a node that runs its own keeps it, and that one
+hears the stand-in switches too. Keep `configure system interface description`
+off in a node's own `lldpd`: it rewrites the alias `netdev` recognises its
+ports by, and `netdev` then takes them for foreign links and reports them as
+not created. The chart mounts the host's
+`/run/nvml-mock/lldpd` into the daemon at the same path. The socket and its
+lock file belong to root, with mode 0660 and the group
+`nodeAgent.lldp.socketGroup` (root by default), so a
+non-root reader adds that group to its `supplementalGroups`. While `lldpd`
+starts, the directory is root-only, so `lldpcli` from another user fails
+until `lldpd` is up. Anyone who can use
+the socket can also reconfigure this `lldpd`. `lldpd` stops with the daemon,
+and `netdev` starts it again when it exits, or when it leaves three reads of
+its neighbors in a row unanswered.
+
+The daemon's image ships `lldpd` 1.0.18, built from Debian trixie's source
+package without SNMP or XML. Its `lldpcli` protocol is part of Mokka's
+contract: a reader needs an `lldpcli` that speaks 1.0.18's. `lldpcli` 1.0.18
+against an `lldpd` 1.0.23 prints an empty neighbor list and exits 0, and
+against 1.0.16, Debian bookworm's, it fails to decode. Ubuntu 24.04 ships
+1.0.18; use the daemon's own, `/usr/sbin/lldpcli` in its image, when in doubt.
+
+The `lldp` component of `/readyz` is `ok` once `lldpd` lists a neighbor from
+its switch on every scale-out port in the node's network namespace, and on
+nodes without one, such as the default `gb300`, whose only Ethernet ports are
+front-end ones; a port that couldn't be created is the `netdev` component's to
+report. Until then it says what is missing: `lldpd` not running, or the ports
+without a neighbor. It never fails the probe, and a degradation that lasts a
+minute is recorded as an `LLDPNeighborsMissing` Warning Event on the daemon's
+pod, with `LLDPNeighborsReady` on recovery.
 
 ## The reconcile lifecycle
 

@@ -21,6 +21,10 @@ type links interface {
 	// Delete removes the pair of a port, wherever its node end is; a missing
 	// one is not an error.
 	Delete(name string) error
+	// SendLLDP sends an LLDPDU out of a port's far end, from the far end's
+	// MAC to the LLDP multicast address, so the node end receives it as a
+	// switch port's announcement.
+	SendLLDP(name string, pdu []byte) error
 	// Close stops the link watch and releases the far ends' namespace,
 	// which takes every pair still in it with it.
 	Close() error
@@ -46,4 +50,6 @@ type linkEvent struct {
 	// Deleted is whether the link left the namespace; otherwise it was
 	// added or changed.
 	Deleted bool
+	// Running is whether the link is up with a carrier.
+	Running bool
 }

@@ -6,11 +6,13 @@ package netdev
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -34,12 +36,21 @@ type fakeLinks struct {
 	ops     []string
 	tries   int
 	closed  bool
+	// heard holds the neighbors each node end got an LLDPDU from, as lldpd
+	// keeps them: by chassis and port ID, until a shutdown LLDPDU from the
+	// same pair. muted ports drop what is sent on them.
+	heard map[string]map[string]neighbor
+	muted map[string]bool
+	sent  int
 	// onDelete, when set, runs before a link is deleted.
 	onDelete func(name string)
 }
 
 func newFakeLinks() *fakeLinks {
-	return &fakeLinks{links: map[string]link{}, foreign: map[string]bool{}, failing: map[string]error{}}
+	return &fakeLinks{
+		links: map[string]link{}, foreign: map[string]bool{}, failing: map[string]error{},
+		heard: map[string]map[string]neighbor{}, muted: map[string]bool{},
+	}
 }
 
 func (f *fakeLinks) List() (map[string]link, error) {
@@ -72,6 +83,57 @@ func (f *fakeLinks) Delete(name string) error {
 	delete(f.links, name)
 	f.ops = append(f.ops, "delete "+name)
 	return nil
+}
+
+func (f *fakeLinks) SendLLDP(name string, pdu []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.links[name]; !ok {
+		return errors.New("no such port")
+	}
+	f.sent++
+	if f.muted[name] {
+		return nil
+	}
+	n, ttl, err := decodeLLDPDU(pdu)
+	if err != nil {
+		return err
+	}
+	// The chassis ID's value follows its 2-octet header and subtype.
+	key := fmt.Sprintf("%x/%s", pdu[3:9], n.Port)
+	if ttl == 0 {
+		delete(f.heard[name], key)
+		return nil
+	}
+	if f.heard[name] == nil {
+		f.heard[name] = map[string]neighbor{}
+	}
+	f.heard[name][key] = n
+	return nil
+}
+
+// heardOn returns the neighbor a node end holds, when it holds one.
+func (f *fakeLinks) heardOn(name string) (neighbor, bool) {
+	all := f.heardAll(name)
+	if len(all) == 0 {
+		return neighbor{}, false
+	}
+	return all[0], true
+}
+
+// heardAll returns every neighbor a node end holds, sorted.
+func (f *fakeLinks) heardAll(name string) []neighbor {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	all := slices.Collect(maps.Values(f.heard[name]))
+	slices.SortFunc(all, func(a, b neighbor) int { return strings.Compare(a.Switch+"/"+a.Port, b.Switch+"/"+b.Port) })
+	return all
+}
+
+func (f *fakeLinks) sentCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sent
 }
 
 func (f *fakeLinks) Close() error {
@@ -115,6 +177,11 @@ func newSim(t *testing.T, enabled bool) (*Simulator, *fakeLinks, *recordedEvents
 	s, err := New(host.New(t.TempDir()), Options{Enabled: enabled, Events: ev, Board: health.NewBoard()})
 	require.NoError(t, err)
 	s.open = func(chan<- linkEvent) (links, error) { return fake, nil }
+	s.lldpd = &fakeLLDPD{links: fake}
+	s.timing = lldpTiming{
+		interval: time.Hour, checkPending: time.Millisecond, checkReady: 5 * time.Millisecond,
+		grace: time.Hour, restartMin: time.Millisecond, restartMax: 5 * time.Millisecond,
+	}
 	return s, fake, ev
 }
 

@@ -370,6 +370,14 @@
             "enabled": { "type": "boolean" }
           }
         },
+        "lldp": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The node's lldpd, which the node agent runs on profiles with NIC slots. Closed to unknown keys because a typo here would silently leave the socket readable by root only.",
+          "properties": {
+            "socketGroup": { "type": "integer", "minimum": 0, "maximum": 4294967294 }
+          }
+        },
         "containerRuntime": {
           "type": "object",
           "additionalProperties": false,

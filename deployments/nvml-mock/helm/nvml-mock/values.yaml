@@ -198,6 +198,13 @@ nodeAgent:
     level: info    # debug | info | warn | error
     # -- Log encoding for the node agent.
     format: json   # json | plain
+  # On a profile with NIC slots, while the NodeNetworkSurfaces feature gate is
+  # on, the node agent runs an lldpd 1.0.18 in the node's network namespace
+  # that lists each simulated Ethernet port's switch. Its socket is
+  # /run/nvml-mock/lldpd/lldpd.socket on the node, owned by root, mode 0660.
+  lldp:
+    # -- Numeric group of the node's lldpd socket, for a non-root reader that adds it to its `supplementalGroups`; 0 lets only root use it.
+    socketGroup: 0
   # On Kubernetes 1.29+, enabling NRI gates plugin startup on the node agent's
   # /startedz endpoint until its first Stage and Apply waves complete. Kubernetes runs no
   # liveness probe until then, so this is also how long a node agent whose

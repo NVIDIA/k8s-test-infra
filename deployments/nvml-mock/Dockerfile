@@ -53,6 +53,40 @@ RUN make build
 # or later on the host. Pinned by the multi-architecture index digest.
 FROM nvcr.io/nvidia/k8s/container-toolkit:v1.20.2@sha256:58b5a82a618b531747e7c287c91a6c9f346de108fb935050ce356acdacbbc57d AS container-toolkit
 
+# lldpd for the node's LLDP neighbors (docs/components/node-daemon.md#lldp-neighbors).
+# The release is a contract with readers' lldpcli, and bookworm's 1.0.16 can't
+# talk to the 1.0.18 that Ubuntu 24.04 ships, so the image builds 1.0.18 from
+# Debian trixie's source package, which apt verifies against trixie's signed
+# Release file, on the runtime's own bookworm base. No SNMP or XML: only
+# libevent, libcap and libbsd, about 2 MB. It takes trixie's current
+# revision of 1.0.18, so a Debian update of the package doesn't break the
+# build, and fails if trixie moves to another release.
+FROM debian:trixie-slim AS lldpd-source
+ARG LLDPD_VERSION=1.0.18
+RUN set -eux; \
+    sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends dpkg-dev; \
+    mkdir /work; cd /work; \
+    apt-get source --only-source lldpd/trixie; \
+    mv "lldpd-${LLDPD_VERSION}" /src
+
+FROM debian:bookworm-slim AS lldpd
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends gcc libc6-dev make pkg-config libevent-dev libcap-dev libbsd-dev
+COPY --from=lldpd-source /src /src
+WORKDIR /src
+RUN set -eux; \
+    ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
+        --without-snmp --without-xml --without-readline --without-seccomp \
+        --with-privsep-user=_lldpd --with-privsep-group=_lldpd --with-privsep-chroot=/run/lldpd \
+        --disable-shared --enable-static; \
+    make -j"$(nproc)"; \
+    make install DESTDIR=/out; \
+    install -D -m 0644 debian/copyright /out/usr/share/doc/lldpd/copyright; \
+    /out/usr/sbin/lldpd -v
+
 # Every nvidia-smi the image ships, one per driver branch, each in a directory
 # named after the driver it came from (/out/<version>/nvidia-smi). A real node's
 # nvidia-smi always comes with its driver, and the NVML field ids and NVLink
@@ -142,6 +176,8 @@ COPY --from=builder /src/dist/check-fabric     /usr/local/bin/check-fabric
 COPY --from=builder /src/dist/node-agent /usr/local/bin/node-agent
 COPY --from=builder /src/dist/mokka-kubelet-helper /usr/local/bin/mokka-kubelet-helper
 COPY --from=builder /src/dist/nvidia-imex-shim /usr/local/bin/nvidia-imex-shim
+COPY --from=lldpd /out/usr/sbin/lldpd /out/usr/sbin/lldpcli /usr/sbin/
+COPY --from=lldpd /out/usr/share/doc/lldpd/copyright /usr/share/doc/lldpd/copyright
 # Build-time only: it needs ldd and patchelf, both purged from the final image.
 COPY deployments/nvml-mock/build/bundle-ib-tools.sh /usr/local/bin/bundle-ib-tools.sh
 RUN set -eux; \
@@ -149,7 +185,11 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends ca-certificates patchelf \
         pciutils \
         kmod \
-        infiniband-diags rdma-core ibverbs-utils ibverbs-providers; \
+        infiniband-diags rdma-core ibverbs-utils ibverbs-providers \
+        libevent-2.1-7 libcap2 libbsd0; \
+    # lldpd drops privileges to _lldpd in a chroot at /run/lldpd. \
+    useradd --system --user-group --home-dir /run/lldpd --shell /usr/sbin/nologin _lldpd; \
+    mkdir -p /run/lldpd; \
     # libibverbs prints "couldn't open config directory '/etc/libibverbs.d'"
     # when the dir is missing. ibverbs-providers ships .driver files there,
     # but keep an explicit mkdir as a belt-and-braces guarantee so the
