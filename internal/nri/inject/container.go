@@ -57,6 +57,8 @@ type Adjustment struct {
 	// Hooks are OCI createContainer hooks the runtime runs before the
 	// container starts.
 	Hooks []Hook
+	// Annotations are added to the container's own.
+	Annotations map[string]string
 }
 
 // Mount describes a bind mount in a runtime-neutral form.

@@ -902,6 +902,19 @@ on. Keep in step with internal/features.
 {{- if $on -}}true{{- end -}}
 {{- end }}
 
+{{/*
+"true" where the NRI plugin serves the merged /sys: the NodeNetworkSurfaces
+gate is on and the node's profile, or nics.slots, declares NIC slots. On a
+GPU-only node the gate changes nothing, so the plugin gets neither the node's
+network devices nor --node-sysfs-path there. Keep in step with the node
+agent's rule for the network surfaces.
+*/}}
+{{- define "nvml-mock.mergedSys" -}}
+{{- if include "nvml-mock.nodeNetworkSurfaces" . -}}
+{{- if get (fromYaml (include "nvml-mock.nicSlots" .)) "slots" -}}true{{- end -}}
+{{- end -}}
+{{- end }}
+
 {{/* TODO(#1331): Use the StatefulSet ordinal to name the sole replica until the chart supports multiple replicas. */}}
 {{- define "nvml-mock.kwokDataPlaneName" -}}mokka-kwok-data-plane{{- end -}}
 

@@ -741,6 +741,8 @@ should match snapshot with default values:
                 - --imex-channel-host-path=/var/lib/nvml-mock/driver/dev/nvidia-caps-imex-channels
                 - --infiniband-annotation=nvml-mock.nvidia.com/infiniband
                 - --excluded-namespaces=NAMESPACE,kube-system
+                - --node-sysfs-path=/host/sys
+                - --stale-ports-path=/run/nvml-mock-stale/containers
                 - --node-name=$(NODE_NAME)
                 - --health-addr=:8080
                 - --agent-staged-url=http://127.0.0.1:9091/stagedz
@@ -788,11 +790,16 @@ should match snapshot with default values:
                 - mountPath: /run/nvml-mock
                   name: staging-gate
                   readOnly: true
+                - mountPath: /run/nvml-mock-stale
+                  name: stale-ports
                 - mountPath: /var/lib/nvml-mock
                   name: mokka-root
                   readOnly: true
                 - mountPath: /var/run/cdi
                   name: cdi-specs
+                  readOnly: true
+                - mountPath: /host/sys/devices/virtual/net
+                  name: node-sysfs-net
                   readOnly: true
           hostPID: true
           initContainers:
@@ -807,6 +814,8 @@ should match snapshot with default values:
                 - --shutdown-timeout=5s
                 - --resync-interval=1m
                 - --staging-lock-path=/run/nvml-mock/nri-staging.lock
+                - --load-rdma-modules
+                - --stale-ports-path=/run/nvml-mock-stale/containers
                 - --imex-download-timeout=1m
                 - --lldpd-socket=/run/nvml-mock/lldpd/lldpd.socket
                 - --lldpd-socket-group=0
@@ -926,6 +935,9 @@ should match snapshot with default values:
                   name: staging-gate
                 - mountPath: /run/nvml-mock/lldpd
                   name: lldpd-socket
+                - mountPath: /run/nvml-mock-stale
+                  name: stale-ports
+                  readOnly: true
                 - mountPath: /etc/nvml-mock/mig
                   name: mig-profiles
                   readOnly: true
@@ -941,6 +953,9 @@ should match snapshot with default values:
                   name: numa-systemd
                 - mountPath: /host/run/mokka
                   name: numa-state
+                - mountPath: /lib/modules
+                  name: kernel-modules
+                  readOnly: true
                 - mountPath: /host
                   mountPropagation: HostToContainer
                   name: host-fs
@@ -993,6 +1008,14 @@ should match snapshot with default values:
                 medium: Memory
                 sizeLimit: 1Mi
               name: staging-gate
+            - emptyDir:
+                medium: Memory
+                sizeLimit: 1Mi
+              name: stale-ports
+            - hostPath:
+                path: /sys/devices/virtual/net
+                type: Directory
+              name: node-sysfs-net
             - hostPath:
                 path: /run/nvml-mock/lldpd
                 type: DirectoryOrCreate
@@ -1021,6 +1044,9 @@ should match snapshot with default values:
                 path: /run/mokka
                 type: DirectoryOrCreate
               name: numa-state
+            - hostPath:
+                path: /lib/modules
+              name: kernel-modules
             - hostPath:
                 path: /
                 type: Directory

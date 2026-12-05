@@ -49,7 +49,8 @@ const (
 	// GPUs and NVSwitches, without kernel files or driver links, and the agent
 	// creates no network interface.
 	// On nodes whose profile declares NIC slots it also serves the simulated
-	// GPUs at /proc/driver to the node daemons the NRI plugin selects.
+	// GPUs at /proc/driver, and the simulated PCI tree in /sys, to the node
+	// daemons the NRI plugin selects.
 	NodeNetworkSurfaces featuregate.Feature = "NodeNetworkSurfaces"
 )
 

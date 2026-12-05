@@ -112,6 +112,19 @@ rather than fall back to a weaker path. The node agent installs the binary in
 `/var/lib/nvml-mock/procfs-hook`, which makes that directory a source of code
 the runtime executes as root.
 
+For the same containers, the NRI plugin has the runtime add read-only,
+`nosuid`, `nodev`, `noexec` overlay mounts over parts of the `/sys` they mount,
+whose upper entries come from `/var/lib/nvml-mock/sys-layer`; it skips a
+`/sys` mount shared with the node, where those mounts would reach the node.
+While the gate is on, and only on nodes whose profile declares NIC slots,
+the NRI sidecar mounts only the node's `/sys/devices/virtual/net`,
+read-only, to check that a port's interface exists. Before the plugin adds any of these
+overlays, the node agent mounts one, once, in a child process with a private
+mount namespace, to check that the kernel accepts it. On the same nodes, unless
+`nodeAgent.rdmaModules.load` is false, the node agent mounts the node's
+`/lib/modules` read-only and loads the `ib_core` and `ib_uverbs` kernel modules
+where the kernel lacks their `/sys/class` directories; it never unloads them.
+
 Inputs come from the operator installing the chart rather than from untrusted
 third parties, so validation is scoped accordingly: chart values are checked
 against `deployments/nvml-mock/helm/nvml-mock/values.schema.json`, and the YAML

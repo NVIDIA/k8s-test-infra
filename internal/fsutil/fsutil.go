@@ -6,9 +6,14 @@
 // cannot be paused, so every operation here is safe to repeat and safe to
 // observe mid-flight: Write and Copy land in a single rename, Symlink and Remove
 // tolerate whatever a previous pass left, and Mknod tolerates an existing node.
+//
+// WriteInPlace is the one exception to the rename: it rewrites a file through
+// its existing inode, for a file a running overlay mount holds as a lower
+// layer, which keeps serving a replaced file's old content.
 package fsutil
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -43,6 +48,38 @@ func Copy(src, dst string, perm os.FileMode) error {
 
 		return err
 	})
+}
+
+// WriteInPlace changes path's content through its existing inode with a
+// single write, and does nothing when content and mode are already right. The
+// write goes over the old bytes, and only then is a longer old file cut to the
+// new length, so a reader never finds the file empty: a value of the same
+// length, such as a PCI attribute, changes in one step.
+func WriteInPlace(path string, data []byte, perm os.FileMode) error {
+	old, err := os.ReadFile(path)
+	if err == nil && bytes.Equal(old, data) {
+		return chmodIfNeeded(path, perm)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, perm)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(data)
+	if werr == nil && len(old) > len(data) {
+		werr = f.Truncate(int64(len(data)))
+	}
+	if err := errors.Join(werr, f.Close()); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return chmodIfNeeded(path, perm)
+}
+
+func chmodIfNeeded(path string, perm os.FileMode) error {
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() == perm {
+		return err
+	}
+	return os.Chmod(path, perm)
 }
 
 // PruneDir removes every entry of dir that keep rejects.

@@ -801,3 +801,165 @@ tests:
       - equal:
           path: spec.template.spec.containers[1].name
           value: nvml-mock-nri
+
+  - it: should give the plugin only the node's network devices, read-only, to check simulated ports
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --node-sysfs-path=/host/sys
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: node-sysfs-net
+            mountPath: /host/sys/devices/virtual/net
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: node-sysfs-net
+            hostPath:
+              path: /sys/devices/virtual/net
+              type: Directory
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: node-sysfs
+            mountPath: /host/sys
+            readOnly: true
+
+  - it: should not give the plugin the node's /sys on a GPU-only profile, where the gate changes nothing
+    set:
+      gpu:
+        profile: h100
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --node-sysfs-path=/host/sys
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: node-sysfs-net
+            mountPath: /host/sys/devices/virtual/net
+            readOnly: true
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: node-sysfs-net
+            hostPath:
+              path: /sys/devices/virtual/net
+              type: Directory
+
+  - it: should give the plugin the node's network devices on every profile that declares NIC slots
+    set:
+      gpu:
+        profile: vrnvl72
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --node-sysfs-path=/host/sys
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: node-sysfs-net
+            hostPath:
+              path: /sys/devices/virtual/net
+              type: Directory
+
+  - it: should not give the plugin the node's /sys while NodeNetworkSurfaces is off
+    set:
+      featureGates:
+        NodeNetworkSurfaces: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --node-sysfs-path=/host/sys
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: node-sysfs-net
+            mountPath: /host/sys/devices/virtual/net
+            readOnly: true
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: node-sysfs-net
+            hostPath:
+              path: /sys/devices/virtual/net
+              type: Directory
+
+  - it: should not give the plugin the node's /sys with AllBeta off
+    set:
+      featureGates:
+        AllBeta: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --node-sysfs-path=/host/sys
+
+  - it: should give the plugin the node's /sys when the gate is on by name, over AllBeta
+    set:
+      featureGates:
+        AllBeta: false
+        NodeNetworkSurfaces: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --node-sysfs-path=/host/sys
+
+  - it: should let the node agent load the RDMA modules from the node's /lib/modules by default
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers[0].command
+          content: --load-rdma-modules
+      - contains:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          content:
+            name: kernel-modules
+            mountPath: /lib/modules
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: kernel-modules
+            hostPath:
+              path: /lib/modules
+
+  - it: should keep the node's modules alone when nodeAgent.rdmaModules.load is false
+    set:
+      nodeAgent:
+        rdmaModules:
+          load: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.initContainers[0].command
+          content: --load-rdma-modules
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: kernel-modules
+            hostPath:
+              path: /lib/modules
+
+  - it: should load no RDMA modules where nothing serves the simulated RDMA classes
+    set:
+      featureGates:
+        NodeNetworkSurfaces: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.initContainers[0].command
+          content: --load-rdma-modules
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: kernel-modules
+            hostPath:
+              path: /lib/modules
+
+  - it: should load no RDMA modules on a GPU-only profile
+    set:
+      gpu:
+        profile: h100
+    asserts:
+      - notContains:
+          path: spec.template.spec.initContainers[0].command
+          content: --load-rdma-modules

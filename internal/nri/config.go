@@ -26,7 +26,11 @@ type Config struct {
 	// MemoryNodes maps simulated kubelet memory affinity onto kernel-allowed nodes.
 	// Empty preserves ordinary runtime memory binding.
 	MemoryNodes string
-	Inject      inject.Config
+	// StalePortsPath is where the plugin lists the running containers that
+	// need a restart to see their re-created ports, for the node agent; empty
+	// lists none.
+	StalePortsPath string
+	Inject         inject.Config
 }
 
 // DefaultConfig returns the registration identity used when no flag overrides
