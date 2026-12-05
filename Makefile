@@ -130,7 +130,8 @@ lint: tools gen-check ## Lint the source code
 		echo "ERROR: go.mod / go.sum are out of sync. Run 'make lint-fix' and commit the result."; \
 		exit 1; }
 	@echo "🧹 Checking that no vendor directory has reappeared.."
-	@found=$$(find . -type d -name vendor -not -path "./tmp/*"); \
+	@# .topograph/ holds the Topograph source make topograph-image vendors for an offline image build.
+	@found=$$(find . -type d -name vendor -not -path "./tmp/*" -not -path "./.topograph/*"); \
 	if [ -n "$$found" ]; then \
 		echo "ERROR: dependencies resolve through the Go proxy; a vendor directory switches every build back to vendor mode silently:"; \
 		echo "$$found"; \
@@ -752,7 +753,7 @@ image-load:
 # scope with E2E_PROFILES / E2E_GINKGO_FLAGS. Examples:
 #   make e2e                       # gb200
 #   make e2e E2E_PROFILES=a100     # fast inner loop, single profile
-#   make e2e E2E_GINKGO_FLAGS='--label-filter="(nvidia-smi || nvlink) && !dra && !gpu-operator && !multi-node && !nri && !nfd && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok"'
+#   make e2e E2E_GINKGO_FLAGS='--label-filter="(nvidia-smi || nvlink) && !dra && !gpu-operator && !multi-node && !nri && !nfd && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok && !topograph"'
 #   make e2e-dra                   # DRA scenario
 #   make e2e-compute-domain        # ComputeDomains through the DRA driver (two-rack cluster)
 #   make e2e-gpu-operator          # GPU Operator scenario
@@ -763,6 +764,7 @@ image-load:
 #   make e2e-vgpu                  # vGPU host and guest scenario
 #   make e2e-cc                    # Confidential Computing scenario (h100)
 #   make e2e-rdma-topo             # rdma_topo lists the GB300 NIC-GPU pairs (gb300)
+#   make e2e-topograph             # unmodified Topograph maps GB300 NICs to GPUs
 # E2E_GINKGO_FLAGS replaces the default filter. Shared check labels span
 # scenarios; keep the exclusions above for a standalone subset.
 # CI builds the image once per run. Every leg loads it into Kind and sets
@@ -777,10 +779,10 @@ image-load:
 # ---------------------------------------------------------------------------
 GINKGO ?= $(GO_CMD) run github.com/onsi/ginkgo/v2/ginkgo
 E2E_TIMEOUT ?= 90m
-E2E_DEFAULT_LABEL_FILTER ?= !dra && !gpu-operator && !multi-node && !nri && !nfd && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok
+E2E_DEFAULT_LABEL_FILTER ?= !dra && !gpu-operator && !multi-node && !nri && !nfd && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok && !topograph
 E2E_GINKGO_FLAGS ?= --label-filter='$(E2E_DEFAULT_LABEL_FILTER)'
 
-.PHONY: e2e e2e-dra e2e-compute-domain e2e-gpu-operator e2e-multi-node e2e-nri e2e-nfd e2e-numa e2e-mig e2e-vgpu e2e-cc e2e-rdma-topo
+.PHONY: e2e e2e-dra e2e-compute-domain e2e-gpu-operator e2e-multi-node e2e-nri e2e-nfd e2e-numa e2e-mig e2e-vgpu e2e-cc e2e-rdma-topo e2e-topograph topograph-image
 
 # `set -o pipefail` is inline on purpose; do not drop it as redundant with
 # .SHELLFLAGS. GNU Make ignores .SHELLFLAGS before 3.82 and macOS ships 3.81,
@@ -846,6 +848,21 @@ e2e-cc: ## e2e — Confidential Computing scenario (pins h100)
 # rdma_topo also runs in the gb300 leg of `make e2e`; this runs it alone.
 e2e-rdma-topo: ## e2e — rdma_topo lists the GB300 NIC-GPU pairs from the rendered PCI tree (pins gb300)
 	$(MAKE) e2e E2E_PROFILES=gb300 E2E_GINKGO_FLAGS='--label-filter=rdma-topo'
+# The Topograph e2e installs unmodified Topograph at the commit pinned in
+# tests/e2e/topograph.lock.json. TOPOGRAPH_DIR keeps the verified archive, the
+# vendored source and the image tarball, so a cached copy builds offline. The
+# image is never published: load it into the cluster with `kind load`.
+TOPOGRAPH_DIR ?= $(CURDIR)/.topograph
+TOPOGRAPH_IMAGE ?= mokka-e2e/topograph:$(shell jq -r '.commit[0:12]' tests/e2e/topograph.lock.json)
+
+topograph-image: ## Build the Topograph image pinned in tests/e2e/topograph.lock.json (not published)
+	@./hack/topograph-image.sh '$(TOPOGRAPH_DIR)' '$(TOPOGRAPH_IMAGE)'
+
+# Needs `make topograph-image`, the image in the cluster, and nvml-mock on gb300
+# with tests/e2e/ci/nvml-mock-topograph.values.yaml.
+e2e-topograph: ## e2e — unmodified Topograph maps each GB300 Ethernet NIC to its GPU and switch
+	E2E_TOPOGRAPH_IMAGE='$(TOPOGRAPH_IMAGE)' E2E_TOPOGRAPH_CHART='$(TOPOGRAPH_DIR)/src/charts/topograph' \
+		$(MAKE) e2e E2E_PROFILES=gb300 E2E_GINKGO_FLAGS='--label-filter=topograph'
 
 ##@ Documentation
 

@@ -4,6 +4,7 @@
 package inject
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/procfshook"
 	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
@@ -30,7 +33,7 @@ const nodeSysfs = "/sys"
 // simulated node instead, the merged /sys and /proc/driver, under one rule:
 //
 //	the container mounts the node's /sys through a hostPath
-//	AND its pod carries the host-sys label
+//	AND (its pod carries the host-sys label OR matches a values selector)
 //
 // GPU-only users opt nothing in, so they see no change. Mokka's own pods read
 // the node's real /sys on purpose and are never served.
@@ -40,7 +43,16 @@ func hostSysSelected(cfg Config, container Container) bool {
 	if !cfg.NodeNetworkSurfaces || len(hostSysMounts(cfg, container)) == 0 {
 		return false
 	}
-	return strings.EqualFold(container.PodLabels[cfg.HostSysLabel], "true")
+	if strings.EqualFold(container.PodLabels[cfg.HostSysLabel], "true") {
+		return true
+	}
+	set := labels.Set(container.PodLabels)
+	for _, selector := range cfg.HostSysSelectors {
+		if selector.Matches(set) {
+			return true
+		}
+	}
+	return false
 }
 
 // hostSysMounts returns the container's mounts of the node's /sys, or nil
@@ -345,4 +357,42 @@ type Hook struct {
 	Args []string
 	// Timeout is when the runtime kills the hook and fails the container.
 	Timeout time.Duration
+}
+
+// ParseHostSysSelectors reads the chart's pod selectors: a JSON list of
+// Kubernetes label selectors, each with matchLabels, matchExpressions or
+// both. It fails open: it returns every selector that parses, and an error
+// naming each one it dropped. An empty selector would select every pod with
+// a hostPath /sys, so it is dropped too. A list that is not JSON gives no
+// selectors.
+func ParseHostSysSelectors(raw string) ([]labels.Selector, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var specs []json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &specs); err != nil {
+		return nil, fmt.Errorf("host /sys pod selectors: %w", err)
+	}
+	selectors := make([]labels.Selector, 0, len(specs))
+	var dropped []error
+	for i, rawSpec := range specs {
+		selector, err := parseHostSysSelector(rawSpec)
+		if err != nil {
+			dropped = append(dropped, fmt.Errorf("host /sys pod selector %d %s: %w", i, rawSpec, err))
+			continue
+		}
+		selectors = append(selectors, selector)
+	}
+	return selectors, errors.Join(dropped...)
+}
+
+func parseHostSysSelector(raw json.RawMessage) (labels.Selector, error) {
+	var spec metav1.LabelSelector
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		return nil, err
+	}
+	if len(spec.MatchLabels) == 0 && len(spec.MatchExpressions) == 0 {
+		return nil, errors.New("an empty selector would select every pod; give each matchLabels or matchExpressions")
+	}
+	return metav1.LabelSelectorAsSelector(&spec)
 }

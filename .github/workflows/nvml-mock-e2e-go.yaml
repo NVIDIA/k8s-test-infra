@@ -1085,3 +1085,97 @@ jobs:
       - name: Remove the proxy credential
         if: always()
         run: rm -f "${RUNNER_TEMP}/dgxc-goauth"
+
+  # Unmodified Topograph, pinned in tests/e2e/topograph.lock.json, maps each
+  # gb300 Ethernet NIC to its GPU and switch from what Mokka's node shows. The
+  # image is built from the pinned source with Topograph's own Dockerfile and
+  # cached with the vendored source, keyed on the lock, so a cache hit builds
+  # nothing and downloads nothing.
+  e2e-topograph:
+    needs: [build-nvmlmock-image]
+    runs-on: ubuntu-latest
+    env:
+      TOPOGRAPH_DIR: ${{ github.workspace }}/.topograph
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Download pre-built nvml-mock image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: nvml-mock-image
+          path: ${{ runner.temp }}
+
+      - name: Restore the cached Topograph build
+        id: topograph-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.TOPOGRAPH_DIR }}
+          key: topograph-${{ runner.arch }}-${{ hashFiles('tests/e2e/topograph.lock.json', 'hack/topograph-image.sh') }}
+
+      - name: Install binaries and create Kind cluster
+        run: ./hack/e2e-ci-cluster.sh
+
+      - name: Load pre-built nvml-mock image
+        run: make image-load TARBALL=${{ runner.temp }}/${{ env.NVMLMOCK_TARBALL }} IMAGE=${{ env.E2E_IMAGE }}
+
+      - name: Load nvml-mock image into Kind
+        run: kind load docker-image "$E2E_IMAGE" --name mokka
+
+      - name: Stage CI Helm values for Tilt
+        run: cat tests/e2e/ci/nvml-mock.values.yaml tests/e2e/ci/nvml-mock-topograph.values.yaml > local/nvml-mock.values.local.yaml
+
+      - name: Roll out nvml-mock via Tilt (gb300, NICs on Ethernet)
+        run: tilt ci -- --gpu-profile=gb300 --nvmlmock-image="$E2E_IMAGE"
+
+      # After Tilt, for the same reason as in the e2e job: the minted token
+      # lasts about 15 minutes. Building Topograph vendors its modules through it.
+      - name: Configure the DGXC Go proxy
+        uses: ./.github/actions/setup-dgxc-goproxy
+        with:
+          mode: routed
+          repo-key: dgxc-go-virtual-curated
+
+      - name: Assert the proxy is actually in front
+        run: ./hack/check-goproxy.sh
+
+      - name: Build the pinned Topograph image and load it into Kind
+        run: |
+          image="$(make --no-print-directory topograph-image)"
+          kind load docker-image "$image" --name mokka
+
+      - name: Cache the Topograph build
+        if: steps.topograph-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.TOPOGRAPH_DIR }}
+          key: topograph-${{ runner.arch }}-${{ hashFiles('tests/e2e/topograph.lock.json', 'hack/topograph-image.sh') }}
+
+      - name: Run Topograph E2E (gb300)
+        env:
+          E2E_KUBE_CONTEXT: kind-mokka
+          E2E_CLUSTER_NAME: mokka
+        run: make e2e-topograph
+
+      - name: Print diagnostics on failure
+        if: failure()
+        run: |
+          echo "=== e2e-topograph diagnostics ==="
+          kubectl --context kind-mokka -n topograph get pods,nodenictopologies -o wide || true
+          kubectl --context kind-mokka -n topograph logs -l app.kubernetes.io/name=node-data-broker --all-containers --tail=200 || true
+          if [ -d "$E2E_ARTIFACTS" ]; then
+            find "$E2E_ARTIFACTS" -type f | while read -r f; do
+              echo "----- $f -----"; cat "$f"; echo;
+            done
+          else
+            echo "no diagnostics written"
+          fi
+
+      - name: Remove the proxy credential
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/dgxc-goauth"

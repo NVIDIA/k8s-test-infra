@@ -42,7 +42,7 @@ that were selected. None of them brings another along.
 | Pod annotated `nvml-mock.nvidia.com/devices: "true"`, no allocation | The overlay with mock NVML active, and every mock GPU on the node |
 | Pod annotated `nvml-mock.nvidia.com/infiniband: "true"` | The overlay with the mock InfiniBand tools active |
 | Pod annotated `nvml-mock.nvidia.com/imex-channels: "true"` | The mock IMEX channel nodes, and nothing else |
-| Mounts the node's `/sys` through a `hostPath` and is labeled `nvml-mock.nvidia.com/host-sys: "true"`, on a node whose profile declares NIC slots | The simulated PCI tree merged into that `/sys`, and the simulated GPUs under `/proc/driver/nvidia`, and nothing else. See [Node daemons that read the node](#node-daemons-that-read-the-node) |
+| Mounts the node's `/sys` through a `hostPath` and is labeled `nvml-mock.nvidia.com/host-sys: "true"` or matches `nri.hostSys.podSelectors`, on a node whose profile declares NIC slots | The simulated PCI tree merged into that `/sys`, and the simulated GPUs under `/proc/driver/nvidia`, and nothing else. See [Node daemons that read the node](#node-daemons-that-read-the-node) |
 | The DRA driver's `compute-domain-daemon` container, in a pod labeled `resource.nvidia.com/computeDomain` | `nvidia-imex.real`, only while staged, and nothing else |
 | Anything else | Nothing |
 
@@ -104,7 +104,7 @@ flowchart TB
     cd -->|no| gpu{GPU?}
     cd -->|no| ib{infiniband<br/>annotation?}
     cd -->|no| imex{imex-channels<br/>annotation?}
-    cd -->|no| hostsys{hostPath /sys and<br/>host-sys label?}
+    cd -->|no| hostsys{hostPath /sys and<br/>host-sys label or selector?}
     gpu -->|allocation| keep[Overlay, mock NVML;<br/>keep the allocated GPUs]
     gpu -->|devices annotation,<br/>no allocation| all[Overlay, mock NVML +<br/>every mock GPU, raw or CDI]
     ib -->|yes| fabric[Overlay, mock InfiniBand]
@@ -195,14 +195,33 @@ either. On a node whose profile declares NIC slots, the plugin serves them the
 simulated node instead, under one rule:
 
 - the container mounts the node's `/sys` through a `hostPath`, at any path;
-- and its pod carries the label `nvml-mock.nvidia.com/host-sys: "true"`.
+- and its pod carries the label `nvml-mock.nvidia.com/host-sys: "true"`, or
+  matches one of the label selectors in `nri.hostSys.podSelectors`.
 
 A pod that mounts only part of `/sys`, such as `/sys/class/net`, is not
 selected. Pods in `kube-system`, in the other excluded namespaces, and
 Mokka's own pods are never selected: Mokka's pods read the node's real `/sys`
 on purpose.
 
-GPU-only users opt nothing in, so they see no change.
+The selectors are for charts that cannot add a label to their pods. Each is a
+Kubernetes label selector; a pod is selected when it matches any of them:
+
+```yaml
+nri:
+  hostSys:
+    podSelectors:
+      - matchLabels:
+          app.kubernetes.io/name: node-data-broker
+```
+
+The list is empty by default. The chart's schema refuses an empty selector,
+which would select every pod that mounts the node's `/sys`, and any key or
+value that breaks Kubernetes' label rules, at `helm install` or `helm upgrade`.
+A selector that still fails to parse, such as one set outside the chart, is
+dropped with an Error log naming it: the plugin keeps injecting GPUs and
+applying the other selectors and the label, and its `/readyz` fails with the
+reason until the selector is fixed. GPU-only users opt nothing in, so they see
+no change.
 
 A selected container gets the simulated GPUs at `/proc/driver/nvidia`, beside
 the node's own `/proc/driver` entries, so a static Go binary that reads

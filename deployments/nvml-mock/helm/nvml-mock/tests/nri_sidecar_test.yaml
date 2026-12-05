@@ -963,3 +963,108 @@ tests:
       - notContains:
           path: spec.template.spec.initContainers[0].command
           content: --load-rdma-modules
+
+  - it: should pass the host /sys pod selectors as one JSON flag
+    set:
+      nri:
+        hostSys:
+          podSelectors:
+            - matchLabels:
+                app.kubernetes.io/name: node-data-broker
+            - matchExpressions:
+                - key: tier
+                  operator: In
+                  values: [node-daemons]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: '--host-sys-pod-selectors=[{"matchLabels":{"app.kubernetes.io/name":"node-data-broker"}},{"matchExpressions":[{"key":"tier","operator":"In","values":["node-daemons"]}]}]'
+
+  - it: should refuse an empty host /sys pod selector, which would select every pod
+    set:
+      nri:
+        hostSys:
+          podSelectors:
+            - {}
+    asserts:
+      - failedTemplate: {}
+
+  - it: should refuse In without values, which the plugin would drop
+    set:
+      nri:
+        hostSys:
+          podSelectors:
+            - matchExpressions:
+                - key: tier
+                  operator: In
+    asserts:
+      - failedTemplate: {}
+
+  - it: should refuse Exists with values, which the plugin would drop
+    set:
+      nri:
+        hostSys:
+          podSelectors:
+            - matchExpressions:
+                - key: tier
+                  operator: Exists
+                  values: [node-daemons]
+    asserts:
+      - failedTemplate: {}
+
+  - it: should refuse a selector label key that is not a Kubernetes label key
+    set:
+      nri:
+        hostSys:
+          podSelectors:
+            - matchLabels:
+                "bad key!": x
+    asserts:
+      - failedTemplate: {}
+
+  - it: should refuse an expression key that is not a Kubernetes label key
+    set:
+      nri:
+        hostSys:
+          podSelectors:
+            - matchExpressions:
+                - key: Example.com/tier
+                  operator: Exists
+    asserts:
+      - failedTemplate: {}
+
+  - it: should refuse a selector label value that is not a Kubernetes label value
+    set:
+      nri:
+        hostSys:
+          podSelectors:
+            - matchLabels:
+                app: "-node-exporter"
+    asserts:
+      - failedTemplate: {}
+
+  - it: should refuse an expression value that is not a Kubernetes label value
+    set:
+      nri:
+        hostSys:
+          podSelectors:
+            - matchExpressions:
+                - key: tier
+                  operator: In
+                  values: ["node daemons"]
+    asserts:
+      - failedTemplate: {}
+
+  - it: should accept prefixed keys, empty values and 63-character names
+    set:
+      nri:
+        hostSys:
+          podSelectors:
+            - matchLabels:
+                app.kubernetes.io/name: node-exporter
+                example.com/empty: ""
+                abcdefghij-abcdefghij-abcdefghij-abcdefghij-abcdefghij-abcdefgh: Z9
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: '--host-sys-pod-selectors=[{"matchLabels":{"abcdefghij-abcdefghij-abcdefghij-abcdefghij-abcdefghij-abcdefgh":"Z9","app.kubernetes.io/name":"node-exporter","example.com/empty":""}}]'

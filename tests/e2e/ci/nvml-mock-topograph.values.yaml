@@ -1,0 +1,28 @@
+# Copyright 2026 NVIDIA CORPORATION
+# SPDX-License-Identifier: Apache-2.0
+#
+# Helm values the Topograph e2e adds to nvml-mock.values.yaml: the e2e job
+# appends this file to it before `tilt ci`. Run nvml-mock on gb300 with them
+# for a local `make e2e-topograph`.
+
+# GB300's ConnectX-8 NICs on Ethernet: the configuration the e2e's pairing
+# table, taken from a GB300 Ethernet tray, holds for.
+nics:
+  configurations:
+    - {slots: [nic0, nic1, nic2, nic3], configuration: eth-multiplane}
+
+# Topograph's broker runs as a non-root user and reads the node lldpd's 0660
+# socket as a member of its group, which the chart leaves at root's 0 unless
+# set. Any free non-zero GID works; the e2e reads it back from the socket.
+nodeAgent:
+  lldp:
+    socketGroup: 5000
+
+# Topograph's node-data-broker reads the node's /sys through a hostPath and
+# its chart doesn't render pod labels, so it is selected for the merged /sys
+# and /proc/driver by the label it already has.
+nri:
+  hostSys:
+    podSelectors:
+      - matchLabels:
+          app.kubernetes.io/name: node-data-broker

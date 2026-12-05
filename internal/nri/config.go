@@ -31,6 +31,11 @@ type Config struct {
 	// lists none.
 	StalePortsPath string
 	Inject         inject.Config
+	// Dropped says what of the configuration the plugin left out at start,
+	// such as a host /sys pod selector that does not parse. The plugin
+	// keeps injecting with the rest, and readiness fails with this reason,
+	// so the pod shows it.
+	Dropped string
 }
 
 // DefaultConfig returns the registration identity used when no flag overrides

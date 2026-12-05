@@ -92,3 +92,34 @@ func TestAgentGateFlagsMustBePaired(t *testing.T) {
 	require.Equal(t, "http://127.0.0.1:9091/stagedz", cfg.AgentStagedURL)
 	require.Equal(t, "/run/nvml-mock/nri-staging.lock", cfg.StagingLockPath)
 }
+
+// The chart renders the values selectors as one JSON flag. A selector that
+// does not parse, or an empty one, which would select every pod with a
+// hostPath /sys, is dropped: the plugin still starts, injects GPUs and
+// applies the rest, and readiness reports what it dropped.
+func TestHostSysPodSelectors(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := runCLI(`--host-sys-pod-selectors=[{"matchLabels":{"app.kubernetes.io/name":"node-data-broker"}}]`)
+	require.NoError(t, err)
+	require.Len(t, cfg.Inject.HostSysSelectors, 1)
+	require.Equal(t, "app.kubernetes.io/name=node-data-broker", cfg.Inject.HostSysSelectors[0].String())
+	require.Equal(t, "nvml-mock.nvidia.com/host-sys", cfg.Inject.HostSysLabel)
+
+	cfg, err = runCLI()
+	require.NoError(t, err)
+	require.Empty(t, cfg.Inject.HostSysSelectors, "nothing is selected by default")
+
+	require.Empty(t, cfg.Dropped)
+
+	cfg, err = runCLI(`--host-sys-pod-selectors=[{},{"matchLabels":{"app":"nfd"}}]`)
+	require.NoError(t, err)
+	require.Len(t, cfg.Inject.HostSysSelectors, 1)
+	require.Contains(t, cfg.Dropped, "empty selector")
+	require.Equal(t, "nvml-mock.nvidia.com/host-sys", cfg.Inject.HostSysLabel, "the label still applies")
+
+	cfg, err = runCLI(`--host-sys-pod-selectors={"matchLabels":{}}`)
+	require.NoError(t, err)
+	require.Empty(t, cfg.Inject.HostSysSelectors)
+	require.NotEmpty(t, cfg.Dropped, "a single object is not a list")
+}
