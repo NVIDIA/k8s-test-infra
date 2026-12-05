@@ -360,7 +360,7 @@ func TestNICDocumentIsStrict(t *testing.T) {
 
 // TestProfilesWithoutSlotsKeepTheirInfinibandBlock checks that a profile
 // without NIC slots has no NIC state and its infiniband block drives the
-// network shape, as it does for every profile until #1355.
+// network shape, whatever the NodeNetworkSurfaces gate says.
 func TestProfilesWithoutSlotsKeepTheirInfinibandBlock(t *testing.T) {
 	t.Setenv("NODE_NAME", "node-a")
 	path := filepath.Join(chartDir, "profiles", "gb200.yaml")

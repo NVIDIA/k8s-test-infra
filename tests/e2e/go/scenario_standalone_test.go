@@ -60,6 +60,7 @@ var _ = Describe("nvml-mock standalone", Ordered, func() {
 
 			BeforeAll(func(ctx SpecContext) {
 				p, pod, _ = setupStandaloneProfile(ctx, h, name)
+				p = withRenderedNICs(ctx, h, p)
 			})
 
 			It("publishes profile ConfigMaps in the fake-GPU-operator's discovery shape", Label("fgo"), func(ctx SpecContext) {
@@ -313,7 +314,7 @@ var _ = Describe("nvml-mock standalone", Ordered, func() {
 			})
 
 			It("renders the kernel-module surface", Label("kmod"), func(ctx SpecContext) {
-				assertions.KernelModules(ctx, h.Kube, pod, p.IBEnabled())
+				assertions.KernelModules(ctx, h.Kube, pod, p.RDMAFabric())
 			})
 
 			It("resolves the profile's NIC declaration on every node", Label("nic"), func(ctx SpecContext) {
@@ -334,7 +335,7 @@ var _ = Describe("nvml-mock standalone", Ordered, func() {
 					Skip("InfiniBand disabled for profile " + name)
 				}
 				server, client := ibPodPair(ctx, h)
-				assertions.IBNetDiscover(ctx, h.Kube, server, client, p, ibFabricRetries, ibFabricRetrySleep)
+				assertions.IBNetDiscover(ctx, h.Kube, server, client, ibRemotePods(ctx, h, server), p, ibFabricRetries, ibFabricRetrySleep)
 				assertions.SMInfo(ctx, h.Kube, server, client, p, ibFabricRetries, ibFabricRetrySleep)
 			})
 

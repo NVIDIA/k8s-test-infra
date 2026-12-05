@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
 	"github.com/NVIDIA/k8s-test-infra/internal/imex"
 )
 
@@ -23,10 +24,6 @@ const (
 	// resolves against the host overlay path for the existence check and against
 	// the container overlay path for the injected MOCK_TOPOLOGY_CONFIG.
 	topologyRelPath = "topology/topology.yaml"
-	// ibRelPath is the node agent's rendered IB sysfs tree. It resolves against
-	// the host overlay path to check for staged HCAs and against the container
-	// overlay path for the injected MOCK_IB_ROOT.
-	ibRelPath = "ib"
 	// configRelPath holds the mock NVML config and, beside it, the overrides
 	// file runtime state is injected into. It is named once because the mount
 	// and the injected MOCK_NVML_CONFIG have to agree: the overrides the
@@ -172,3 +169,9 @@ func compact(items []string) []string {
 	}
 	return result
 }
+
+// ibRelPath is the node agent's rendered IB sysfs tree, which the node
+// records by its RDMA source. It resolves against the host overlay path to
+// check for staged HCAs and against the container overlay path for the
+// injected MOCK_IB_ROOT.
+func ibRelPath(cfg Config) string { return ibroot.RelPath(ibroot.Read(cfg.HostOverlayPath)) }

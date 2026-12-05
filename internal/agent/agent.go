@@ -39,6 +39,7 @@ type Agent struct {
 	applied          atomic.Bool                    // an Apply wave has returned, successfully or not
 	nicStatus        atomic.Pointer[string]         // what the node does about an ignored NIC declaration, if one was
 	pciDomains       atomic.Pointer[PCIDomainState] // what the node did about declared PCI domains its host uses, last reconcile
+	rdmaSource       atomic.Pointer[string]         // where the node's RDMA devices come from, as last reported
 	events           Events
 
 	// Daemons launch into this group from reconcile but bind to supervisorCtx,
@@ -83,6 +84,9 @@ const (
 	// domain, so a consumer of a merged /sys sees it beside the simulated
 	// NICs.
 	ReasonHostNICVisible = "HostNICVisible"
+	// ReasonRDMASourceSelected: the node's RDMA devices now come from
+	// another source (State.RDMASource).
+	ReasonRDMASourceSelected = "RDMASourceSelected"
 )
 
 type noEvents struct{}
@@ -290,6 +294,7 @@ func (a *Agent) requeues(ctx context.Context) <-chan struct{} {
 func (a *Agent) reconcile(ctx context.Context, state *State) error {
 	a.reportNICs(state)
 	a.reportPCIDomains(state)
+	a.reportRDMASource(state)
 	if err := a.withStagingLock(ctx, func() error {
 		return a.stage(ctx, state)
 	}); err != nil {
@@ -398,9 +403,10 @@ func (a *Agent) stage(ctx context.Context, state *State) error {
 	return nil
 }
 
-// supervise launches each Daemon's Run once and delivers later States via
-// Reload. Once, because a daemon owns a socket or port that a second instance
-// would fight over rather than converge with.
+// supervise launches each Daemon's Run once, after its Start if it has one,
+// and delivers later States via Reload. Once, because a daemon owns a socket
+// or port that a second instance would fight over rather than converge with.
+// Start and Reload run here, before the Apply wave; Run runs on its own.
 func (a *Agent) supervise(ctx context.Context, state *State) {
 	for _, sim := range a.simulators {
 		d, ok := sim.(Daemon)
@@ -419,6 +425,12 @@ func (a *Agent) supervise(ctx context.Context, state *State) {
 
 		a.started[sim.Name()] = true
 		a.log.Info("starting simulator daemon", zap.String("simulator", sim.Name()))
+		if s, ok := sim.(DaemonStarter); ok {
+			// Non-fatal, as a failed Reload is: Run still starts.
+			if err := s.Start(ctx, state); err != nil {
+				a.log.Error("daemon start failed", zap.String("simulator", sim.Name()), zap.Error(err))
+			}
+		}
 		a.supervisor.Go(func() error {
 			if err := d.Run(a.supervisorCtx); err != nil {
 				a.log.Error("simulator daemon exited", zap.String("simulator", sim.Name()), zap.Error(err))
@@ -519,4 +531,47 @@ func (a *Agent) reportPCIDomains(state *State) {
 			a.events.Warning(p.Reason, p.Message)
 		}
 	}
+}
+
+// RDMASourceComponent is the /readyz component that names where the node's
+// RDMA devices come from. It never fails: its reason is the source.
+const RDMASourceComponent = "rdma-source"
+
+// rdmaSourceMessage says where the node's RDMA devices come from, or why it
+// shows none.
+func rdmaSourceMessage(state *State) string {
+	switch {
+	case state.RDMASource != RDMASourceNICSlots && !state.NodeShape.Network.IBEnabled:
+		return "the node shows no RDMA devices: the profile's infiniband block is off"
+	case state.RDMASource != RDMASourceNICSlots:
+		return "RDMA devices come from the profile's infiniband block (legacy)"
+	case state.RDMAOff:
+		return "the node shows no RDMA devices: the InfiniBand mock tier is off"
+	case len(state.NICs.Devices) == 0:
+		return "the node shows no RDMA devices: its NIC slots declare none"
+	case state.NodeShape.Network.IBEnabled:
+		return "RDMA devices come from the profile's NIC slots; its infiniband block is ignored"
+	default:
+		return "RDMA devices come from the profile's NIC slots"
+	}
+}
+
+// reportRDMASource publishes the node's RDMA source on /readyz, and logs and
+// records an Event when the source or its message differs from the previous
+// State's, the first included: a node that stays on its NIC slots but stops
+// showing RDMA devices gets an Event saying why. The agent's rdmasource
+// enricher sets a source on every State, gate on or off; a State without one
+// (no such enricher) reports nothing.
+func (a *Agent) reportRDMASource(state *State) {
+	cur := state.RDMASource
+	if cur == "" {
+		return // no rdmasource enricher
+	}
+	a.board.Set(RDMASourceComponent, health.Probe{OK: true, Reason: cur})
+	msg := rdmaSourceMessage(state)
+	if prev := a.rdmaSource.Swap(&msg); prev != nil && *prev == msg {
+		return
+	}
+	a.log.Info(msg, zap.String("rdma_source", cur))
+	a.events.Normal(ReasonRDMASourceSelected, msg)
 }

@@ -26,7 +26,8 @@ Deploys a DaemonSet that creates on every node:
 - A fake kernel-module surface at `/var/lib/nvml-mock/proc/modules` and
   `/var/lib/nvml-mock/sys/module/...`. `/sys/module/nvidia/refcnt` exists, and
   `lsmod` lists `nvidia`, `nvidia_uvm`, `nvidia_modeset`, `gdrdrv` and
-  `nvidia_fs`, plus `nvidia_peermem` and `mlx5_core` when InfiniBand is enabled.
+  `nvidia_fs`, plus `nvidia_peermem` and `mlx5_core` when the node shows RDMA
+  devices (InfiniBand enabled, or NIC slots that render any device).
   That covers every module the GPU Operator validator greps for and the `nvidia`
   refcount it stats. The node's own modules are mirrored beside them.
   `libmockfs.so` redirects both paths for libc consumers. Both CDI specs
@@ -167,7 +168,12 @@ helm install nvml-mock oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock \
 
 Each profile carries an `infiniband:` block alongside the GPU config. When the
 DaemonSet starts, `mock-ib` reads it and writes a fake sysfs tree at
-`/var/lib/nvml-mock/ib/sys/class/infiniband/...`. Inside the container, three
+`/var/lib/nvml-mock/ib/sys/class/infiniband/...`. A profile that declares NIC
+slots, such as `gb300`, takes its RDMA devices from the slots instead while
+the `NodeNetworkSurfaces` [feature gate](feature-gates.md) is on, and ignores
+this block; see
+[RDMA devices on their NICs](components/node-daemon.md#rdma-devices-on-their-nics).
+Inside the container, three
 LD_PRELOAD shims cooperate (preload order
 `libibmockumad.so:libibmockverbs.so:libibmocksys.so`):
 
@@ -242,11 +248,12 @@ RPATH can redirect that.
 ### NIC slots
 
 A profile with a captured NIC layout, `gb300` or `vrnvl72`, also declares its
-NICs as data (MEP-0016). The node agent resolves them into its NIC state and,
-with the `NodeNetworkSurfaces` [feature gate](feature-gates.md) on, renders
-each NIC's PCI functions in the node's PCI tree. Until the `ib` simulator
-renders that state ([#1355](https://github.com/NVIDIA/k8s-test-infra/issues/1355)),
-the `infiniband:` block still decides the node's RDMA devices. Each NIC model is an
+NICs as data (MEP-0016). The node agent resolves them into its NIC state.
+With the `NodeNetworkSurfaces` [feature gate](feature-gates.md) on, it
+renders that state, the NIC functions with their RDMA devices and netdevs, in
+place of what the `infiniband:` block declares; see
+[RDMA devices on their NICs](components/node-daemon.md#rdma-devices-on-their-nics).
+With the gate off, the `infiniband:` block decides what a node shows. Each NIC model is an
 `SNICProfile` in the chart's `profiles/nics/` directory: its PCI identity, firmware, and every firmware configuration it can
 run, each declared as the ports, PCI functions and RDMA devices it produces.
 The GPU profile's `nics.slots` places NIC instances on the node, each naming a

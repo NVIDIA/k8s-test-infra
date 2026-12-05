@@ -139,6 +139,7 @@ func (s *Server) applyRegister(body protocol.RegisterBody) {
 			PodIP:    body.PodIP,
 			NodeName: body.NodeName,
 			CAName:   port.CAName,
+			NodeGUID: port.NodeGUID,
 			Port:     port.Port,
 			LID:      port.LID,
 		})

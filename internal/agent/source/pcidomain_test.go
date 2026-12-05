@@ -20,6 +20,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcibus"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcidomain"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/rdmasource"
 	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/engine"
 )
 
@@ -46,6 +47,7 @@ func remapNode(t *testing.T, h *host.Host, enricher *pcidomain.Enricher, profile
 		enricher = pcidomain.NewEnricher(h, gate)
 	}
 	require.NoError(t, enricher.Enrich(t.Context(), state))
+	require.NoError(t, rdmasource.NewEnricher(true).Enrich(t.Context(), state))
 	require.NoError(t, pcibus.New(h, pcibus.Options{}).Stage(t.Context(), state))
 	return state, enricher
 }

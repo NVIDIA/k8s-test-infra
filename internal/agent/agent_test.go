@@ -17,6 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
+	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 	"github.com/NVIDIA/k8s-test-infra/internal/staginggate"
 )
 
@@ -551,6 +552,43 @@ func (f *failingStageDaemon) Stage(_ context.Context, _ *State) error {
 	return errors.New("stage error")
 }
 
+// startingDaemon is a Daemon with a Start, which records whether Run had
+// already been launched when it ran.
+type startingDaemon struct {
+	mockDaemon
+	startErr     error
+	startedAfter atomic.Bool
+}
+
+func (s *startingDaemon) Start(_ context.Context, _ *State) error {
+	s.record("start")
+	s.startedAfter.Store(s.runCalls.Load() > 0)
+	return s.startErr
+}
+
+// TestSupervise_StartRunsBeforeRunAndApply pins Start to the first reconcile's
+// barrier: after Stage, before Run is launched and before the Apply wave
+// publishes what Start wrote, and never again. A failed Start still starts
+// Run.
+func TestSupervise_StartRunsBeforeRunAndApply(t *testing.T) {
+	for _, startErr := range []error{nil, errors.New("start error")} {
+		sim := &startingDaemon{mockDaemon: mockDaemon{name: "daemon"}, startErr: startErr}
+		a := newAgentWith(t, sim,
+			Update{State: &State{Generation: 1}, At: time.Now()},
+			Update{State: &State{Generation: 2}, At: time.Now()},
+		)
+		runAgent(t, a)
+
+		require.Equal(t,
+			[]string{"stage", "start", "apply", "stage", "reload", "apply"},
+			sim.callLog(),
+		)
+		require.False(t, sim.startedAfter.Load(), "Start must run before Run is launched")
+		require.Equal(t, int32(1), sim.runCalls.Load())
+		require.True(t, a.Liveness().OK)
+	}
+}
+
 // TestAgentLiveness_Recovery verifies liveness passes again once Stage succeeds.
 func TestAgentLiveness_Recovery(t *testing.T) {
 	sim := &mockSimApplier{name: "test"}
@@ -758,6 +796,79 @@ func TestReadinessReportsPCIDomains(t *testing.T) {
 	updates <- Update{State: &State{PCIDomains: PCIDomainState{Remaps: []PCIDomainRemap{remap}, Problems: []PCIDomainProblem{nic, recount}}}, At: time.Now()}
 	require.Eventually(t, func() bool { return strings.Contains(component().Reason, recount.Message) }, time.Second, time.Millisecond)
 	require.Len(t, events.list(), 3)
+
+	cancel()
+	require.NoError(t, <-done)
+}
+
+// The rdma-source component names the node's source and never fails
+// readiness; an Event and a log line mark each change, the first included.
+func TestReadinessReportsRDMASource(t *testing.T) {
+	t.Parallel()
+
+	legacy := State{RDMASource: RDMASourceLegacy}
+	legacy.NodeShape.Network.IBEnabled = true
+	ib := State{RDMASource: RDMASourceNICSlots, NICs: nicstate.NICs{Devices: []nicstate.RDMADevice{{Name: "mlx5_0"}}}}
+	ib.NodeShape.Network.IBEnabled = true
+	updates := make(chan Update, 5)
+	updates <- Update{State: &legacy, At: time.Now()}
+	events := &recordedEvents{}
+	a := New(Config{
+		Simulators: []Simulator{readySim{"gpudriver", true}}, Source: &chanSource{ch: updates},
+		Log: zap.NewNop(), Events: events,
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+
+	component := func() health.Probe { return a.Readiness().Components[RDMASourceComponent] }
+	require.Eventually(t, func() bool { return len(events.list()) == 1 }, time.Second, time.Millisecond)
+	require.Equal(t, health.Probe{OK: true, Reason: RDMASourceLegacy}, component())
+
+	again := legacy
+	again.Generation = 1
+	updates <- Update{State: &again, At: time.Now()}
+	updates <- Update{State: &ib, At: time.Now()}
+	require.Eventually(t, func() bool { return component().Reason == RDMASourceNICSlots }, time.Second, time.Millisecond)
+	require.True(t, a.Readiness().OK)
+	require.Eventually(t, func() bool { return len(events.list()) == 2 }, time.Second, time.Millisecond)
+	updates <- Update{State: &State{RDMASource: RDMASourceNICSlots, RDMAOff: true}, At: time.Now()}
+	require.Eventually(t, func() bool { return len(events.list()) == 3 }, time.Second, time.Millisecond)
+	require.Equal(t, []string{
+		"Normal " + ReasonRDMASourceSelected + ": RDMA devices come from the profile's infiniband block (legacy)",
+		"Normal " + ReasonRDMASourceSelected + ": RDMA devices come from the profile's NIC slots; its infiniband block is ignored",
+		"Normal " + ReasonRDMASourceSelected + ": the node shows no RDMA devices: the InfiniBand mock tier is off",
+	}, events.list())
+
+	cancel()
+	require.NoError(t, <-done)
+}
+
+// A node with no RDMA source, as with the NodeNetworkSurfaces gate off, where
+// no enricher decides one, reports no rdma-source component and no Event.
+func TestReadinessWithoutRDMASource(t *testing.T) {
+	t.Parallel()
+
+	state := State{}
+	state.NodeShape.Network.IBEnabled = true
+	updates := make(chan Update, 1)
+	updates <- Update{State: &state, At: time.Now()}
+	events := &recordedEvents{}
+	// Stage runs after the reconcile reports the source, so a staged State
+	// was reported.
+	sim := &requeueSim{readySim: readySim{name: "gpudriver", ready: true}, staged: make(chan *State, 1)}
+	a := New(Config{Simulators: []Simulator{sim}, Source: &chanSource{ch: updates}, Log: zap.NewNop(), Events: events})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+
+	select {
+	case <-sim.staged:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the State was never staged")
+	}
+	require.NotContains(t, a.Readiness().Components, RDMASourceComponent)
+	require.Empty(t, events.list())
 
 	cancel()
 	require.NoError(t, <-done)

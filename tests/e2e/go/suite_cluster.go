@@ -85,6 +85,20 @@ func ibPodPair(ctx context.Context, h *harness.Harness) (server, client kube.Pod
 		kube.PodRef{Namespace: nvmlMockNamespace, Pod: pods[1]}
 }
 
+// ibRemotePods returns the running nvml-mock pods other than local.
+func ibRemotePods(ctx context.Context, h *harness.Harness, local kube.PodRef) []kube.PodRef {
+	GinkgoHelper()
+	pods, err := h.Kube.RunningPodNames(ctx, nvmlMockNamespace, nvmlMockSelector)
+	Expect(err).NotTo(HaveOccurred())
+	var remotes []kube.PodRef
+	for _, pod := range pods {
+		if pod != local.Pod {
+			remotes = append(remotes, kube.PodRef{Namespace: nvmlMockNamespace, Pod: pod})
+		}
+	}
+	return remotes
+}
+
 // podNode resolves the Kubernetes node a pod is scheduled on.
 func podNode(ctx context.Context, h *harness.Harness, pod kube.PodRef) string {
 	GinkgoHelper()

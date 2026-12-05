@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
+	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
 	"github.com/NVIDIA/k8s-test-infra/internal/migcaps"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 )
@@ -29,8 +30,8 @@ type State struct {
 	MIG        MIGState
 	// NICs is the node's resolved NIC state (MEP-0016): empty for a profile
 	// without NIC slots. With the NodeNetworkSurfaces feature gate on, pcibus
-	// renders its PCI functions; NodeShape.Network drives the RDMA devices the
-	// node shows until the ib simulator renders the NIC state (#1355). When
+	// renders its PCI functions, with its RDMA devices and netdevs, in place of
+	// the ones NodeShape.Network declares. When
 	// the NIC declaration is invalid, it is the state last accepted, if that
 	// still fits the node's GPUs, or no NICs, with the GPUs and root ports.
 	NICs nicstate.NICs
@@ -56,6 +57,14 @@ type State struct {
 	// enricher has already rewritten every address and derived name in this
 	// State, so the rest of the agent reads rendered addresses only.
 	PCIDomains PCIDomainState
+	// RDMASource says where the node's RDMA devices come from, as the
+	// rdmasource enricher decided: RDMASourceNICSlots or RDMASourceLegacy.
+	// pcibus, ib and the kernel modules (RDMAFabric) branch on it alone.
+	RDMASource string
+	// RDMAOff is set when the InfiniBand mock tier is off: the node renders
+	// no RDMA devices from either source. On the NIC slots its netdevs and
+	// PCI functions still render.
+	RDMAOff bool
 	// ConfigRaw holds the raw YAML profile bytes so gpudriver can write the
 	// engine config without re-deriving it from the narrower State fields.
 	// TODO(https://github.com/NVIDIA/k8s-test-infra/issues/717): replace with Profile/Runtime *config.YAMLConfig split — Profile carries
@@ -74,6 +83,17 @@ type State struct {
 	// environment that could name it anywhere else.
 	MIGProfilesRaw []byte
 }
+
+// Where a node's RDMA devices come from (State.RDMASource); see ibroot.
+const (
+	// RDMASourceNICSlots: the RDMA devices and netdevs State.NICs resolves,
+	// each on its NIC's PCI function, rendered by pcibus in the overlay root.
+	// The profile's infiniband block is ignored.
+	RDMASourceNICSlots = ibroot.NICSlots
+	// RDMASourceLegacy: the ib simulator's standalone tree, from the
+	// profile's infiniband block.
+	RDMASourceLegacy = ibroot.Legacy
+)
 
 // DefaultRootComplexID is the host bridge a synthesized layout hangs every
 // device off, matching what a single-socket profile declares explicitly.
@@ -615,4 +635,14 @@ func (p PCIDomainState) Status() health.Probe {
 // Message describes the remap for a log line, an Event and /readyz.
 func (r PCIDomainRemap) Message() string {
 	return "PCI domain " + r.From + " renders as " + r.To + ": " + r.Reason
+}
+
+// RDMAFabric reports whether the node shows RDMA devices, so the kernel
+// modules that need a fabric load: on its NIC slots, whether they render any
+// device, InfiniBand or RoCE; otherwise, whether the infiniband block is on.
+func (s *State) RDMAFabric() bool {
+	if s.RDMASource == RDMASourceNICSlots {
+		return !s.RDMAOff && len(s.NICs.Devices) > 0
+	}
+	return s.NodeShape.Network.IBEnabled
 }

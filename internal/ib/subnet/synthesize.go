@@ -64,10 +64,11 @@ const (
 )
 
 // TrySynthesize returns a RECV umad buffer for subnet GETs, or (nil, false).
-// localCA is the umad-opened HCA (e.g. mlx5_0) used to resolve self-queries (dlid 0).
+// localCA and localPort are the umad-opened HCA port (e.g. mlx5_0 port 1),
+// used to resolve self-queries (dlid 0) and directed routes from it.
 //
 //nolint:cyclop // existing complexity; refactor deferred
-func TrySynthesize(sendMad []byte, g *fabric.Graph, localCA string) ([]byte, bool) {
+func TrySynthesize(sendMad []byte, g *fabric.Graph, localCA string, localPort int) ([]byte, bool) {
 	if g == nil || len(sendMad) < umadMADOffset+16 {
 		return nil, false
 	}
@@ -114,7 +115,7 @@ func TrySynthesize(sendMad []byte, g *fabric.Graph, localCA string) ([]byte, boo
 	if !ok {
 		return nil, false
 	}
-	target, ok := resolveTarget(g, mad, lid, localCA)
+	target, ok := resolveTarget(g, mad, lid, localCA, localPort)
 	if !ok {
 		zap.L().Debug("smp directed route resolved no target", logComponent,
 			zap.Uint16("attr", attrID), zap.Uint32("attr_mod", attrMod), zap.Uint16("lid", lid), zap.String("local_ca", localCA),
@@ -136,6 +137,13 @@ func TrySynthesize(sendMad []byte, g *fabric.Graph, localCA string) ([]byte, boo
 		fillNodeInfo(respMAD, target, attrMod)
 		return out, true
 	case ibAttrPortInfo:
+		// PortInfo's attribute modifier names a port of the resolved device;
+		// 0 is the port the query arrived on.
+		if attrMod != 0 {
+			if target, ok = g.Sibling(target, int(attrMod)); !ok {
+				return nil, false
+			}
+		}
 		fillPortInfo(respMAD, target, attrMod)
 		return out, true
 	default:
@@ -203,14 +211,15 @@ func fillNodeInfo(mad []byte, p fabric.Port, attrMod uint32) {
 	_ = attrMod
 
 	SetFieldSpec(pl, 16, 8, nodeTypeCA)
-	SetFieldSpec(pl, 24, 8, 1)    // NumPorts
-	putGUID64(pl, 4, p.NodeGUID)  // SystemGuid @ bit 32
-	putGUID64(pl, 12, p.NodeGUID) // NodeGuid @ bit 96
-	putGUID64(pl, 20, p.PortGUID) // PortGuid @ bit 160
+	SetFieldSpec(pl, 24, 8, uint32(max(p.NumPorts, 1))) // NumPorts
+	putGUID64(pl, 4, p.NodeGUID)                        // SystemGuid @ bit 32
+	putGUID64(pl, 12, p.NodeGUID)                       // NodeGuid @ bit 96
+	putGUID64(pl, 20, p.PortGUID)                       // PortGuid @ bit 160
 
 	portNum := attrMod
 	if portNum == 0 {
-		portNum = 1 // ib_resolve_self and CA port-1 discovery use mod 0
+		// ib_resolve_self and CA port discovery use mod 0: the target port.
+		portNum = uint32(max(p.Num, 1))
 	}
 	SetFieldSpec(pl, 288, 8, portNum) // LocalPort
 }
@@ -226,7 +235,8 @@ func fillPortInfo(mad []byte, p fabric.Port, attrMod uint32) {
 
 	portNum := attrMod
 	if portNum == 0 {
-		portNum = 1 // ib_resolve_self and CA port-1 discovery use mod 0
+		// ib_resolve_self and CA port discovery use mod 0: the target port.
+		portNum = uint32(max(p.Num, 1))
 	}
 
 	// libibmad fields.c PORT_INFO layout; use BITSOFFS via SetFieldSpec for SMP fields.
