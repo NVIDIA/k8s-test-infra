@@ -172,7 +172,9 @@ func inRootComplex(topo *pcisysfs.PCIeTopology, rcID, bdf string) bool {
 }
 
 // rootComplexNUMA is the NUMA node of each root complex the NIC tree uses:
-// that of the first GPU or function in it, else unknown (-1).
+// that of the first GPU in it, else of the first function in it whose node is
+// known, else unknown (-1). A function declared on no node (-1) doesn't decide
+// the node of the functions beside it.
 func rootComplexNUMA(nics *nicstate.NICs) map[string]int {
 	out := map[string]int{}
 	for _, g := range nics.GPUs {
@@ -181,8 +183,13 @@ func rootComplexNUMA(nics *nicstate.NICs) map[string]int {
 		}
 	}
 	for _, f := range nics.Functions {
-		if _, ok := out[f.RootComplex]; !ok {
+		if _, ok := out[f.RootComplex]; !ok && f.NUMANode >= 0 {
 			out[f.RootComplex] = int(f.NUMANode)
+		}
+	}
+	for _, f := range nics.Functions {
+		if _, ok := out[f.RootComplex]; !ok {
+			out[f.RootComplex] = -1
 		}
 	}
 	for _, rp := range nics.RootPorts {
