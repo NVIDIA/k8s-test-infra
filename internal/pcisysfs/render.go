@@ -93,7 +93,12 @@ func Render(o Options) error {
 	// profile's: leftovers would go on being served at the kernel paths as if
 	// the node still simulated those GPUs.
 	if empty {
-		return prune(o.OverlayRoot, &PCIeTopology{}, nil)
+		return prune(o.OverlayRoot, &PCIeTopology{}, nil, &layout{})
+	}
+
+	l, err := newLayout(o.Topology, o.Identities)
+	if err != nil {
+		return fmt.Errorf("pcisysfs render: %w", err)
 	}
 
 	root := o.OverlayRoot
@@ -102,14 +107,14 @@ func Render(o Options) error {
 	}
 
 	for _, rc := range o.Topology.RootComplexes {
-		if err := renderRootComplex(root, rc, o.Identities, o.KernelFiles); err != nil {
+		if err := renderRootComplex(root, rc, o.Identities, l, o.KernelFiles); err != nil {
 			return fmt.Errorf("rendering %s: %w", rc.ID, err)
 		}
 	}
 
 	// Pruning last means a wanted device is never briefly absent: the window
 	// holds the union of the old and new trees rather than a gap.
-	return prune(root, o.Topology, o.Identities)
+	return prune(root, o.Topology, o.Identities, l)
 }
 
 // mkdirServed creates the directories the CDI spec serves. With kernel that
@@ -138,7 +143,7 @@ func mkdirServed(root string, kernel bool) error {
 // which is what separates this from rendering an empty topology.
 func Clear(root string) error {
 	return errors.Join(
-		prune(root, &PCIeTopology{}, nil),
+		prune(root, &PCIeTopology{}, nil, &layout{}),
 		// prune spares what the renderer does not own; a teardown owns all of it.
 		fsutil.PruneDir(filepath.Join(root, SysDevicesRelPath), func(string) bool { return false }),
 	)
@@ -154,24 +159,34 @@ func safeName(name string) bool {
 		!strings.ContainsAny(name, `/\`)
 }
 
-// prune removes entries the topology no longer declares. Rendering alone is
-// additive, so a device set that shrinks or is re-addressed would otherwise
-// leave orphans that lspci keeps enumerating and NVML no longer reports.
-func prune(root string, topo *PCIeTopology, ids map[string]PCI) error {
-	perRoot := make(map[string]map[string]bool, len(topo.RootComplexes))
-	allBDFs := make(map[string]bool)
-	bound := make(map[string]string)
-
+// wanted is what the topology renders: the functions on each root complex's
+// root bus, every BDF, and the driver each one binds to.
+func wanted(topo *PCIeTopology, ids map[string]PCI, l *layout) (
+	perRoot map[string]map[string]bool, allBDFs map[string]bool, bound map[string]string) {
+	perRoot = make(map[string]map[string]bool, len(topo.RootComplexes))
+	allBDFs = make(map[string]bool)
+	bound = make(map[string]string)
 	for _, rc := range topo.RootComplexes {
 		devs := make(map[string]bool, len(rc.Devices))
 		for _, bdf := range rc.Devices {
 			bdfLower := strings.ToLower(bdf)
-			devs[bdfLower] = true
 			allBDFs[bdfLower] = true
+			// A root complex directory holds the functions on its root bus.
+			if filepath.Dir(l.dir[bdfLower]) == filepath.Join(SysDevicesRelPath, rc.ID) {
+				devs[bdfLower] = true
+			}
 			bound[bdfLower] = driverOf(ids[bdfLower])
 		}
 		perRoot[rc.ID] = devs
 	}
+	return perRoot, allBDFs, bound
+}
+
+// prune removes entries the topology no longer declares. Rendering alone is
+// additive, so a device set that shrinks or is re-addressed would otherwise
+// leave orphans that lspci keeps enumerating and NVML no longer reports.
+func prune(root string, topo *PCIeTopology, ids map[string]PCI, l *layout) error {
+	perRoot, allBDFs, bound := wanted(topo, ids, l)
 
 	errs := []error{
 		// The flat lookup directory holds only BDF symlinks.
@@ -204,8 +219,40 @@ func prune(root string, topo *PCIeTopology, ids map[string]PCI) error {
 
 		// A rendered root complex contains device directories and nothing else.
 		errs = append(errs, fsutil.PruneDir(rcDir, func(name string) bool { return devs[name] }))
+		for name := range devs {
+			errs = append(errs, pruneBelow(root, filepath.Join(SysDevicesRelPath, e.Name(), name), l))
+		}
 	}
 
+	return errors.Join(errs...)
+}
+
+// pruneBelow removes the functions below the device directory rel that the
+// layout no longer places there, and so on down. Attributes, and the
+// directories other renderers keep in a function, such as infiniband and
+// net, are left alone.
+func pruneBelow(root, rel string, l *layout) error {
+	entries, err := os.ReadDir(filepath.Join(root, rel))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read %s: %w", rel, err)
+	}
+	var errs []error
+	for _, e := range entries {
+		if !e.IsDir() || !bdfPattern.MatchString(e.Name()) {
+			continue
+		}
+		child := filepath.Join(rel, e.Name())
+		if l.dir[e.Name()] != child {
+			if err := os.RemoveAll(filepath.Join(root, child)); err != nil {
+				errs = append(errs, fmt.Errorf("remove %s: %w", child, err))
+			}
+			continue
+		}
+		errs = append(errs, pruneBelow(root, child, l))
+	}
 	return errors.Join(errs...)
 }
 
@@ -233,7 +280,7 @@ func pruneDrivers(root string, bound map[string]string) error {
 	return errors.Join(errs...)
 }
 
-func renderRootComplex(root string, rc RootComplex, ids map[string]PCI, kernel bool) error {
+func renderRootComplex(root string, rc RootComplex, ids map[string]PCI, l *layout, kernel bool) error {
 	if !safeName(rc.ID) {
 		return fmt.Errorf("root complex id %q is not a path component", rc.ID)
 	}
@@ -253,7 +300,7 @@ func renderRootComplex(root string, rc RootComplex, ids map[string]PCI, kernel b
 		// strings literally, so render lowercase to match the kernel.
 		bdfLC := strings.ToLower(bdf)
 
-		devDir := filepath.Join(rcDir, bdfLC)
+		devDir := l.dir[bdfLC]
 		if err := mkdirAll(root, devDir); err != nil {
 			return err
 		}
@@ -262,7 +309,7 @@ func renderRootComplex(root string, rc RootComplex, ids map[string]PCI, kernel b
 			return err
 		}
 
-		if err := renderDeviceAttrs(root, devDir, bdfLC, pci, kernel); err != nil {
+		if err := renderDeviceAttrs(root, devDir, bdfLC, pci, l, kernel); err != nil {
 			return fmt.Errorf("attrs for %s: %w", bdfLC, err)
 		}
 
@@ -270,7 +317,7 @@ func renderRootComplex(root string, rc RootComplex, ids map[string]PCI, kernel b
 		// consumers (realpath, deviceattribute) resolve to the same
 		// canonical path they would on real Linux.
 		linkPath := filepath.Join(root, PCIDevicesRelPath, bdfLC)
-		linkTarget := filepath.Join("..", "..", "..", "devices", rc.ID, bdfLC)
+		linkTarget := filepath.Join("..", "..", "..", strings.TrimPrefix(devDir, "sys/"))
 		if err := replaceSymlink(linkPath, linkTarget); err != nil {
 			return fmt.Errorf("symlink %s -> %s: %w",
 				filepath.Join(PCIDevicesRelPath, bdfLC), linkTarget, err)
@@ -331,8 +378,7 @@ func renderDriverBinding(root, devDir, bdf, driver string, kernel bool) error {
 	if !kernel {
 		return nil
 	}
-	// Consumers such as Topograph keep only the GPUs whose own driver link
-	// names nvidia, and lspci -k reads it too.
+	// lspci -k and tools that look for GPUs bound to nvidia read this link.
 	if err := replaceSymlink(driverLink, upToSys(devDir)+"bus/pci/drivers/"+driver); err != nil {
 		return fmt.Errorf("driver link of %s: %w", bdf, err)
 	}
@@ -383,23 +429,8 @@ var pciResource = strings.Repeat(
 // to NVIDIA and the class to a GPU's, so the mandatory `vendor`/`device`/
 // `class` files still exist for a BDF the topology names and nothing claims.
 // A Declared identity renders as given.
-func renderDeviceAttrs(root, devDir, bdf string, pci PCI, kernel bool) error {
-	vendor := pci.DeviceID & 0xffff
-	device := (pci.DeviceID >> 16) & 0xffff
-	subVendor := pci.SubsystemID & 0xffff
-	subDevice := (pci.SubsystemID >> 16) & 0xffff
-	class := pci.Class
-	if !pci.Declared {
-		if vendor == 0 {
-			vendor = nvidiaVendorID
-		}
-		if subVendor == 0 {
-			subVendor = vendor
-		}
-		if class == 0 {
-			class = PCIClass3DController
-		}
-	}
+func renderDeviceAttrs(root, devDir, bdf string, pci PCI, l *layout, kernel bool) error {
+	vendor, device, subVendor, subDevice, class := identity(pci)
 	modalias := fmt.Sprintf("pci:v%08Xd%08Xsv%08Xsd%08Xbc%02Xsc%02Xi%02X",
 		vendor, device, subVendor, subDevice, class>>16, (class>>8)&0xff, class&0xff)
 	uevent := ""
@@ -431,6 +462,9 @@ func renderDeviceAttrs(root, devDir, bdf string, pci PCI, kernel bool) error {
 	if err := renderKernelFiles(root, devDir, modalias, uevent, kernel); err != nil {
 		return err
 	}
+	if err := renderVPD(root, devDir, pci.VPD); err != nil {
+		return err
+	}
 
 	// Providing a synthetic config space silences the
 	// "pcilib: Cannot open .../config" warning and makes `lspci -x` render
@@ -438,9 +472,14 @@ func renderDeviceAttrs(root, devDir, bdf string, pci PCI, kernel bool) error {
 	return writeConfigSpace(root, filepath.Join(devDir, "config"), configSpace{
 		vendor: uint16(vendor), device: uint16(device),
 		subVendor: uint16(subVendor), subDevice: uint16(subDevice),
-		class:    class,
-		revision: pci.Revision,
-		vgpuHost: pci.VGPUHostDriver,
+		class:         class,
+		revision:      pci.Revision,
+		vgpuHost:      pci.VGPUHostDriver,
+		bridge:        pci.Bridge,
+		bus:           primaryBus(bdf),
+		secondary:     l.secondary[bdf],
+		subordinate:   l.subordinate[bdf],
+		multiFunction: l.multiFunction[bdf],
 	})
 }
 
@@ -449,8 +488,8 @@ var kernelFiles = []string{"modalias", "uevent", "subsystem"}
 
 // renderKernelFiles writes, with kernel, the modalias, uevent and subsystem
 // link the kernel creates for every function: module loading and libibverbs
-// match a device by its modalias, and rdma_topo and Topograph skip a function
-// without one. Without kernel it removes them.
+// match a device by its modalias, and rdma_topo skips a function without
+// one. Without kernel it removes them.
 func renderKernelFiles(root, devDir, modalias, uevent string, kernel bool) error {
 	if !kernel {
 		for _, name := range kernelFiles {
@@ -472,6 +511,57 @@ func renderKernelFiles(root, devDir, modalias, uevent string, kernel bool) error
 	return nil
 }
 
+// identity is the IDs and class pci renders with: as given when Declared,
+// otherwise with an NVIDIA GPU's in place of each zero.
+func identity(pci PCI) (vendor, device, subVendor, subDevice, class uint32) {
+	vendor = pci.DeviceID & 0xffff
+	device = (pci.DeviceID >> 16) & 0xffff
+	subVendor = pci.SubsystemID & 0xffff
+	subDevice = (pci.SubsystemID >> 16) & 0xffff
+	class = pci.Class
+	if pci.Declared {
+		return vendor, device, subVendor, subDevice, class
+	}
+	if vendor == 0 {
+		vendor = nvidiaVendorID
+	}
+	// A bridge without a subsystem ID capability reports 0000:0000.
+	if subVendor == 0 && !pci.Bridge {
+		subVendor = vendor
+	}
+	if class == 0 {
+		class = PCIClass3DController
+	}
+	return vendor, device, subVendor, subDevice, class
+}
+
+// primaryBus is the bus a function sits on, which is a bridge's primary bus;
+// 0 for an address that names none.
+func primaryBus(bdf string) uint8 {
+	b, _ := busOf(bdf)
+	return b
+}
+
+// renderVPD writes a function's vital product data, readable by root alone as
+// the kernel has it, or removes it from a function that has none.
+func renderVPD(root, devDir string, vpd []byte) error {
+	path := filepath.Join(root, devDir, "vpd")
+	if vpd == nil {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove vpd: %w", err)
+		}
+		return nil
+	}
+	if err := os.WriteFile(path, vpd, 0o600); err != nil {
+		return fmt.Errorf("write vpd: %w", err)
+	}
+	// WriteFile keeps the mode of a file that exists.
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("chmod vpd: %w", err)
+	}
+	return nil
+}
+
 // configSpace is the identity a synthetic PCI config-space header carries.
 type configSpace struct {
 	vendor, device       uint16
@@ -479,11 +569,16 @@ type configSpace struct {
 	class                uint32
 	revision             uint8
 	vgpuHost             *VGPUHostDriver
+	// bridge selects a type 1 header with the bus numbers below; lspci -t
+	// builds its tree from them.
+	bridge                      bool
+	bus, secondary, subordinate uint8
+	multiFunction               bool
 }
 
 // writeConfigSpace emits a minimal 256-byte PCI configuration space with the
 // identity, class, and header-type fields populated — enough for libpci to
-// parse a Type 0 header without erroring. A vGPU guest additionally carries
+// parse the header without erroring. A vGPU guest additionally carries
 // the vGPU vendor capability; all other bytes are zero.
 func writeConfigSpace(root, rel string, id configSpace) error {
 	cfg := make([]byte, 256)
@@ -494,10 +589,20 @@ func writeConfigSpace(root, rel string, id configSpace) error {
 	cfg[0x09] = byte(id.class & 0xff)
 	cfg[0x0a] = byte((id.class >> 8) & 0xff)
 	cfg[0x0b] = byte((id.class >> 16) & 0xff)
-	// Header type 0x00 (normal device, single function).
-	cfg[0x0e] = 0x00
-	binary.LittleEndian.PutUint16(cfg[0x2c:], id.subVendor)
-	binary.LittleEndian.PutUint16(cfg[0x2e:], id.subDevice)
+	if id.bridge {
+		// Type 1 header: primary, secondary and subordinate bus numbers.
+		cfg[0x0e] = 0x01
+		cfg[0x18] = id.bus
+		cfg[0x19] = id.secondary
+		cfg[0x1a] = id.subordinate
+	} else {
+		// Type 0 header (normal device).
+		binary.LittleEndian.PutUint16(cfg[0x2c:], id.subVendor)
+		binary.LittleEndian.PutUint16(cfg[0x2e:], id.subDevice)
+	}
+	if id.multiFunction {
+		cfg[0x0e] |= 0x80
+	}
 	if id.vgpuHost != nil {
 		writeVGPUCapability(cfg, *id.vgpuHost)
 	}

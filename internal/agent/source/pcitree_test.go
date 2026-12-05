@@ -15,6 +15,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcibus"
+	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 )
 
 // ethMultiplane runs all four ConnectX-8 slots of gb300 in eth-multiplane.
@@ -78,17 +79,23 @@ func TestNICFunctionsRenderOnEverySlottedProfile(t *testing.T) {
 
 				link, err := os.Readlink(dev)
 				require.NoError(t, err, f.Address)
-				require.Equal(t, "../../../devices/"+f.RootComplex+"/"+f.Address, link,
-					"%s sits in the root complex the state names", f.Address)
+				require.Equal(t, "../../../"+treePath(t, &state.NICs, f.Address), link,
+					"%s sits below the parents the state names", f.Address)
 			}
 
-			// GPUs are bound to nvidia in their own directory.
+			// GPUs sit below the port the state names, bound to nvidia.
 			for _, d := range state.Devices {
 				bdf := strings.ToLower(d.PCIBusID)
 				driver, err := os.Readlink(filepath.Join(root, "sys/bus/pci/devices", bdf, "driver"))
 				require.NoError(t, err, bdf)
 				require.Equal(t, "nvidia", filepath.Base(driver), bdf)
+				link, err := os.Readlink(filepath.Join(root, "sys/bus/pci/devices", bdf))
+				require.NoError(t, err, bdf)
+				require.Equal(t, "../../../"+treePath(t, &state.NICs, bdf), link)
 			}
+			entries, err := os.ReadDir(filepath.Join(root, "sys/bus/pci/devices"))
+			require.NoError(t, err)
+			require.Len(t, entries, len(state.Devices)+nicTreeSize(&state.NICs))
 		})
 	}
 }
@@ -135,6 +142,39 @@ func TestGB300NICFunctionsMatchTheCapture(t *testing.T) {
 		require.NoError(t, err, row.kind)
 		require.Equal(t, row.driver, filepath.Base(driver), row.kind)
 	}
+}
+
+// treePath is where the NIC state puts the function at addr in the rendered
+// tree, below sys/: its root complex, then its parents from the root bus down.
+func treePath(t *testing.T, nics *nicstate.NICs, addr string) string {
+	t.Helper()
+	parent, rc := map[string]string{}, map[string]string{}
+	for _, rp := range nics.RootPorts {
+		rc[rp.Address] = rp.RootComplex
+	}
+	for _, b := range nics.Bridges {
+		parent[b.Address], rc[b.Address] = b.Parent, b.RootComplex
+	}
+	for _, f := range nics.Functions {
+		parent[f.Address], rc[f.Address] = f.Parent, f.RootComplex
+	}
+	for _, g := range nics.GPUs {
+		parent[strings.ToLower(g.Address)], rc[strings.ToLower(g.Address)] = g.Parent, g.RootComplex
+	}
+	addr = strings.ToLower(addr)
+	require.Contains(t, rc, addr)
+	path := []string{addr}
+	for p := parent[addr]; p != ""; p = parent[p] {
+		require.Equal(t, rc[addr], rc[p], "%s and its parent %s", addr, p)
+		path = append([]string{p}, path...)
+	}
+	return "devices/" + rc[addr] + "/" + strings.Join(path, "/")
+}
+
+// nicTreeSize is how many PCI functions the NIC tree adds: root ports,
+// switch ports and NIC functions.
+func nicTreeSize(nics *nicstate.NICs) int {
+	return len(nics.RootPorts) + len(nics.Bridges) + len(nics.Functions)
 }
 
 // With the NodeNetworkSurfaces gate off, a slotted profile's tree holds its
