@@ -82,6 +82,12 @@ const (
 	nriDeviceAnnotation = "nvml-mock.nvidia.com/devices"
 	// nriIBAnnotation is the per-pod opt-in for the mock InfiniBand tools.
 	nriIBAnnotation = "nvml-mock.nvidia.com/infiniband"
+	// nriHostSysLabel selects a pod that mounts the node's /sys as a node
+	// daemon, which then gets the simulated node (#1454).
+	nriHostSysLabel = "nvml-mock.nvidia.com/host-sys"
+	// nriProcfsHookServing is the marker the node agent writes once the procfs
+	// hook is installed and serves new containers.
+	nriProcfsHookServing = nriOverlayHostPath + "/procfs-hook/serving"
 )
 
 // A dedicated Kind cluster with containerd NRI enabled is created once; the
@@ -260,6 +266,46 @@ var _ = Describe("nvml-mock node-wide NRI injection", Label("nri"), Ordered, fun
 					"an annotated privileged pod must get GPUs only, with its inherited InfiniBand node ignored:\n%s", res.Combined())
 				Expect(visibleGPUCount(ctx, h, managedPod)).To(Equal(p.ExpectedGPUs()),
 					"an inherited InfiniBand node must not hide the mock GPUs from an annotated privileged pod")
+			})
+
+			// #1454. A node daemon that mounts the node's /sys and carries the
+			// opt-in label finds the simulated GPUs at /proc/driver/nvidia,
+			// read-only, on a profile with NIC slots. Without the label, on a
+			// profile without NIC slots, or with the NodeNetworkSurfaces gate
+			// off, it keeps the node's own /proc/driver, which on a Kind node
+			// has no nvidia entry.
+			It("shows the simulated GPUs at /proc/driver to selected node daemons", Label("host-sys"), func(ctx SpecContext) {
+				node := workers[0]
+				served := config.NodeNetworkSurfaces() && p.DeclaresNICSlots()
+				if served {
+					waitProcfsHookServing(ctx, node.Container)
+				}
+
+				plain := nriHostSysWorkload("nri-host-sys-plain", node.Name, false)
+				plainPod := applyNRIWorkload(ctx, h, plain.Render(), plain.Name)
+				res, err := h.Kube.ExecSh(ctx, plainPod, `test ! -e /proc/driver/nvidia`)
+				Expect(err).NotTo(HaveOccurred(),
+					"a pod without the opt-in label must keep the node's own /proc/driver:\n%s", res.Combined())
+
+				selected := nriHostSysWorkload("nri-host-sys-selected", node.Name, true)
+				selectedPod := applyNRIWorkload(ctx, h, selected.Render(), selected.Name)
+				if !served {
+					res, err := h.Kube.ExecSh(ctx, selectedPod, `test ! -e /proc/driver/nvidia`)
+					Expect(err).NotTo(HaveOccurred(),
+						"a profile without NIC slots, or the gate off, must not serve /proc/driver, even to a selected pod:\n%s", res.Combined())
+					return
+				}
+				res, err = h.Kube.ExecSh(ctx, selectedPod,
+					`ls /proc/driver/nvidia/gpus/*/information | wc -l`)
+				Expect(err).NotTo(HaveOccurred(), "list the GPUs at /proc/driver:\n%s", res.Combined())
+				Expect(strings.TrimSpace(res.Stdout)).To(Equal(strconv.Itoa(p.ExpectedGPUs())),
+					"a selected pod must find every simulated GPU at /proc/driver/nvidia")
+				res, err = h.Kube.ExecSh(ctx, selectedPod,
+					`grep -q '^Device Minor:' /proc/driver/nvidia/gpus/*/information &&
+awk '$5 == "/proc/driver" { print $6 }' /proc/self/mountinfo | grep -q '^ro,' &&
+! touch /proc/driver/nvidia/probe 2>/dev/null`)
+				Expect(err).NotTo(HaveOccurred(),
+					"/proc/driver must hold the GPUs' information and be mounted read-only:\n%s", res.Combined())
 			})
 
 			It("carries per-node ComputeDomain fabric identity through NRI", Label("compute-domain"), func(ctx SpecContext) {
@@ -1156,6 +1202,31 @@ func nriWorkload(name string) pod.Spec {
 		Command: []string{"/bin/sh", "-c"},
 		Args:    []string{"trap 'exit 0' TERM; sleep 3600 & wait"},
 	}
+}
+
+// nriHostSysWorkload renders a node daemon that mounts the node's /sys, as
+// node_exporter or a topology agent does, with or without the opt-in label
+// the NRI plugin selects it by.
+func nriHostSysWorkload(name, node string, labelled bool) pod.Spec {
+	spec := nriWorkload(name)
+	spec.Node = node
+	spec.ReadOnlyHostPaths = []string{"/sys"}
+	if labelled {
+		spec.Labels = map[string]string{nriHostSysLabel: "true"}
+	}
+	return spec
+}
+
+// waitProcfsHookServing waits until the node agent has installed the procfs
+// hook on the node. The plugin adds the hook only to containers created after
+// that, so a pod created earlier would keep the node's /proc/driver.
+func waitProcfsHookServing(ctx context.Context, container string) {
+	GinkgoHelper()
+	Eventually(func() error {
+		_, err := runner.Run(ctx, "docker", "exec", container, "test", "-e", nriProcfsHookServing)
+		return err
+	}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
+		Should(Succeed(), "the node agent never installed the procfs hook on %s", container)
 }
 
 // nriAnyGPUNode places a pod on whichever node runs the mock, unless the caller

@@ -23,6 +23,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcibus"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcidomain"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/podevents"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/procdriver"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/rdmasource"
 	"github.com/urfave/cli/v3"
 	"go.uber.org/zap"
@@ -41,6 +42,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/features"
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
 	"github.com/NVIDIA/k8s-test-infra/internal/logging"
+	"github.com/NVIDIA/k8s-test-infra/internal/staginggate"
 	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mockctl"
 )
 
@@ -300,23 +302,12 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		zap.String("numa_system_reserved_memory", cmd.String("numa-system-reserved-memory")),
 	)
 
-	numaSimulator, err := numa.New(h, numa.Options{
-		Enabled:              cmd.Bool("numa-simulation"),
-		Policy:               cmd.String("numa-topology-manager-policy"),
-		CPUManagerPolicy:     cmd.String("numa-cpu-manager-policy"),
-		ReservedCPUs:         cmd.String("numa-reserved-cpus"),
-		MemoryManagerPolicy:  cmd.String("numa-memory-manager-policy"),
-		SystemReservedMemory: cmd.String("numa-system-reserved-memory"),
-		SystemReservedCPU:    cmd.String("numa-system-reserved-cpu"),
-	})
-	if err != nil {
-		return err
-	}
-
 	enrichers := nodeEnrichers(h, features.Enabled(features.NodeNetworkSurfaces), ibMode != ib.ModeOff, cmd.Bool("numa-simulation"))
 
 	events, stopEvents := podEvents(log)
 	defer stopEvents()
+
+	pluginLock := createPluginLock(cmd.String("staging-lock-path"), log)
 
 	// Fail-open surfaces publish their /readyz components here.
 	board := health.NewBoard()
@@ -332,31 +323,15 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	simulators, err := buildSimulators(cmd, h, board, simulatorDeps{
+		events: events, pluginLock: pluginLock, ibMode: ibMode, cri: criOpts, netdev: netdevSim,
+	})
+	if err != nil {
+		return err
+	}
 	a := agent.New(agent.Config{
-		Board: board,
-		Simulators: []agent.Simulator{
-			numaSimulator,
-			gpudriver.New(h),
-			pcibus.New(h, pcibus.Options{}),
-			netdevSim,
-			crisim.New(h, criOpts),
-			imex.New(h, imex.Options{
-				ProvidedDir:     cmd.String("imex-provided-dir"),
-				Download:        features.Enabled(features.IMEXDownload),
-				DownloadTimeout: cmd.Duration("imex-download-timeout"),
-			}),
-			migcaps.New(h),
-			nvlink.New(h),
-			kernellog.New(h, kernellog.Options{Path: cmd.String("kernel-log")}),
-			fabricmanager.New(h, fabricmanager.Options{
-				InitDelay: cmd.Duration("fabricmanager-init-delay"),
-			}),
-			ib.New(h, ib.Options{
-				Mode:    ibMode,
-				TCPPort: cmd.Int("ib-fabric-port"),
-				Fabric:  cmd.Bool("ib-fabric"),
-			}),
-		},
+		Board:           board,
+		Simulators:      simulators,
 		Enrichers:       enrichers,
 		Source:          source.NewFileSource(configPath, cmd.String("topology"), resyncInterval, log),
 		Log:             log,
@@ -389,6 +364,89 @@ func nodeEnrichers(h *host.Host, networkGate, ibSimulated, numaSimulation bool) 
 		enrichers = append(enrichers, numatopology.NewEnricher(h))
 	}
 	return enrichers
+}
+
+// simulatorDeps are what the simulators take from the agent's setup beyond
+// the command line.
+type simulatorDeps struct {
+	events     agent.Events
+	pluginLock string
+	ibMode     ib.Mode
+	cri        crisim.Options
+	netdev     agent.Simulator
+}
+
+func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps simulatorDeps) ([]agent.Simulator, error) {
+	numaSimulator, err := numa.New(h, numa.Options{
+		Enabled:              cmd.Bool("numa-simulation"),
+		Policy:               cmd.String("numa-topology-manager-policy"),
+		CPUManagerPolicy:     cmd.String("numa-cpu-manager-policy"),
+		ReservedCPUs:         cmd.String("numa-reserved-cpus"),
+		MemoryManagerPolicy:  cmd.String("numa-memory-manager-policy"),
+		SystemReservedMemory: cmd.String("numa-system-reserved-memory"),
+		SystemReservedCPU:    cmd.String("numa-system-reserved-cpu"),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	surfaces, err := failOpenSurfaces(h, board, surfaceOptions{
+		Enabled:        features.Enabled(features.NodeNetworkSurfaces),
+		PluginLockPath: deps.pluginLock,
+		Events:         deps.events,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return append([]agent.Simulator{
+		numaSimulator,
+		gpudriver.New(h),
+		pcibus.New(h, pcibus.Options{}),
+		deps.netdev,
+		crisim.New(h, deps.cri),
+		imex.New(h, imex.Options{
+			ProvidedDir:     cmd.String("imex-provided-dir"),
+			Download:        features.Enabled(features.IMEXDownload),
+			DownloadTimeout: cmd.Duration("imex-download-timeout"),
+		}),
+		migcaps.New(h),
+		nvlink.New(h),
+		kernellog.New(h, kernellog.Options{Path: cmd.String("kernel-log")}),
+		fabricmanager.New(h, fabricmanager.Options{
+			InitDelay: cmd.Duration("fabricmanager-init-delay"),
+		}),
+		ib.New(h, ib.Options{
+			Mode:    deps.ibMode,
+			TCPPort: cmd.Int("ib-fabric-port"),
+			Fabric:  cmd.Bool("ib-fabric"),
+		}),
+	}, surfaces...), nil
+}
+
+// surfaceOptions are the settings the fail-open surfaces share.
+type surfaceOptions struct {
+	// Enabled is the NodeNetworkSurfaces gate.
+	Enabled bool
+	// PluginLockPath is the NRI plugin's lifetime lock; empty without one.
+	PluginLockPath string
+	// Events records on the node agent's pod.
+	Events agent.Events
+}
+
+// failOpenSurfaces builds the simulators that report on the Board instead of
+// failing /readyz. Each one requires the Board, so a wiring mistake fails the
+// agent's start rather than dropping a component from /readyz.
+func failOpenSurfaces(h *host.Host, board *health.Board, opts surfaceOptions) ([]agent.Simulator, error) {
+	procDriver, err := procdriver.New(h, procdriver.Options{
+		Enabled:        opts.Enabled,
+		PluginLockPath: opts.PluginLockPath,
+		Events:         opts.Events,
+		Board:          board,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return []agent.Simulator{procDriver}, nil
 }
 
 // criOptions builds the cri simulator's options: without --container-runtime
@@ -500,4 +558,21 @@ func nodeName() string {
 		zap.L().Warn("no node name for LLDP", zap.Error(err))
 	}
 	return n
+}
+
+// createPluginLock creates the NRI plugin's lifetime lock beside the staging
+// lock and returns its path, or "" when the node runs no plugin. The plugin
+// mounts the gate directory read-only and holds this lock for as long as it
+// runs; until the file exists the plugin injects no hooks. A lock that cannot be
+// created fails open: the plugin, unable to hold it, injects no procfs hook,
+// so the agent may remove the hook whenever it likes.
+func createPluginLock(stagingLock string, log *zap.Logger) string {
+	if stagingLock == "" {
+		return ""
+	}
+	path := staginggate.PluginLockPath(stagingLock)
+	if err := staginggate.CreatePluginLock(path); err != nil {
+		log.Warn("creating the NRI plugin lock failed; the plugin will inject no procfs hook", zap.Error(err))
+	}
+	return path
 }

@@ -32,8 +32,9 @@ The plugin injects only containers that were given GPUs or explicitly asked for
 a mock surface. Everything else on the node is left exactly as authored, just as
 a real GPU node gives nothing to a pod that requested no GPU.
 
-It makes three independent selections — GPU, InfiniBand and IMEX — and adds only
-the surfaces that were selected. None of them brings another along.
+It makes four independent selections — GPU, InfiniBand, IMEX and
+[node daemons](#node-daemons-that-read-the-node) — and adds only the surfaces
+that were selected. None of them brings another along.
 
 | Container | Receives |
 |---|---|
@@ -41,6 +42,7 @@ the surfaces that were selected. None of them brings another along.
 | Pod annotated `nvml-mock.nvidia.com/devices: "true"`, no allocation | The overlay with mock NVML active, and every mock GPU on the node |
 | Pod annotated `nvml-mock.nvidia.com/infiniband: "true"` | The overlay with the mock InfiniBand tools active |
 | Pod annotated `nvml-mock.nvidia.com/imex-channels: "true"` | The mock IMEX channel nodes, and nothing else |
+| Mounts the node's `/sys` through a `hostPath` and is labeled `nvml-mock.nvidia.com/host-sys: "true"`, on a node whose profile declares NIC slots | The simulated GPUs under `/proc/driver/nvidia`, and nothing else. See [Node daemons that read the node](#node-daemons-that-read-the-node) |
 | The DRA driver's `compute-domain-daemon` container, in a pod labeled `resource.nvidia.com/computeDomain` | `nvidia-imex.real`, only while staged, and nothing else |
 | Anything else | Nothing |
 
@@ -102,10 +104,12 @@ flowchart TB
     cd -->|no| gpu{GPU?}
     cd -->|no| ib{infiniband<br/>annotation?}
     cd -->|no| imex{imex-channels<br/>annotation?}
+    cd -->|no| hostsys{hostPath /sys and<br/>host-sys label?}
     gpu -->|allocation| keep[Overlay, mock NVML;<br/>keep the allocated GPUs]
     gpu -->|devices annotation,<br/>no allocation| all[Overlay, mock NVML +<br/>every mock GPU, raw or CDI]
     ib -->|yes| fabric[Overlay, mock InfiniBand]
     imex -->|yes| channels[IMEX channel nodes]
+    hostsys -->|yes, on a node<br/>with NIC slots| procfs[procfs hook:<br/>/proc/driver]
 ```
 
 When no branch selects anything, the container is left exactly as authored.
@@ -116,8 +120,9 @@ Any of these leaves the container exactly as authored:
 
 - the pod carries `nvml-mock.nvidia.com/inject: "false"`;
 - its namespace is in the excluded list;
-- it holds no GPU allocation and carries none of the `devices`, `infiniband`
-  and `imex-channels` annotations;
+- it holds no GPU allocation, carries none of the `devices`, `infiniband`
+  and `imex-channels` annotations, and is not
+  [selected as a node daemon](#node-daemons-that-read-the-node);
 - it already mounts the overlay at the destination path.
 
 That last check is what makes re-adjustment safe. A container that already has
@@ -181,6 +186,81 @@ the InfiniBand tools at the mock sysfs tree the node agent renders. On a profile
 without InfiniBand that tree holds no HCA: the pod still starts, its tools find
 nothing, and the plugin logs a warning.
 
+## Node daemons that read the node
+
+Node daemons such as Topograph, NFD and node_exporter read the node itself:
+the node's `/sys` through a `hostPath` volume, and `/proc` from their own
+container. The overlay never reaches them, so the selections above cannot
+either. On a node whose profile declares NIC slots, the plugin serves them the
+simulated node instead, under one rule:
+
+- the container mounts the node's `/sys` through a `hostPath`, at any path;
+- and its pod carries the label `nvml-mock.nvidia.com/host-sys: "true"`.
+
+A pod that mounts only part of `/sys`, such as `/sys/class/net`, is not
+selected. Pods in `kube-system`, in the other excluded namespaces, and
+Mokka's own pods are never selected: Mokka's pods read the node's real `/sys`
+on purpose.
+
+GPU-only users opt nothing in, so they see no change.
+
+A selected container gets the simulated GPUs at `/proc/driver/nvidia`, beside
+the node's own `/proc/driver` entries, so a static Go binary that reads
+`/proc/driver/nvidia/gpus/*/information` finds them. runc refuses a spec mount
+inside `/proc`, so the plugin adds an OCI `createContainer` hook,
+[`mokka-procfs-hook`](mokka-procfs-hook.md), and the hook makes the mount in
+the container before it starts. The mount is read-only.
+
+The node agent installs the hook only on a node whose profile declares NIC
+slots, with the `NodeNetworkSurfaces` [feature gate](../feature-gates.md) on.
+Elsewhere the plugin finds no hook and adds nothing, so a GPU-only profile
+behaves as before.
+
+A container selected only as a node daemon is decided without waiting for the
+[staging lock](#failing-open), so a daemon created while the agent restages
+the GPUs is still served: the hook waits for them itself. The hook never fails
+a container; see [what it does](mokka-procfs-hook.md#what-it-does) for its
+limits.
+
+The node agent reports the hook as the `procfs-hook` component of its
+`/readyz`, which never fails the probe:
+
+| Component | Means |
+|---|---|
+| `ok: true`, no reason | The node serves `/proc/driver` to selected containers |
+| `ok: true`, reason `off: …` | The node serves none, because its profile declares no NIC slots or the gate is off |
+| `ok: false`, reason `hook not installed: …` | The agent could not install the hook, so selected containers get nothing. A Warning Event `ProcfsHookUnavailable` on the agent's pod says why |
+| `ok: false`, reason `timed out on container …` | The newest hook run gave up on a container, which started with the node's own `/proc/driver`. Every run that gave up has its own Warning Event `ProcfsHookTimedOut` naming the container |
+| `ok: false`, reason `skipped container …` | The newest hook run skipped a container, for example on a kernel without `openat2` or the mount API of Linux 5.12, and it started with the node's own `/proc/driver`. Every run that skipped has its own Warning Event `ProcfsHookSkipped` saying why |
+
+Limitations:
+
+- Only runc is tested. crun and CRI-O run OCI hooks too, but are untested.
+- If containerd's NRI `default_validator` sets
+  `reject_oci_hook_adjustment = true`, selected containers fail to create; do
+  not select node daemons on such nodes. NRI then rejects the whole
+  adjustment, in `validateOCIHooks` of
+  [`plugins/default-validator/default-validator.go`](https://github.com/containerd/nri/blob/v0.12.5/plugins/default-validator/default-validator.go)
+  in the `github.com/containerd/nri` module, v0.12.5.
+- The hook needs Linux 5.12 or later; see
+  [what it does](mokka-procfs-hook.md#what-it-does).
+- A pod created while the NRI plugin is down stays unserved until it is
+  restarted, as with every NRI adjustment. With
+  `nodeAgent.containerRuntime.enabled=true`, the default, the node agent
+  restarts containerd when its pod starts and again when it stops, so a
+  rollout restarts containerd twice on each node and the NRI plugin with it;
+  see [when containerd restarts](node-daemon.md#container-runtime-setup).
+- An uninstall leaves the hook binary under `/var/lib/nvml-mock/procfs-hook`,
+  like the agent's other files there: a container the NRI plugin adjusted
+  just before it stopped may still run it; see
+  [Command](mokka-procfs-hook.md#command). The agent removes the `serving`
+  marker beside it only after the plugin stops. With `nri.nativeSidecar=false`
+  the two stop in no fixed order, so an uninstall can leave the marker too. A
+  reinstall can then inject the old binary from the old marker until the new
+  agent's first Stage replaces both. To clean up, if the agent logged "NRI
+  plugin still running; keeping the procfs hook served" during the uninstall,
+  remove `/var/lib/nvml-mock/procfs-hook/` on that node.
+
 ## Device injection modes
 
 When the plugin delivers GPUs to a `devices`-annotated pod with no allocation,
@@ -204,6 +284,12 @@ only visible in the OCI spec of an already-running pod.
 | `nvml-mock.nvidia.com/devices: "true"` | Without an allocation: receive the overlay and every mock GPU. With an allocation: no effect |
 | `nvml-mock.nvidia.com/infiniband: "true"` | Receive the overlay with the mock InfiniBand tools active. Adds no GPUs |
 | `nvml-mock.nvidia.com/imex-channels: "true"` | Receive the mock IMEX channels. Adds no overlay and no GPUs |
+
+One pod label selects a node daemon:
+
+| Label | Effect |
+|---|---|
+| `nvml-mock.nvidia.com/host-sys: "true"` | With a `hostPath` mount of the node's `/sys`, on a node whose profile declares NIC slots: receive the simulated GPUs at `/proc/driver/nvidia`. See [Node daemons that read the node](#node-daemons-that-read-the-node) |
 
 ## Failing open
 

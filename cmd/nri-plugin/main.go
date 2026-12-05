@@ -48,6 +48,7 @@ func newCLI() *cli.Command {
 			gpuFlags(defaults),
 			infiniBandFlags(defaults),
 			imexChannelFlags(defaults),
+			hostSysFlags(defaults),
 		),
 		Action: run,
 	}
@@ -248,6 +249,19 @@ func imexChannelFlags(defaults nri.Config) []cli.Flag {
 	}
 }
 
+// hostSysFlags decide which node daemons that mount the node's /sys get the
+// simulated node there (MEP-0014). The NodeNetworkSurfaces gate turns it off.
+func hostSysFlags(defaults nri.Config) []cli.Flag {
+	return []cli.Flag{
+		&cli.StringFlag{
+			Name:    "host-sys-label",
+			Value:   defaults.Inject.HostSysLabel,
+			Sources: cli.EnvVars("MOKKA_NRI_HOST_SYS_LABEL"),
+			Usage:   "pod label key; value true selects a container that mounts the node's /sys for the simulated node",
+		},
+	}
+}
+
 // configFrom reads the parsed flags. Paths left empty here are derived from the
 // overlay roots by inject.Config's own defaulting, so the CLI does not have to
 // repeat that arithmetic.
@@ -291,6 +305,8 @@ func configFrom(cmd *cli.Command) (nri.Config, error) {
 			InfiniBandAnnotation:  cmd.String("infiniband-annotation"),
 			ExcludedNamespaces:    cmd.StringSlice("excluded-namespaces"),
 			Shims:                 cmd.StringSlice("ld-preload-shims"),
+			NodeNetworkSurfaces:   features.Enabled(features.NodeNetworkSurfaces),
+			HostSysLabel:          cmd.String("host-sys-label"),
 		},
 	}, nil
 }
@@ -325,6 +341,8 @@ func run(ctx context.Context, cmd *cli.Command) error {
 		zap.String("device_injection_mode", string(cfg.Inject.DeviceInjectionMode)),
 		zap.String("cdi_spec_host_path", cfg.Inject.CDISpecHostPath),
 		zap.Strings("excluded_namespaces", cfg.Inject.ExcludedNamespaces),
+		zap.Bool("node_network_surfaces", cfg.Inject.NodeNetworkSurfaces),
+		zap.String("host_sys_label", cfg.Inject.HostSysLabel),
 	)
 
 	signalCtx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)

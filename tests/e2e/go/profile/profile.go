@@ -139,6 +139,11 @@ type rawProfile struct {
 		HCAsPerGPU int    `json:"hcas_per_gpu"`
 		LinkLayer  string `json:"link_layer"`
 	} `json:"infiniband"`
+	// NICs is only counted: a profile that declares NIC slots gets the node
+	// surfaces of the NodeNetworkSurfaces gate.
+	NICs struct {
+		Slots []any `json:"slots"`
+	} `json:"nics"`
 	PCIeTopology struct {
 		RootComplexes []struct {
 			ID       string   `json:"id"`
@@ -191,6 +196,7 @@ type Profile struct {
 	ProductName string
 
 	gpuCount   int
+	nicSlots   int
 	ibEnabled  bool
 	hcasPerGPU int
 	roce       bool
@@ -324,6 +330,7 @@ func Load(profilesDir, name string) (Profile, error) {
 		DisplayName: raw.DeviceDefaults.Name,
 		ProductName: raw.System.ProductName,
 		gpuCount:    len(raw.Devices),
+		nicSlots:    len(raw.NICs.Slots),
 		ibEnabled:   raw.Infiniband.Enabled,
 		hcasPerGPU:  raw.Infiniband.HCAsPerGPU,
 		roce:        strings.EqualFold(raw.Infiniband.LinkLayer, "Ethernet"),
@@ -588,6 +595,10 @@ func (p Profile) PCIAddresses() []string { return p.pciAddrs }
 
 // GPUNUMANodes is the sorted set of NUMA nodes the profile's GPUs sit on.
 func (p Profile) GPUNUMANodes() []int { return p.gpuNUMA }
+
+// DeclaresNICSlots reports whether the profile declares NIC slots, which is
+// what puts its nodes under the NodeNetworkSurfaces gate's node surfaces.
+func (p Profile) DeclaresNICSlots() bool { return p.nicSlots > 0 }
 
 // ExpectedNetdevs is the number of RoCE netdevs the IB tree renders under
 // sys/class/net: one per HCA on an Ethernet link layer, none on InfiniBand.

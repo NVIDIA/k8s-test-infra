@@ -125,6 +125,7 @@ nav:
           - KWOK Data Plane: components/mokka-kwok.md
           - Node Daemon: components/node-daemon.md
           - Kubelet Helper: components/mokka-kubelet-helper.md
+          - procfs Hook: components/mokka-procfs-hook.md
           - Libraries and Shims: components/libraries-and-shims.md
           - NRI Plugin: components/nri-plugin.md
       - Reference:

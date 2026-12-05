@@ -5,6 +5,7 @@ package staginggate
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -68,4 +69,35 @@ func TestExclusiveGivesUpWhenContextEnds(t *testing.T) {
 	lock, err := Exclusive(ctx, path)
 	require.ErrorIs(t, err, context.DeadlineExceeded, "a held shared lock must not hang the agent")
 	require.Nil(t, lock)
+}
+
+// The agent removes what the plugin may point at only while no plugin runs,
+// and a plugin that starts meanwhile cannot take the lock until the removal
+// is done.
+func TestWhilePluginStoppedExcludesThePlugin(t *testing.T) {
+	t.Parallel()
+
+	path := PluginLockPath(filepath.Join(t.TempDir(), FileName))
+	ran, err := WhilePluginStopped(path, func() error { return nil })
+	require.NoError(t, err)
+	require.True(t, ran, "no plugin ever ran")
+	_, err = HoldPlugin(path)
+	require.Error(t, err, "the plugin cannot create the file on its read-only mount")
+
+	require.NoError(t, CreatePluginLock(path))
+	held, err := HoldPlugin(path)
+	require.NoError(t, err)
+	ran, err = WhilePluginStopped(path, func() error { t.Fatal("ran while the plugin holds the lock"); return nil })
+	require.NoError(t, err)
+	require.False(t, ran)
+	require.NoError(t, held.Close())
+
+	ran, err = WhilePluginStopped(path, func() error {
+		// A plugin deciding now fails at once rather than waiting.
+		_, err := HoldPlugin(path)
+		require.ErrorIs(t, err, ErrPluginLockBusy)
+		return errors.New("removal failed")
+	})
+	require.True(t, ran)
+	require.EqualError(t, err, "removal failed")
 }

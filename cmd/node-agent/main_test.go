@@ -155,3 +155,30 @@ func (s *oneState) Watch(context.Context) <-chan agent.Update {
 }
 
 func (s *oneState) Close() error { return nil }
+
+// Every fail-open surface the agent builds lists its component on the Board
+// after the first reconcile, with the gate on or off. A surface left without
+// the Board would drop out of /readyz unnoticed.
+func TestEveryFailOpenSurfaceIsOnTheBoard(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		board := health.NewBoard()
+		h := host.New(t.TempDir())
+		surfaces, err := failOpenSurfaces(h, board, surfaceOptions{Enabled: on})
+		require.NoError(t, err)
+		state := &agent.State{}
+		for _, sim := range surfaces {
+			require.NoError(t, sim.Stage(t.Context(), state))
+			if app, ok := sim.(agent.Applier); ok {
+				require.NoError(t, app.Apply(t.Context(), state))
+			}
+		}
+		var probe health.Probe
+		board.Merge(&probe)
+		listed := make([]string, 0, len(probe.Components))
+		for name, c := range probe.Components {
+			require.True(t, c.OK, "%s with the gate %v: %s", name, on, c.Reason)
+			listed = append(listed, name)
+		}
+		require.ElementsMatch(t, []string{"procfs-hook"}, listed, "gate on: %v", on)
+	}
+}

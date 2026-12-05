@@ -39,6 +39,20 @@ func Adjust(cfg Config, container Container) (Adjustment, bool) {
 			zap.String("namespace", container.Namespace))
 	}
 
+	adjustment := build(cfg, container, sel)
+	zap.L().Debug("injecting container",
+		zap.String("namespace", container.Namespace),
+		zap.Int("mounts", len(adjustment.Mounts)),
+		zap.Int("devices", len(adjustment.Devices)),
+		zap.Int("hooks", len(adjustment.Hooks)))
+
+	return adjustment, true
+}
+
+// build puts every selected surface into one adjustment, because NRI takes a
+// single adjustment from the plugin per container: a container selected for
+// GPUs and as a node daemon gets both in it.
+func build(cfg Config, container Container, sel selection) Adjustment {
 	// IMEX channels are plain device nodes. Mounting the overlay for them alone
 	// would let mock NVML enumerate every GPU on the node.
 	var adjustment Adjustment
@@ -55,13 +69,10 @@ func Adjust(cfg Config, container Container) (Adjustment, bool) {
 	if sel.imex {
 		attachIMEXChannels(cfg, &adjustment)
 	}
-
-	zap.L().Debug("injecting container",
-		zap.String("namespace", container.Namespace),
-		zap.Int("mounts", len(adjustment.Mounts)),
-		zap.Int("devices", len(adjustment.Devices)))
-
-	return adjustment, true
+	if sel.hostSys {
+		attachProcfsHook(cfg, container, &adjustment)
+	}
+	return adjustment
 }
 
 // Skip reports whether Adjust would leave the container exactly as authored,
@@ -70,6 +81,31 @@ func Adjust(cfg Config, container Container) (Adjustment, bool) {
 func Skip(cfg Config, container Container) (reason string, skipped bool) {
 	_, reason, skipped = decide(withDefaults(cfg), container)
 	return reason, skipped
+}
+
+// Gated reports whether adjusting the container waits for the node agent's
+// staging gate. Two kinds of container do not:
+//
+//   - The ComputeDomain daemon. NRI sees a container only when it is created,
+//     and a daemon started behind a closed gate would have the shim but not
+//     nvidia-imex.real. The DRA daemon then restarts the shim inside its
+//     container, so NRI would not see it again until the driver's startup
+//     probe gives up, about 20 minutes later.
+//   - A container selected only for the host /sys view. The agent publishes
+//     what that view needs without the gate and withdraws it only after the
+//     plugin stops, so a node daemon created while the agent restages its
+//     GPUs is still served; its procfs hook waits for the GPUs itself, under
+//     its own deadline.
+func Gated(cfg Config, container Container) bool {
+	sel, _, skipped := decide(withDefaults(cfg), container)
+	switch {
+	case skipped:
+		return true
+	case sel.workload != nil:
+		return !sel.workload.ungated
+	default:
+		return sel.gpu() || sel.infiniband || sel.imex
+	}
 }
 
 // selection records which surfaces a container asked for. It is derived from
@@ -87,6 +123,9 @@ type selection struct {
 	// for RDMA, so device paths are not evidence of a request.
 	infiniband bool
 	imex       bool
+	// hostSys: a node daemon that reads the node through a hostPath /sys and
+	// opted in to the simulated node there. See hostSysSelected.
+	hostSys bool
 	// workload is set for a container a specialized workload recognizes. Such
 	// a container is routed before the opt-in checks: the DRA ComputeDomain
 	// daemon carries no allocation or annotation at CreateContainer.
@@ -113,9 +152,10 @@ func decide(cfg Config, container Container) (sel selection, reason string, skip
 		management: container.annotated(cfg.DeviceAnnotation, "true") && !allocated,
 		infiniband: container.annotated(cfg.InfiniBandAnnotation, "true"),
 		imex:       container.annotated(cfg.ImexChannelAnnotation, "true"),
+		hostSys:    hostSysSelected(cfg, container),
 	}
-	if !sel.gpu() && !sel.infiniband && !sel.imex {
-		return sel, "no GPU allocation and no opt-in annotation", true
+	if !sel.gpu() && !sel.infiniband && !sel.imex && !sel.hostSys {
+		return sel, "no GPU allocation and no opt-in", true
 	}
 	if hasOverlay(cfg, container) {
 		return sel, "overlay already mounted", true
