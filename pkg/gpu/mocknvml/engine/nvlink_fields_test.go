@@ -257,3 +257,129 @@ func TestGetNvLinkFieldValue_NoNVLink(t *testing.T) {
 		require.Equal(t, FieldValueUnsupported, vt, "field %d (no nvlink) = (type=%d,ret=%v), want (Unsupported,NOT_SUPPORTED)", fid, vt, ret)
 	}
 }
+
+// TestGetNvLinkRemote_HGXPCISwitches verifies that when NVSwitches are on the
+// node's PCI bus (DeviceID != 0, as on HGX A100/H100), GetNvLinkRemotePciInfo
+// returns the switch's real BDF instead of the FFFFFFFF:FF:FF.0 sentinel and
+// field 146 (fiNvlinkRemoteNvlinkID) assigns a unique per-switch port.
+func TestGetNvLinkRemote_HGXPCISwitches(t *testing.T) {
+	t.Parallel()
+	yaml := &YAMLConfig{
+		System: SystemConfig{DriverVersion: "580.95.05", NumDevices: 2},
+		NVLink: &NVLinkConfig{
+			Version:              4,
+			LinksPerGPU:          4,
+			BandwidthPerLinkMbps: 25000,
+			Switches: []NVSwitchConfig{
+				{BDF: "0000:05:00.0", DeviceID: 0x22A310DE},
+				{BDF: "0000:06:00.0", DeviceID: 0x22A310DE},
+			},
+		},
+	}
+	e := NewEngine(&Config{NumDevices: 2, DriverVersion: "580.95.05", YAMLConfig: yaml})
+	require.Equal(t, nvml.SUCCESS, e.Init())
+	t.Cleanup(func() { _ = e.Shutdown() })
+
+	type endpoint struct {
+		bdf  string
+		port uint64
+	}
+	seen := map[endpoint]bool{}
+	for devIdx := range 2 {
+		handle, ret := e.DeviceGetHandleByIndex(devIdx)
+		require.Equal(t, nvml.SUCCESS, ret)
+		cd := e.LookupDevice(handle).(*ConfigurableDevice)
+
+		for link := range 4 {
+			pci, ret := cd.GetNvLinkRemotePciInfo(link)
+			require.Equal(t, nvml.SUCCESS, ret)
+			bdf := busIDString(pci.BusId[:])
+			require.NotEqual(t, invalidRemotePciBusID, bdf, "HGX PCI switch must not use sentinel")
+			if link%2 == 0 {
+				require.Equal(t, "00000000:05:00.0", bdf)
+				require.Equal(t, "0000:05:00.0", busIDString(pci.BusIdLegacy[:]))
+			} else {
+				require.Equal(t, "00000000:06:00.0", bdf)
+				require.Equal(t, "0000:06:00.0", busIDString(pci.BusIdLegacy[:]))
+			}
+
+			vt, port, ret := cd.GetNvLinkFieldValue(fiNvlinkRemoteNvlinkID, uint32(link))
+			require.Equal(t, nvml.SUCCESS, ret)
+			require.Equal(t, FieldValueUint, vt)
+
+			ep := endpoint{bdf: bdf, port: port}
+			require.False(t, seen[ep], "duplicate switch endpoint %+v", ep)
+			seen[ep] = true
+		}
+	}
+	require.Len(t, seen, 8)
+}
+
+func TestGetNvLinkFieldValue_ExplicitRemotePort(t *testing.T) {
+	t.Parallel()
+	port := 27
+	yaml := &YAMLConfig{
+		System: SystemConfig{DriverVersion: "580.95.05", NumDevices: 1},
+		NVLink: &NVLinkConfig{
+			Version:     3,
+			LinksPerGPU: 1,
+			Switches:    []NVSwitchConfig{{BDF: "0000:01:00.0", DeviceID: 0x1AF110DE}},
+			DeviceLinks: []DeviceLinksConfig{{
+				Index: 0,
+				Links: []NVLinkLinkConfig{{
+					Link:             0,
+					State:            "active",
+					RemoteDeviceType: "switch",
+					RemotePCIBusID:   "0000:01:00.0",
+					RemotePort:       &port,
+				}},
+			}},
+		},
+	}
+	e := NewEngine(&Config{NumDevices: 1, DriverVersion: "580.95.05", YAMLConfig: yaml})
+	require.Equal(t, nvml.SUCCESS, e.Init())
+	t.Cleanup(func() { _ = e.Shutdown() })
+
+	handle, _ := e.DeviceGetHandleByIndex(0)
+	cd := e.LookupDevice(handle).(*ConfigurableDevice)
+	vt, val, ret := cd.GetNvLinkFieldValue(fiNvlinkRemoteNvlinkID, 0)
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, FieldValueUint, vt)
+	require.Equal(t, uint64(27), val)
+}
+
+func TestGetNvLinkFieldValue_RemotePortOutOfRangeWarns(t *testing.T) {
+	t.Parallel()
+	negPort := -1
+	yaml := &YAMLConfig{
+		System: SystemConfig{DriverVersion: "580.95.05", NumDevices: 1},
+		NVLink: &NVLinkConfig{
+			Version:     3,
+			LinksPerGPU: 1,
+			Switches:    []NVSwitchConfig{{BDF: "0000:01:00.0", DeviceID: 0x1AF110DE}},
+			DeviceLinks: []DeviceLinksConfig{{
+				Index: 0,
+				Links: []NVLinkLinkConfig{{
+					Link:             0,
+					State:            "active",
+					RemoteDeviceType: "switch",
+					RemotePCIBusID:   "0000:01:00.0",
+					RemotePort:       &negPort,
+				}},
+			}},
+		},
+	}
+	e := NewEngine(&Config{NumDevices: 1, DriverVersion: "580.95.05", YAMLConfig: yaml})
+	require.Equal(t, nvml.SUCCESS, e.Init())
+	t.Cleanup(func() { _ = e.Shutdown() })
+
+	handle, _ := e.DeviceGetHandleByIndex(0)
+	cd := e.LookupDevice(handle).(*ConfigurableDevice)
+	require.NotEmpty(t, cd.fabric.warnings)
+	require.Contains(t, cd.fabric.warnings[0], "remote_port -1 out of uint32 range")
+
+	vt, val, ret := cd.GetNvLinkFieldValue(fiNvlinkRemoteNvlinkID, 0)
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, FieldValueUint, vt)
+	require.Equal(t, uint64(0), val)
+}

@@ -1262,8 +1262,13 @@ whether the node can see the switch over PCIe at all:
 
 | `device_id` | Meaning | Profiles |
 |---|---|---|
-| set | Baseboard switch on the node's PCIe bus. Rendered into the PCI tree as a bridge, so `lspci` lists it beside the GPUs — see [NVSwitches on the PCI bus](helm-chart.md#nvswitches-on-the-pci-bus). | `a100`, `h100` |
-| unset | NVLink endpoint only. The node never enumerates it, which is how a rack-scale switch tray presents. | `gb200`, `gb300` |
+| set | Baseboard switch on the node's PCIe bus. Rendered into the PCI tree as a bridge, so `lspci` lists it beside the GPUs — see [NVSwitches on the PCI bus](helm-chart.md#nvswitches-on-the-pci-bus). `nvmlDeviceGetNvLinkRemotePciInfo` reports the switch's BDF, and auto-expanded switch links assign a distinct `remote_port` (NVML field 146) per link. | `a100`, `h100` |
+| unset | NVLink endpoint only. The node never enumerates it, which is how a rack-scale switch tray presents. `nvmlDeviceGetNvLinkRemotePciInfo` reports `FFFFFFFF:FF:FF.0` and the remote link id is `0`. | `gb200`, `gb300` |
+
+When authoring explicit per-device `links:` or `device_links[].links` entries
+instead of auto-expansion, an optional `remote_port` integer sets the far-end
+link id reported by NVML field 146 (`nvidia-smi nvlink -R`); omitting it
+reports port `0` on every link.
 
 ### NVLink error injection (per device)
 
