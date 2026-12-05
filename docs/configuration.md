@@ -149,6 +149,7 @@ fails because of one, and `memory.used_bytes` is unaffected.
 |------|--------|
 | Set, soft limit 0 and hard limit `NVML_DEVICE_MEMORY_LIMIT_MAX` | Clears the cgroup's limits |
 | Set, soft limit above the hard limit, or either above `memory.total_bytes` | `NVML_ERROR_INVALID_ARGUMENT`. A hard limit of `NVML_DEVICE_MEMORY_LIMIT_MAX` means no hard limit and is accepted |
+| Set, no config or an overrides file the mock cannot write | `NVML_SUCCESS` with a warning in the mock's log, and the limit is not recorded. The container toolkit's hook treats a failed set as fatal, and an unrecorded limit only loses the read-back |
 | Get, no limit recorded for that GPU and cgroup, or after a clear | `NVML_ERROR_NOT_FOUND` |
 | Either call on a MIG device handle | `NVML_ERROR_NOT_SUPPORTED` |
 
@@ -158,7 +159,7 @@ below it. A process with no `cgroup` counts against no limit.
 
 The cgroup path is a key, not a file the mock opens, so a limit outlives its
 cgroup. Limits stay recorded until they are cleared through NVML or the GPU's
-overrides are dropped with `nvml-mock-ctl reset`.
+overrides are dropped by a reset (`nvidia-smi -r`, or `nvml-mock-ctl reset`).
 
 A profile can also declare limits, for a reader that needs one without a
 toolkit to set it:

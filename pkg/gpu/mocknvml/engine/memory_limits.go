@@ -46,9 +46,17 @@ func (d *ConfigurableDevice) SetMemoryLimits_v1(namespace string, soft, hard uin
 		return nvml.ERROR_INVALID_ARGUMENT
 	}
 	limit := newMemoryLimit(soft, hard)
-	return recordSetterWrite(op, func(w OverrideWriter) error {
+	ret := recordSetterWrite(op, func(w OverrideWriter) error {
 		return w.SetMemoryLimit(d.PhysicalIndex(), path.Clean(namespace), limit)
 	})
+	if ret == nvml.ERROR_NO_PERMISSION {
+		// The container toolkit's hook treats a failed set as fatal, and the mock
+		// does not enforce limits, so refusing would stop the container over a
+		// read-back it never needed. Losing the record is the lesser failure.
+		warnLog("[NVML] %s(%q): limit not recorded; answering SUCCESS so the container can start\n", op, namespace)
+		return nvml.SUCCESS
+	}
+	return ret
 }
 
 // GetMemoryLimits_v1 returns the limits recorded for one cgroup and the GPU

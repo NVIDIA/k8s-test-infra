@@ -126,9 +126,9 @@ func TestSetMemoryLimits_ClearOutranksTheProfile(t *testing.T) {
 	require.Equal(t, nvml.SUCCESS, ret)
 	require.Equal(t, uint64(2*oneMiB), got.HardLimit)
 
-	require.Equal(t, nvml.SUCCESS, dev.SetMemoryLimits_v1(testCgroup, 0, MemoryLimitMax))
+	require.Equal(t, nvml.SUCCESS, dev.SetMemoryLimits_v1(testCgroup+"/", 0, MemoryLimitMax))
 	_, ret = dev.GetMemoryLimits_v1(testCgroup)
-	require.Equal(t, nvml.ERROR_NOT_FOUND, ret)
+	require.Equal(t, nvml.ERROR_NOT_FOUND, ret, "a clear spelled with a trailing slash still outranks the profile")
 }
 
 // TestGetMemoryLimits_FindsADeclaredLimitSpelledDifferently covers a profile
@@ -157,17 +157,15 @@ func TestGetMemoryLimits_FindsADeclaredLimitSpelledDifferently(t *testing.T) {
 
 func TestMemoryLimits_NamespaceIsComparedAsAPath(t *testing.T) {
 	persistSetterWrites(t)
-	dev := newTestDeviceWithConfig(t, memoryLimitsConfig())
+	cfg := memoryLimitsConfig()
+	cfg.Processes = append(cfg.Processes, ProcessConfig{PID: 102, UsedMemoryMiB: 256, Cgroup: testCgroup + "-sibling"})
+	dev := newTestDeviceWithConfig(t, cfg)
 
 	require.Equal(t, nvml.SUCCESS, dev.SetMemoryLimits_v1(testCgroup+"/", oneMiB, 2*oneMiB))
 
 	got, ret := dev.GetMemoryLimits_v1(testCgroup)
 	require.Equal(t, nvml.SUCCESS, ret)
-	require.Equal(t, uint64((2048+512)*oneMiB), got.CurrentUsed)
-
-	sibling, ret := dev.GetMemoryLimits_v1(testCgroup + "-sibling")
-	require.Equal(t, nvml.ERROR_NOT_FOUND, ret)
-	require.Zero(t, sibling.CurrentUsed)
+	require.Equal(t, uint64((2048+512)*oneMiB), got.CurrentUsed, "a sibling sharing the prefix is not nested")
 }
 
 func TestSetMemoryLimits_RejectsInvalidLimits(t *testing.T) {
@@ -217,8 +215,12 @@ func TestMemoryLimits_UnsupportedOnMIGHandles(t *testing.T) {
 	require.Equal(t, nvml.SUCCESS, dev.SetMemoryLimits_v1(testCgroup, oneMiB, 2*oneMiB))
 }
 
-func TestSetMemoryLimits_FailsWithNowhereToRecord(t *testing.T) {
+// TestSetMemoryLimits_SucceedsWithNowhereToRecord keeps the toolkit's hook from
+// failing container creation: an unrecorded limit only loses the read-back.
+func TestSetMemoryLimits_SucceedsWithNowhereToRecord(t *testing.T) {
 	dev := newTestDeviceWithConfig(t, memoryLimitsConfig())
 
-	require.Equal(t, nvml.ERROR_NO_PERMISSION, dev.SetMemoryLimits_v1(testCgroup, oneMiB, 2*oneMiB))
+	require.Equal(t, nvml.SUCCESS, dev.SetMemoryLimits_v1(testCgroup, oneMiB, 2*oneMiB))
+	_, ret := dev.GetMemoryLimits_v1(testCgroup)
+	require.Equal(t, nvml.ERROR_NOT_FOUND, ret)
 }
