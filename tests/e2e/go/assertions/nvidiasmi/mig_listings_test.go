@@ -177,7 +177,7 @@ func TestListMigGPUInstances(t *testing.T) {
 	// The profile name is stripped of its "MIG " prefix so it compares with
 	// what `nvidia-smi -L` reports for the same partitions.
 	require.Equal(t, "1g.10gb", ListMigDevices(
-		"GPU 0: NVIDIA H100 80GB HBM3 (UUID: GPU-a)\n"+
+		"GPU 0: NVIDIA H100 80GB HBM3 (UUID: GPU-a)\n" +
 			"  MIG 1g.10gb     Device  0: (UUID: MIG-b)\n")[0].Profile)
 }
 

@@ -24,9 +24,9 @@ func TestDeviceIdentityLayouts_MatchGoNvml(t *testing.T) {
 	var uuid nvml.UUID
 	var pdi nvml.Pdi
 	for _, tc := range []struct {
-		name   string
+		name          string
 		cSize, goSize uintptr
-		want   uintptr
+		want          uintptr
 	}{
 		{"UUID", uuidSizeForTest(), unsafe.Sizeof(uuid), 52},
 		{"UUID.value offset", uuidValueOffsetForTest(), unsafe.Offsetof(uuid.Value), 8},

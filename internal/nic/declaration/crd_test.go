@@ -277,11 +277,11 @@ func TestRawDocumentsMatchTheCRD(t *testing.T) {
 		mutate func(raw map[string]any)
 		valid  bool
 	}{
-		"profile as shipped":         {valid: true, mutate: func(map[string]any) {}},
-		"function omitted":           {mutate: func(r map[string]any) { delete(get(r, pf0).(map[string]any), "function") }},
-		"function zero":              {valid: true, mutate: func(r map[string]any) { get(r, pf0).(map[string]any)["function"] = 0 }},
-		"planes omitted":             {mutate: func(r map[string]any) { delete(get(r, port).(map[string]any), "planes") }},
-		"planes zero":                {valid: true, mutate: func(r map[string]any) { get(r, port).(map[string]any)["planes"] = 0 }},
+		"profile as shipped": {valid: true, mutate: func(map[string]any) {}},
+		"function omitted":   {mutate: func(r map[string]any) { delete(get(r, pf0).(map[string]any), "function") }},
+		"function zero":      {valid: true, mutate: func(r map[string]any) { get(r, pf0).(map[string]any)["function"] = 0 }},
+		"planes omitted":     {mutate: func(r map[string]any) { delete(get(r, port).(map[string]any), "planes") }},
+		"planes zero":        {valid: true, mutate: func(r map[string]any) { get(r, port).(map[string]any)["planes"] = 0 }},
 		// An optional field set to its empty value means the same in both.
 		"rdmaNamePrefix empty": {valid: true, mutate: func(r map[string]any) {
 			get(r, "spec.functionTypes.0").(map[string]any)["rdmaNamePrefix"] = ""

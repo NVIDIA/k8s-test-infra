@@ -159,6 +159,14 @@ linters:
           - nolintlint
         text: 'directive .* is unused'
 
+# Formatting is gated here so `make lint` and CI fail on unformatted code, and
+# `make lint-fix` rewrites it. The `fmt`/`verify` targets that used to run
+# gofmt were removed when linting moved to golangci-lint.
+formatters:
+  enable:
+    - gofmt
+    - goimports
+
 issues:
   # Report every occurrence, not the first three. The default of 3 groups by
   # message text, so a finding repeated across many files is silently truncated:

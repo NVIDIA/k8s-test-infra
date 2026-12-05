@@ -13,11 +13,6 @@ SHELL := /usr/bin/env bash
 .SHELLFLAGS := -o pipefail -ec
 
 GO_CMD ?= go
-GO_SRC := $(shell find . -type f -name '*.go')
-# First-party Go source directories. gofumpt / golangci-lint walk these
-# rather than "." so they don't dive into tmp/ (which may hold an untracked
-# clone of a sibling repo — e.g. tmp/topograph/).
-GO_PKG_DIRS := cmd pkg tests
 
 BIN_DIR=$(PWD)/tmp/bin
 ADDLICENSE ?= $(BIN_DIR)/addlicense
