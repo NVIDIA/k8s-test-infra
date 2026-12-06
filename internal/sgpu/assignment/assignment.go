@@ -71,6 +71,11 @@ func (a Assignment) Tombstone() bool {
 	return !a.Assigned && a.Rack == (ObjectReference{})
 }
 
+// Released reports whether this tombstone fences the specified binding.
+func (a Assignment) Released(uid types.UID, bindingGeneration int64) bool {
+	return a.Tombstone() && a.NodeUID == uid && a.Generation == bindingGeneration+1
+}
+
 // tombstone names only the Node UID and its latest assignment generation.
 type tombstone struct {
 	Version    int       `json:"v"`

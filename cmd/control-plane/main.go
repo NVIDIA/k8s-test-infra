@@ -95,6 +95,7 @@ func newCLI() *cli.Command {
 			&cli.DurationFlag{
 				Name: "leader-election-retry-period", Value: defaults.LeaderElection.RetryPeriod,
 			},
+			&cli.BoolFlag{Name: "kwok-enabled", Usage: "wait for the KWOK data plane to withdraw discovery labels during release"},
 			&cli.StringFlag{Name: "kwok-shard-name", Value: defaults.Controller.KWOKShardName, Usage: "data-plane replica assigned to KWOK racks"},
 			&cli.IntFlag{
 				Name: "workers", Value: defaults.Controller.Workers, Usage: "workers per controller queue",
@@ -143,6 +144,7 @@ func configFrom(cmd *cli.Command) controlplane.Config {
 		},
 		Controller: controller.Options{
 			Workers:                cmd.Int("workers"),
+			KWOKEnabled:            cmd.Bool("kwok-enabled"),
 			KWOKShardName:          cmd.String("kwok-shard-name"),
 			StatusDebounce:         cmd.Duration("status-debounce"),
 			StatusProgressInterval: cmd.Duration("status-progress-interval"),

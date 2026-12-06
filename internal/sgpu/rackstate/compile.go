@@ -159,10 +159,12 @@ func compileNodes(
 	for i := range rack.Spec.Nodes {
 		node := &rack.Spec.Nodes[i]
 		slot := Slot{Index: node.Index, NodeRef: node.NodeRef.DeepCopy()}
-		if generation, releasing := releaseGeneration(node.NodeRef, assignments); releasing {
-			// The release's first write changes neither the binding nor the
-			// rack's published generation, so only the tombstone's generation
-			// orders this state after the bound state it ends.
+		generation, releasing := releaseGeneration(node.NodeRef, assignments)
+		if rack.Status.Published.Releasing(node.NodeRef) {
+			generation, releasing = rack.Status.Published.ReleasingNodes[node.NodeRef.UID], true
+		}
+		if releasing {
+			// The tombstone fences the old binding even when the Node cache lags.
 			slot.NodeRef.AssignmentGeneration = generation
 			slot.Releasing = true
 			slots = append(slots, slot)

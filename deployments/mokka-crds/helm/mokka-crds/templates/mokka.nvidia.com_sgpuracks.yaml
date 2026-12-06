@@ -459,6 +459,15 @@ spec:
                     format: int64
                     minimum: 1
                     type: integer
+                  releasingNodes:
+                    additionalProperties:
+                      format: int64
+                      type: integer
+                    description: |-
+                      ReleasingNodes records the release generation of each KWOK Node whose
+                      slot is being released, keyed by Node UID. Its slot retains the name and
+                      binding generation until the data plane has withdrawn its labels.
+                    type: object
                 required:
                 - generation
                 - inventoryRef

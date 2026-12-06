@@ -118,6 +118,7 @@ type NodePatcher interface {
 type Controller struct {
 	cache   Cache
 	patcher NodePatcher
+	kwok    *kwokRelease
 
 	mu                  sync.RWMutex
 	outcomes            map[bindingKey]Outcome
@@ -327,7 +328,13 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 		rack = nil
 	}
 	outcome := cleanupOutcome(needed)
-	node, err := c.cache.Node(ctx, needed.Binding.Node.Name)
+	getNode := c.cache.Node
+	if c.kwok != nil && rack != nil && rack.Spec.NodeType == mokkav1alpha1.NodeTypeKWOK {
+		// The placement cache omits ownership of discovery labels. Use the live
+		// Node for the release fence and for the check that those fields are gone.
+		getNode = c.kwok.node
+	}
+	node, err := getNode(ctx, needed.Binding.Node.Name)
 	if apierrors.IsNotFound(err) {
 		return c.completeCleanup(needed, outcome, ReasonExactNodeAbsent, exactBindingPresent), nil
 	}
@@ -346,7 +353,7 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 	encoded := node.Annotations[sgpumetadata.AssignmentAnnotation]
 	tombstone, release := releaseTombstone(encoded, needed)
 	if !release {
-		return c.completeCleanup(needed, outcome, ReasonCleaned, exactBindingPresent), nil
+		return c.finishNodeCleanup(ctx, rack, node, needed, outcome)
 	}
 
 	incompatible := make([]string, 0, 2)
@@ -435,7 +442,7 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 	}
 	zap.L().Info("Released sGPU assignment on Node",
 		append(outcomeFields(outcome), zap.String("reason", string(needed.Reason)))...)
-	return c.completeCleanup(needed, outcome, ReasonCleaned, exactBindingPresent), nil
+	return c.finishNodeCleanup(ctx, rack, response, needed, outcome)
 }
 
 // Ready reports whether an exact cleanup acknowledgement is pending.

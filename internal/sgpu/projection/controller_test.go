@@ -23,6 +23,8 @@ import (
 	sgpuassignment "github.com/NVIDIA/k8s-test-infra/internal/sgpu/assignment"
 	sgpumetadata "github.com/NVIDIA/k8s-test-infra/internal/sgpu/metadata"
 	sgpurelease "github.com/NVIDIA/k8s-test-infra/internal/sgpu/release"
+	mokkafake "github.com/NVIDIA/k8s-test-infra/pkg/generated/clientset/versioned/fake"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 )
 
 // legacyAssignment publishes testRack's binding in the format written before
@@ -1523,4 +1525,43 @@ func assertStateIndexesExact(t *testing.T, controller *Controller) {
 		require.True(t, exists)
 		require.Equal(t, coordinate, coordinateKeyForBinding(key))
 	}
+}
+
+func TestKWOKReleaseSurvivesRestartUntilLabelsAreGone(t *testing.T) {
+	t.Parallel()
+	rack := testRack()
+	rack.Spec.NodeType = mokkav1alpha1.NodeTypeKWOK
+	needed := cleanupFor(rack)
+	node := testNode("node", "node-uid")
+	raw, err := sgpuassignment.EncodeTombstone(node.UID, 5)
+	require.NoError(t, err)
+	node.Annotations = map[string]string{sgpumetadata.AssignmentAnnotation: raw}
+	node.Labels = map[string]string{sgpumetadata.GPUCountLabel: "8"}
+	setManagedFields(node, sgpumetadata.KWOKFieldManager, []string{sgpumetadata.GPUCountLabel}, nil)
+	racks := mokkafake.NewSimpleClientset(rack).MokkaV1alpha1().SGPURacks()
+	nodes := kubefake.NewSimpleClientset(node).CoreV1().Nodes()
+	projector := func() *Controller {
+		c := NewController(&fakeCache{racks: map[string]*mokkav1alpha1.SGPURack{rack.Name: rack}}, nil)
+		c.EnableKWOKRelease(racks, nodes)
+		return c
+	}
+	c := projector()
+	_, err = c.Cleanup(t.Context(), needed)
+	require.ErrorContains(t, err, "release label")
+	require.False(t, c.Ready(needed))
+	current, err := racks.Get(t.Context(), rack.Name, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.EqualValues(t, 10, current.Status.Published.Generation)
+	require.True(t, current.Status.Published.Releasing(rack.Spec.Nodes[0].NodeRef))
+	node.ManagedFields = nil
+	delete(node.Labels, sgpumetadata.GPUCountLabel)
+	_, err = nodes.Update(t.Context(), node, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	c = projector()
+	_, err = c.Cleanup(t.Context(), needed)
+	require.NoError(t, err)
+	require.True(t, c.Ready(needed))
+	current, err = racks.Get(t.Context(), rack.Name, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.EqualValues(t, 10, current.Status.Published.Generation)
 }
