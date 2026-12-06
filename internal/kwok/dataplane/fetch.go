@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -29,14 +30,18 @@ type rackFetcher struct {
 	options  BatchConfig
 }
 
-func newRackFetcher(c Config, views *rackViews) *rackFetcher {
+func newRackFetcher(c Config, views *rackViews) (*rackFetcher, error) {
+	endpoint, err := url.JoinPath(c.ControlPlaneURL, "v1alpha1/racks/state:batchGet")
+	if err != nil {
+		return nil, fmt.Errorf("build rack-state endpoint: %w", err)
+	}
 	retries := workqueue.NewTypedItemExponentialFailureRateLimiter[*trackedRack](time.Second, time.Minute)
 	return &rackFetcher{
 		rackViews: views, options: c.Batch,
 		queue: workqueue.NewTypedDelayingQueue[*trackedRack](), retries: retries,
-		endpoint: c.ControlPlaneURL + "/v1alpha1/racks/state:batchGet",
+		endpoint: endpoint,
 		client:   &http.Client{Timeout: 30 * time.Second},
-	}
+	}, nil
 }
 
 func (f *rackFetcher) run(ctx context.Context) error {

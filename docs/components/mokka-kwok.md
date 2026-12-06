@@ -31,10 +31,11 @@ The rack watch supplies the rack UID and its published generation. When a genera
 advances, the replica requests the compiled state from the control-plane Service.
 
 Helm supplies the control-plane Service address. If the Service belongs to
-another release, set `kwok.dataPlane.controlPlaneURL` to its URL.
+another release, set `kwok.dataPlane.controlPlane.url` to its URL.
 
 These values set the maximum number of racks per request, how long the replica
-can wait to fill a batch, and the maximum number of concurrent requests.
+can wait to fill a batch, and the maximum number of concurrent requests. Set the batch size at or below the server limit
+(`controlPlane.rackAPI.maxRacksPerBatch`).
 
 ```yaml
 controlPlane:
@@ -42,10 +43,11 @@ controlPlane:
 kwok:
   enabled: true
   dataPlane:
-    batch:
-      size: 100
-      window: 1s
-      maxInFlight: 2
+    controlPlane:
+      url: ""
+      maxBatchSize: 100
+      maxBatchWait: 1s
+      maxBatchInFlight: 2
 ```
 
 The replica retries unavailable racks with backoff and keeps the last accepted

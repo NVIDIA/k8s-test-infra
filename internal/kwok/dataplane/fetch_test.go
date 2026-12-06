@@ -38,7 +38,7 @@ func testFetcher(t *testing.T, opts BatchConfig) (*rackFetcher, <-chan batchCall
 	calls := make(chan batchCall, 10)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request state.BatchGetRequest
-		if r.Method != http.MethodPost || r.URL.Path != "/v1alpha1/racks/state:batchGet" {
+		if r.Method != http.MethodPost || r.URL.Path != "/mokka/v1alpha1/racks/state:batchGet" {
 			http.NotFound(w, r)
 			return
 		}
@@ -68,7 +68,8 @@ func testFetcher(t *testing.T, opts BatchConfig) (*rackFetcher, <-chan batchCall
 	t.Cleanup(server.Close)
 	pods := newShardPods()
 	t.Cleanup(pods.backfills.ShutDown)
-	f := newRackFetcher(Config{ControlPlaneURL: server.URL, Batch: opts}, newRackViews(pods))
+	f, err := newRackFetcher(Config{ControlPlaneURL: server.URL + "/mokka/", Batch: opts}, newRackViews(pods))
+	require.NoError(t, err)
 	f.retries = workqueue.NewTypedItemExponentialFailureRateLimiter[*trackedRack](20*time.Millisecond, 100*time.Millisecond)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
