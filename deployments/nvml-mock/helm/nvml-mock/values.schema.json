@@ -640,7 +640,17 @@
             "labels": { "type": "object", "additionalProperties": { "type": "string" } },
             "annotations": { "type": "object", "additionalProperties": { "type": "string" } },
             "securityContext": { "type": "object" },
-            "resources": { "type": "object" }
+            "resources": { "type": "object" },
+            "controlPlane": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "url": { "type": "string", "pattern": "^(|https?://.+)$" },
+                "maxBatchSize": { "type": "integer", "minimum": 1 },
+                "maxBatchWait": { "type": "string", "minLength": 1 },
+                "maxBatchInFlight": { "type": "integer", "minimum": 1 }
+              }
+            }
           }
         }
       }
