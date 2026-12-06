@@ -93,7 +93,10 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 	pods := newShardPods()
 	podWatch := cache.NewReflectorWithOptions(cache.ToListWatcherWithWatchListSemantics(lw, kube), &corev1.Pod{}, pods, cache.ReflectorOptions{Name: "bound Pods"})
 	views := newRackViews(pods)
-	fetcher := newRackFetcher(c, views)
+	fetcher, err := newRackFetcher(c, views)
+	if err != nil {
+		return nil, err
+	}
 	rackEvents, err := racks.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc:    fetcher.observe,
 		UpdateFunc: func(_, current any) { fetcher.observe(current) },
@@ -132,8 +135,11 @@ func (r *Replica) Run(ctx context.Context) error {
 	})
 	group.Go(func() error {
 		if cache.WaitForCacheSync(ctx.Done(), r.pods.hasSynced) {
-			zap.L().Info("Rack and Pod caches synced", zap.String("shard", r.shard), zap.Int("racks", len(r.racks.GetStore().ListKeys())),
-				zap.Int("boundPods", r.pods.podCount()))
+			zap.L().Info("Rack and Pod caches synced",
+				zap.String("shard", r.shard),
+				zap.Int("racks", len(r.racks.GetStore().ListKeys())),
+				zap.Int("boundPods", r.pods.podCount()),
+			)
 		}
 		return nil
 	})

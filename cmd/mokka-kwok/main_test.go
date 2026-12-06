@@ -46,7 +46,7 @@ func TestConfigFromFlags(t *testing.T) {
 			},
 			want: dataplane.Config{
 				Shard:           "replica-0",
-				ControlPlaneURL: "http://cp:8080",
+				ControlPlaneURL: "http://cp:8080/",
 				Batch:           dataplane.BatchConfig{Size: 4, Window: 3 * time.Second, MaxInFlight: 5},
 				Kubernetes: dataplane.KubernetesConfig{
 					Kubeconfig: "/tmp/kwok.kubeconfig",

@@ -67,6 +67,22 @@ tests:
           path: kind
           value: ClusterRole
 
+  - it: passes the control-plane client settings to the data plane
+    set:
+      kwok.enabled: true
+      controlPlane.enabled: true
+      controlPlane.rackAPI.maxRacksPerBatch: 250
+      kwok.dataPlane.controlPlane:
+        url: https://control-plane.example/mokka/
+        maxBatchSize: 250
+        maxBatchWait: 3s
+        maxBatchInFlight: 4
+    template: templates/kwok-data-plane/statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: [data-plane, "--shard-name=$(POD_NAME)", "--control-plane-url=https://control-plane.example/mokka/", "--batch-size=250", "--batch-window=3s", "--max-in-flight=4"]
+
   - it: renders no KWOK resources when an older release has no KWOK settings
     set:
       kwok: null

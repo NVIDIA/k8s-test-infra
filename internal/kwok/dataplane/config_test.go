@@ -17,13 +17,13 @@ func TestConfigValidate(t *testing.T) {
 
 	valid := DefaultConfig()
 	valid.Shard = "replica-0"
+	valid.Batch.Size = 250
 	require.NoError(t, valid.validate())
 
 	for name, mutate := range map[string]func(*Config){
 		"no endpoint":        func(c *Config) { c.ControlPlaneURL = "" },
 		"invalid endpoint":   func(c *Config) { c.ControlPlaneURL = "file:///rack" },
 		"empty batch":        func(c *Config) { c.Batch.Size = 0 },
-		"oversized batch":    func(c *Config) { c.Batch.Size = 101 },
 		"empty batch window": func(c *Config) { c.Batch.Window = 0 },
 		"no workers":         func(c *Config) { c.Batch.MaxInFlight = 0 },
 		"empty shard":        func(c *Config) { c.Shard = "" },
