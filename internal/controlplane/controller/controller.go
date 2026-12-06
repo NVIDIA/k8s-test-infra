@@ -52,6 +52,7 @@ var errProjectionCleanupRevisionChanged = errors.New("allocation revision change
 // Options controls worker concurrency and aggregate-status coalescing.
 type Options struct {
 	KWOKShardName string
+	KWOKEnabled   bool
 	Workers       int
 	// StatusDebounce is the quiet period before a final status update.
 	StatusDebounce time.Duration
@@ -289,6 +290,9 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 		options,
 	)
 	projection := sgpuprojection.NewController(snapshot, nodes)
+	if options.KWOKEnabled {
+		projection.EnableKWOKRelease(mokkaClient.MokkaV1alpha1().SGPURacks(), nodes)
+	}
 	allocation := sgpuinventory.NewAllocationCache(snapshot)
 	rackReconciler := sgpuinventory.NewReconcilerWithAllocationCache(
 		snapshot,

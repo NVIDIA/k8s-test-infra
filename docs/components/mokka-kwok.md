@@ -14,7 +14,7 @@ health. Before the first Pod list, the replica waits for a rack-state reply for
 each initially owned rack with a published generation, or for that rack to
 leave the shard. A rejected request also releases this startup wait. A per-rack `NotReady` or `NotFound` reply defers the rack.
 When it becomes available, the replica lists Pods on its newly bound Nodes.
-`/readyz` becomes healthy after the rack, Node metadata, and Pod watches sync.
+`/readyz` becomes healthy after the rack and Pod watches sync.
 
 Use `--kube-api-qps` and `--kube-api-burst` to set the request rate and burst
 limit for each Kubernetes client. The defaults are 50 requests per second and
@@ -62,7 +62,64 @@ generation, then fetches the newer generation. A rack that leaves the shard lose
 its previous ownership is discarded. For each Node UID, the assignment generation
 takes precedence. Within one assignment generation, the published rack generation orders updates.
 
-When a Node moves, the replica drops its old rack membership. It keeps the
-last accepted version for that live UID so a delayed reply cannot undo the
-move. The replica watches Node metadata to discard that version when the Node
-is deleted or replaced. A late reply for the old UID cannot restore it.
+The replica tracks Node identities from the slots in its assigned racks. When
+a slot loses its binding or names a replacement UID, the replica drops the old
+Node and its cached Pods. It checks each batch reply against the current rack
+bindings, so a late reply cannot restore a retired UID. If a targeted Node read
+detects a deletion or replacement first, the replica drops the old UID then.
+
+When the control plane starts releasing a KWOK Node, it records the release
+generation under the Node UID in `status.published.releasingNodes` on its rack.
+The rack's published generation advances. The owning replica reads that Node
+and verifies its UID and release annotation before it removes its labels.
+It can finish a pending release after a restart, even if the rack profile is
+unavailable. The control plane holds the slot until those labels are released.
+Rack events trigger discovery label publication and release. The data plane
+reads individual Nodes and needs only `get` and `patch` on Nodes.
+
+## Hardware discovery labels
+
+The data plane sets discovery labels on each bound KWOK Node. Paths in the
+table start at the root of the `SGPURackProfile` resource.
+
+| Node label | Source | Example |
+| --- | --- | --- |
+| `nvidia.com/gpu.product`, `nvidia.com/gpu.machine` | `.spec.node.gpus.model.productName`. GFD removes unsupported characters and joins words with hyphens. | `NVIDIA-A100-SXM4-40GB` |
+| `nvidia.com/gpu.count` | Number of GPU devices in the assigned rack slot. The profile configures this count with `.spec.node.gpus.count`. | `8` |
+| `nvidia.com/gpu.memory` | `.spec.node.gpus.memory.capacity` of one GPU, converted to MiB | `40960` for `40Gi` |
+| `feature.node.kubernetes.io/pci-10de.present` | `.spec.node.gpus.pci.vendorID` identifies NVIDIA, or that ID is absent and `.spec.node.gpus.model.vendor` is NVIDIA | `true` |
+| `nvidia.com/gpu.family` | With a known compute capability, Mokka uses `.spec.node.gpus.model.architecture`. If the architecture is unknown, Mokka derives the family from the compute capability. | `ampere` |
+| `nvidia.com/gpu.compute.major`, `nvidia.com/gpu.compute.minor` | `.spec.node.gpus.model.computeCapability.major` and `.spec.node.gpus.model.computeCapability.minor` | `8`, `0` |
+| `nvidia.com/gpu.mode`, `nvidia.com/gpu.replicas`, `nvidia.com/gpu.sharing-strategy` | Fixed whole-GPU settings | `compute`, `1`, `none` |
+| `nvidia.com/mig.capable` | `.spec.node.gpus.capabilities.mig.supported`. Defaults to false when absent. | `true` |
+| `nvidia.com/mps.capable`, `nvidia.com/vgpu.present` | Fixed whole-GPU settings | `false`, `false` |
+| `nvidia.com/cuda.driver.{major,minor,rev}`, `nvidia.com/cuda.driver-version.{major,minor,revision,full}` | `.spec.software.driverVersion` | `580.65.06` |
+| `nvidia.com/cuda.runtime.{major,minor}`, `nvidia.com/cuda.runtime-version.{major,minor,full}` | `.spec.software.cudaVersion` | `13.0` |
+
+Each suffix in braces identifies a separate label. Mokka omits optional hardware
+and software labels when the rack has no corresponding value. With the whole-GPU
+strategy, GFD and Mokka both omit `nvidia.com/mig.strategy`, including on
+MIG-capable hardware.
+
+Use these labels in workload selectors. Use independent placement labels for
+the rack group. An empty product name leaves the product label unset.
+
+If the node source supplies a different value, Mokka keeps it, emits a
+`DiscoveryLabelConflict` Warning Event, and publishes the other labels.
+When the binding ends, Mokka gives up its fields. Kubernetes removes labels
+that only Mokka owned.
+
+### Clusters with the NVIDIA GPU Operator
+
+The Operator can detect a KWOK node from the NVIDIA PCI label. Set the OS
+release labels in the virtual Node template so the Operator can read the OS
+identity. Use the values for the OS you simulate. This example uses Debian 12.
+The first label keeps the Operator's node components off the virtual node.
+
+```yaml
+metadata:
+  labels:
+    nvidia.com/gpu.deploy.operands: "false"
+    feature.node.kubernetes.io/system-os_release.ID: debian
+    feature.node.kubernetes.io/system-os_release.VERSION_ID: "12"
+```

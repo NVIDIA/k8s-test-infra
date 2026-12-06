@@ -540,7 +540,20 @@ func published(input RackInput) *mokkav1alpha1.SGPURackPublication {
 		return input.Rack.Status.Published.DeepCopy()
 	}
 
-	return input.Manifest.Next(input.Rack.Status.Published)
+	previous := input.Rack.Status.Published
+	next := input.Manifest.Next(previous)
+	// Merge markers from the latest status on every optimistic retry. A release
+	// may have started since the manifest was computed from the informer cache.
+	next.ReleasingNodes = nil
+	for _, slot := range input.Rack.Spec.Nodes {
+		if previous.Releasing(slot.NodeRef) {
+			if next.ReleasingNodes == nil {
+				next.ReleasingNodes = make(map[types.UID]int64)
+			}
+			next.ReleasingNodes[slot.NodeRef.UID] = previous.ReleasingNodes[slot.NodeRef.UID]
+		}
+	}
+	return next
 }
 
 func manifestBehind(input RackInput) bool {
