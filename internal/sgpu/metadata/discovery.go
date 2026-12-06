@@ -44,7 +44,6 @@ func DiscoveryLabels(count int, gpus api.SGPUGPUs, software *api.SGPUSoftware) m
 	result := map[string]string{
 		GPUCountLabel:                     strconv.Itoa(count),
 		GPUMemoryLabel:                    strconv.FormatInt(gpus.Memory.Capacity.Value()/bytesPerMiB, 10),
-		MIGStrategyLabel:                  "none",
 		"nvidia.com/gpu.mode":             "compute", // Mokka serves GPUs as PCI 3D controllers.
 		"nvidia.com/gpu.replicas":         "1",
 		"nvidia.com/gpu.sharing-strategy": "none",
@@ -53,10 +52,11 @@ func DiscoveryLabels(count int, gpus api.SGPUGPUs, software *api.SGPUSoftware) m
 		"nvidia.com/vgpu.present":         "false",
 	}
 	if name := model.ProductName; name != "" {
-		result[GPUProductLabel] = strings.Join(strings.Fields(invalidProductChars.ReplaceAllString(name, "")), "-")
+		label := strings.Join(strings.Fields(invalidProductChars.ReplaceAllString(name, "")), "-")
+		result[GPUProductLabel] = label
 		// Rack profiles have no separate DMI product name. The CPU node agent
 		// uses the device name for its machine-type file in that case.
-		result["nvidia.com/gpu.machine"] = strings.ReplaceAll(name, " ", "-")
+		result["nvidia.com/gpu.machine"] = label
 	}
 	if cc := model.ComputeCapability; cc != nil && cc.Major != 0 {
 		major, minor := strconv.Itoa(int(cc.Major)), strconv.Itoa(int(cc.Minor))

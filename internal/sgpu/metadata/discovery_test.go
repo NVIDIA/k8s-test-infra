@@ -33,7 +33,6 @@ func TestDiscoveryLabelsMatchCPUProfiles(t *testing.T) {
 			want := map[string]string{}
 			require.NoError(t, json.Unmarshal(raw, &want))
 			want[NvidiaPCILabel] = "true"
-			want[MIGStrategyLabel] = "none"
 			gpus := api.SGPUGPUs{Model: api.GPUModel{Vendor: "NVIDIA", ProductName: tc.product, Architecture: tc.family, ComputeCapability: testCapability(t, tc.compute)}, Memory: api.GPUMemory{Capacity: resource.MustParse(tc.memory)}, Capabilities: &api.GPUCapabilities{MIG: &api.MIGCapability{Supported: tc.mig}}}
 			got := DiscoveryLabels(tc.count, gpus, &api.SGPUSoftware{DriverVersion: "580.65.06", CUDAVersion: "13.0"})
 			require.Equal(t, want, got)
@@ -42,6 +41,13 @@ func TestDiscoveryLabelsMatchCPUProfiles(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDiscoveryNamesMatchGFD(t *testing.T) {
+	t.Parallel()
+	labels := DiscoveryLabels(1, api.SGPUGPUs{Model: api.GPUModel{ProductName: "NVIDIA  A100 (PCIe)"}}, nil)
+	require.Equal(t, "NVIDIA-A100-PCIe", labels[GPUProductLabel])
+	require.Equal(t, labels[GPUProductLabel], labels["nvidia.com/gpu.machine"])
 }
 
 func TestDiscoveryLabelsWithMissingInputs(t *testing.T) {

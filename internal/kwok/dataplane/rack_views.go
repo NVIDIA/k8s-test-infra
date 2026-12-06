@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"go.uber.org/zap"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -26,6 +27,7 @@ type trackedRack struct {
 	members         map[types.UID]string
 	firstRead       chan struct{}
 	waitingForNode  bool
+	lastState       *state.RackState
 }
 
 type nodeVersion struct{ revision, generation int64 }
@@ -36,7 +38,8 @@ func (v nodeVersion) precedes(other nodeVersion) bool {
 
 // nodeState pairs one bound slot with the immutable rack response that supplied it.
 type nodeState struct {
-	rack *state.RackState
+	rack              *state.RackState
+	waitForGeneration int64
 	state.Slot
 }
 
@@ -199,7 +202,9 @@ func (v *rackViews) accept(item *trackedRack, requested int64, result state.Batc
 // apply replaces the cached slots while the caller holds the view lock.
 func (v *rackViews) apply(item *trackedRack, r *state.RackState) bool {
 	complete := true
-	v.clearNodes(item)
+	previous := item.lastState
+	hardwareChanged := previous == nil || !apiequality.Semantic.DeepEqual(previous.Node.GPUs, r.Node.GPUs) ||
+		!apiequality.Semantic.DeepEqual(previous.Software, r.Software)
 	members := make(map[types.UID]string, len(r.Nodes))
 	var moved []nodeState
 	names := sets.New[string]()
@@ -226,12 +231,15 @@ func (v *rackViews) apply(item *trackedRack, r *state.RackState) bool {
 		if old, ok := v.nodes[slot.NodeRef.UID]; ok && rackKey(old.rack) != item.ref {
 			moved = append(moved, old)
 		}
-		v.nodes[slot.NodeRef.UID] = nodeState{rack: r, Slot: slot}
-		v.floors[slot.NodeRef.UID] = ver
-		members[slot.NodeRef.UID] = slot.NodeRef.Name
+		uid := slot.NodeRef.UID
+		v.updateDiscoverySlot(nodeState{rack: r, Slot: slot}, hardwareChanged)
+		delete(item.members, uid)
+		v.floors[uid] = ver
+		members[uid] = slot.NodeRef.Name
 		names.Insert(slot.NodeRef.Name)
-		v.notify(slot.NodeRef.Name)
 	}
+	v.clearNodes(item) // Only members absent from the accepted publication remain.
+	item.lastState = r
 	item.members = members
 	item.applied = r.Rack.PublishedGeneration
 	item.waitingForNode = !complete
@@ -243,6 +251,26 @@ func (v *rackViews) apply(item *trackedRack, r *state.RackState) bool {
 	item.finishFirstRead()
 	zap.L().Debug("Applied KWOK rack state", zap.String("rack", item.ref.Name), zap.Int64("generation", r.Rack.PublishedGeneration))
 	return complete
+}
+
+func (v *rackViews) updateDiscoverySlot(next nodeState, hardwareChanged bool) {
+	uid := next.NodeRef.UID
+	old, found := v.nodes[uid]
+	sameSlot := found && sameDiscoverySlot(old, next)
+	if sameSlot && old.waitForGeneration > next.rack.Rack.PublishedGeneration {
+		next.waitForGeneration = old.waitForGeneration
+	}
+	if hardwareChanged || !sameSlot || (old.waitForGeneration != 0 && next.waitForGeneration == 0) {
+		v.notify(next.NodeRef.Name)
+	}
+	v.nodes[uid] = next
+}
+
+func sameDiscoverySlot(a, b nodeState) bool {
+	return rackKey(a.rack) == rackKey(b.rack) &&
+		a.rack.Rack.Identity.RackGroup == b.rack.Rack.Identity.RackGroup &&
+		a.rack.Rack.Identity.RackIndex == b.rack.Rack.Identity.RackIndex &&
+		*a.NodeRef == *b.NodeRef && a.Index == b.Index && a.Releasing == b.Releasing && len(a.GPUs) == len(b.GPUs)
 }
 
 // Preserve a newer accepted slot if the server offers an older revision for this rack.

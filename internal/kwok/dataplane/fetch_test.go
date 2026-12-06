@@ -338,3 +338,33 @@ func TestRejectedBatchWaitsForNewInput(t *testing.T) {
 	require.EqualValues(t, 2, advanced.racks[0].MinPublishedGeneration)
 	advanced.reply <- batchReply{results: []state.BatchEntry{rackResult(advanced.racks[0], 2)}}
 }
+
+func TestRackUpdateQueuesOnlyAffectedNodes(t *testing.T) {
+	t.Parallel()
+	var notified []string
+	nodes := cache.NewStore(cache.MetaNamespaceKeyFunc)
+	require.NoError(t, nodes.Add(&metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "a-uid"}}))
+	require.NoError(t, nodes.Add(&metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "b", UID: "b-uid"}}))
+	views := newRackViews(newShardPods(), nodes, func(name string) { notified = append(notified, name) })
+	t.Cleanup(views.pods.backfills.ShutDown)
+	item := &trackedRack{ref: state.RackKey{Name: "rack", UID: "rack-uid"}}
+	publish := func(generation int64, slots []state.Slot, software *api.SGPUSoftware, want ...string) {
+		t.Helper()
+		notified = nil
+		views.apply(item, &state.RackState{Rack: state.Rack{Name: item.ref.Name, UID: item.ref.UID, PublishedGeneration: generation}, Nodes: slots, Software: software})
+		require.ElementsMatch(t, want, notified)
+		require.Equal(t, generation, item.applied)
+	}
+	a := state.Slot{NodeRef: &api.SGPUNodeReference{Name: "a", UID: "a-uid", AssignmentGeneration: 1}, GPUs: make([]state.GPU, 1)}
+	b := state.Slot{Index: 1, NodeRef: &api.SGPUNodeReference{Name: "b", UID: "b-uid", AssignmentGeneration: 1}, GPUs: make([]state.GPU, 1)}
+	publish(1, []state.Slot{a, b}, nil, "a", "b")
+	a.GPUs = []state.GPU{{Runtime: api.RuntimeState{DeviceState: api.DeviceStateDegraded}}}
+	publish(2, []state.Slot{a, b}, nil)
+	a.GPUs = make([]state.GPU, 2)
+	publish(3, []state.Slot{a, b}, nil, "a")
+	software := &api.SGPUSoftware{DriverVersion: "580.65.06"}
+	publish(4, []state.Slot{a, b}, software, "a", "b")
+	b.Releasing = true
+	publish(5, []state.Slot{a, b}, software, "b")
+	publish(6, []state.Slot{a}, software, "b")
+}

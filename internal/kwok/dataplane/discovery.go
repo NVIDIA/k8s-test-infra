@@ -200,18 +200,37 @@ func (p *labelPublisher) desiredLabels(node *corev1.Node) (map[string]string, er
 	if err != nil {
 		return nil, err
 	}
-	n, ok := p.views.node(node.UID)
-	if !ok || n.NodeRef.Name != node.Name || !matchesPublication(n, a) {
+	n, ok := p.views.forAssignment(node, a)
+	if !ok {
+		zap.L().Debug("Skipped KWOK discovery labels until rack state matches the Node assignment",
+			zap.String("node", node.Name), zap.String("rack", a.Rack.Name), zap.Int64("assignmentGeneration", a.Generation),
+			zap.Int64("minRackPublishedGeneration", a.MinRackPublishedGeneration))
 		return nil, nil
 	}
 	return metadata.DiscoveryLabels(len(n.GPUs), n.rack.Node.GPUs, n.rack.Software), nil
 }
 
-func matchesPublication(n nodeState, a assignment.Assignment) bool {
+// Register the wait under the same lock that accepts publications so a rack
+// update cannot arrive between the generation check and the wake-up request.
+func (v *rackViews) forAssignment(node *corev1.Node, a assignment.Assignment) (nodeState, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	n, ok := v.nodes[node.UID]
+	if !ok || n.NodeRef.Name != node.Name || !matchesBinding(n, a) {
+		return nodeState{}, false
+	}
+	if n.rack.Rack.PublishedGeneration < a.MinRackPublishedGeneration {
+		n.waitForGeneration = a.MinRackPublishedGeneration
+		v.nodes[node.UID] = n
+		return nodeState{}, false
+	}
+	return n, true
+}
+
+func matchesBinding(n nodeState, a assignment.Assignment) bool {
 	return a.Assigned && !n.Releasing && a.NodeUID == n.NodeRef.UID &&
 		a.Rack.Name == n.rack.Rack.Name && a.Rack.UID == n.rack.Rack.UID &&
-		a.RackGroup == n.rack.Rack.Identity.RackGroup && a.RackIndex == n.rack.Rack.Identity.RackIndex && a.NodeIndex == n.Index && a.Generation == n.NodeRef.AssignmentGeneration &&
-		n.rack.Rack.PublishedGeneration >= a.MinRackPublishedGeneration
+		a.RackGroup == n.rack.Rack.Identity.RackGroup && a.RackIndex == n.rack.Rack.Identity.RackIndex && a.NodeIndex == n.Index && a.Generation == n.NodeRef.AssignmentGeneration
 }
 
 func (p *labelPublisher) publish(ctx context.Context, node *corev1.Node, desired map[string]string) error {
@@ -234,8 +253,15 @@ func (p *labelPublisher) publish(ctx context.Context, node *corev1.Node, desired
 		return nil
 	}
 	cfg := applycore.Node(node.Name).WithUID(node.UID).WithResourceVersion(node.ResourceVersion).WithLabels(applied)
-	_, err := p.nodes.Apply(ctx, cfg, metav1.ApplyOptions{FieldManager: FieldManager})
-	return err
+	if _, err := p.nodes.Apply(ctx, cfg, metav1.ApplyOptions{FieldManager: FieldManager}); err != nil {
+		return err
+	}
+	if desired == nil {
+		zap.L().Info("Released KWOK discovery labels", zap.String("node", node.Name), zap.String("nodeUID", string(node.UID)))
+	} else {
+		zap.L().Info("Applied KWOK discovery labels", zap.String("node", node.Name), zap.Int("labelCount", len(applied)))
+	}
+	return nil
 }
 
 func (p *labelPublisher) shouldApply(node *corev1.Node, key, desired string, owned bool) bool {

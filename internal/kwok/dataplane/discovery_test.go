@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
 
 	mokkav1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
@@ -69,7 +70,11 @@ func TestPublishRequiresExactKWOKBinding(t *testing.T) {
 	raw, err := assignment.EncodeAssignment(rack, &rack.Spec.Nodes[0], 4)
 	require.NoError(t, err)
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node", UID: "node-uid", Labels: map[string]string{metadata.AssignedLabel: "true"}, Annotations: map[string]string{metadata.AssignmentAnnotation: raw}}}
-	views := newRackViews(newShardPods(), nil, func(string) {})
+	var notified []string
+	nodes := cache.NewStore(cache.MetaNamespaceKeyFunc)
+	require.NoError(t, nodes.Add(&metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "node", UID: "node-uid"}}))
+	views := newRackViews(newShardPods(), nodes, func(name string) { notified = append(notified, name) })
+	t.Cleanup(views.pods.backfills.ShutDown)
 	nodeState := nodeState{rack: &state.RackState{Rack: state.Rack{Name: rack.Name, UID: rack.UID, PublishedGeneration: 4, Identity: rack.Spec.Identity}, Node: mokkav1.SGPUNode{GPUs: mokkav1.SGPUGPUs{Model: mokkav1.GPUModel{ProductName: "NVIDIA A100"}, Memory: mokkav1.GPUMemory{Capacity: resource.MustParse("40Gi")}}}}, Slot: state.Slot{NodeRef: rack.Spec.Nodes[0].NodeRef, GPUs: make([]state.GPU, 8)}}
 	views.nodes[node.UID] = nodeState
 	p := labelPublisher{views: views}
@@ -82,6 +87,15 @@ func TestPublishRequiresExactKWOKBinding(t *testing.T) {
 	labels, err = p.desiredLabels(node)
 	require.NoError(t, err)
 	require.Nil(t, labels)
+	// The binding and GPU count stay the same when the required rack generation arrives.
+	next := *nodeState.rack
+	next.Rack.PublishedGeneration = 4
+	next.Nodes = []state.Slot{nodeState.Slot}
+	views.apply(&trackedRack{ref: rackKey(&next), lastState: nodeState.rack}, &next)
+	require.Equal(t, []string{"node"}, notified)
+	labels, err = p.desiredLabels(node)
+	require.NoError(t, err)
+	require.Equal(t, "8", labels[metadata.GPUCountLabel])
 	node.UID = "replacement"
 	labels, err = p.desiredLabels(node)
 	require.NoError(t, err)
