@@ -698,15 +698,15 @@ kwok:
     annotations: {}
     # -- Override individual container security settings.
     securityContext: {}
-    # -- Override when the control-plane Service belongs to another release.
-    controlPlaneURL: ""
-    batch:
-      # -- Maximum racks per request, from 1 to 100.
-      size: 100
+    controlPlane:
+      # -- Override when the control-plane Service belongs to another release.
+      url: ""
+      # -- Maximum racks per request. Set this at or below the control plane's rackAPI.maxRacksPerBatch.
+      maxBatchSize: 100
       # -- Maximum time to collect a partial batch.
-      window: 1s
+      maxBatchWait: 1s
       # -- Maximum simultaneous rack-state requests per replica.
-      maxInFlight: 2
+      maxBatchInFlight: 2
 
 # Mokka Control Plane (MEP-0001). Defaults to disabled.
 controlPlane:

@@ -641,14 +641,14 @@
             "annotations": { "type": "object", "additionalProperties": { "type": "string" } },
             "securityContext": { "type": "object" },
             "resources": { "type": "object" },
-            "controlPlaneURL": { "type": "string", "pattern": "^(|https?://.+)$" },
-            "batch": {
+            "controlPlane": {
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "size": { "type": "integer", "minimum": 1, "maximum": 100 },
-                "window": { "type": "string", "minLength": 1 },
-                "maxInFlight": { "type": "integer", "minimum": 1 }
+                "url": { "type": "string", "pattern": "^(|https?://.+)$" },
+                "maxBatchSize": { "type": "integer", "minimum": 1 },
+                "maxBatchWait": { "type": "string", "minLength": 1 },
+                "maxBatchInFlight": { "type": "integer", "minimum": 1 }
               }
             }
           }

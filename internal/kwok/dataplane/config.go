@@ -67,8 +67,8 @@ func (c Config) validateRackClient() error {
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return errors.New("expected an http(s) --control-plane-url")
 	}
-	if c.Batch.Size < 1 || c.Batch.Size > 100 {
-		return fmt.Errorf("--batch-size must be between 1 and 100, got %d", c.Batch.Size)
+	if c.Batch.Size < 1 {
+		return fmt.Errorf("--batch-size must be at least 1, got %d", c.Batch.Size)
 	}
 	if c.Batch.Window <= 0 {
 		return fmt.Errorf("--batch-window must be greater than zero, got %s", c.Batch.Window)

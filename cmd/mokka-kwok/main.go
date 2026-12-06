@@ -11,7 +11,6 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 
 	"github.com/urfave/cli/v3"
@@ -54,7 +53,7 @@ func dataPlaneCommand() *cli.Command {
 			&cli.StringFlag{Name: "listen-addr", Value: ":8080", Usage: "health and readiness listener"},
 			&cli.StringFlag{Name: "kubeconfig", Usage: "path to a kubeconfig; empty uses in-cluster configuration"},
 			&cli.StringFlag{Name: "control-plane-url", Value: defaults.ControlPlaneURL, Usage: "base URL of the Mokka control-plane Service"},
-			&cli.IntFlag{Name: "batch-size", Value: defaults.Batch.Size, Usage: "maximum racks per request (1-100)"},
+			&cli.IntFlag{Name: "batch-size", Value: defaults.Batch.Size, Usage: "maximum racks per request (must fit the control-plane limit)"},
 			&cli.DurationFlag{Name: "batch-window", Value: defaults.Batch.Window, Usage: "maximum time to collect a batch"},
 			&cli.IntFlag{Name: "max-in-flight", Value: defaults.Batch.MaxInFlight, Usage: "maximum concurrent rack requests"},
 			&cli.FloatFlag{Name: "kube-api-qps", Value: defaults.Kubernetes.QPS, Usage: "sustained requests per second per Kubernetes client"},
@@ -70,7 +69,7 @@ func dataPlaneCommand() *cli.Command {
 func configFrom(cmd *cli.Command) dataplane.Config {
 	return dataplane.Config{
 		Shard:           cmd.String("shard-name"),
-		ControlPlaneURL: strings.TrimRight(cmd.String("control-plane-url"), "/"),
+		ControlPlaneURL: cmd.String("control-plane-url"),
 		Batch: dataplane.BatchConfig{
 			Size:        cmd.Int("batch-size"),
 			Window:      cmd.Duration("batch-window"),

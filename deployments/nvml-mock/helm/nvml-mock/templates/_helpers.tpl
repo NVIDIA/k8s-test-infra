@@ -886,6 +886,11 @@ omit the flag and let every gate keep its default.
 {{- join "," $pairs -}}
 {{- end }}
 
+{{- define "nvml-mock.kwokControlPlaneURL" -}}
+{{- $client := (.Values.kwok.dataPlane | default dict).controlPlane | default dict -}}
+{{- $client.url | default (printf "http://%s:%v" (include "nvml-mock.controlPlaneName" .) .Values.controlPlane.service.port) -}}
+{{- end -}}
+
 {{/* TODO(#1331): Use the StatefulSet ordinal to name the sole replica until the chart supports multiple replicas. */}}
 {{- define "nvml-mock.kwokDataPlaneName" -}}mokka-kwok-data-plane{{- end -}}
 
