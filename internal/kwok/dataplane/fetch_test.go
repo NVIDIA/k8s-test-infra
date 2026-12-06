@@ -35,6 +35,18 @@ type batchReply struct {
 	results    []state.BatchEntry
 }
 
+func (reply batchReply) writeResponse(w http.ResponseWriter) error {
+	if reply.code == 0 {
+		return json.NewEncoder(w).Encode(state.BatchGetResponse{APIVersion: state.APIVersion, Racks: reply.results})
+	}
+	w.Header().Set("Retry-After", reply.retryAfter)
+	w.WriteHeader(reply.code)
+	if reply.apiErr == nil {
+		return nil
+	}
+	return json.NewEncoder(w).Encode(reply.apiErr)
+}
+
 func testFetcher(t *testing.T, opts BatchConfig) (*rackFetcher, <-chan batchCall) {
 	t.Helper()
 	calls := make(chan batchCall, 10)
@@ -56,17 +68,7 @@ func testFetcher(t *testing.T, opts BatchConfig) (*rackFetcher, <-chan batchCall
 		}
 		select {
 		case reply := <-call.reply:
-			if reply.code != 0 {
-				w.Header().Set("Retry-After", reply.retryAfter)
-				w.WriteHeader(reply.code)
-				if reply.apiErr != nil {
-					if err := json.NewEncoder(w).Encode(reply.apiErr); err != nil {
-						t.Log(err)
-					}
-				}
-				return
-			}
-			if err := json.NewEncoder(w).Encode(state.BatchGetResponse{APIVersion: state.APIVersion, Racks: reply.results}); err != nil {
+			if err := reply.writeResponse(w); err != nil {
 				t.Log(err)
 			}
 		case <-r.Context().Done():
