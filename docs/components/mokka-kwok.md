@@ -14,7 +14,7 @@ health. Before the first Pod list, the replica waits for a rack-state reply for
 each initially owned rack with a published generation, or for that rack to
 leave the shard. A per-rack `NotReady` or `NotFound` reply defers the rack.
 When it becomes available, the replica lists Pods on its newly bound Nodes.
-`/readyz` becomes healthy after the rack and Pod watches sync.
+`/readyz` becomes healthy after the rack, Node metadata, and Pod watches sync.
 
 Use `--kube-api-qps` and `--kube-api-burst` to set the request rate and burst
 limit for each Kubernetes client. The defaults are 50 requests per second and
@@ -56,3 +56,8 @@ a successful request, the replica applies the reply that satisfies the requested
 generation, then fetches the newer generation. A rack that leaves the shard loses its cached state. A late reply for
 its previous ownership is discarded. For each Node UID, the assignment generation
 takes precedence. Within one assignment generation, the published rack generation orders updates.
+
+When a Node moves, the replica drops its old rack membership. It keeps the
+last accepted version for that live UID so a delayed reply cannot undo the
+move. The replica watches Node metadata to discard that version when the Node
+is deleted or replaced. A late reply for the old UID cannot restore it.
