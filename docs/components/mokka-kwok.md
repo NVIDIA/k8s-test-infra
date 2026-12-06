@@ -12,7 +12,7 @@ account. To use a kubeconfig file, pass `--kubeconfig=/path/to/config`.
 The process listens on `:8080` by default. Use `--listen-addr` to change the address. `/healthz` reports process
 health. Before the first Pod list, the replica waits for a rack-state reply for
 each initially owned rack with a published generation, or for that rack to
-leave the shard. A per-rack `NotReady` or `NotFound` reply defers the rack.
+leave the shard. A rejected request also releases this startup wait. A per-rack `NotReady` or `NotFound` reply defers the rack.
 When it becomes available, the replica lists Pods on its newly bound Nodes.
 `/readyz` becomes healthy after the rack, Node metadata, and Pod watches sync.
 
@@ -50,7 +50,12 @@ kwok:
       maxBatchInFlight: 2
 ```
 
-The replica retries unavailable racks with backoff and keeps the last accepted
+When the server rejects a request as too large (HTTP 413) or invalid (HTTP 422),
+the replica logs the reason and keeps the last accepted state. Each rack waits
+for a newer published generation or a new ownership period. A replica restart
+also clears this wait, for example after you correct the batch size.
+
+The replica retries unavailable racks and HTTP 500 errors with backoff and keeps the last accepted
 state. A new generation preserves the retry deadline. If a rack changes during
 a successful request, the replica applies the reply that satisfies the requested
 generation, then fetches the newer generation. A rack that leaves the shard loses its cached state. A late reply for
