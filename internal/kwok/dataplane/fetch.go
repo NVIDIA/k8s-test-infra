@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -17,6 +19,7 @@ import (
 	"golang.org/x/sync/errgroup"
 	"k8s.io/client-go/util/workqueue"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/controlplane/apierror"
 	state "github.com/NVIDIA/k8s-test-infra/internal/sgpu/rackstate"
 )
 
@@ -108,6 +111,15 @@ func (f *rackFetcher) fetch(ctx context.Context, items []*trackedRack) {
 		return
 	}
 	results, delay, err := f.batchGet(ctx, requests)
+	if rejection, ok := errors.AsType[*apierror.Error](err); ok && rejectsBatch(rejection.Code) {
+		zap.L().Error("Control plane rejected rack state request",
+			zap.Int("status", rejection.Code), zap.String("reason", string(rejection.Reason)),
+			zap.Error(rejection), zap.Any("requests", requests))
+		for i, item := range active {
+			f.reject(item, requests[i].MinPublishedGeneration)
+		}
+		return
+	}
 	if err != nil && ctx.Err() == nil {
 		zap.L().Warn("Fetch KWOK rack state", zap.Error(err), zap.Int("racks", len(active)))
 	}
@@ -168,8 +180,8 @@ func (f *rackFetcher) batchGet(ctx context.Context, racks []state.RackRequest) (
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		seconds, _ := strconv.ParseUint(resp.Header.Get("Retry-After"), 10, 31)
-		return nil, time.Duration(seconds) * time.Second, fmt.Errorf("rack batch returned %s", resp.Status)
+		apiErr, delay := readBatchError(resp)
+		return nil, delay, apiErr
 	}
 	var batch state.BatchGetResponse
 	if err = json.NewDecoder(resp.Body).Decode(&batch); err != nil {
@@ -179,6 +191,27 @@ func (f *rackFetcher) batchGet(ctx context.Context, racks []state.RackRequest) (
 		return nil, 0, err
 	}
 	return batch.Racks, 0, nil
+}
+
+// These statuses reject the contents or size of the request. Waiting alone
+// cannot make the same inputs valid.
+func rejectsBatch(code int) bool {
+	return code == http.StatusRequestEntityTooLarge || code == http.StatusUnprocessableEntity
+}
+
+func readBatchError(resp *http.Response) (*apierror.Error, time.Duration) {
+	var result apierror.Error
+	// A proxy may send plain text, HTML, or a status with no body.
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&result); err != nil {
+		result = apierror.Error{}
+	}
+	result.Code = resp.StatusCode
+	if result.Message == "" {
+		result.Message = "rack batch returned " + resp.Status
+	}
+	seconds, _ := strconv.ParseUint(resp.Header.Get("Retry-After"), 10, 31)
+	delay, _ := result.RetryAfter()
+	return &result, max(time.Duration(seconds)*time.Second, delay)
 }
 
 func validateBatch(batch state.BatchGetResponse, racks []state.RackRequest) error {
