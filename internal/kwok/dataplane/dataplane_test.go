@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	metafake "k8s.io/client-go/metadata/fake"
 	clienttesting "k8s.io/client-go/testing"
 
 	mokkav1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
@@ -51,7 +52,20 @@ func TestReplica(t *testing.T) {
 	allowReply := make(chan struct{})
 	server := rackDataPlaneServer(t, firstRequest, allowReply)
 	c := Config{Shard: "replica-0", ControlPlaneURL: server.URL, Batch: BatchConfig{100, time.Millisecond, 2}}
-	m, err := newReplica(mokka, kube, c)
+	nodes := metafake.NewSimpleMetadataClient(runtime.NewScheme())
+	for i := range 21 {
+		name := fmt.Sprintf("initial-node-%d", i)
+		uid := types.UID(name)
+		switch i {
+		case 0:
+			name, uid = "initial-node", "initial-uid"
+		case 20:
+			name, uid = "node-a", "uid"
+		}
+		require.NoError(t, nodes.Tracker().Create(corev1.SchemeGroupVersion.WithResource("nodes"),
+			&metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: name, UID: uid}}, ""))
+	}
+	m, err := newReplica(mokka, kube, nodes, c)
 	require.NoError(t, err)
 	require.False(t, m.Readiness().OK)
 	runCtx, cancel := context.WithCancel(ctx)
@@ -92,6 +106,15 @@ func TestReplica(t *testing.T) {
 		return retainedPods(m.pods).Equal(sets.New("test/worker", "test/second"))
 	}, 5*time.Second, 10*time.Millisecond)
 
+	require.NoError(t, nodes.Resource(corev1.SchemeGroupVersion.WithResource("nodes")).Delete(ctx, "node-a", metav1.DeleteOptions{}))
+	require.Eventually(t, func() bool {
+		m.fetcher.mu.RLock()
+		defer m.fetcher.mu.RUnlock()
+		_, floor := m.fetcher.floors["uid"]
+		_, cached := m.fetcher.nodes["uid"]
+		return !floor && !cached && len(retainedPods(m.pods)) == 0
+	}, 5*time.Second, 10*time.Millisecond)
+
 	require.NoError(t, racks.Delete(ctx, rack.Name, metav1.DeleteOptions{}))
 	require.Eventually(t, func() bool {
 		return len(m.racks.GetIndexer().ListIndexFuncValues(rackUIDIndex)) == 0 && len(retainedPods(m.pods)) == 0
@@ -122,6 +145,7 @@ func rackDataPlaneServer(t *testing.T, firstRequest chan<- struct{}, allowReply 
 		}
 		entry := state.RackState{Rack: state.Rack{Name: ref.Name, UID: ref.UID, PublishedGeneration: ref.MinPublishedGeneration}, Nodes: []state.Slot{{NodeRef: &mokkav1.SGPUNodeReference{Name: node, UID: "uid", AssignmentGeneration: ref.MinPublishedGeneration}}}}
 		if ref.MinPublishedGeneration == 1 {
+			entry.Nodes[0].NodeRef.UID = "initial-uid"
 			for i := 1; i < 20; i++ {
 				name := fmt.Sprintf("initial-node-%d", i)
 				entry.Nodes = append(entry.Nodes, state.Slot{Index: int32(i), NodeRef: &mokkav1.SGPUNodeReference{Name: name, UID: types.UID(name), AssignmentGeneration: 1}})

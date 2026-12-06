@@ -48,10 +48,7 @@ func (s *shardPods) setRack(rack string, nodes sets.Set[string]) {
 	defer s.mu.Unlock()
 	previous := s.racks[rack]
 	for name := range previous.Difference(nodes) {
-		s.nodes[name].owners--
-		if s.nodes[name].owners == 0 {
-			delete(s.nodes, name)
-		}
+		s.dropOwner(name)
 	}
 	for name := range nodes.Difference(previous) {
 		node := s.nodes[name]
@@ -68,6 +65,27 @@ func (s *shardPods) setRack(rack string, nodes sets.Set[string]) {
 		delete(s.racks, rack)
 	} else {
 		s.racks[rack] = nodes
+	}
+}
+
+func (s *shardPods) removeRackNode(rack, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	members := s.racks[rack]
+	if members.Has(name) {
+		members.Delete(name)
+		s.dropOwner(name)
+		if len(members) == 0 {
+			delete(s.racks, rack)
+		}
+	}
+}
+
+func (s *shardPods) dropOwner(name string) {
+	node := s.nodes[name]
+	node.owners--
+	if node.owners == 0 {
+		delete(s.nodes, name)
 	}
 }
 
