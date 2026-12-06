@@ -68,7 +68,9 @@ func testFetcher(t *testing.T, opts BatchConfig) (*rackFetcher, <-chan batchCall
 	t.Cleanup(server.Close)
 	pods := newShardPods()
 	t.Cleanup(pods.backfills.ShutDown)
-	f, err := newRackFetcher(Config{ControlPlaneURL: server.URL + "/mokka/", Batch: opts}, newRackViews(pods))
+	nodes := cache.NewStore(cache.MetaNamespaceKeyFunc)
+	require.NoError(t, nodes.Add(&metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "worker-uid"}}))
+	f, err := newRackFetcher(Config{ControlPlaneURL: server.URL + "/mokka/", Batch: opts}, newRackViews(pods, nodes))
 	require.NoError(t, err)
 	f.retries = workqueue.NewTypedItemExponentialFailureRateLimiter[*trackedRack](20*time.Millisecond, 100*time.Millisecond)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -266,4 +268,37 @@ func TestFetchDiscardsSupersededOwnershipAndRevision(t *testing.T) {
 	n, ok := f.node("worker-uid")
 	require.True(t, ok)
 	require.EqualValues(t, 4, n.NodeRef.AssignmentGeneration)
+}
+
+func TestLateRackReplyAfterNodeReplacement(t *testing.T) {
+	t.Parallel()
+	f, calls := testFetcher(t, BatchConfig{1, time.Millisecond, 1})
+	rack := watchedRack("rack", 1)
+	f.observe(rack)
+	call := nextBatch(t, calls)
+	call.reply <- batchReply{results: []state.BatchEntry{rackResult(call.racks[0], 3)}}
+	require.Eventually(t, func() bool { _, ok := f.node("worker-uid"); return ok }, time.Second, time.Millisecond)
+
+	f.observe(watchedRack("rack", 2))
+	delayed := nextBatch(t, calls)
+	old := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "worker-uid"}}
+	replacement := old.DeepCopy()
+	replacement.UID = "replacement"
+	require.NoError(t, f.liveNodes.Update(replacement))
+	f.removeNode(cache.DeletedFinalStateUnknown{Key: old.Name, Obj: old})
+	delayed.reply <- batchReply{results: []state.BatchEntry{rackResult(delayed.racks[0], 4)}}
+	retry := nextBatch(t, calls)
+	f.mu.RLock()
+	_, cached := f.nodes[old.UID]
+	_, floor := f.floors[old.UID]
+	_, member := f.owned[rack.Name].members[old.UID]
+	f.mu.RUnlock()
+	require.False(t, cached)
+	require.False(t, floor)
+	require.False(t, member)
+
+	result := rackResult(retry.racks[0], 1)
+	result.State.Nodes[0].NodeRef.UID = replacement.UID
+	retry.reply <- batchReply{results: []state.BatchEntry{result}}
+	require.Eventually(t, func() bool { _, ok := f.node(replacement.UID); return ok }, time.Second, time.Millisecond)
 }

@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"go.uber.org/zap"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/tools/cache"
@@ -23,6 +24,7 @@ type trackedRack struct {
 	wanted, applied int64
 	members         map[types.UID]string
 	firstRead       chan struct{}
+	waitingForNode  bool
 }
 
 type nodeVersion struct{ revision, generation int64 }
@@ -42,15 +44,16 @@ func rackKey(r *state.RackState) state.RackKey {
 }
 
 type rackViews struct {
-	mu     sync.RWMutex
-	owned  map[string]*trackedRack
-	nodes  map[types.UID]nodeState
-	floors map[types.UID]nodeVersion
-	pods   *shardPods
+	mu        sync.RWMutex
+	owned     map[string]*trackedRack
+	nodes     map[types.UID]nodeState
+	floors    map[types.UID]nodeVersion
+	liveNodes cache.Store
+	pods      *shardPods
 }
 
-func newRackViews(pods *shardPods) *rackViews {
-	return &rackViews{owned: make(map[string]*trackedRack), nodes: make(map[types.UID]nodeState), floors: make(map[types.UID]nodeVersion), pods: pods}
+func newRackViews(pods *shardPods, liveNodes cache.Store) *rackViews {
+	return &rackViews{owned: make(map[string]*trackedRack), nodes: make(map[types.UID]nodeState), floors: make(map[types.UID]nodeVersion), pods: pods, liveNodes: liveNodes}
 }
 
 func (f *rackFetcher) observe(obj any) {
@@ -72,7 +75,7 @@ func (f *rackFetcher) observe(obj any) {
 	if d := rack.Status.Published; d != nil && d.Generation > item.wanted {
 		// A pending item already has a queued request, an in-flight request,
 		// or a retry timer. Only the transition from current to pending needs Add.
-		wasCurrent := item.wanted <= item.applied
+		wasCurrent := !item.pending()
 		item.wanted = d.Generation
 		if wasCurrent && item.wanted > item.applied {
 			f.queue.Add(item)
@@ -110,10 +113,14 @@ func (v *rackViews) clearNodes(item *trackedRack) {
 	}
 }
 
+func (item *trackedRack) pending() bool {
+	return item.wanted > item.applied || item.waitingForNode
+}
+
 func (v *rackViews) request(item *trackedRack) (state.RackRequest, bool) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-	return state.RackRequest{Name: item.ref.Name, UID: item.ref.UID, MinPublishedGeneration: item.wanted}, v.owned[item.ref.Name] == item && item.wanted > item.applied
+	return state.RackRequest{Name: item.ref.Name, UID: item.ref.UID, MinPublishedGeneration: max(item.wanted, item.applied)}, v.owned[item.ref.Name] == item && item.pending()
 }
 
 // waitInitialReads takes a finite snapshot after the rack handler has synced.
@@ -166,22 +173,38 @@ func (v *rackViews) accept(item *trackedRack, requested int64, result state.Batc
 	if v.regresses(r) {
 		return false
 	}
-	v.apply(item, r)
-	return true
+	return v.apply(item, r)
 }
 
 // apply replaces the cached slots while the caller holds the view lock.
-func (v *rackViews) apply(item *trackedRack, r *state.RackState) {
+func (v *rackViews) apply(item *trackedRack, r *state.RackState) bool {
+	complete := true
 	v.clearNodes(item)
 	members := make(map[types.UID]string, len(r.Nodes))
+	var moved []nodeState
 	names := sets.New[string]()
 	for _, slot := range r.Nodes {
 		if slot.NodeRef == nil {
 			continue
 		}
+		// A late rack reply must not restore a deleted UID. A newly created
+		// Node can reach the rack watch first; retry until both watches agree.
+		obj, exists, err := v.liveNodes.GetByKey(slot.NodeRef.Name)
+		if err != nil {
+			zap.L().Error("Read Node identity from cache", zap.String("node", slot.NodeRef.Name), zap.Error(err))
+			complete = false
+			continue
+		}
+		if !exists || obj.(*metav1.PartialObjectMetadata).UID != slot.NodeRef.UID {
+			complete = false
+			continue
+		}
 		ver := nodeVersion{slot.NodeRef.AssignmentGeneration, r.Rack.PublishedGeneration}
 		if ver.precedes(v.floors[slot.NodeRef.UID]) {
 			continue
+		}
+		if old, ok := v.nodes[slot.NodeRef.UID]; ok && rackKey(old.rack) != item.ref {
+			moved = append(moved, old)
 		}
 		v.nodes[slot.NodeRef.UID] = nodeState{rack: r, Slot: slot}
 		v.floors[slot.NodeRef.UID] = ver
@@ -190,9 +213,15 @@ func (v *rackViews) apply(item *trackedRack, r *state.RackState) {
 	}
 	item.members = members
 	item.applied = r.Rack.PublishedGeneration
+	item.waitingForNode = !complete
 	v.pods.setRack(item.ref.Name, names)
+	// Add the new owner first so a move keeps the Node's cached Pods.
+	for _, old := range moved {
+		v.detachNode(old)
+	}
 	item.finishFirstRead()
-	zap.L().Debug("Applied KWOK rack state", zap.String("rack", item.ref.Name), zap.Int64("generation", item.applied))
+	zap.L().Debug("Applied KWOK rack state", zap.String("rack", item.ref.Name), zap.Int64("generation", r.Rack.PublishedGeneration))
+	return complete
 }
 
 // Preserve a newer accepted slot if the server offers an older revision for this rack.
@@ -215,4 +244,30 @@ func (v *rackViews) node(uid types.UID) (nodeState, bool) {
 	defer v.mu.RUnlock()
 	n, ok := v.nodes[uid]
 	return n, ok
+}
+
+// A live Node can move across racks while an older request is in flight.
+// Keep its ordering floor across moves, and retire it with the Kubernetes UID.
+func (v *rackViews) removeNode(obj any) {
+	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
+	}
+	node, ok := obj.(*metav1.PartialObjectMetadata)
+	if !ok {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.floors, node.UID)
+	if old, ok := v.nodes[node.UID]; ok {
+		v.detachNode(old)
+		delete(v.nodes, node.UID)
+	}
+}
+
+// detachNode drops the old rack's Pod interest even when its next read is delayed.
+func (v *rackViews) detachNode(old nodeState) {
+	item := v.owned[old.rack.Rack.Name]
+	delete(item.members, old.NodeRef.UID)
+	v.pods.removeRackNode(item.ref.Name, old.NodeRef.Name)
 }
