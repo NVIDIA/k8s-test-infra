@@ -22,6 +22,7 @@ import (
 type trackedRack struct {
 	ref             state.RackKey
 	wanted, applied int64
+	rejectedThrough int64
 	members         map[types.UID]string
 	firstRead       chan struct{}
 	waitingForNode  bool
@@ -114,7 +115,24 @@ func (v *rackViews) clearNodes(item *trackedRack) {
 }
 
 func (item *trackedRack) pending() bool {
-	return item.wanted > item.applied || item.waitingForNode
+	return max(item.wanted, item.applied) > item.rejectedThrough && (item.wanted > item.applied || item.waitingForNode)
+}
+
+// A rejection applies only to the requested generation and ownership period.
+func (f *rackFetcher) reject(item *trackedRack, requested int64) {
+	defer f.queue.Done(item)
+	f.retries.Forget(item)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.owned[item.ref.Name] != item {
+		return
+	}
+	item.rejectedThrough = requested
+	item.finishFirstRead()
+	// A newer publication may already have arrived during the rejected read.
+	if item.pending() {
+		f.queue.Add(item)
+	}
 }
 
 func (v *rackViews) request(item *trackedRack) (state.RackRequest, bool) {

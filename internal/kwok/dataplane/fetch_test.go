@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/util/workqueue"
 
 	api "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
+	"github.com/NVIDIA/k8s-test-infra/internal/controlplane/apierror"
 	state "github.com/NVIDIA/k8s-test-infra/internal/sgpu/rackstate"
 )
 
@@ -30,6 +31,7 @@ type batchCall struct {
 type batchReply struct {
 	code       int
 	retryAfter string
+	apiErr     *apierror.Error
 	results    []state.BatchEntry
 }
 
@@ -57,6 +59,11 @@ func testFetcher(t *testing.T, opts BatchConfig) (*rackFetcher, <-chan batchCall
 			if reply.code != 0 {
 				w.Header().Set("Retry-After", reply.retryAfter)
 				w.WriteHeader(reply.code)
+				if reply.apiErr != nil {
+					if err := json.NewEncoder(w).Encode(reply.apiErr); err != nil {
+						t.Log(err)
+					}
+				}
 				return
 			}
 			if err := json.NewEncoder(w).Encode(state.BatchGetResponse{APIVersion: state.APIVersion, Racks: reply.results}); err != nil {
@@ -186,7 +193,7 @@ func TestFetchRetryPreservesAppliedState(t *testing.T) {
 	require.Eventually(t, func() bool { _, ok := f.node("worker-uid"); return ok }, time.Second, time.Millisecond)
 	rack = watchedRack("rack", 2)
 	f.observe(rack)
-	for _, failure := range []batchReply{{code: 429}, {code: 503}, {results: []state.BatchEntry{{Rack: state.RackKey{Name: c.racks[0].Name, UID: c.racks[0].UID}, Status: state.StatusNotReady}}}, {results: []state.BatchEntry{{Rack: state.RackKey{Name: c.racks[0].Name, UID: c.racks[0].UID}, Status: state.StatusNotFound}}}} {
+	for _, failure := range []batchReply{{code: 429}, {code: 503}, {code: 500, apiErr: apierror.New(apierror.InternalError, "compile failed")}, {results: []state.BatchEntry{{Rack: state.RackKey{Name: c.racks[0].Name, UID: c.racks[0].UID}, Status: state.StatusNotReady}}}, {results: []state.BatchEntry{{Rack: state.RackKey{Name: c.racks[0].Name, UID: c.racks[0].UID}, Status: state.StatusNotFound}}}} {
 		c = nextBatch(t, calls)
 		require.EqualValues(t, 2, c.racks[0].MinPublishedGeneration)
 		c.reply <- failure
@@ -301,4 +308,31 @@ func TestLateRackReplyAfterNodeReplacement(t *testing.T) {
 	result.State.Nodes[0].NodeRef.UID = replacement.UID
 	retry.reply <- batchReply{results: []state.BatchEntry{result}}
 	require.Eventually(t, func() bool { _, ok := f.node(replacement.UID); return ok }, time.Second, time.Millisecond)
+}
+
+func TestRejectedBatchWaitsForNewInput(t *testing.T) {
+	t.Parallel()
+	f, calls := testFetcher(t, BatchConfig{2, 50 * time.Millisecond, 1})
+	f.observe(watchedRack("a", 1))
+	f.observe(watchedRack("b", 1))
+	both := nextBatch(t, calls)
+	require.Len(t, both.racks, 2)
+	// Only A changes while the HTTP request is in flight.
+	f.observe(watchedRack("a", 2))
+	both.reply <- batchReply{code: 422, apiErr: apierror.New(apierror.TooManyRacks, "at most one rack")}
+	again := nextBatch(t, calls)
+	require.Len(t, again.racks, 1)
+	require.Equal(t, "a", again.racks[0].Name)
+	require.EqualValues(t, 2, again.racks[0].MinPublishedGeneration)
+	again.reply <- batchReply{results: []state.BatchEntry{rackResult(again.racks[0], 1)}}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	require.True(t, f.waitInitialReads(ctx))
+	f.observe(watchedRack("b", 1))
+	f.observe(watchedRack("b", 2))
+	advanced := nextBatch(t, calls)
+	require.Len(t, advanced.racks, 1)
+	require.Equal(t, "b", advanced.racks[0].Name)
+	require.EqualValues(t, 2, advanced.racks[0].MinPublishedGeneration)
+	advanced.reply <- batchReply{results: []state.BatchEntry{rackResult(advanced.racks[0], 2)}}
 }
