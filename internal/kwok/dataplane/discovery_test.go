@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/cache"
@@ -22,16 +23,6 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/metadata"
 	state "github.com/NVIDIA/k8s-test-infra/internal/sgpu/rackstate"
 )
-
-func TestNodeWatchInitialListCanTransformTwice(t *testing.T) {
-	t.Parallel()
-	node := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "node-uid", ResourceVersion: "42"}}
-	first, err := observeNode(node)
-	require.NoError(t, err)
-	second, err := observeNode(first)
-	require.NoError(t, err)
-	require.Same(t, first, second)
-}
 
 func TestConflictOnOneLabelPreservesOtherLabels(t *testing.T) {
 	t.Parallel()
@@ -70,34 +61,65 @@ func TestPublishRequiresExactKWOKBinding(t *testing.T) {
 	raw, err := assignment.EncodeAssignment(rack, &rack.Spec.Nodes[0], 4)
 	require.NoError(t, err)
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node", UID: "node-uid", Labels: map[string]string{metadata.AssignedLabel: "true"}, Annotations: map[string]string{metadata.AssignmentAnnotation: raw}}}
-	var notified []string
-	nodes := cache.NewStore(cache.MetaNamespaceKeyFunc)
-	require.NoError(t, nodes.Add(&metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "node", UID: "node-uid"}}))
-	views := newRackViews(newShardPods(), nodes, func(name string) { notified = append(notified, name) })
+	node.Annotations["kwok.x-k8s.io/node"] = "fake"
+	kube := kubefake.NewSimpleClientset(node)
+	racks := cache.NewSharedIndexInformer(nil, &mokkav1.SGPURack{}, 0, cache.Indexers{})
+	require.NoError(t, racks.GetStore().Add(rack))
+	p := newLabelPublisher(kube, racks)
+	t.Cleanup(p.queue.ShutDown)
+	views := newRackViews(newShardPods(), p.queue.Add)
 	t.Cleanup(views.pods.backfills.ShutDown)
+	p.views = views
+	target := labelTarget{rack: state.RackKey{Name: rack.Name, UID: rack.UID}, uid: node.UID}
+	var applied map[string]string
+	kube.PrependReactor("patch", "nodes", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		var patch struct{ Metadata metav1.ObjectMeta }
+		err := json.Unmarshal(action.(clienttesting.PatchAction).GetPatch(), &patch)
+		applied = patch.Metadata.Labels
+		return true, node, err
+	})
 	nodeState := nodeState{rack: &state.RackState{Rack: state.Rack{Name: rack.Name, UID: rack.UID, PublishedGeneration: 4, Identity: rack.Spec.Identity}, Node: mokkav1.SGPUNode{GPUs: mokkav1.SGPUGPUs{Model: mokkav1.GPUModel{ProductName: "NVIDIA A100"}, Memory: mokkav1.GPUMemory{Capacity: resource.MustParse("40Gi")}}}}, Slot: state.Slot{NodeRef: rack.Spec.Nodes[0].NodeRef, GPUs: make([]state.GPU, 8)}}
 	views.nodes[node.UID] = nodeState
-	p := labelPublisher{views: views}
-	labels, err := p.desiredLabels(node)
-	require.NoError(t, err)
-	require.Equal(t, "8", labels[metadata.GPUCountLabel])
-	require.Equal(t, "40960", labels[metadata.GPUMemoryLabel])
+	require.NoError(t, p.reconcile(t.Context(), target))
+	require.Equal(t, "8", applied[metadata.GPUCountLabel])
+	applied = nil
 	nodeState.rack.Rack.PublishedGeneration = 3
-	views.nodes[node.UID] = nodeState
-	labels, err = p.desiredLabels(node)
+	require.ErrorIs(t, p.reconcile(t.Context(), target), errWaitingForAssignment)
+	require.Nil(t, applied)
+	nodeState.rack.Rack.PublishedGeneration = 4
+	delete(node.Annotations, metadata.AssignmentAnnotation)
+	_, err = kube.CoreV1().Nodes().Update(t.Context(), node, metav1.UpdateOptions{})
 	require.NoError(t, err)
-	require.Nil(t, labels)
-	// The binding and GPU count stay the same when the required rack generation arrives.
-	next := *nodeState.rack
-	next.Rack.PublishedGeneration = 4
-	next.Nodes = []state.Slot{nodeState.Slot}
-	views.apply(&trackedRack{ref: rackKey(&next), lastState: nodeState.rack}, &next)
-	require.Equal(t, []string{"node"}, notified)
-	labels, err = p.desiredLabels(node)
+	require.ErrorIs(t, p.reconcile(t.Context(), target), errWaitingForAssignment)
+	node.Annotations[metadata.AssignmentAnnotation] = raw
+	_, err = kube.CoreV1().Nodes().Update(t.Context(), node, metav1.UpdateOptions{})
 	require.NoError(t, err)
-	require.Equal(t, "8", labels[metadata.GPUCountLabel])
-	node.UID = "replacement"
-	labels, err = p.desiredLabels(node)
+	require.NoError(t, p.reconcile(t.Context(), target))
+	require.Equal(t, "40960", applied[metadata.GPUMemoryLabel])
+
+	// Release does not require a compiled rack response, even on a fresh replica.
+	delete(views.nodes, node.UID)
+	rack.Status.Published.ReleasingNodes = map[types.UID]int64{node.UID: 3}
+	require.NoError(t, racks.GetStore().Update(rack))
+	applied = nil
+	require.ErrorIs(t, p.reconcile(t.Context(), target), errWaitingForAssignment)
+	restored := node.DeepCopy()
+	restored.Annotations[metadata.AssignmentAnnotation], err = assignment.EncodeTombstone(node.UID, 3)
 	require.NoError(t, err)
-	require.Nil(t, labels)
+	restored.Labels[metadata.GPUCountLabel] = "8"
+	restored.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: FieldManager, Operation: metav1.ManagedFieldsOperationApply, APIVersion: "v1", FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:nvidia.com/gpu.count":{}}}}`)}}
+	_, err = kube.CoreV1().Nodes().Update(t.Context(), restored, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	kube.ClearActions()
+	require.NoError(t, p.reconcile(t.Context(), target))
+	require.Len(t, kube.Actions(), 2)
+	require.Equal(t, "patch", kube.Actions()[1].GetVerb())
+	require.Empty(t, applied)
+	restored.UID = "replacement"
+	_, err = kube.CoreV1().Nodes().Update(t.Context(), restored, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	kube.ClearActions()
+	require.NoError(t, p.reconcile(t.Context(), target))
+	require.Len(t, kube.Actions(), 1)
+	require.Equal(t, "get", kube.Actions()[0].GetVerb())
 }

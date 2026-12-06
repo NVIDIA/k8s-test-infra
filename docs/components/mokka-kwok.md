@@ -14,7 +14,7 @@ health. Before the first Pod list, the replica waits for a rack-state reply for
 each initially owned rack with a published generation, or for that rack to
 leave the shard. A rejected request also releases this startup wait. A per-rack `NotReady` or `NotFound` reply defers the rack.
 When it becomes available, the replica lists Pods on its newly bound Nodes.
-`/readyz` becomes healthy after the rack, Node metadata, and Pod watches sync.
+`/readyz` becomes healthy after the rack and Pod watches sync.
 
 Use `--kube-api-qps` and `--kube-api-burst` to set the request rate and burst
 limit for each Kubernetes client. The defaults are 50 requests per second and
@@ -62,10 +62,20 @@ generation, then fetches the newer generation. A rack that leaves the shard lose
 its previous ownership is discarded. For each Node UID, the assignment generation
 takes precedence. Within one assignment generation, the published rack generation orders updates.
 
-When a Node moves, the replica drops its old rack membership. It keeps the
-last accepted version for that live UID so a delayed reply cannot undo the
-move. The replica watches Node metadata to discard that version when the Node
-is deleted or replaced. A late reply for the old UID cannot restore it.
+The replica tracks Node identities from the slots in its assigned racks. When
+a slot loses its binding or names a replacement UID, the replica drops the old
+Node and its cached Pods. It checks each batch reply against the current rack
+bindings, so a late reply cannot restore a retired UID. If a targeted Node read
+detects a deletion or replacement first, the replica drops the old UID then.
+
+When the control plane starts releasing a KWOK Node, it records the release
+generation under the Node UID in `status.published.releasingNodes` on its rack.
+The rack's published generation advances. The owning replica reads that Node
+and verifies its UID and release annotation before it removes its labels.
+It can finish a pending release after a restart, even if the rack profile is
+unavailable. The control plane holds the slot until those labels are released.
+Rack events trigger discovery label publication and release. The data plane
+reads individual Nodes and needs only `get` and `patch` on Nodes.
 
 ## Hardware discovery labels
 

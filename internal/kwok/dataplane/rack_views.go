@@ -9,7 +9,6 @@ import (
 
 	"go.uber.org/zap"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/tools/cache"
@@ -26,8 +25,15 @@ type trackedRack struct {
 	rejectedThrough int64
 	members         map[types.UID]string
 	firstRead       chan struct{}
-	waitingForNode  bool
+	bindings        map[types.UID]rackBinding
 	lastState       *state.RackState
+}
+
+// A batch slot must still match the binding in the most recent rack event.
+type rackBinding struct {
+	index      int32
+	name       string
+	generation int64
 }
 
 type nodeVersion struct{ revision, generation int64 }
@@ -38,8 +44,7 @@ func (v nodeVersion) precedes(other nodeVersion) bool {
 
 // nodeState pairs one bound slot with the immutable rack response that supplied it.
 type nodeState struct {
-	rack              *state.RackState
-	waitForGeneration int64
+	rack *state.RackState
 	state.Slot
 }
 
@@ -48,17 +53,27 @@ func rackKey(r *state.RackState) state.RackKey {
 }
 
 type rackViews struct {
-	mu        sync.RWMutex
-	owned     map[string]*trackedRack
-	nodes     map[types.UID]nodeState
-	floors    map[types.UID]nodeVersion
-	liveNodes cache.Store
-	notify    func(string)
-	pods      *shardPods
+	mu         sync.RWMutex
+	owned      map[string]*trackedRack
+	nodes      map[types.UID]nodeState
+	floors     map[types.UID]nodeVersion
+	references map[types.UID]int
+	gone       sets.Set[types.UID]
+
+	notify func(labelTarget)
+	pods   *shardPods
 }
 
-func newRackViews(pods *shardPods, liveNodes cache.Store, notify func(string)) *rackViews {
-	return &rackViews{owned: make(map[string]*trackedRack), nodes: make(map[types.UID]nodeState), floors: make(map[types.UID]nodeVersion), pods: pods, liveNodes: liveNodes, notify: notify}
+func newRackViews(pods *shardPods, notify func(labelTarget)) *rackViews {
+	return &rackViews{
+		owned:      make(map[string]*trackedRack),
+		nodes:      make(map[types.UID]nodeState),
+		floors:     make(map[types.UID]nodeVersion),
+		references: make(map[types.UID]int),
+		gone:       sets.New[types.UID](),
+		pods:       pods,
+		notify:     notify,
+	}
 }
 
 func (f *rackFetcher) observe(obj any) {
@@ -77,13 +92,64 @@ func (f *rackFetcher) observe(obj any) {
 		item = &trackedRack{ref: state.RackKey{Name: rack.Name, UID: rack.UID}, firstRead: make(chan struct{})}
 		f.owned[rack.Name] = item
 	}
+	f.observeBindings(item, rack.Spec.Nodes)
 	if d := rack.Status.Published; d != nil && d.Generation > item.wanted {
+		f.queueReleases(rack, item.ref)
 		// A pending item already has a queued request, an in-flight request,
 		// or a retry timer. Only the transition from current to pending needs Add.
 		wasCurrent := !item.pending()
 		item.wanted = d.Generation
 		if wasCurrent && item.wanted > item.applied {
 			f.queue.Add(item)
+		}
+	}
+}
+
+// A rack may change its bindings while an older state request is in flight.
+func (v *rackViews) observeBindings(item *trackedRack, slots []api.SGPURackNode) {
+	bindings := make(map[types.UID]rackBinding, len(slots))
+	for _, slot := range slots {
+		ref := slot.NodeRef
+		if ref == nil {
+			continue
+		}
+		_, exists := item.bindings[ref.UID]
+		bindings[ref.UID] = rackBinding{index: slot.Index, name: ref.Name, generation: ref.AssignmentGeneration}
+		if !exists {
+			v.references[ref.UID]++
+		}
+	}
+	for uid, previous := range item.bindings {
+		next, retained := bindings[uid]
+		if !retained || next != previous {
+			v.retireBinding(item, uid, retained)
+		}
+	}
+	item.bindings = bindings
+}
+
+func (v *rackViews) retireBinding(item *trackedRack, uid types.UID, retained bool) {
+	if n, ok := v.nodes[uid]; ok && rackKey(n.rack) == item.ref {
+		v.detachNode(n)
+		delete(v.nodes, uid)
+	}
+	if retained {
+		return
+	}
+	v.references[uid]--
+	if v.references[uid] == 0 {
+		v.gone.Delete(uid)
+		delete(v.references, uid)
+		delete(v.floors, uid)
+	}
+}
+
+func (f *rackFetcher) queueReleases(rack *api.SGPURack, ref state.RackKey) {
+	// Release needs only the durable marker and binding. Profile or policy
+	// deletion must not hold cleanup behind an unavailable batch response.
+	for _, slot := range rack.Spec.Nodes {
+		if rack.Status.Published.Releasing(slot.NodeRef) {
+			f.notify(labelTarget{rack: ref, index: slot.Index, uid: slot.NodeRef.UID})
 		}
 	}
 }
@@ -105,22 +171,22 @@ func (f *rackFetcher) remove(obj any) {
 
 func (v *rackViews) drop(item *trackedRack) {
 	item.finishFirstRead()
+	v.observeBindings(item, nil)
 	v.clearNodes(item)
 	v.pods.setRack(item.ref.Name, nil)
 	delete(v.owned, item.ref.Name)
 }
 
 func (v *rackViews) clearNodes(item *trackedRack) {
-	for uid, name := range item.members {
+	for uid := range item.members {
 		if n, ok := v.nodes[uid]; ok && rackKey(n.rack) == item.ref {
 			delete(v.nodes, uid)
-			v.notify(name)
 		}
 	}
 }
 
 func (item *trackedRack) pending() bool {
-	return max(item.wanted, item.applied) > item.rejectedThrough && (item.wanted > item.applied || item.waitingForNode)
+	return item.wanted > item.rejectedThrough && item.wanted > item.applied
 }
 
 // A rejection applies only to the requested generation and ownership period.
@@ -190,21 +256,19 @@ func (v *rackViews) accept(item *trackedRack, requested int64, result state.Batc
 		return false
 	}
 	r := result.State
-	if r == nil || rackKey(r) != item.ref || r.Rack.PublishedGeneration < requested {
+	if r == nil || rackKey(r) != item.ref || r.Rack.PublishedGeneration < requested || r.Rack.PublishedGeneration > item.wanted {
 		return false
 	}
 	if v.regresses(r) {
 		return false
 	}
-	return v.apply(item, r)
+	v.apply(item, r)
+	return true
 }
 
 // apply replaces the cached slots while the caller holds the view lock.
-func (v *rackViews) apply(item *trackedRack, r *state.RackState) bool {
-	complete := true
-	previous := item.lastState
-	hardwareChanged := previous == nil || !apiequality.Semantic.DeepEqual(previous.Node.GPUs, r.Node.GPUs) ||
-		!apiequality.Semantic.DeepEqual(previous.Software, r.Software)
+func (v *rackViews) apply(item *trackedRack, r *state.RackState) {
+	hardwareChanged := discoveryHardwareChanged(item.lastState, r)
 	members := make(map[types.UID]string, len(r.Nodes))
 	var moved []nodeState
 	names := sets.New[string]()
@@ -212,16 +276,7 @@ func (v *rackViews) apply(item *trackedRack, r *state.RackState) bool {
 		if slot.NodeRef == nil {
 			continue
 		}
-		// A late rack reply must not restore a deleted UID. A newly created
-		// Node can reach the rack watch first; retry until both watches agree.
-		obj, exists, err := v.liveNodes.GetByKey(slot.NodeRef.Name)
-		if err != nil {
-			zap.L().Error("Read Node identity from cache", zap.String("node", slot.NodeRef.Name), zap.Error(err))
-			complete = false
-			continue
-		}
-		if !exists || obj.(*metav1.PartialObjectMetadata).UID != slot.NodeRef.UID {
-			complete = false
+		if v.gone.Has(slot.NodeRef.UID) || !item.acceptsSlot(slot) {
 			continue
 		}
 		ver := nodeVersion{slot.NodeRef.AssignmentGeneration, r.Rack.PublishedGeneration}
@@ -242,7 +297,6 @@ func (v *rackViews) apply(item *trackedRack, r *state.RackState) bool {
 	item.lastState = r
 	item.members = members
 	item.applied = r.Rack.PublishedGeneration
-	item.waitingForNode = !complete
 	v.pods.setRack(item.ref.Name, names)
 	// Add the new owner first so a move keeps the Node's cached Pods.
 	for _, old := range moved {
@@ -250,19 +304,34 @@ func (v *rackViews) apply(item *trackedRack, r *state.RackState) bool {
 	}
 	item.finishFirstRead()
 	zap.L().Debug("Applied KWOK rack state", zap.String("rack", item.ref.Name), zap.Int64("generation", r.Rack.PublishedGeneration))
-	return complete
+}
+
+func (item *trackedRack) acceptsSlot(slot state.Slot) bool {
+	ref := slot.NodeRef
+	binding, ok := item.bindings[ref.UID]
+	if !ok || binding.index != slot.Index || binding.name != ref.Name {
+		return false
+	}
+	generation := binding.generation
+	if slot.Releasing {
+		generation++
+	}
+	return ref.AssignmentGeneration == generation
+}
+
+func discoveryHardwareChanged(previous, current *state.RackState) bool {
+	return previous == nil || !apiequality.Semantic.DeepEqual(previous.Node.GPUs, current.Node.GPUs) ||
+		!apiequality.Semantic.DeepEqual(previous.Software, current.Software)
 }
 
 func (v *rackViews) updateDiscoverySlot(next nodeState, hardwareChanged bool) {
 	uid := next.NodeRef.UID
 	old, found := v.nodes[uid]
 	sameSlot := found && sameDiscoverySlot(old, next)
-	if sameSlot && old.waitForGeneration > next.rack.Rack.PublishedGeneration {
-		next.waitForGeneration = old.waitForGeneration
+	if hardwareChanged || !sameSlot {
+		v.notify(labelTarget{rack: rackKey(next.rack), index: next.Index, uid: uid})
 	}
-	if hardwareChanged || !sameSlot || (old.waitForGeneration != 0 && next.waitForGeneration == 0) {
-		v.notify(next.NodeRef.Name)
-	}
+
 	v.nodes[uid] = next
 }
 
@@ -295,23 +364,25 @@ func (v *rackViews) node(uid types.UID) (nodeState, bool) {
 	return n, ok
 }
 
-// A live Node can move across racks while an older request is in flight.
-// Keep its ordering floor across moves, and retire it with the Kubernetes UID.
-func (v *rackViews) removeNode(obj any) {
-	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
-		obj = tombstone.Obj
-	}
-	node, ok := obj.(*metav1.PartialObjectMetadata)
-	if !ok {
-		return
-	}
+// A missing or replaced UID can never become live again. Fence late rack
+// replies until the control plane removes this binding from the rack.
+func (v *rackViews) nodeGone(target labelTarget) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	delete(v.floors, node.UID)
-	if old, ok := v.nodes[node.UID]; ok {
-		v.detachNode(old)
-		delete(v.nodes, node.UID)
+	item := v.owned[target.rack.Name]
+	if item == nil || item.ref != target.rack {
+		return
 	}
+	binding, ok := item.bindings[target.uid]
+	if !ok || binding.index != target.index {
+		return
+	}
+	v.gone.Insert(target.uid)
+	if n, ok := v.nodes[target.uid]; ok {
+		v.detachNode(n)
+		delete(v.nodes, target.uid)
+	}
+	delete(v.floors, target.uid)
 }
 
 // detachNode drops the old rack's Pod interest even when its next read is delayed.
@@ -319,11 +390,4 @@ func (v *rackViews) detachNode(old nodeState) {
 	item := v.owned[old.rack.Rack.Name]
 	delete(item.members, old.NodeRef.UID)
 	v.pods.removeRackNode(item.ref.Name, old.NodeRef.Name)
-}
-
-func (v *rackViews) forgetNode(uid types.UID) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	delete(v.floors, uid)
-	delete(v.nodes, uid)
 }

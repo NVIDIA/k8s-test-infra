@@ -89,6 +89,20 @@ var _ = Describe("KWOK rack binding", Label("kwok"), func() {
 			g.Expect(nodes).To(ConsistOf(realName))
 		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
 
+		By("stopping the KWOK data plane before releasing its Node")
+		const dataPlane = "mokka-kwok-data-plane"
+		scale := func(ctx SpecContext, replicas string) {
+			_, err := h.Kube.KubectlCombined(ctx, "scale", "statefulset", dataPlane, "-n", nvmlMockNamespace, "--replicas="+replicas)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		scale(ctx, "0")
+		DeferCleanup(func(ctx SpecContext) { scale(ctx, "1") })
+		Eventually(func(g Gomega) {
+			var pods corev1.PodList
+			g.Expect(h.Kube.GetJSON(ctx, &pods, "pods", "-n", nvmlMockNamespace, "--field-selector", "metadata.name="+dataPlane+"-0")).To(Succeed())
+			g.Expect(pods.Items).To(BeEmpty())
+		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
+
 		By("releasing the virtual Node by removing it from the rack's placement selector")
 		_, err := h.Kube.KubectlCombined(ctx, "label", "node", virtualName, "mokka.nvidia.com/pool-")
 		Expect(err).NotTo(HaveOccurred())
@@ -96,6 +110,23 @@ var _ = Describe("KWOK rack binding", Label("kwok"), func() {
 			_, err := h.Kube.KubectlCombined(ctx, "label", "node", virtualName, "mokka.nvidia.com/pool=binding-e2e", "--overwrite")
 			Expect(err).NotTo(HaveOccurred())
 		})
+		By("checking the rack retains the pending release while its replica is down")
+		Eventually(func(g Gomega) {
+			var racks mokkav1.SGPURackList
+			g.Expect(h.Kube.GetJSON(ctx, &racks, "sgpuracks", "-l", "mokka.nvidia.com/inventory=binding-e2e")).To(Succeed())
+			pending := false
+			for _, rack := range racks.Items {
+				for _, slot := range rack.Spec.Nodes {
+					if slot.BoundTo(virtualName, kwokNode.UID) {
+						pending = rack.Status.Published.Releasing(slot.NodeRef)
+					}
+				}
+			}
+			g.Expect(pending).To(BeTrue())
+		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
+		By("starting the replica and waiting for cleanup of the exact Node")
+		scale(ctx, "1")
+
 		Eventually(func(g Gomega) {
 			var released corev1.Node
 			g.Expect(h.Kube.GetJSON(ctx, &released, "node", virtualName)).To(Succeed())
