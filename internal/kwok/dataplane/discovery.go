@@ -5,21 +5,18 @@ package dataplane
 
 import (
 	"context"
-	"fmt"
-	"maps"
-	"sync"
+	"errors"
 
 	"go.uber.org/zap"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	applycore "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
-	metaclient "k8s.io/client-go/metadata"
-	"k8s.io/client-go/metadata/metadatainformer"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/workqueue"
@@ -29,79 +26,30 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/assignment"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/metadata"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/projection"
+	state "github.com/NVIDIA/k8s-test-infra/internal/sgpu/rackstate"
 )
 
+// A queued slot remains identifiable across rack moves and Node replacement.
+type labelTarget struct {
+	rack  state.RackKey
+	index int32
+	uid   types.UID
+}
+
 type labelPublisher struct {
-	nodes     coreclient.NodeInterface
-	views     *rackViews
-	events    coreclient.EventInterface
-	recorder  record.EventRecorder
-	racks     cache.SharedIndexInformer
-	nodeWatch cache.SharedIndexInformer
-	queue     workqueue.TypedRateLimitingInterface[string]
+	nodes    coreclient.NodeInterface
+	views    *rackViews
+	events   coreclient.EventInterface
+	recorder record.EventRecorder
+	racks    cache.SharedIndexInformer
+	queue    workqueue.TypedRateLimitingInterface[labelTarget]
 }
 
-func newLabelPublisher(kube kubernetes.Interface, nodes metaclient.Interface, racks cache.SharedIndexInformer) *labelPublisher {
+func newLabelPublisher(kube kubernetes.Interface, racks cache.SharedIndexInformer) *labelPublisher {
 	return &labelPublisher{
-		nodes: kube.CoreV1().Nodes(),
-
-		events: kube.CoreV1().Events(metav1.NamespaceAll),
-		racks:  racks,
-
-		queue:     workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
-		nodeWatch: metadatainformer.NewFilteredMetadataInformer(nodes, corev1.SchemeGroupVersion.WithResource("nodes"), metav1.NamespaceAll, 0, cache.Indexers{}, nil).Informer(),
+		nodes: kube.CoreV1().Nodes(), events: kube.CoreV1().Events(metav1.NamespaceAll), racks: racks,
+		queue: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[labelTarget]()),
 	}
-}
-
-// Nodes can lose their binding or their last discovery label while the process
-// is down. Watch all Nodes, retaining only the metadata needed to detect changes.
-type nodeObservation struct {
-	metav1.PartialObjectMetadata
-	assignment string
-	ownership  string
-	kwok       bool
-	assigned   bool
-}
-
-func observeNode(obj any) (any, error) {
-	// A streaming initial list applies the transform in its temporary store
-	// and again when it replaces the informer cache.
-	if _, compact := obj.(*nodeObservation); compact {
-		return obj, nil
-	}
-	node, ok := obj.(*metav1.PartialObjectMetadata)
-	if !ok {
-		return nil, fmt.Errorf("expected Node metadata, got %T", obj)
-	}
-	n := &nodeObservation{
-		PartialObjectMetadata: metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: node.Name, UID: node.UID, ResourceVersion: node.ResourceVersion}},
-		assignment:            node.Annotations[metadata.AssignmentAnnotation],
-		kwok:                  isKWOK(node.ObjectMeta),
-		assigned:              node.Labels[metadata.AssignedLabel] == "true",
-		ownership:             appliedNodeFields(node.ManagedFields),
-	}
-	if n.relevant() {
-		n.Labels = make(map[string]string)
-		for _, key := range metadata.DiscoveryLabelKeys() {
-			if value, exists := node.Labels[key]; exists {
-				n.Labels[key] = value
-			}
-		}
-	}
-	return n, nil
-}
-
-func appliedNodeFields(entries []metav1.ManagedFieldsEntry) string {
-	for _, entry := range entries {
-		if entry.Manager == FieldManager && entry.Subresource == "" && entry.Operation == metav1.ManagedFieldsOperationApply && entry.FieldsV1 != nil {
-			return entry.FieldsV1.GetRawString()
-		}
-	}
-	return ""
-}
-
-func (n *nodeObservation) relevant() bool {
-	return n.ownership != "" || n.kwok && n.assignment != ""
 }
 
 func isKWOK(node metav1.ObjectMeta) bool {
@@ -109,47 +57,13 @@ func isKWOK(node metav1.ObjectMeta) bool {
 	return annotated || node.Labels[allocate.NodeTypeLabel] == string(mokkav1.NodeTypeKWOK)
 }
 
-func (p *labelPublisher) enqueue(obj any) {
-	n := obj.(*nodeObservation)
-	if n.relevant() {
-		p.queue.Add(n.Name)
-	}
-}
-
-func (p *labelPublisher) nodeUpdated(old, current any) {
-	a, b := old.(*nodeObservation), current.(*nodeObservation)
-	if a.UID != b.UID {
-		p.views.forgetNode(a.UID)
-	}
-	if a.UID != b.UID || a.assignment != b.assignment || a.ownership != b.ownership || a.kwok != b.kwok || a.assigned != b.assigned || !maps.Equal(a.Labels, b.Labels) {
-		p.enqueue(b)
-	}
-}
-
 func (p *labelPublisher) run(ctx context.Context) error {
 	defer p.queue.ShutDown()
-	if err := p.nodeWatch.SetTransform(observeNode); err != nil {
-		return err
-	}
-	_, err := p.nodeWatch.AddEventHandler(cache.ResourceEventHandlerFuncs{AddFunc: p.enqueue, UpdateFunc: p.nodeUpdated, DeleteFunc: func(obj any) {
-		if t, ok := obj.(cache.DeletedFinalStateUnknown); ok {
-			obj = t.Obj
-		}
-		if n, ok := obj.(*nodeObservation); ok {
-			p.views.forgetNode(n.UID)
-		}
-	}})
-	if err != nil {
-		return err
-	}
 	b := record.NewBroadcaster(record.WithContext(ctx))
 	defer b.Shutdown()
 	b.StartRecordingToSink(&coreclient.EventSinkImpl{Interface: p.events})
 	p.recorder = b.NewRecorder(scheme.Scheme, corev1.EventSource{Component: FieldManager})
-	var watchers sync.WaitGroup
-	watchers.Go(func() { p.nodeWatch.RunWithContext(ctx) })
-	defer watchers.Wait()
-	if !cache.WaitForCacheSync(ctx.Done(), p.nodeWatch.HasSynced, p.racks.HasSynced) {
+	if !cache.WaitForCacheSync(ctx.Done(), p.racks.HasSynced) {
 		return nil
 	}
 	stop := context.AfterFunc(ctx, p.queue.ShutDown)
@@ -160,71 +74,82 @@ func (p *labelPublisher) run(ctx context.Context) error {
 }
 
 func (p *labelPublisher) processNext(ctx context.Context) bool {
-	name, shutdown := p.queue.Get()
+	target, shutdown := p.queue.Get()
 	if shutdown {
 		return false
 	}
-	defer p.queue.Done(name)
-	if err := p.reconcile(ctx, name); err != nil {
-		zap.L().Warn("Reconcile KWOK discovery labels", zap.String("node", name), zap.Error(err))
-		p.queue.AddRateLimited(name)
+	defer p.queue.Done(target)
+	if err := p.reconcile(ctx, target); err != nil {
+		fields := []zap.Field{zap.String("rack", target.rack.Name), zap.String("nodeUID", string(target.uid)), zap.Error(err)}
+		if errors.Is(err, errWaitingForAssignment) {
+			zap.L().Debug("Waiting for the KWOK Node assignment", fields...)
+		} else {
+			zap.L().Warn("Reconcile KWOK discovery labels", fields...)
+		}
+		p.queue.AddRateLimited(target)
 	} else {
-		p.queue.Forget(name)
+		p.queue.Forget(target)
 	}
 	return true
 }
 
-func (p *labelPublisher) reconcile(ctx context.Context, name string) error {
-	node, err := p.nodes.Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
+var errWaitingForAssignment = errors.New("the live assignment and rack slot do not yet match")
+
+func (p *labelPublisher) reconcile(ctx context.Context, target labelTarget) error {
+	obj, exists, err := p.racks.GetStore().GetByKey(target.rack.Name)
+	if err != nil || !exists {
+		return err
+	}
+	rack := obj.(*mokkav1.SGPURack)
+	slot := rack.Spec.NodeByIndex(target.index)
+	if rack.UID != target.rack.UID || slot == nil || slot.NodeRef == nil || slot.NodeRef.UID != target.uid {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	raw := node.Annotations[metadata.AssignmentAnnotation]
-	if !isKWOK(node.ObjectMeta) || raw == "" || node.Labels[metadata.AssignedLabel] != "true" {
-		return p.publish(ctx, node, nil)
-	}
-	desired, err := p.desiredLabels(node)
-	if err != nil || desired == nil {
-		return err
-	}
-	return p.publish(ctx, node, desired)
+	return p.reconcileSlot(ctx, target, rack, slot.NodeRef)
 }
 
-// Only publish an accepted response for the exact live Node assignment.
-// A rack watch without a usable response leaves the previous labels in place.
-func (p *labelPublisher) desiredLabels(node *corev1.Node) (map[string]string, error) {
-	a, err := assignment.DecodeAssignment(node.Annotations[metadata.AssignmentAnnotation])
-	if err != nil {
-		return nil, err
-	}
-	n, ok := p.views.forAssignment(node, a)
-	if !ok {
-		zap.L().Debug("Skipped KWOK discovery labels until rack state matches the Node assignment",
-			zap.String("node", node.Name), zap.String("rack", a.Rack.Name), zap.Int64("assignmentGeneration", a.Generation),
-			zap.Int64("minRackPublishedGeneration", a.MinRackPublishedGeneration))
+// An exact read can reveal a deleted or replaced Node before the rack changes.
+func (p *labelPublisher) getBoundNode(ctx context.Context, target labelTarget, name string) (*corev1.Node, error) {
+	node, err := p.nodes.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) || (err == nil && node.UID != target.uid) {
+		p.views.nodeGone(target)
 		return nil, nil
 	}
-	return metadata.DiscoveryLabels(len(n.GPUs), n.rack.Node.GPUs, n.rack.Software), nil
+	return node, err
 }
 
-// Register the wait under the same lock that accepts publications so a rack
-// update cannot arrive between the generation check and the wake-up request.
-func (v *rackViews) forAssignment(node *corev1.Node, a assignment.Assignment) (nodeState, bool) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	n, ok := v.nodes[node.UID]
-	if !ok || n.NodeRef.Name != node.Name || !matchesBinding(n, a) {
-		return nodeState{}, false
+func (p *labelPublisher) reconcileSlot(ctx context.Context, target labelTarget, rack *mokkav1.SGPURack, ref *mokkav1.SGPUNodeReference) error {
+	node, err := p.getBoundNode(ctx, target, ref.Name)
+	if err != nil || node == nil {
+		return err
 	}
-	if n.rack.Rack.PublishedGeneration < a.MinRackPublishedGeneration {
-		n.waitForGeneration = a.MinRackPublishedGeneration
-		v.nodes[node.UID] = n
-		return nodeState{}, false
+	a, err := assignment.DecodeAssignment(node.Annotations[metadata.AssignmentAnnotation])
+	if err != nil {
+		return errWaitingForAssignment
 	}
-	return n, true
+	if rack.Status.Published.Releasing(ref) {
+		if a.Released(target.uid, ref.AssignmentGeneration) {
+			return p.publish(ctx, node, nil)
+		}
+		if a.Generation > ref.AssignmentGeneration {
+			return nil
+		}
+		return errWaitingForAssignment
+	}
+	return p.publishBinding(ctx, target, ref, node, a)
+}
+
+func (p *labelPublisher) publishBinding(ctx context.Context, target labelTarget, ref *mokkav1.SGPUNodeReference, node *corev1.Node, a assignment.Assignment) error {
+	if !isKWOK(node.ObjectMeta) || node.Labels[metadata.AssignedLabel] != "true" {
+		return errWaitingForAssignment
+	}
+	n, ok := p.views.node(target.uid)
+	if !ok || rackKey(n.rack) != target.rack || n.Index != target.index || n.NodeRef.Name != node.Name ||
+		n.NodeRef.AssignmentGeneration != ref.AssignmentGeneration || !matchesBinding(n, a) ||
+		n.rack.Rack.PublishedGeneration < a.MinRackPublishedGeneration {
+		return errWaitingForAssignment
+	}
+	return p.publish(ctx, node, metadata.DiscoveryLabels(len(n.GPUs), n.rack.Node.GPUs, n.rack.Software))
 }
 
 func matchesBinding(n nodeState, a assignment.Assignment) bool {
