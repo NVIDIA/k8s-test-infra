@@ -38,28 +38,22 @@ var (
 	_ agent.Reasoner  = (*Simulator)(nil)
 )
 
-// Options configures a pcibus Simulator.
-type Options struct {
-	// NICs renders the NIC functions of the node's resolved NIC state in the
-	// PCI tree, next to the GPUs. The NodeNetworkSurfaces feature gate sets
-	// it.
-	NICs bool
-	// KernelFiles gives every function in the tree the files the kernel adds:
-	// modalias, uevent, and the subsystem and driver links. The
-	// NodeNetworkSurfaces feature gate sets it.
-	KernelFiles bool
-}
+// Options configures a pcibus Simulator. It has no fields: on a node whose
+// State has NetworkSurfaces, the tree holds the NIC functions of the node's
+// resolved NIC state next to the GPUs, and every function gets the files the
+// kernel adds (modalias, uevent, and the subsystem and driver links); on any
+// other node, GPU-only ones included, it holds neither.
+type Options struct{}
 
 // Simulator implements agent.Simulator and agent.Applier.
 type Simulator struct {
 	host   *host.Host
-	opts   Options
 	ready  atomic.Bool
 	nicLog nicLog
 }
 
 // New returns a pcibus Simulator.
-func New(h *host.Host, opts Options) *Simulator { return &Simulator{host: h, opts: opts} }
+func New(h *host.Host, _ Options) *Simulator { return &Simulator{host: h} }
 
 // Name returns the simulator's stable identifier.
 func (s *Simulator) Name() string { return name }
@@ -77,11 +71,15 @@ func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 	s.ready.Store(false)
 	zap.L().Info("staging simulator", zap.String("simulator", name))
 
-	if err := stageSysfs(s.host, state, s.opts.NICs, s.opts.KernelFiles, &s.nicLog); err != nil {
+	if err := stageSysfs(s.host, state, state.NetworkSurfaces, state.NetworkSurfaces, &s.nicLog); err != nil {
 		return fmt.Errorf("render pci sysfs: %w", err)
 	}
 
 	if err := stagePCIShim(s.host); err != nil {
+		return err
+	}
+
+	if err := writePCIDomainRecord(s.host, state); err != nil {
 		return err
 	}
 

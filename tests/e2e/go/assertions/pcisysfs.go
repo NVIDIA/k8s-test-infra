@@ -90,8 +90,8 @@ const KernelPCIDevicesDir = "/sys/bus/pci/devices"
 
 // PCISysfsAtKernelPaths asserts, from inside a container the mock serves, that
 // the rendered tree is readable at the kernel paths: gpuCount GPUs,
-// bridgeCount NVSwitches and nicCount NIC functions, with driver links when
-// kernelFiles is set.
+// bridgeCount NVSwitches and nicCount NIC functions, with the driver links
+// PCIDriverLinks expects under the NodeNetworkSurfaces gate (gate).
 //
 // The overlay path the standalone scenario checks proves the renderer ran; it
 // says nothing about whether anything reaches a consumer. libmockfs.so covers
@@ -100,7 +100,7 @@ const KernelPCIDevicesDir = "/sys/bus/pci/devices"
 // which is how GPU Feature Discovery came to label a mock node
 // nvidia.com/gpu.mode=unknown (#673).
 func PCISysfsAtKernelPaths(
-	ctx context.Context, k *kube.Client, pod kube.PodRef, gpuCount, bridgeCount, nicCount int, kernelFiles bool,
+	ctx context.Context, k *kube.Client, pod kube.PodRef, gpuCount, bridgeCount, nicCount int, gate bool,
 ) {
 	ginkgo.GinkgoHelper()
 
@@ -138,15 +138,17 @@ func PCISysfsAtKernelPaths(
 	gomega.Expect(strings.TrimSpace(class.Stdout)).To(gomega.Equal(pciClass3DController),
 		"class for %s", dev)
 
-	PCIDriverLinks(ctx, k, pod, KernelPCIDevicesDir, nicCount, kernelFiles)
+	PCIDriverLinks(ctx, k, pod, KernelPCIDevicesDir, nicCount, gate)
 }
 
-// PCIDriverLinks asserts the driver links lspci -k and Topograph read in dir:
-// with kernelFiles set, the first GPU is bound to nvidia and, when the node
-// renders NIC functions, the first ConnectX network function to mlx5_core.
-// Without kernelFiles, no GPU has a driver link.
-func PCIDriverLinks(ctx context.Context, k *kube.Client, pod kube.PodRef, dir string, nicCount int, kernelFiles bool) {
+// PCIDriverLinks asserts the driver links lspci -k and Topograph read in dir.
+// The kernel files come with the NodeNetworkSurfaces gate (gate) and only on
+// a node that renders NIC functions: there the first GPU is bound to nvidia
+// and the first ConnectX network function to mlx5_core. Anywhere else, a
+// GPU-only node included, no GPU has a driver link.
+func PCIDriverLinks(ctx context.Context, k *kube.Client, pod kube.PodRef, dir string, nicCount int, gate bool) {
 	ginkgo.GinkgoHelper()
+	kernelFiles := gate && nicCount > 0
 
 	gpu := firstDeviceOfClass(ctx, k, pod, dir, pciClass3DController)
 	if !kernelFiles {
@@ -159,9 +161,6 @@ func PCIDriverLinks(ctx context.Context, k *kube.Client, pod kube.PodRef, dir st
 
 	ginkgo.By("the first GPU is bound to nvidia")
 	gomega.Expect(driverOf(ctx, k, pod, dir, gpu)).To(gomega.Equal("nvidia"), "driver of %s", gpu)
-	if nicCount == 0 {
-		return
-	}
 	ginkgo.By("the first ConnectX network function is bound to mlx5_core")
 	res, err := k.ExecSh(ctx, pod,
 		"for d in "+dir+"/*; do "+

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  node-agent: nvidia-smi and the other tools in the node-agent pod now read the config the agent stages, so they show the node's GPUs and addresses as workloads see them, rather than every device in the profile ConfigMap.
+time: 2026-12-03T18:00:00Z
+custom:
+  Issue: "1470"

@@ -10,15 +10,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"sigs.k8s.io/yaml"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/agent"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcidomain"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/source"
+	"github.com/NVIDIA/k8s-test-infra/internal/nic/declaration"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/assertions"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/config"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/harness"
+	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/kube"
 )
 
 // agentReadyz is the node agent's /readyz body.
@@ -62,14 +70,20 @@ func renderedNICs(ctx context.Context, h *harness.Harness, profile string) nicst
 	if !config.NodeNetworkSurfaces() {
 		return nicstate.NICs{}
 	}
-	doc, err := h.Kube.ConfigMapData(ctx, nvmlMockNamespace, "nvml-mock-config", "config.yaml")
-	Expect(err).NotTo(HaveOccurred(), "read the nvml-mock config document")
-	nics, err := source.ResolveNICs([]byte(doc), "e2e")
+	nics, err := source.ResolveNICs(deployedDocument(ctx, h), "e2e")
 	Expect(err).NotTo(HaveOccurred(), "resolve the deployed NIC declaration")
 	if want, ok := nicFunctionsByProfile[profile]; ok {
 		Expect(nics.Functions).To(HaveLen(want), "NIC functions of profile %s", profile)
 	}
 	return nics
+}
+
+// deployedDocument is the nvml-mock config document node agents read.
+func deployedDocument(ctx context.Context, h *harness.Harness) []byte {
+	GinkgoHelper()
+	doc, err := h.Kube.ConfigMapData(ctx, nvmlMockNamespace, "nvml-mock-config", "config.yaml")
+	Expect(err).NotTo(HaveOccurred(), "read the nvml-mock config document")
+	return []byte(doc)
 }
 
 // nicPCI is what the NIC functions add to the rendered PCI tree: how many
@@ -119,4 +133,82 @@ func waitNoNICError(ctx context.Context, h *harness.Harness) {
 		}
 		return nil
 	}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
+}
+
+// recordPath is where the node agent records the PCI domains it moved.
+var recordPath = "/var/lib/nvml-mock/" + pcidomain.RecordFile
+
+// remapMessage matches one move in the pci-domains reason, as
+// agent.PCIDomainRemap.Message words it.
+var remapMessage = regexp.MustCompile(`PCI domain [0-9a-f]{4} renders as [0-9a-f]{4}: `)
+
+// componentProbe is one /readyz component.
+type componentProbe struct {
+	OK     bool   `json:"ok"`
+	Reason string `json:"reason"`
+}
+
+// requirePCIDomainsMoved checks what the node agent on pod's node did about
+// the PCI domains its profile declares and its host uses. Its pci-domains
+// component is OK, or off with the reason the gate or the profile gives; a
+// host Mellanox NIC in a declared domain only shows in the reason, since no
+// move can hide it. On a node that moved a domain, the record names every
+// move /readyz reports, the agent's pod has an Event for it, no rendered
+// function is left in it, and every NIC function the deployed document
+// resolves is rendered at its moved address.
+func requirePCIDomainsMoved(ctx context.Context, h *harness.Harness, pod kube.PodRef) {
+	GinkgoHelper()
+	node, err := h.Kube.PodNode(ctx, pod.Namespace, pod.Pod)
+	Expect(err).NotTo(HaveOccurred())
+	agentPod, err := h.Kube.RunningPodOnNode(ctx, nvmlMockNamespace, nvmlMockSelector, node)
+	Expect(err).NotTo(HaveOccurred())
+	r, err := nodeAgentReadyz(ctx, h, agentPod)
+	Expect(err).NotTo(HaveOccurred())
+	raw, listed := r.Components[agent.PCIDomainsComponent]
+	Expect(listed).To(BeTrue(), "/readyz on %s lists no %s component: %v", agentPod, agent.PCIDomainsComponent, r.Components)
+	var component componentProbe
+	Expect(json.Unmarshal(raw, &component)).To(Succeed())
+	Expect(component.OK).To(BeTrue(), "%s degraded on %s: %s", agent.PCIDomainsComponent, agentPod, component.Reason)
+
+	switch {
+	case !config.NodeNetworkSurfaces():
+		Expect(component.Reason).To(Equal("off: "+pcidomain.OffGate), agentPod)
+		return
+	case !declaration.DeclaresSlots(deployedDocument(ctx, h)):
+		Expect(component.Reason).To(Equal("off: "+pcidomain.OffNoSlots), agentPod)
+		return
+	}
+
+	// A node that moved nothing has no record.
+	res, err := h.Kube.ExecSh(ctx, pod, "cat "+recordPath+" 2>/dev/null || true")
+	Expect(err).NotTo(HaveOccurred(), res.Combined())
+	var record pcidomain.Record
+	Expect(yaml.Unmarshal([]byte(res.Stdout), &record)).To(Succeed(), res.Stdout)
+	moved := pcidomain.MapOf(agent.PCIDomainState{Remaps: record.Remaps})
+	AddReportEntry("PCI domains moved on "+node, record.Remaps)
+	for _, remap := range record.Remaps {
+		Expect(component.Reason).To(ContainSubstring(remap.Message()), agentPod)
+	}
+	// And the other way: every move /readyz reports is in the record, so a
+	// missing or partial record fails on a host that moves a domain.
+	Expect(remapMessage.FindAllString(component.Reason, -1)).To(HaveLen(len(record.Remaps)),
+		"moves in %s's reason on %s, against the record %v", agent.PCIDomainsComponent, agentPod, record.Remaps)
+	if len(moved) > 0 {
+		events, err := h.Kube.KubectlCombined(ctx, "get", "events", "-n", nvmlMockNamespace, "-o", "name",
+			"--field-selector", "involvedObject.name="+agentPod+",reason="+agent.ReasonPCIDomainRemapped)
+		Expect(err).NotTo(HaveOccurred(), events)
+		Expect(strings.TrimSpace(events)).NotTo(BeEmpty(), "no %s Event on %s", agent.ReasonPCIDomainRemapped, agentPod)
+	}
+
+	ls, err := h.Kube.ExecSh(ctx, pod, "ls "+assertions.PCIDevicesDir)
+	Expect(err).NotTo(HaveOccurred(), ls.Combined())
+	rendered := strings.Fields(ls.Stdout)
+	for _, addr := range rendered {
+		d, ok := pcidomain.Domain(addr)
+		Expect(ok).To(BeTrue(), addr)
+		Expect(moved).NotTo(HaveKey(d), "%s is rendered in a domain the node moved", addr)
+	}
+	for _, f := range renderedNICs(ctx, h, "").Functions {
+		Expect(rendered).To(ContainElement(moved.Addr(f.Address)), "NIC function declared at %s", f.Address)
+	}
 }

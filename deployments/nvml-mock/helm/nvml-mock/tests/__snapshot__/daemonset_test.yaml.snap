@@ -161,7 +161,7 @@ should match snapshot with all overrides:
                 - name: MOCK_IB_PING_SERVICE_HOST
                   value: nvml-mock-custom-ibping.gpu-system.svc.cluster.local
                 - name: MOCK_NVML_CONFIG
-                  value: /etc/nvml-mock/config.yaml
+                  value: /var/lib/nvml-mock/driver/config/config.yaml
                 - name: MOCK_NVML_OVERRIDES
                   value: /var/lib/nvml-mock/driver/config/overrides.yaml
                 - name: MOCK_NVML_KMSG
@@ -512,7 +512,7 @@ should match snapshot with b200 profile:
                 - name: MOCK_IB_PING_SERVICE_HOST
                   value: RELEASE-NAME-nvml-mock-ibping.NAMESPACE.svc.cluster.local
                 - name: MOCK_NVML_CONFIG
-                  value: /etc/nvml-mock/config.yaml
+                  value: /var/lib/nvml-mock/driver/config/config.yaml
                 - name: MOCK_NVML_OVERRIDES
                   value: /var/lib/nvml-mock/driver/config/overrides.yaml
                 - name: MOCK_NVML_KMSG
@@ -855,7 +855,7 @@ should match snapshot with default values:
                 - name: MOCK_IB_PING_SERVICE_HOST
                   value: RELEASE-NAME-nvml-mock-ibping.NAMESPACE.svc.cluster.local
                 - name: MOCK_NVML_CONFIG
-                  value: /etc/nvml-mock/config.yaml
+                  value: /var/lib/nvml-mock/driver/config/config.yaml
                 - name: MOCK_NVML_OVERRIDES
                   value: /var/lib/nvml-mock/driver/config/overrides.yaml
                 - name: MOCK_NVML_KMSG

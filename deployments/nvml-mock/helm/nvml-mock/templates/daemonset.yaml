@@ -287,11 +287,13 @@ spec:
             # The env below serves `kubectl exec` rather than the agent itself:
             # nvidia-smi, ibstat and nvml-mock-ctl run in this container and must
             # resolve the same profile, overrides and mock trees a workload sees.
+            # The profile is the one the agent stages for workloads, not the
+            # ConfigMap: the agent rewrites it, for example to move the PCI
+            # domains the host uses, so the ConfigMap's addresses can differ.
             - name: MOCK_NVML_CONFIG
-              value: /etc/nvml-mock/config.yaml
-            # The engine resolves overrides via ConfigOverridePathFor, which would
-            # otherwise look next to MOCK_NVML_CONFIG -- a read-only ConfigMap mount
-            # the CLI can never write to.
+              value: /var/lib/nvml-mock/driver/config/config.yaml
+            # Named rather than left to ConfigOverridePathFor, which looks next
+            # to MOCK_NVML_CONFIG: the file the CLI writes and workloads read.
             - name: MOCK_NVML_OVERRIDES
               value: /var/lib/nvml-mock/driver/config/overrides.yaml
             # Where the agent announces an injected Xid, as a driver's printk
@@ -307,10 +309,9 @@ spec:
               value: /etc/nvml-mock/topology/topology.yaml
             {{- end }}
             {{- if $migProfiles }}
-            # Names the MIG table mount below. The engine's other way of
-            # finding a table is a sibling of MOCK_NVML_CONFIG, which a
-            # ConfigMap mounted at its own path is not, so leaving this unset
-            # is what leaves the board not MIG-capable.
+            # Names the MIG table mount below, which sits at its own path, not
+            # beside the staged config MOCK_NVML_CONFIG names (the agent stages
+            # its own copy there for consumer processes).
             - name: MOCK_MIG_PROFILES_CONFIG
               value: /etc/nvml-mock/mig/mig-profiles.yaml
             {{- end }}
