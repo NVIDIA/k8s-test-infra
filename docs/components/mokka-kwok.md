@@ -69,26 +69,27 @@ is deleted or replaced. A late reply for the old UID cannot restore it.
 
 ## Hardware discovery labels
 
-The data plane sets these labels on each bound KWOK node. The values come from
-the compiled rack state and the GPU list for the assigned slot.
+The data plane sets discovery labels on each bound KWOK Node. Paths in the
+table start at the root of the `SGPURackProfile` resource.
 
 | Node label | Source | Example |
 | --- | --- | --- |
-| `nvidia.com/gpu.product` | `gpuModel.productName`, with spaces replaced by hyphens | `NVIDIA-A100-SXM4-40GB` |
-| `nvidia.com/gpu.count` | Number of GPUs in the slot | `8` |
-| `nvidia.com/gpu.memory` | `gpuModel.memory` of one GPU, in MiB | `40960` for `40Gi` |
-| `nvidia.com/mig.strategy` | The KWOK simulation exposes whole GPUs | `none` |
-| `feature.node.kubernetes.io/pci-10de.present` | `gpuModel.pci.vendorID` identifies NVIDIA, or the ID is absent and `gpuModel.vendor` is NVIDIA | `true` |
-| `nvidia.com/gpu.family` | GPU architecture or the family for its compute capability | `ampere` |
-| `nvidia.com/gpu.compute.major`, `nvidia.com/gpu.compute.minor` | GPU compute capability | `8`, `0` |
-| `nvidia.com/gpu.machine` | Product name from the profile with spaces replaced by hyphens | `NVIDIA-A100-SXM4-40GB` |
-| `nvidia.com/gpu.mode`, `nvidia.com/gpu.replicas`, `nvidia.com/gpu.sharing-strategy` | Whole-GPU publishing settings | `compute`, `1`, `none` |
-| `nvidia.com/mig.capable`, `nvidia.com/mps.capable`, `nvidia.com/vgpu.present` | MIG capability from the profile, MPS disabled, vGPU absent | `true`, `false`, `false` |
-| `nvidia.com/cuda.driver.{major,minor,rev}`, `nvidia.com/cuda.driver-version.{major,minor,revision,full}` | Driver version from the software profile | `580.65.06` |
-| `nvidia.com/cuda.runtime.{major,minor}`, `nvidia.com/cuda.runtime-version.{major,minor,full}` | CUDA runtime version from the software profile | `13.0` |
+| `nvidia.com/gpu.product`, `nvidia.com/gpu.machine` | `.spec.node.gpus.model.productName`. GFD removes unsupported characters and joins words with hyphens. | `NVIDIA-A100-SXM4-40GB` |
+| `nvidia.com/gpu.count` | Number of GPU devices in the assigned rack slot. The profile configures this count with `.spec.node.gpus.count`. | `8` |
+| `nvidia.com/gpu.memory` | `.spec.node.gpus.memory.capacity` of one GPU, converted to MiB | `40960` for `40Gi` |
+| `feature.node.kubernetes.io/pci-10de.present` | `.spec.node.gpus.pci.vendorID` identifies NVIDIA, or that ID is absent and `.spec.node.gpus.model.vendor` is NVIDIA | `true` |
+| `nvidia.com/gpu.family` | With a known compute capability, Mokka uses `.spec.node.gpus.model.architecture`. If the architecture is unknown, Mokka derives the family from the compute capability. | `ampere` |
+| `nvidia.com/gpu.compute.major`, `nvidia.com/gpu.compute.minor` | `.spec.node.gpus.model.computeCapability.major` and `.spec.node.gpus.model.computeCapability.minor` | `8`, `0` |
+| `nvidia.com/gpu.mode`, `nvidia.com/gpu.replicas`, `nvidia.com/gpu.sharing-strategy` | Fixed whole-GPU settings | `compute`, `1`, `none` |
+| `nvidia.com/mig.capable` | `.spec.node.gpus.capabilities.mig.supported`. Defaults to false when absent. | `true` |
+| `nvidia.com/mps.capable`, `nvidia.com/vgpu.present` | Fixed whole-GPU settings | `false`, `false` |
+| `nvidia.com/cuda.driver.{major,minor,rev}`, `nvidia.com/cuda.driver-version.{major,minor,revision,full}` | `.spec.software.driverVersion` | `580.65.06` |
+| `nvidia.com/cuda.runtime.{major,minor}`, `nvidia.com/cuda.runtime-version.{major,minor,full}` | `.spec.software.cudaVersion` | `13.0` |
 
 Each suffix in braces identifies a separate label. Mokka omits optional hardware
-and software labels when the rack has no corresponding value.
+and software labels when the rack has no corresponding value. With the whole-GPU
+strategy, GFD and Mokka both omit `nvidia.com/mig.strategy`, including on
+MIG-capable hardware.
 
 Use these labels in workload selectors. Use independent placement labels for
 the rack group. An empty product name leaves the product label unset.

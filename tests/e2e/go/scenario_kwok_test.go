@@ -61,13 +61,13 @@ var _ = Describe("KWOK rack binding", Label("kwok"), func() {
 			g.Expect(bound).To(Equal(map[mokkav1.NodeType]string{mokkav1.NodeTypeCPU: "real", mokkav1.NodeTypeKWOK: "virtual"}))
 		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
 
-		By("reading all five hardware labels from the virtual Node")
+		By("reading the whole-GPU hardware labels from the virtual Node")
 		Eventually(func(g Gomega) {
 			g.Expect(h.Kube.GetJSON(ctx, &kwokNode, "node", virtualName)).To(Succeed())
 			g.Expect(kwokNode.Labels).To(HaveKeyWithValue("nvidia.com/gpu.product", "NVIDIA-A100-SXM4-40GB"))
 			g.Expect(kwokNode.Labels).To(HaveKeyWithValue("nvidia.com/gpu.count", "8"))
 			g.Expect(kwokNode.Labels).To(HaveKeyWithValue("nvidia.com/gpu.memory", "40960"))
-			g.Expect(kwokNode.Labels).To(HaveKeyWithValue("nvidia.com/mig.strategy", "none"))
+			g.Expect(kwokNode.Labels).NotTo(HaveKey("nvidia.com/mig.strategy"))
 			g.Expect(kwokNode.Labels).To(HaveKeyWithValue("feature.node.kubernetes.io/pci-10de.present", "true"))
 		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
 
@@ -87,6 +87,23 @@ var _ = Describe("KWOK rack binding", Label("kwok"), func() {
 				}
 			}
 			g.Expect(nodes).To(ConsistOf(realName))
+		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
+
+		By("releasing the virtual Node by removing it from the rack's placement selector")
+		_, err := h.Kube.KubectlCombined(ctx, "label", "node", virtualName, "mokka.nvidia.com/pool-")
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func(ctx SpecContext) {
+			_, err := h.Kube.KubectlCombined(ctx, "label", "node", virtualName, "mokka.nvidia.com/pool=binding-e2e", "--overwrite")
+			Expect(err).NotTo(HaveOccurred())
+		})
+		Eventually(func(g Gomega) {
+			var released corev1.Node
+			g.Expect(h.Kube.GetJSON(ctx, &released, "node", virtualName)).To(Succeed())
+			g.Expect(released.UID).To(Equal(kwokNode.UID))
+			g.Expect(released.Labels).NotTo(HaveKey("mokka.nvidia.com/sgpu-assigned"))
+			g.Expect(released.Labels).NotTo(HaveKey("nvidia.com/gpu.product"))
+			g.Expect(released.Labels).NotTo(HaveKey("nvidia.com/gpu.count"))
+			g.Expect(released.Labels).To(HaveKeyWithValue("nvidia.com/gpu.mode", "compute"))
 		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
 	})
 })
