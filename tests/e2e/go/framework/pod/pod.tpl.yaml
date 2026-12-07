@@ -88,3 +88,19 @@ spec:
       securityContext:
         privileged: true
       {{- end }}
+      {{- with .ReadOnlyHostPaths }}
+      volumeMounts:
+        {{- range $i, $path := . }}
+        - name: "host-path-{{ $i }}"
+          mountPath: {{ $path | quote }}
+          readOnly: true
+        {{- end }}
+      {{- end }}
+  {{- with .ReadOnlyHostPaths }}
+  volumes:
+    {{- range $i, $path := . }}
+    - name: "host-path-{{ $i }}"
+      hostPath:
+        path: {{ $path | quote }}
+    {{- end }}
+  {{- end }}

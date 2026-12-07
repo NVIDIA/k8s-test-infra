@@ -35,6 +35,7 @@ outlive a reconcile.
 | `ib` | The RDMA device classes (`/sys/class/infiniband`, `infiniband_mad`, `infiniband_verbs`, `/dev/infiniband`), the IB shims and CLI tools, and the `mock-ib` daemon serving UMAD and verbs. On a node whose RDMA devices come from its NIC slots, the devices sit on their NICs' PCI functions; see [RDMA devices on their NICs](#rdma-devices-on-their-nics) |
 | `kernellog` | Announces injected Xids on the node's kernel log, the way a driver's printk does                                                                         |
 | `netdev` | On a profile with NIC slots, a [network interface per Ethernet port](#network-ports) in the node's network namespace, the live-ports file that lists them, and an `lldpd` that lists each scale-out port's [LLDP neighbor](#lldp-neighbors) |
+| `procfs-hook` | On profiles with NIC slots, with the `NodeNetworkSurfaces` [feature gate](../feature-gates.md) on: the [procfs hook](mokka-procfs-hook.md) binary the NRI plugin injects into [selected node daemons](nri-plugin.md#node-daemons-that-read-the-node), and copies of the node's own `/proc/driver` entries beside the simulated `nvidia/` |
 
 ### Which nvidia-smi a node runs
 
@@ -182,7 +183,7 @@ implements its staging, publication, and daemon interfaces.
 | `StagePreparer` | `numa` | `PrepareStage` restores a changed host setup before any simulator stages files, under the staging lock |
 | `Simulator` | all simulators | `Stage` writes artifacts that are not yet externally visible. Idempotent, re-runs on every state change |
 | `Applier` | `numa`, `gpudriver`, `pcibus`, `cri` | `Apply` publishes artifacts that something *outside* the node acts on — containerd, NFD, the GPU Operator validator |
-| `Daemon` | `fabricmanager`, `ib`, `kernellog`, `netdev` | `Run` supervises a long-lived process; `Reload` delivers later state to it without a restart |
+| `Daemon` | `fabricmanager`, `ib`, `kernellog`, `netdev`, `procfs-hook` | `Run` supervises a long-lived process; `Reload` delivers later state to it without a restart |
 
 Each state update runs through enrichment, host preparation, and three waves:
 
@@ -399,7 +400,7 @@ Both probes are served on port 9091 and answer different questions:
 | Probe | Passes when | Reports |
 |---|---|---|
 | `/healthz` | the last `Stage` wave completed without error | the simulators that failed. Recovers on the next successful staging |
-| `/readyz` | every simulator reports itself ready | which simulator is not serving, under `nics` why the profile's NIC declaration was ignored, if it was, under `pcibus` why the NIC functions don't render beside the GPUs, if they don't, under `ib` which RDMA devices it leaves out because `pcibus` couldn't place them, under `rdma-source` where the RDMA devices come from, and under `pci-domains` what the node did about declared PCI domains the host uses. None of these fails the probe: the node still serves its GPUs. Fail-open surfaces, such as `netdev`, set a component each on the agent's `health.Board`: `ok: true` while the surface is whole, `ok: false` with a reason while it is degraded, and `ok: true` with a reason starting `off:` on a node without it, such as `off: the profile declares no NIC slots`. They never fail the probe |
+| `/readyz` | every simulator reports itself ready | which simulator is not serving. Fail-open surfaces report under their own component without failing the probe, since the node still serves its GPUs: `nics` says why the profile's NIC declaration was ignored, if it was, `pcibus` why the NIC functions don't render beside the GPUs, if they don't, `ib` which RDMA devices it leaves out because `pcibus` couldn't place them, `rdma-source` where the RDMA devices come from, `pci-domains` what the node did about declared PCI domains the host uses, and `procfs-hook` whether selected node daemons get `/proc/driver`. Each sets a component on the agent's `health.Board`, as does `netdev`: `ok: true` while the surface is whole, `ok: false` with a reason while it is degraded, and `ok: true` with a reason starting `off:` on a node without it, such as `off: the profile declares no NIC slots` |
 
 Neither consults the state source. Liveness reflects what staging did, not
 whether new state can be fetched — so an unreachable source leaves the node

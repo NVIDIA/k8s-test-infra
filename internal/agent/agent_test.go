@@ -897,14 +897,17 @@ func (r *recordedEvents) list() []string {
 
 // A degraded fail-open surface names itself on /readyz without failing it,
 // over the simulator's own entry of that name.
-func TestReadinessShowsReportedComponentsWithoutFailing(t *testing.T) {
+func TestReadinessShowsTheBoardWithoutFailing(t *testing.T) {
 	t.Parallel()
 	board := health.NewBoard()
 	a := New(Config{Simulators: []Simulator{readySim{"gpudriver", true}, readySim{"netdev", true}}, Log: zap.NewNop(), Board: board})
+	require.Same(t, board, a.Board())
 
 	board.Set("netdev", health.Probe{Reason: "1 of 2 network ports not created"})
 	probe := a.Readiness()
 	require.True(t, probe.OK)
 	require.True(t, probe.Components["gpudriver"].OK)
 	require.Equal(t, health.Probe{Reason: "1 of 2 network ports not created"}, probe.Components["netdev"])
+
+	require.NotNil(t, New(Config{Log: zap.NewNop()}).Board(), "an agent without one gets its own")
 }

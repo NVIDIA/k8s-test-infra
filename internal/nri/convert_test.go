@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/containerd/nri/pkg/api"
 	"github.com/stretchr/testify/require"
@@ -309,6 +310,24 @@ func TestAdjustmentToNRI(t *testing.T) {
 		require.NotNil(t, result.Linux)
 		require.Len(t, result.Linux.Devices, 1)
 		require.Equal(t, "/dev/nvidia0", result.Linux.Devices[0].Path)
+	})
+
+	t.Run("gives every hook a timeout", func(t *testing.T) {
+		t.Parallel()
+		result := adjustmentToNRI(inject.Adjustment{Hooks: []inject.Hook{{
+			Path:    "/var/lib/nvml-mock/procfs-hook/mokka-procfs-hook",
+			Args:    []string{"/var/lib/nvml-mock/procfs-hook/mokka-procfs-hook", "--deadline=2s"},
+			Timeout: 5 * time.Second,
+		}}})
+
+		// Catches a hook without a timeout, which holds container creation
+		// for as long as the hook hangs.
+		require.NotNil(t, result.Hooks)
+		require.Len(t, result.Hooks.CreateContainer, 1)
+		hook := result.Hooks.CreateContainer[0]
+		require.Equal(t, "/var/lib/nvml-mock/procfs-hook/mokka-procfs-hook", hook.Path)
+		require.Equal(t, []string{"/var/lib/nvml-mock/procfs-hook/mokka-procfs-hook", "--deadline=2s"}, hook.Args)
+		require.Equal(t, int64(5), hook.Timeout.GetValue())
 	})
 
 	t.Run("leaves Linux unset when no device is usable", func(t *testing.T) {

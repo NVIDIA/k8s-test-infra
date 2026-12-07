@@ -24,6 +24,6 @@ and scrubs the capture for the repository.
 the Go shims under `shims/`.
 
 The nvml-mock image installs `node-agent`, `mokka-kubelet-helper`, `nri-plugin`,
-`nvml-mock-ctl` and `check-fabric` under `/usr/local/bin`. `control-plane` has an image
+`nvml-mock-ctl`, `check-fabric` and [`mokka-procfs-hook`](../components/mokka-procfs-hook.md) under `/usr/local/bin`. `control-plane` has an image
 of its own, built from `deployments/control-plane/Dockerfile`, and
 `generate-bridge` and `mokka-capture` are developer tools that ship in neither.
