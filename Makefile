@@ -757,6 +757,7 @@ image-load:
 #   make e2e-mig                   # MIG scenario, device plugin in migStrategy=single
 #   make e2e-vgpu                  # vGPU host and guest scenario
 #   make e2e-cc                    # Confidential Computing scenario (h100)
+#   make e2e-rdma-topo             # rdma_topo lists the GB300 NIC-GPU pairs (gb300)
 # E2E_GINKGO_FLAGS replaces the default filter. Shared check labels span
 # scenarios; keep the exclusions above for a standalone subset.
 # CI builds the image once per run. Every leg loads it into Kind and sets
@@ -774,7 +775,7 @@ E2E_TIMEOUT ?= 90m
 E2E_DEFAULT_LABEL_FILTER ?= !dra && !gpu-operator && !multi-node && !nri && !nfd && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok
 E2E_GINKGO_FLAGS ?= --label-filter='$(E2E_DEFAULT_LABEL_FILTER)'
 
-.PHONY: e2e e2e-dra e2e-compute-domain e2e-gpu-operator e2e-multi-node e2e-nri e2e-nfd e2e-numa e2e-mig e2e-vgpu e2e-cc
+.PHONY: e2e e2e-dra e2e-compute-domain e2e-gpu-operator e2e-multi-node e2e-nri e2e-nfd e2e-numa e2e-mig e2e-vgpu e2e-cc e2e-rdma-topo
 
 # `set -o pipefail` is inline on purpose; do not drop it as redundant with
 # .SHELLFLAGS. GNU Make ignores .SHELLFLAGS before 3.82 and macOS ships 3.81,
@@ -836,6 +837,10 @@ e2e-vgpu: ## e2e — vGPU host and guest scenario
 
 e2e-cc: ## e2e — Confidential Computing scenario (pins h100)
 	$(MAKE) e2e E2E_PROFILES=h100 E2E_GINKGO_FLAGS='--label-filter=cc'
+
+# rdma_topo also runs in the gb300 leg of `make e2e`; this runs it alone.
+e2e-rdma-topo: ## e2e — rdma_topo lists the GB300 NIC-GPU pairs from the rendered PCI tree (pins gb300)
+	$(MAKE) e2e E2E_PROFILES=gb300 E2E_GINKGO_FLAGS='--label-filter=rdma-topo'
 
 ##@ Documentation
 

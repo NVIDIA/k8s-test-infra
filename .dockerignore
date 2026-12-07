@@ -14,3 +14,5 @@ tmp
 *.out
 # NVIDIA IMEX archives kept for the binaries image; never part of nvml-mock.
 .imex-archives
+# The rdma_topo e2e's verified script; never part of nvml-mock.
+.rdma-topo
