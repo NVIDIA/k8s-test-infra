@@ -378,6 +378,14 @@
             "socketGroup": { "type": "integer", "minimum": 0, "maximum": 4294967294 }
           }
         },
+        "rdmaModules": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Load ib_core and ib_uverbs on a node whose kernel lacks the RDMA classes, for the simulated ones (NodeNetworkSurfaces). Closed to unknown keys because a typo here would silently leave the modules loading while reading as if it had been turned off.",
+          "properties": {
+            "load": { "type": "boolean" }
+          }
+        },
         "containerRuntime": {
           "type": "object",
           "additionalProperties": false,

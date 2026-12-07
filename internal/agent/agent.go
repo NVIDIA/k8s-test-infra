@@ -300,7 +300,9 @@ func (a *Agent) requeues(ctx context.Context) <-chan struct{} {
 // starts (or reloads) the daemons, then runs Apply on all appliers in parallel.
 //
 // Stage holds the staging lock while replacing the tree NRI injects,
-// while the daemons and Apply publish nothing NRI reads when it decides.
+// while the daemons and Apply publish nothing NRI reads when it decides,
+// except sysoverlay's layer, which it changes only in place and serves only
+// once its marker is written.
 func (a *Agent) reconcile(ctx context.Context, state *State) error {
 	a.reportNICs(state)
 	a.reportPCIDomains(state)
@@ -313,7 +315,9 @@ func (a *Agent) reconcile(ctx context.Context, state *State) error {
 	// Open the gate only after the lock is released, so NRI can always take its
 	// shared side once /stagedz passes. Apply publishes nothing NRI needs: the
 	// cri simulator withdraws NRI's CDI spec during Stage, and NRI falls back to
-	// raw device nodes until Apply republishes it. A failed Apply is not retried
+	// raw device nodes until Apply republishes it; sysoverlay's marker is
+	// missing until its layer is whole, and NRI serves the node's /sys until
+	// then. A failed Apply is not retried
 	// until the state changes, so it must not keep the gate shut.
 	a.staged.Store(true)
 

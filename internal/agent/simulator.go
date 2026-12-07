@@ -34,7 +34,7 @@ type StagePreparer interface {
 
 // Applier is implemented by simulators whose staged artifacts something outside
 // the node acts on (containerd, NFD, the GPU Operator validator).
-// Only gpudriver, pcibus, and cri implement this interface.
+// gpudriver, pcibus, cri, numa and sysoverlay implement this interface.
 type Applier interface {
 	// Apply publishes artifacts after all Stage calls have completed (barrier).
 	Apply(ctx context.Context, state *State) error

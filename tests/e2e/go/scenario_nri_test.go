@@ -88,6 +88,9 @@ const (
 	// nriProcfsHookServing is the marker the node agent writes once the procfs
 	// hook is installed and serves new containers.
 	nriProcfsHookServing = nriOverlayHostPath + "/procfs-hook/serving"
+	// nriSysLayerReady is the marker the node agent writes once the layer of
+	// the merged /sys is whole and the kernel accepts it.
+	nriSysLayerReady = nriOverlayHostPath + "/sys-layer/ready"
 )
 
 // A dedicated Kind cluster with containerd NRI enabled is created once; the
@@ -306,6 +309,53 @@ awk '$5 == "/proc/driver" { print $6 }' /proc/self/mountinfo | grep -q '^ro,' &&
 ! touch /proc/driver/nvidia/probe 2>/dev/null`)
 				Expect(err).NotTo(HaveOccurred(),
 					"/proc/driver must hold the GPUs' information and be mounted read-only:\n%s", res.Combined())
+			})
+
+			// #1442. The same node daemon also finds the simulated PCI tree in
+			// the /sys it mounts: each GPU's function under bus/pci/devices,
+			// beside every one of the node's own, which an overlay that replaced
+			// the directory would lose. An unlabelled pod reads only the node's,
+			// and so does a selected one without NIC slots or with the
+			// NodeNetworkSurfaces gate off.
+			It("merges the simulated PCI tree into selected node daemons' /sys", Label("host-sys"), func(ctx SpecContext) {
+				node := workers[0]
+				addrs := p.PCIAddresses()
+				Expect(addrs).NotTo(BeEmpty(), "profile %s lists no PCI addresses", p.Name)
+				present := "for a in " + strings.Join(addrs, " ") + "; do test -e /sys/bus/pci/devices/$a/vendor || exit 1; done"
+				absent := "for a in " + strings.Join(addrs, " ") + "; do test ! -e /sys/bus/pci/devices/$a || exit 1; done"
+				served := config.NodeNetworkSurfaces() && p.DeclaresNICSlots()
+				if served {
+					waitOnNode(ctx, node.Container, nriSysLayerReady, "the node agent never served the merged /sys")
+				}
+
+				plain := nriHostSysWorkload("nri-merged-sys-plain", node.Name, false)
+				plainPod := applyNRIWorkload(ctx, h, plain.Render(), plain.Name)
+				res, err := h.Kube.ExecSh(ctx, plainPod, absent)
+				Expect(err).NotTo(HaveOccurred(),
+					"a pod without the opt-in label must read only the node's own /sys:\n%s", res.Combined())
+				res, err = h.Kube.ExecSh(ctx, plainPod, `ls -1 /sys/bus/pci/devices`)
+				Expect(err).NotTo(HaveOccurred(), "list the node's own PCI functions:\n%s", res.Combined())
+				hostFunctions := strings.Fields(res.Stdout)
+
+				selected := nriHostSysWorkload("nri-merged-sys-selected", node.Name, true)
+				selectedPod := applyNRIWorkload(ctx, h, selected.Render(), selected.Name)
+				if !served {
+					res, err := h.Kube.ExecSh(ctx, selectedPod, absent)
+					Expect(err).NotTo(HaveOccurred(),
+						"a profile without NIC slots, or the gate off, must not merge /sys, even for a selected pod:\n%s", res.Combined())
+					return
+				}
+				res, err = h.Kube.ExecSh(ctx, selectedPod, present+` &&
+grep -q '^[^ ]* [^ ]* [^ ]* [^ ]* /sys/bus/pci/devices ro,.* - overlay ' /proc/self/mountinfo &&
+! touch /sys/bus/pci/devices/probe 2>/dev/null`)
+				Expect(err).NotTo(HaveOccurred(),
+					"a selected pod must find every simulated GPU function under a read-only bus/pci/devices overlay:\n%s", res.Combined())
+				if len(hostFunctions) > 0 {
+					res, err = h.Kube.ExecSh(ctx, selectedPod,
+						"for a in "+strings.Join(hostFunctions, " ")+"; do test -e /sys/bus/pci/devices/$a || { echo missing $a; exit 1; }; done")
+					Expect(err).NotTo(HaveOccurred(),
+						"a selected pod must still find every one of the node's own PCI functions:\n%s", res.Combined())
+				}
 			})
 
 			It("carries per-node ComputeDomain fabric identity through NRI", Label("compute-domain"), func(ctx SpecContext) {
@@ -1222,11 +1272,17 @@ func nriHostSysWorkload(name, node string, labelled bool) pod.Spec {
 // that, so a pod created earlier would keep the node's /proc/driver.
 func waitProcfsHookServing(ctx context.Context, container string) {
 	GinkgoHelper()
+	waitOnNode(ctx, container, nriProcfsHookServing, "the node agent never installed the procfs hook")
+}
+
+// waitOnNode waits until path exists on the Kind node.
+func waitOnNode(ctx context.Context, container, path, msg string) {
+	GinkgoHelper()
 	Eventually(func() error {
-		_, err := runner.Run(ctx, "docker", "exec", container, "test", "-e", nriProcfsHookServing)
+		_, err := runner.Run(ctx, "docker", "exec", container, "test", "-e", path)
 		return err
 	}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
-		Should(Succeed(), "the node agent never installed the procfs hook on %s", container)
+		Should(Succeed(), "%s on %s", msg, container)
 }
 
 // nriAnyGPUNode places a pod on whichever node runs the mock, unless the caller

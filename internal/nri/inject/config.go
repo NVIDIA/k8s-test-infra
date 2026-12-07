@@ -9,6 +9,7 @@ import (
 
 	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
 	"github.com/NVIDIA/k8s-test-infra/internal/imex"
+	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
 )
 
 const (
@@ -79,6 +80,22 @@ type Config struct {
 	// is the feature gate's value; a pod opts in with the label.
 	NodeNetworkSurfaces bool
 	HostSysLabel        string
+	// NodeSysfsPath is the node's /sys as this plugin sees it, through a
+	// hostPath volume of only its devices/virtual/net: its own /sys shows its
+	// pod's network namespace. The plugin checks there that a simulated
+	// port's interface exists before it mounts over the kernel's entry for
+	// it. Empty serves no port.
+	NodeSysfsPath string
+	// BootIDPath is the node's boot ID, which the kernel does not namespace.
+	// The plugin serves the merged /sys only from a layer the node agent
+	// marked ready in the current boot.
+	BootIDPath string
+	// OwnSysfsPath is the plugin's own /sys. Its devices/system is not
+	// namespaced, so it says whether the node's kernel has a NUMA tree to
+	// bind back over the merged /sys; a kernel built without NUMA has none.
+	// Its class/infiniband and class/infiniband_verbs exist whenever the
+	// node's do, which says whether each RDMA class can be stacked.
+	OwnSysfsPath string
 
 	// ComputeDomain topology — NodeName gives the mock NVML engine's per-node
 	// overlay its lookup key, so every mock GPU reports the node's clique and
@@ -122,6 +139,8 @@ func DefaultConfig() Config {
 		InfiniBandAnnotation: "nvml-mock.nvidia.com/infiniband",
 
 		HostSysLabel: "nvml-mock.nvidia.com/host-sys",
+		BootIDPath:   filepath.Join("/proc", syslayer.BootIDRelPath),
+		OwnSysfsPath: "/sys",
 	}
 }
 
@@ -139,6 +158,8 @@ func withDefaults(cfg Config) Config {
 	cfg.ImexChannelAnnotation = orDefault(cfg.ImexChannelAnnotation, defaults.ImexChannelAnnotation)
 	cfg.InfiniBandAnnotation = orDefault(cfg.InfiniBandAnnotation, defaults.InfiniBandAnnotation)
 	cfg.HostSysLabel = orDefault(cfg.HostSysLabel, defaults.HostSysLabel)
+	cfg.BootIDPath = orDefault(cfg.BootIDPath, defaults.BootIDPath)
+	cfg.OwnSysfsPath = orDefault(cfg.OwnSysfsPath, defaults.OwnSysfsPath)
 	cfg.HostOverlayPath = filepath.Clean(cfg.HostOverlayPath)
 
 	// Derived from the overlay roots, so they resolve against whatever those

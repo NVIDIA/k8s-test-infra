@@ -84,6 +84,23 @@ refreshed by a state reconcile, so it can lag a module load or unload on the
 node. See [the Helm chart reference](helm-chart.md) for how the surface reaches
 a container.
 
+## Do selected node daemons see the simulated RDMA devices under `/sys/class/infiniband`?
+
+On a Linux host, yes. With the `NodeNetworkSurfaces` gate on and a profile
+with NIC slots, a node daemon that mounts the node's `/sys` and carries the
+`nvml-mock.nvidia.com/host-sys` label finds them under `class/infiniband` and
+`class/infiniband_verbs`. On a host without RDMA hardware, the node agent
+loads `ib_core` and `ib_uverbs` for this and leaves them loaded;
+`nodeAgent.rdmaModules.load=false` turns that off. Docker Desktop cannot load
+them, so there such a pod reaches the devices by their PCI functions, under
+`/sys/bus/pci/devices/<address>/infiniband`. See
+[the merged `/sys`](components/nri-plugin.md#the-merged-sys).
+
+Restart those node daemons after a node agent restart or a chart upgrade,
+which re-create the simulated network ports: until then they see the ports
+without their PCI functions. A Warning Event `SysOverlayStalePorts` in the
+release namespace names the containers that need it.
+
 ## My pod requests a GPU but has no `nvidia-smi`. Why?
 
 Two mechanisms put the mock driver into a container that holds GPUs, and both
