@@ -30,8 +30,10 @@ import (
 
 // Plugin serves containerd's CreateContainer events for the lifetime of Run.
 type Plugin struct {
-	cfg         Config
-	health      *pluginHealth
+	cfg    Config
+	health *pluginHealth
+	// board holds the /readyz components that report without failing it.
+	board       *health.Board
 	agentClient *http.Client
 	// pluginLock tells the node agent this plugin runs, so the agent keeps
 	// what the plugin injects references to. Run takes it and releases it.
@@ -44,9 +46,14 @@ type Plugin struct {
 
 // NewPlugin returns a Plugin that will register as cfg describes.
 func NewPlugin(cfg Config) *Plugin {
+	board := health.NewBoard()
+	if err := cfg.InvalidHostSysPodSelectors; err != nil {
+		board.Set(HostSysPodSelectorsComponent, health.Unhealthy("ignored: %v", err))
+	}
 	return &Plugin{
 		cfg:           cfg,
 		health:        newPluginHealth(time.Now, wedgeFactor),
+		board:         board,
 		agentClient:   &http.Client{Timeout: agentCheckTimeout},
 		staleInterval: staleCheckInterval,
 	}
@@ -56,8 +63,22 @@ func NewPlugin(cfg Config) *Plugin {
 func (p *Plugin) Liveness() health.Probe { return p.health.liveness() }
 
 // Readiness fails for every window in which injection is silently not
-// happening; wire it to /readyz.
+// happening; wire it to /readyz. Ignored host /sys pod selectors show as the
+// host-sys-pod-selectors component, which never fails the probe: GPU
+// injection and the other ways to opt in still work.
 func (p *Plugin) Readiness() health.Probe {
+	probe := p.injectionReadiness()
+	p.board.Merge(&probe)
+	return probe
+}
+
+// HostSysPodSelectorsComponent is the /readyz component that names the host
+// /sys pod selectors the plugin ignored.
+const HostSysPodSelectorsComponent = "host-sys-pod-selectors"
+
+// injectionReadiness fails while the plugin is not registered or the node
+// agent keeps it from injecting new containers.
+func (p *Plugin) injectionReadiness() health.Probe {
 	if probe := p.health.readiness(); !probe.OK {
 		return probe
 	}

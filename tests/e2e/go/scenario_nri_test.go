@@ -85,6 +85,11 @@ const (
 	// nriHostSysLabel selects a pod that mounts the node's /sys as a node
 	// daemon, which then gets the simulated node (#1454).
 	nriHostSysLabel = "nvml-mock.nvidia.com/host-sys"
+	// nriHostSysSelectorKey and nriHostSysSelectorValue are the label a node
+	// daemon already carries that the chart's nri.hostSys.podSelectors
+	// matches, the other way to opt in.
+	nriHostSysSelectorKey   = "node-daemon"
+	nriHostSysSelectorValue = "inventory"
 	// nriProcfsHookServing is the marker the node agent writes once the procfs
 	// hook is installed and serves new containers.
 	nriProcfsHookServing = nriOverlayHostPath + "/procfs-hook/serving"
@@ -126,7 +131,9 @@ var _ = Describe("nvml-mock node-wide NRI injection", Label("nri"), Ordered, fun
 
 			BeforeAll(func(ctx SpecContext) {
 				p = loadProfile(name)
-				installNRIChart(ctx, h, p, topoValues)
+				installNRIChart(ctx, h, p, topoValues, map[string]string{
+					"nri.hostSys.podSelectors[0].matchLabels." + nriHostSysSelectorKey: nriHostSysSelectorValue,
+				})
 				assertions.WaitDaemonSetReady(ctx, h.Kube, nvmlMockNamespace, nriDaemonSet, config.ReadyTimeout(), config.PollInterval())
 				p = withRenderedNICs(ctx, h, p)
 				deployNRIAgent(ctx, h)
@@ -271,12 +278,14 @@ var _ = Describe("nvml-mock node-wide NRI injection", Label("nri"), Ordered, fun
 					"an inherited InfiniBand node must not hide the mock GPUs from an annotated privileged pod")
 			})
 
-			// #1454. A node daemon that mounts the node's /sys and carries the
-			// opt-in label finds the simulated GPUs at /proc/driver/nvidia,
-			// read-only, on a profile with NIC slots. Without the label, on a
-			// profile without NIC slots, or with the NodeNetworkSurfaces gate
-			// off, it keeps the node's own /proc/driver, which on a Kind node
-			// has no nvidia entry.
+			// #1454. A node daemon that mounts the node's /sys and opts in, by
+			// the label or by matching the chart's pod selectors, finds the
+			// simulated GPUs at /proc/driver/nvidia, read-only, on a profile
+			// with NIC slots. A pod that opts in neither way, here one that
+			// carries a selector's key with another value, keeps the node's
+			// own /proc/driver, which on a Kind node has no nvidia entry; so
+			// does every pod on a profile without NIC slots or with the
+			// NodeNetworkSurfaces gate off.
 			It("shows the simulated GPUs at /proc/driver to selected node daemons", Label("host-sys"), func(ctx SpecContext) {
 				node := workers[0]
 				served := config.NodeNetworkSurfaces() && p.DeclaresNICSlots()
@@ -284,39 +293,41 @@ var _ = Describe("nvml-mock node-wide NRI injection", Label("nri"), Ordered, fun
 					waitProcfsHookServing(ctx, node.Container)
 				}
 
-				plain := nriHostSysWorkload("nri-host-sys-plain", node.Name, false)
+				plain := nriHostSysWorkload("nri-host-sys-plain", node.Name, nriHostSysNearMiss)
 				plainPod := applyNRIWorkload(ctx, h, plain.Render(), plain.Name)
 				res, err := h.Kube.ExecSh(ctx, plainPod, `test ! -e /proc/driver/nvidia`)
 				Expect(err).NotTo(HaveOccurred(),
-					"a pod without the opt-in label must keep the node's own /proc/driver:\n%s", res.Combined())
+					"a pod that does not opt in must keep the node's own /proc/driver:\n%s", res.Combined())
 
-				selected := nriHostSysWorkload("nri-host-sys-selected", node.Name, true)
-				selectedPod := applyNRIWorkload(ctx, h, selected.Render(), selected.Name)
-				if !served {
-					res, err := h.Kube.ExecSh(ctx, selectedPod, `test ! -e /proc/driver/nvidia`)
-					Expect(err).NotTo(HaveOccurred(),
-						"a profile without NIC slots, or the gate off, must not serve /proc/driver, even to a selected pod:\n%s", res.Combined())
-					return
-				}
-				res, err = h.Kube.ExecSh(ctx, selectedPod,
-					`ls /proc/driver/nvidia/gpus/*/information | wc -l`)
-				Expect(err).NotTo(HaveOccurred(), "list the GPUs at /proc/driver:\n%s", res.Combined())
-				Expect(strings.TrimSpace(res.Stdout)).To(Equal(strconv.Itoa(p.ExpectedGPUs())),
-					"a selected pod must find every simulated GPU at /proc/driver/nvidia")
-				res, err = h.Kube.ExecSh(ctx, selectedPod,
-					`grep -q '^Device Minor:' /proc/driver/nvidia/gpus/*/information &&
+				for _, optIn := range nriHostSysOptIns {
+					selected := nriHostSysWorkload("nri-host-sys-"+optIn.name, node.Name, optIn.labels)
+					selectedPod := applyNRIWorkload(ctx, h, selected.Render(), selected.Name)
+					if !served {
+						res, err := h.Kube.ExecSh(ctx, selectedPod, `test ! -e /proc/driver/nvidia`)
+						Expect(err).NotTo(HaveOccurred(),
+							"a profile without NIC slots, or the gate off, must not serve /proc/driver, even to a %s pod:\n%s", optIn.name, res.Combined())
+						continue
+					}
+					res, err = h.Kube.ExecSh(ctx, selectedPod,
+						`ls /proc/driver/nvidia/gpus/*/information | wc -l`)
+					Expect(err).NotTo(HaveOccurred(), "list the GPUs at /proc/driver of the %s pod:\n%s", optIn.name, res.Combined())
+					Expect(strings.TrimSpace(res.Stdout)).To(Equal(strconv.Itoa(p.ExpectedGPUs())),
+						"a %s pod must find every simulated GPU at /proc/driver/nvidia", optIn.name)
+					res, err = h.Kube.ExecSh(ctx, selectedPod,
+						`grep -q '^Device Minor:' /proc/driver/nvidia/gpus/*/information &&
 awk '$5 == "/proc/driver" { print $6 }' /proc/self/mountinfo | grep -q '^ro,' &&
 ! touch /proc/driver/nvidia/probe 2>/dev/null`)
-				Expect(err).NotTo(HaveOccurred(),
-					"/proc/driver must hold the GPUs' information and be mounted read-only:\n%s", res.Combined())
+					Expect(err).NotTo(HaveOccurred(),
+						"/proc/driver of the %s pod must hold the GPUs' information and be mounted read-only:\n%s", optIn.name, res.Combined())
+				}
 			})
 
-			// #1442. The same node daemon also finds the simulated PCI tree in
-			// the /sys it mounts: each GPU's function under bus/pci/devices,
+			// #1442. The same node daemons also find the simulated PCI tree in
+			// the /sys they mount: each GPU's function under bus/pci/devices,
 			// beside every one of the node's own, which an overlay that replaced
-			// the directory would lose. An unlabelled pod reads only the node's,
-			// and so does a selected one without NIC slots or with the
-			// NodeNetworkSurfaces gate off.
+			// the directory would lose. A pod that doesn't opt in reads only
+			// the node's, and so does a selected one without NIC slots or with
+			// the NodeNetworkSurfaces gate off.
 			It("merges the simulated PCI tree into selected node daemons' /sys", Label("host-sys"), func(ctx SpecContext) {
 				node := workers[0]
 				addrs := p.PCIAddresses()
@@ -328,33 +339,35 @@ awk '$5 == "/proc/driver" { print $6 }' /proc/self/mountinfo | grep -q '^ro,' &&
 					waitOnNode(ctx, node.Container, nriSysLayerReady, "the node agent never served the merged /sys")
 				}
 
-				plain := nriHostSysWorkload("nri-merged-sys-plain", node.Name, false)
+				plain := nriHostSysWorkload("nri-merged-sys-plain", node.Name, nriHostSysNearMiss)
 				plainPod := applyNRIWorkload(ctx, h, plain.Render(), plain.Name)
 				res, err := h.Kube.ExecSh(ctx, plainPod, absent)
 				Expect(err).NotTo(HaveOccurred(),
-					"a pod without the opt-in label must read only the node's own /sys:\n%s", res.Combined())
+					"a pod that does not opt in must read only the node's own /sys:\n%s", res.Combined())
 				res, err = h.Kube.ExecSh(ctx, plainPod, `ls -1 /sys/bus/pci/devices`)
 				Expect(err).NotTo(HaveOccurred(), "list the node's own PCI functions:\n%s", res.Combined())
 				hostFunctions := strings.Fields(res.Stdout)
 
-				selected := nriHostSysWorkload("nri-merged-sys-selected", node.Name, true)
-				selectedPod := applyNRIWorkload(ctx, h, selected.Render(), selected.Name)
-				if !served {
-					res, err := h.Kube.ExecSh(ctx, selectedPod, absent)
-					Expect(err).NotTo(HaveOccurred(),
-						"a profile without NIC slots, or the gate off, must not merge /sys, even for a selected pod:\n%s", res.Combined())
-					return
-				}
-				res, err = h.Kube.ExecSh(ctx, selectedPod, present+` &&
+				for _, optIn := range nriHostSysOptIns {
+					selected := nriHostSysWorkload("nri-merged-sys-"+optIn.name, node.Name, optIn.labels)
+					selectedPod := applyNRIWorkload(ctx, h, selected.Render(), selected.Name)
+					if !served {
+						res, err := h.Kube.ExecSh(ctx, selectedPod, absent)
+						Expect(err).NotTo(HaveOccurred(),
+							"a profile without NIC slots, or the gate off, must not merge /sys, even for a %s pod:\n%s", optIn.name, res.Combined())
+						continue
+					}
+					res, err = h.Kube.ExecSh(ctx, selectedPod, present+` &&
 grep -q '^[^ ]* [^ ]* [^ ]* [^ ]* /sys/bus/pci/devices ro,.* - overlay ' /proc/self/mountinfo &&
 ! touch /sys/bus/pci/devices/probe 2>/dev/null`)
-				Expect(err).NotTo(HaveOccurred(),
-					"a selected pod must find every simulated GPU function under a read-only bus/pci/devices overlay:\n%s", res.Combined())
-				if len(hostFunctions) > 0 {
-					res, err = h.Kube.ExecSh(ctx, selectedPod,
-						"for a in "+strings.Join(hostFunctions, " ")+"; do test -e /sys/bus/pci/devices/$a || { echo missing $a; exit 1; }; done")
 					Expect(err).NotTo(HaveOccurred(),
-						"a selected pod must still find every one of the node's own PCI functions:\n%s", res.Combined())
+						"a %s pod must find every simulated GPU function under a read-only bus/pci/devices overlay:\n%s", optIn.name, res.Combined())
+					if len(hostFunctions) > 0 {
+						res, err = h.Kube.ExecSh(ctx, selectedPod,
+							"for a in "+strings.Join(hostFunctions, " ")+"; do test -e /sys/bus/pci/devices/$a || { echo missing $a; exit 1; }; done")
+						Expect(err).NotTo(HaveOccurred(),
+							"a %s pod must still find every one of the node's own PCI functions:\n%s", optIn.name, res.Combined())
+					}
 				}
 			})
 
@@ -1255,17 +1268,30 @@ func nriWorkload(name string) pod.Spec {
 }
 
 // nriHostSysWorkload renders a node daemon that mounts the node's /sys, as
-// node_exporter or a topology agent does, with or without the opt-in label
-// the NRI plugin selects it by.
-func nriHostSysWorkload(name, node string, labelled bool) pod.Spec {
+// node_exporter or a topology agent does, with labels: none, the opt-in
+// label, or labels that match the chart's pod selectors.
+func nriHostSysWorkload(name, node string, labels map[string]string) pod.Spec {
 	spec := nriWorkload(name)
 	spec.Node = node
 	spec.ReadOnlyHostPaths = []string{"/sys"}
-	if labelled {
-		spec.Labels = map[string]string{nriHostSysLabel: "true"}
-	}
+	spec.Labels = labels
 	return spec
 }
+
+// nriHostSysOptIns are the two ways a node daemon opts in to the simulated
+// node: the host-sys label, or labels it already carries that match the
+// chart's pod selectors.
+var nriHostSysOptIns = []struct {
+	name   string
+	labels map[string]string
+}{
+	{"labelled", map[string]string{nriHostSysLabel: "true"}},
+	{"matched", map[string]string{nriHostSysSelectorKey: nriHostSysSelectorValue}},
+}
+
+// nriHostSysNearMiss opts in neither way: it carries the selector's key with
+// another value, so a plugin that matched on the key alone would serve it.
+var nriHostSysNearMiss = map[string]string{nriHostSysSelectorKey: "other"}
 
 // waitProcfsHookServing waits until the node agent has installed the procfs
 // hook on the node. The plugin adds the hook only to containers created after

@@ -915,6 +915,7 @@ namespace, on the pod IP where the kubelet reaches it.
 | `nri.imexChannelAnnotation` | `nvml-mock.nvidia.com/imex-channels` | Pod annotation; value `true` gives the pod the mock `/dev/nvidia-caps-imex-channels/channel0` node the node agent stages on multi-node NVLink profiles (none on other profiles), and nothing else. Same trust boundary as `nri.deviceAnnotation` |
 | `nri.infinibandAnnotation` | `nvml-mock.nvidia.com/infiniband` | Pod annotation; value `true` gives the pod the overlay with the mock InfiniBand tools active (`MOCK_IB=full`). Without mock GPUs unless the pod also selects them. Same trust boundary as `nri.deviceAnnotation` |
 | `nri.excludedNamespaces` | `[]` | Extra namespaces to skip. The release namespace and `kube-system` are always excluded |
+| `nri.hostSys.podSelectors` | `[]` | Kubernetes label selectors for node daemons whose charts can't add the `nvml-mock.nvidia.com/host-sys` label: a pod that mounts the node's `/sys` and matches one gets the simulated node there. See [Node daemons that read the node](components/nri-plugin.md#node-daemons-that-read-the-node) |
 | `nri.healthPort` | `8080` | Port serving `/healthz` and `/readyz`. Bound only in the pod's network namespace — this DaemonSet does not use `hostNetwork`, so nothing is exposed on the node |
 | `nri.readinessProbe` | `/readyz`, `periodSeconds: 10`, `failureThreshold: 2` | Detects that the node has stopped injecting. Set to `null` to drop. See [NRI plugin failure modes](#nri-plugin-failure-modes) |
 | `nri.livenessProbe` | `/healthz`, `periodSeconds: 10`, `failureThreshold: 3` | Restarts a wedged plugin. Threshold follows containerd's `plugin_request_timeout`; do not tune the two independently. Set to `null` to drop |
@@ -958,8 +959,9 @@ five attributes its PCI source treats as mandatory. Only visibility is missing,
 and nothing nvml-mock can do supplies it without editing a third party's
 DaemonSet, which is why the local source is the route the chart uses. The
 exception is a selected node daemon on a profile with NIC slots: an NFD worker
-that carries the `nvml-mock.nvidia.com/host-sys` label gets the simulated
-functions in the `bus/pci/devices` it mounts; see [the merged `/sys`](components/nri-plugin.md#the-merged-sys).
+that carries the `nvml-mock.nvidia.com/host-sys` label, or matches
+`nri.hostSys.podSelectors` by the labels its chart already sets, gets the
+simulated functions in the `bus/pci/devices` it mounts; see [the merged `/sys`](components/nri-plugin.md#the-merged-sys).
 
 Writing a feature file rather than the label is why the DaemonSet needs no
 cluster RBAC: the only API call in the pod is the node agent recording Events

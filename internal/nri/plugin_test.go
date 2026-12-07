@@ -5,11 +5,14 @@ package nri
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/health"
 )
 
 // A runtime that is down, as containerd is while the container toolkit
@@ -62,4 +65,36 @@ func TestReregisterWarningsAreThrottled(t *testing.T) {
 	require.False(t, warnings.allow(start.Add(reregisterInterval)))
 	require.False(t, warnings.allow(start.Add(reregisterWarnInterval-time.Millisecond)))
 	require.True(t, warnings.allow(start.Add(reregisterWarnInterval)))
+}
+
+// Ignored host /sys pod selectors show as their own /readyz component and
+// never fail the probe: GPU injection and the other ways to opt in still
+// work. The probe's own verdict and reason stay those of injection.
+func TestIgnoredPodSelectorsShowAsAComponent(t *testing.T) {
+	t.Parallel()
+	cfg := DefaultConfig()
+	cfg.InvalidHostSysPodSelectors = errors.New("host /sys pod selector 0 {}: bad")
+	plugin := NewPlugin(cfg)
+	plugin.health.setRegistered(true)
+	readiness := plugin.Readiness()
+	require.True(t, readiness.OK, "ignored selectors must not fail readiness")
+	require.Equal(t, health.Probe{Reason: "ignored: host /sys pod selector 0 {}: bad"},
+		readiness.Components[HostSysPodSelectorsComponent])
+
+	// When the node agent keeps it from injecting, the probe fails for that
+	// reason, not the selectors'.
+	cfg.AgentStagedURL = "http://127.0.0.1:1/stagedz"
+	cfg.StagingLockPath = filepath.Join(t.TempDir(), "missing", "staging.lock")
+	plugin = NewPlugin(cfg)
+	plugin.health.setRegistered(true)
+	readiness = plugin.Readiness()
+	require.False(t, readiness.OK)
+	require.Contains(t, readiness.Reason, "not injecting new containers: ")
+	require.Contains(t, readiness.Components, HostSysPodSelectorsComponent)
+
+	plugin = NewPlugin(DefaultConfig())
+	plugin.health.setRegistered(true)
+	readiness = plugin.Readiness()
+	require.True(t, readiness.OK)
+	require.Empty(t, readiness.Components, "valid configuration adds no component")
 }

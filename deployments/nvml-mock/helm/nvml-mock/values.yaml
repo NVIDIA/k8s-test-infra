@@ -420,6 +420,14 @@ nri:
   imexChannelAnnotation: nvml-mock.nvidia.com/imex-channels
   # -- Namespaces excluded from NRI injection.
   excludedNamespaces: []
+  # Node daemons that read the node through a hostPath /sys and opt in get the
+  # simulated node. See docs/components/nri-plugin.md#node-daemons-that-read-the-node.
+  hostSys:
+    # -- Kubernetes label selectors (matchLabels, matchExpressions) for pods
+    # selected as if they carried `nvml-mock.nvidia.com/host-sys: "true"`, for
+    # charts that cannot add it. The label set to "false" still keeps a pod out.
+    # Empty selects none. Example: `[{matchLabels: {app.kubernetes.io/name: node-inventory}}]`.
+    podSelectors: []
   # -- NRI plugin resource requests; limits are unset by default.
   # Requests only: the plugin runs on every node by default, and no limit is set
   # until its usage under load has been measured.

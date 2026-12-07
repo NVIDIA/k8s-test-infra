@@ -31,6 +31,10 @@ type Config struct {
 	// lists none.
 	StalePortsPath string
 	Inject         inject.Config
+	// InvalidHostSysPodSelectors names the configured host /sys pod
+	// selectors that were ignored; nil when there are none. NewPlugin shows
+	// it as a /readyz component that never fails the probe.
+	InvalidHostSysPodSelectors error
 }
 
 // DefaultConfig returns the registration identity used when no flag overrides
