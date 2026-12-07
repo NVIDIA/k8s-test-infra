@@ -255,9 +255,12 @@ func TestNothingRunsWithoutEthernetPortsOrWithTheGateOff(t *testing.T) {
 		state   *agent.State
 		reason  string
 	}{
-		"gate off":   {false, ethernetState(), "off: the NodeNetworkSurfaces feature gate is off"},
-		"no slots":   {true, &agent.State{}, "off: the profile declares no NIC slots"},
-		"InfiniBand": {true, &agent.State{NetworkSurfaces: true, NICs: nicstate.NICs{Instances: []nicstate.Instance{{Slot: "nic0"}}}}, "off: no Ethernet ports, the node's NICs run InfiniBand"},
+		"gate off": {false, ethernetState(), "off: the NodeNetworkSurfaces feature gate is off"},
+		"no slots": {true, &agent.State{}, "off: the profile declares no NIC slots"},
+		// A rejected declaration with nothing kept: the surfaces are on, so
+		// the reason comes from the NICs, not from the slots.
+		"no NICs resolved": {true, &agent.State{NetworkSurfaces: true}, "off: no NICs resolved; see the nics component"},
+		"InfiniBand":       {true, &agent.State{NetworkSurfaces: true, NICs: nicstate.NICs{Instances: []nicstate.Instance{{Slot: "nic0"}}}}, "off: no Ethernet ports, the node's NICs run InfiniBand"},
 	} {
 		t.Run(caseName, func(t *testing.T) {
 			t.Parallel()
@@ -474,6 +477,14 @@ func TestAPortThatJoinsTheFileLaterRequeues(t *testing.T) {
 	fake.set("enP22p1s0f0np0", nil)
 	require.Eventually(t, func() bool { return fake.creates("enP22p1s0f0np0") == 2 }, time.Second, time.Millisecond)
 	require.Never(t, requeued, 50*time.Millisecond, time.Millisecond, "the file still lists it")
+
+	// A leftover link beside a deleted port takes a reconcile to remove,
+	// which lists the same ports.
+	fake.set("enpstray", &link{MAC: "02:00:00:00:00:99", Paired: true})
+	fake.set("enP22p1s0f0np0", nil)
+	require.Eventually(t, func() bool { return !slices.Contains(fake.names(), "enpstray") }, time.Second, time.Millisecond)
+	require.Equal(t, 3, fake.creates("enP22p1s0f0np0"))
+	require.Never(t, requeued, 50*time.Millisecond, time.Millisecond, "a reconcile that leaves the file as it was")
 }
 
 // Without the agent's board, the netdev component would never reach /readyz.

@@ -245,6 +245,10 @@ func (s *Simulator) desired(state *agent.State) ([]liveports.Port, string) {
 		return nil, "off: the NodeNetworkSurfaces feature gate is off"
 	case !state.NetworkSurfaces:
 		return nil, "off: the profile declares no NIC slots"
+	case state.NICs.Empty():
+		// A rejected declaration with nothing kept leaves the surfaces on
+		// but empty; the nics component says why.
+		return nil, "off: no NICs resolved; see the nics component"
 	}
 	var ports []liveports.Port
 	for _, nd := range state.NICs.Netdevs {

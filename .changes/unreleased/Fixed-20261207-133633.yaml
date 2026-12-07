@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  node-agent: on a node whose NIC declaration was rejected with no earlier one kept, the `netdev` component of /readyz no longer says the node's NICs run InfiniBand; it says no NICs resolved and points to the `nics` component.
+time: 2026-12-07T20:36:33Z
+custom:
+  Issue: "1540"
