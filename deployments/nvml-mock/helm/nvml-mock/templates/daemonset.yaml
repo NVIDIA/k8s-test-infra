@@ -14,11 +14,11 @@ could hold the lock and stall staging. */}}
 while the NodeNetworkSurfaces feature gate is on ($netdev), listens here for
 lldpcli on the node. */}}
 {{- $lldpdSocketDir := "/run/nvml-mock/lldpd" }}
-{{- /* dig: an upgrade with --reuse-values renders without the key. */}}
 {{- /* The NRI plugin lists here the running selected containers that need a
 restart to see their re-created ports; the node agent records it as an Event. */}}
 {{- $staleDir := "/run/nvml-mock-stale" }}
 {{- $stalePorts := and .Values.nri.enabled (include "nvml-mock.mergedSys" .) }}
+{{- /* dig: an upgrade with --reuse-values renders without the key. */}}
 {{- $rdmaModules := and .Values.nri.enabled (include "nvml-mock.mergedSys" .) (dig "rdmaModules" "load" true (.Values.nodeAgent | default dict)) }}
 {{- $nriImageOverride := .Values.nri.image | default dict }}
 {{- $nriImage := mergeOverwrite (deepCopy .Values.image) $nriImageOverride }}

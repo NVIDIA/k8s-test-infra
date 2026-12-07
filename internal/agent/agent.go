@@ -180,9 +180,6 @@ func (a *Agent) Readiness() health.Probe {
 	return probe
 }
 
-// Board returns the board whose components Readiness shows.
-func (a *Agent) Board() *health.Board { return a.board }
-
 // Run starts the agent and blocks until ctx is cancelled or a required component
 // fails. On return it executes a best-effort Revoke → Discard teardown.
 func (a *Agent) Run(ctx context.Context) error {

@@ -151,9 +151,6 @@ func startCommand() *cli.Command {
 				Usage:   "withhold fabric readiness for this long, simulating NVSwitch registration latency",
 				Sources: cli.EnvVars("MOCK_FABRICMANAGER_INIT_DELAY"),
 			},
-			// Empty disables the gate; the chart sets it when NRI is enabled.
-			// It must sit outside the injected overlay, or any workload could
-			// hold the lock and stall staging.
 			// The node's /lib/modules must be mounted at the same path.
 			&cli.BoolFlag{
 				Name:    "load-rdma-modules",
@@ -165,6 +162,9 @@ func startCommand() *cli.Command {
 				Sources: cli.EnvVars("MOKKA_STALE_PORTS_PATH"),
 				Usage:   "file where the NRI plugin lists the running selected containers that need a restart to see their re-created ports; each change is a Warning Event ('' watches none)",
 			},
+			// Empty disables the gate; the chart sets it when NRI is enabled.
+			// It must sit outside the injected overlay, or any workload could
+			// hold the lock and stall staging.
 			&cli.StringFlag{
 				Name:    "staging-lock-path",
 				Sources: cli.EnvVars("MOKKA_AGENT_STAGING_LOCK_PATH"),
