@@ -298,7 +298,7 @@ func TestNUMAProblems(t *testing.T) {
 		"BlueField-4 listed": {func(cs []NUMAComplex) []NUMAComplex {
 			cs[1].NICs = append(cs[1].NICs, "000d:41:00.1")
 			return cs
-		}, "BlueField-4 function 000d:41:00.1 is listed on NUMA node 1, but the pinned rdma_topo doesn't know 15b3:a2df"},
+		}, "BlueField-4 function 000d:41:00.1 is listed on NUMA node 1; the table expects rdma_topo to leave BlueField-4 out"},
 		"GPU on the wrong NUMA node": {func(cs []NUMAComplex) []NUMAComplex {
 			cs[0].GPUs = []string{"0002:c1:00.0"}
 			cs[1].GPUs = append(cs[1].GPUs, "0002:81:00.0")

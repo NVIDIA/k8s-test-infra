@@ -86,13 +86,13 @@ var _ = Describe("rdma_topo topology on gb300", Label("rdma-topo"), Ordered, fun
 	})
 })
 
-// On a vrnvl72 node no NIC shares a PCIe switch with a GPU and there is no
-// Data Direct function, so rdma_topo reads the tree as NUMA-based: it lists
-// one complex per NUMA node, with that node's GPUs and ConnectX-9 functions,
-// rather than NIC-GPU pairs. The pinned release doesn't know the BlueField-4
-// (15b3:a2df), so its functions are in no complex; a release that knows it
-// fails the spec until the table says where rdma_topo puts them. It runs in
-// the vrnvl72 leg with the NodeNetworkSurfaces gate on and skips elsewhere.
+// A vrnvl72 node has no Data Direct function and its GPUs sit directly on root
+// ports, so rdma_topo reads the tree as NUMA-based: it lists one complex per
+// NUMA node, with that node's GPUs and ConnectX-9 functions, rather than
+// NIC-GPU pairs. rdma_topo groups only ConnectX NIC functions, and v66.0
+// doesn't classify the BlueField-4 (15b3:a2df), so its functions are in no
+// complex; a release that counts it as a ConnectX NIC fails the spec. It runs
+// in the vrnvl72 leg with the NodeNetworkSurfaces gate on and skips elsewhere.
 var _ = Describe("rdma_topo topology on vrnvl72", Label("rdma-topo"), Ordered, func() {
 	var (
 		h      *harness.Harness
@@ -121,10 +121,10 @@ var _ = Describe("rdma_topo topology on vrnvl72", Label("rdma-topo"), Ordered, f
 	})
 })
 
-// setupRDMATopo skips unless the run selects profile alone, why being the
-// reason, with the NodeNetworkSurfaces gate on. Otherwise it fetches the
-// pinned rdma_topo and returns the cluster, the script and the simulated
-// nodes.
+// setupRDMATopo skips the spec unless the run selects only profile and the
+// NodeNetworkSurfaces gate is on. When it skips for the profile, it gives why
+// as the reason. Otherwise it fetches the pinned rdma_topo and returns the
+// cluster, the script's path and the simulated nodes.
 func setupRDMATopo(ctx SpecContext, profile, why string) (*harness.Harness, string, []rdmaTopoNode) {
 	GinkgoHelper()
 	if !slices.Equal(config.SelectedProfileNames(), []string{profile}) {

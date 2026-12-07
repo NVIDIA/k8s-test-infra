@@ -189,8 +189,9 @@ type NUMAComplex struct {
 }
 
 // ParseNUMATopology parses the output of `rdma_topo topology -j` on a tree it
-// reads as NUMA-based. It rejects the pairs shape, which would otherwise
-// decode into complexes on NUMA node 0 with no GPU.
+// reads as NUMA-based. It rejects the pairs shape: decoded as complexes, each
+// pair would become a complex with no GPU and one NIC function, on that NIC's
+// own NUMA node.
 func ParseNUMATopology(out []byte) ([]NUMAComplex, error) {
 	if err := checkShape(out, "NUMA-based complex", []string{"numa_node", "gpu_bdfs"},
 		[]string{"rdma_dma_bdf", "gpu_bdf"}); err != nil {
@@ -348,9 +349,10 @@ func gpuProblem(n gb300.Node, nic, slot, gpu string, table map[string]int) strin
 
 // NUMAProblems lists every way complexes differ from the NUMA groups n gives
 // a vrnvl72 node: one complex per NUMA node, holding the GPUs and ConnectX-9
-// functions on that node and nothing else. The pinned rdma_topo doesn't know
-// the BlueField-4 (15b3:a2df), so a BlueField-4 function in a complex is a
-// problem too. Each address is placed by the vrnvl72 table at the address the
+// functions on that node and nothing else. rdma_topo groups only ConnectX NIC
+// functions, and v66.0 doesn't classify the BlueField-4 (15b3:a2df), so a
+// BlueField-4 function in a complex is a problem too: a release that counts it
+// as a ConnectX NIC fails here. Each address is placed by the vrnvl72 table at the address the
 // node renders, as rdma_topo reads only the PCI tree, and never by Mokka's
 // NIC declaration.
 func NUMAProblems(n vrnvl72.NUMANode, complexes []NUMAComplex) []string {
@@ -405,9 +407,10 @@ func numaPlaces(n vrnvl72.NUMANode) map[string]numaPlace {
 	return want
 }
 
-// appendListing appends to out how the function at raw, which rdma_topo lists
-// as got, differs from where want places it, if it does, and records it in
-// listed.
+// appendListing checks one function that rdma_topo lists: raw is its address
+// as rdma_topo prints it, and got is its kind and NUMA node. It records the
+// address in listed, and appends a problem to out if the function was already
+// listed or is not where want places it.
 func appendListing(out []string, want map[string]numaPlace, listed map[string]bool, got numaPlace, raw string) []string {
 	addr := gb300.NormalizeBusID(raw)
 	if listed[addr] {
@@ -426,8 +429,8 @@ func appendListing(out []string, want map[string]numaPlace, listed map[string]bo
 func listingProblem(addr string, got, w numaPlace) string {
 	switch {
 	case got.kind == kindNIC && w.kind == kindBlueField4:
-		return fmt.Sprintf("BlueField-4 function %s is listed on NUMA node %d, but the pinned rdma_topo "+
-			"doesn't know 15b3:a2df", addr, got.node)
+		return fmt.Sprintf("BlueField-4 function %s is listed on NUMA node %d; the table expects rdma_topo "+
+			"to leave BlueField-4 out", addr, got.node)
 	case got.kind == kindGPU && w.kind != kindGPU:
 		return fmt.Sprintf("GPU %s on NUMA node %d is not one of the tray's GPUs", addr, got.node)
 	case got.kind == kindNIC && w.kind != kindConnectX9:

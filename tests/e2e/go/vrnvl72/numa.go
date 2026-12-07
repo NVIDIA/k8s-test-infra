@@ -41,8 +41,9 @@ type NUMANode struct {
 	Groups map[int]NUMAGroup
 }
 
-// NewNUMANode is NUMAGroups with each address moved as moves, the node agent's
-// record of the domains it renders as others, says.
+// NewNUMANode returns NUMAGroups at the addresses one node renders. moves is
+// the node agent's record of domain moves: it maps each captured PCI domain
+// that the node renders under another number to that number.
 func NewNUMANode(moves map[string]string) NUMANode {
 	n := NUMANode{Groups: make(map[int]NUMAGroup, len(NUMAGroups))}
 	for node, g := range NUMAGroups {
