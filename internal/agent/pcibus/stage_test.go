@@ -602,6 +602,40 @@ func TestWithNICs_AddressWithoutIdentityIsTaken(t *testing.T) {
 	require.ErrorContains(t, err, "claimed twice")
 }
 
+// A GPU the NIC state places in another root complex than the GPUs' tree
+// does fails the NIC tree, rather than getting a parent in that other one.
+func TestWithNICs_GPUInAnotherRootComplex(t *testing.T) {
+	t.Parallel()
+	topo := &pcisysfs.PCIeTopology{RootComplexes: []pcisysfs.RootComplex{
+		{ID: "pci0000:00", Devices: []string{"0000:07:00.0"}},
+	}}
+	ids := map[string]pcisysfs.PCI{"0000:07:00.0": {BusID: "0000:07:00.0"}}
+	nics := nicState().NICs
+	nics.GPUs = []nicstate.GPU{{Index: 0, Address: "0000:07:00.0", RootComplex: "pci0002:00"}}
+
+	_, _, err := withNICs(topo, ids, &nics, func(agent.RootComplex) string { return "" })
+	require.ErrorContains(t, err, "is not in pci0002:00")
+}
+
+// A NIC function whose parent sits in another domain fails the NIC tree, and
+// the GPUs render alone.
+func TestStageSysfs_NICParentInAnotherDomainFailsOpen(t *testing.T) {
+	h := testHost(t)
+	sim := New(h, Options{})
+	state := nicState()
+	state.NICs.Functions[0].Parent = state.Devices[0].PCIBusID
+	require.NoError(t, sim.Stage(t.Context(), state))
+	require.Contains(t, sim.Reason(), "is not a function of")
+
+	entries, err := os.ReadDir(h.RootPath(pcisysfs.PCIDevicesRelPath))
+	require.NoError(t, err)
+	require.Len(t, entries, len(state.Devices))
+	class, err := os.ReadFile(h.RootPath(pcisysfs.PCIDevicesRelPath, strings.ToLower(state.Devices[0].PCIBusID), "class"))
+	require.NoError(t, err)
+	require.Equal(t, "0x030200\n", string(class), "the GPU renders")
+	require.NoDirExists(t, h.RootPath(pcisysfs.PCIDevicesRelPath, "0002:03:00.0"))
+}
+
 // With no GPU tree, nothing serves a PCI tree, so the NIC functions render
 // none.
 func TestStageSysfs_NICsWithoutGPUsRenderNoTree(t *testing.T) {

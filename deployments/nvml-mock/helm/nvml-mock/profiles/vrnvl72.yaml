@@ -667,15 +667,15 @@ nics:
   # as parents.
   rootPorts:
     - {address: "0001:00:00.0", rootComplex: pci0001:00, id: {vendorID: "10de", deviceID: "2f95"}}
-    - {address: "0002:80:00.0", rootComplex: pci0002:80}
-    - {address: "0002:c0:00.0", rootComplex: pci0002:c0}
+    - {address: "0002:80:00.0", rootComplex: pci0002:80, id: {vendorID: "10de", deviceID: "2f98"}}
+    - {address: "0002:c0:00.0", rootComplex: pci0002:c0, id: {vendorID: "10de", deviceID: "2f98"}}
     - {address: "0003:00:00.0", rootComplex: pci0003:00, id: {vendorID: "10de", deviceID: "2f95"}}
     - {address: "0004:00:00.0", rootComplex: pci0004:00, id: {vendorID: "10de", deviceID: "2f95"}}
     - {address: "0005:40:00.0", rootComplex: pci0005:40, id: {vendorID: "10de", deviceID: "2f96"}}
     - {address: "0006:00:00.0", rootComplex: pci0006:00, id: {vendorID: "10de", deviceID: "2f95"}}
     - {address: "0009:00:00.0", rootComplex: pci0009:00, id: {vendorID: "10de", deviceID: "2f95"}}
-    - {address: "000a:80:00.0", rootComplex: pci000a:80}
-    - {address: "000a:e0:00.0", rootComplex: pci000a:e0}
+    - {address: "000a:80:00.0", rootComplex: pci000a:80, id: {vendorID: "10de", deviceID: "2f98"}}
+    - {address: "000a:e0:00.0", rootComplex: pci000a:e0, id: {vendorID: "10de", deviceID: "2f98"}}
     - {address: "000b:00:00.0", rootComplex: pci000b:00, id: {vendorID: "10de", deviceID: "2f95"}}
     - {address: "000c:00:00.0", rootComplex: pci000c:00, id: {vendorID: "10de", deviceID: "2f95"}}
     - {address: "000d:40:00.0", rootComplex: pci000d:40, id: {vendorID: "10de", deviceID: "2f96"}}

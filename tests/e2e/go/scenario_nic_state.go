@@ -86,20 +86,30 @@ func deployedDocument(ctx context.Context, h *harness.Harness) []byte {
 	return []byte(doc)
 }
 
-// nicPCI is what the NIC functions add to the rendered PCI tree: how many
-// there are, and how many root complexes they are in that no GPU is.
+// nicPCI is what the NIC tree adds to the rendered PCI tree: how many
+// functions (root ports, NIC switch ports and NIC functions), and how many
+// root complexes they are in that no GPU is.
 func nicPCI(nics nicstate.NICs) (functions, roots int) {
 	gpuRoots := map[string]bool{}
 	for _, g := range nics.GPUs {
 		gpuRoots[g.RootComplex] = true
 	}
 	nicRoots := map[string]bool{}
-	for _, f := range nics.Functions {
-		if !gpuRoots[f.RootComplex] {
-			nicRoots[f.RootComplex] = true
+	add := func(rc string) {
+		if !gpuRoots[rc] {
+			nicRoots[rc] = true
 		}
 	}
-	return len(nics.Functions), len(nicRoots)
+	for _, rp := range nics.RootPorts {
+		add(rp.RootComplex)
+	}
+	for _, b := range nics.Bridges {
+		add(b.RootComplex)
+	}
+	for _, f := range nics.Functions {
+		add(f.RootComplex)
+	}
+	return len(nics.RootPorts) + len(nics.Bridges) + len(nics.Functions), len(nicRoots)
 }
 
 // waitNoNICError waits until every node agent's /readyz is OK and names no
@@ -179,11 +189,7 @@ func requirePCIDomainsMoved(ctx context.Context, h *harness.Harness, pod kube.Po
 		return
 	}
 
-	// A node that moved nothing has no record.
-	res, err := h.Kube.ExecSh(ctx, pod, "cat "+recordPath+" 2>/dev/null || true")
-	Expect(err).NotTo(HaveOccurred(), res.Combined())
-	var record pcidomain.Record
-	Expect(yaml.Unmarshal([]byte(res.Stdout), &record)).To(Succeed(), res.Stdout)
+	record := pciDomainRecord(ctx, h, pod)
 	moved := pcidomain.MapOf(agent.PCIDomainState{Remaps: record.Remaps})
 	AddReportEntry("PCI domains moved on "+node, record.Remaps)
 	for _, remap := range record.Remaps {
@@ -211,4 +217,81 @@ func requirePCIDomainsMoved(ctx context.Context, h *harness.Harness, pod kube.Po
 	for _, f := range renderedNICs(ctx, h, "").Functions {
 		Expect(rendered).To(ContainElement(moved.Addr(f.Address)), "NIC function declared at %s", f.Address)
 	}
+}
+
+// pciDomainRecord is the record of the PCI domains the node agent on pod's
+// node moved; empty when it moved none.
+func pciDomainRecord(ctx context.Context, h *harness.Harness, pod kube.PodRef) pcidomain.Record {
+	GinkgoHelper()
+	// A node that moved nothing has no record.
+	res, err := h.Kube.ExecSh(ctx, pod, "cat "+recordPath+" 2>/dev/null || true")
+	Expect(err).NotTo(HaveOccurred(), res.Combined())
+	var record pcidomain.Record
+	Expect(yaml.Unmarshal([]byte(res.Stdout), &record)).To(Succeed(), res.Stdout)
+	return record
+}
+
+// requireNICsBelowTheirParents checks the NIC tree pod sees: every NIC
+// function, switch port and rendered GPU sits below the port the deployed
+// document puts it under, so a consumer that walks up from a NIC finds the
+// switch it shares with a GPU, and a function with VPD has a vpd file only
+// root can read. The unit tests decode the VPD; the pod may not read it.
+func requireNICsBelowTheirParents(ctx context.Context, h *harness.Harness, pod kube.PodRef) {
+	GinkgoHelper()
+	nics := renderedNICs(ctx, h, "")
+	if len(nics.Functions) == 0 {
+		Skip("the node renders no NIC functions")
+	}
+	moved := pcidomain.MapOf(agent.PCIDomainState{Remaps: pciDomainRecord(ctx, h, pod).Remaps})
+
+	res, err := h.Kube.ExecSh(ctx, pod, "for d in "+assertions.PCIDevicesDir+"/*; do "+
+		`p=$(readlink -f "$d"); p=${p%/*}; echo "${d##*/} ${p##*/}"; done`)
+	Expect(err).NotTo(HaveOccurred(), res.Combined())
+	parents := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
+		if f := strings.Fields(line); len(f) == 2 {
+			parents[f[0]] = f[1]
+		}
+	}
+	for addr, parent := range wantParents(&nics, moved, parents) {
+		Expect(parents).To(HaveKeyWithValue(addr, parent), "%s sits below %s", addr, parent)
+	}
+	for _, f := range nics.Functions {
+		if len(f.VPD) > 0 {
+			requireRootOnlyVPD(ctx, h, pod, moved.Addr(f.Address))
+		}
+	}
+}
+
+// wantParents is the parent the deployed document gives each NIC function,
+// switch port and rendered GPU, at its rendered address.
+func wantParents(nics *nicstate.NICs, moved pcidomain.Map, rendered map[string]string) map[string]string {
+	want := map[string]string{}
+	for _, b := range nics.Bridges {
+		want[moved.Addr(b.Address)] = moved.Addr(b.Parent)
+	}
+	for _, f := range nics.Functions {
+		if f.Parent != "" {
+			want[moved.Addr(f.Address)] = moved.Addr(f.Parent)
+		}
+	}
+	for _, g := range nics.GPUs {
+		// A GPU GPU_COUNT leaves out isn't rendered.
+		if addr := strings.ToLower(moved.Addr(g.Address)); g.Parent != "" && rendered[addr] != "" {
+			want[addr] = strings.ToLower(moved.Addr(g.Parent))
+		}
+	}
+	return want
+}
+
+// requireRootOnlyVPD checks that the function at addr has a vpd file only root
+// can read, and that it isn't empty.
+func requireRootOnlyVPD(ctx context.Context, h *harness.Harness, pod kube.PodRef, addr string) {
+	GinkgoHelper()
+	st, err := h.Kube.ExecSh(ctx, pod, "stat -c '%a %s' "+assertions.PCIDevicesDir+"/"+addr+"/vpd")
+	Expect(err).NotTo(HaveOccurred(), st.Combined())
+	fields := strings.Fields(st.Stdout)
+	Expect(fields).To(HaveLen(2), st.Stdout)
+	Expect(fields[0]).To(Equal("600"), "%s/vpd mode", addr)
+	Expect(fields[1]).NotTo(Equal("0"), "%s/vpd is empty", addr)
 }
