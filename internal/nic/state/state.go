@@ -237,6 +237,9 @@ type Netdev struct {
 	// driver gives it, such as p0; IPoIB netdevs have none.
 	Port         string
 	PhysPortName string
+	// DevPort is dev_port: the port's index on its function after the first
+	// for an IPoIB netdev, 0 for the rest.
+	DevPort int32
 	// LinkLayer is Ethernet or InfiniBand (IPoIB).
 	LinkLayer string
 	// Address is the hardware address: a MAC on Ethernet, 20 bytes ending

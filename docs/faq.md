@@ -74,7 +74,8 @@ to exercise a consumer that reads memory pressure. See
 ## Which kernel modules does `lsmod` show?
 
 `nvidia`, `nvidia_uvm`, `nvidia_modeset`, `gdrdrv` and `nvidia_fs`, plus
-`nvidia_peermem` and `mlx5_core` where InfiniBand is enabled.
+`nvidia_peermem` and `mlx5_core` where the node shows RDMA devices: InfiniBand
+is enabled, or its NIC slots render any device, RoCE included.
 `/sys/module/nvidia/refcnt` exists too, and the node's own modules stay visible
 beside the simulated ones.
 

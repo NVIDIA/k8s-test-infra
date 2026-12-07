@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
 )
 
 // surfaces is what a container observably received, reduced to the parts the
@@ -59,7 +61,7 @@ func observe(adjustment Adjustment) surfaces {
 func stageHCA(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(root, ibRelPath, "sys/class/infiniband/mlx5_0"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, ibroot.LegacyRelPath, "sys/class/infiniband/mlx5_0"), 0o755))
 	return root
 }
 

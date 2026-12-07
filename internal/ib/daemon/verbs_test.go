@@ -91,3 +91,48 @@ func TestSynthesizeVerbsWrite_QueryDevice(t *testing.T) {
 	require.GreaterOrEqual(t, len(resp), 132, "phys_port_cnt: len=%d", len(resp))
 	require.Equal(t, byte(1), resp[131], "phys_port_cnt")
 }
+
+// A NIC slot's device may have two ports and another name than mlx5_N: verbs
+// resolves uverbsN through its ibdev file, counts both ports, and answers for
+// the port asked.
+func TestVerbs_MultiPortDevice(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	write := func(rel, v string) {
+		full := filepath.Join(root, rel)
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		require.NoError(t, os.WriteFile(full, []byte(v+"\n"), 0o644))
+	}
+	write("sys/class/infiniband_verbs/uverbs0/ibdev", "ibp_0")
+	write("sys/class/infiniband/ibp_0/ports/1/lid", "0x0011")
+	write("sys/class/infiniband/ibp_0/ports/1/link_layer", "InfiniBand")
+	write("sys/class/infiniband/ibp_0/ports/2/lid", "0x0000")
+	write("sys/class/infiniband/ibp_0/ports/2/link_layer", "Ethernet")
+	srv := &Server{cfg: Config{IBRoot: root}}
+
+	ca, err := srv.uverbsDevice("uverbs0")
+	require.NoError(t, err)
+	require.Equal(t, "ibp_0", ca)
+	ca, err = srv.uverbsDevice("uverbs3")
+	require.NoError(t, err)
+	require.Equal(t, "mlx5_3", ca, "no ibdev file: the legacy name")
+
+	h := &verbsHandle{caName: "ibp_0"}
+	cmd := make([]byte, 16)
+	binary.LittleEndian.PutUint32(cmd, ibUVCmdQueryDevice)
+	resp, err := srv.synthesizeVerbsWrite(h, cmd)
+	require.NoError(t, err)
+	require.Equal(t, byte(2), resp[131], "phys_port_cnt")
+
+	for port, want := range map[byte]struct {
+		lid   uint32
+		layer byte
+	}{1: {0x11, 1}, 2: {0, 2}} {
+		binary.LittleEndian.PutUint32(cmd, ibUVCmdQueryPort)
+		cmd[12] = port
+		resp, err := srv.synthesizeVerbsWrite(h, cmd)
+		require.NoError(t, err)
+		require.Equal(t, want.lid, binary.LittleEndian.Uint32(resp[4:8]), "port %d LID", port)
+		require.Equal(t, want.layer, resp[31], "port %d link layer", port)
+	}
+}

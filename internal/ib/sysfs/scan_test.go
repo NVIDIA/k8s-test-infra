@@ -107,3 +107,22 @@ func TestScan_RenderedTree(t *testing.T) {
 	}
 	require.True(t, mlx0, "mlx5_0 not found in %+v", ports)
 }
+
+// A declaration may name its devices with another RDMA prefix: Scan finds
+// them by the class, not by the mlx5_ name.
+func TestScan_AnyDeviceName(t *testing.T) {
+	root := t.TempDir()
+	for dev, guid := range map[string]string{"mlx5_0": "0xa088c20300ab0001", "ibp_0": "0xa088c20300ab0003"} {
+		dir := filepath.Join(root, "sys/class/infiniband", dev, "ports/1")
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "port_guid"), []byte(guid+"\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "lid"), []byte("0x0300\n"), 0o644))
+	}
+	ports, err := Scan(root)
+	require.NoError(t, err)
+	names := make([]string, 0, len(ports))
+	for _, p := range ports {
+		names = append(names, p.CAName)
+	}
+	require.ElementsMatch(t, []string{"mlx5_0", "ibp_0"}, names)
+}

@@ -31,6 +31,9 @@ var smMasterRE = regexp.MustCompile(`(?i)SMINFO_MASTER|state 3`)
 // discovered CA.
 var caGUIDRE = regexp.MustCompile(`(?im)^caguid=`)
 
+// caGUIDValueRE captures the node GUID of each Ca record ibnetdiscover prints.
+var caGUIDValueRE = regexp.MustCompile(`(?im)^caguid=(0x[0-9a-f]{16})`)
+
 // ibNetDiscoverForbidden and sminfoForbidden mark a failed query even when the
 // tool exits zero, which libibmad-based tools routinely do after the MAD layer
 // gave up.
@@ -55,6 +58,9 @@ var (
 
 // normGUID reduces the several spellings of one GUID — sysfs colon groups, an
 // 0x prefix, upper case — to a single comparable form.
+// guidHexRE matches a GUID normGUID returned: 16 hex digits.
+var guidHexRE = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
 func normGUID(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
 	s = strings.ReplaceAll(s, ":", "")
@@ -153,6 +159,20 @@ func ibNetDiscoverPeer(out string, localGUIDs map[string]struct{}) (guid, why st
 		return "", "ibnetdiscover found only local GUIDs, no cross-pod peer"
 	}
 	return cross, ""
+}
+
+// caGUIDsIn returns the node GUIDs of the Ca records ibnetdiscover printed
+// that are in want, sorted.
+func caGUIDsIn(out string, want map[string]struct{}) []string {
+	var found []string
+	for _, m := range caGUIDValueRE.FindAllStringSubmatch(out, -1) {
+		g := normGUID(m[1])
+		if _, ok := want[g]; ok && !slices.Contains(found, g) {
+			found = append(found, g)
+		}
+	}
+	slices.Sort(found)
+	return found
 }
 
 // sminfoMaster returns the master SM GUID sminfo reported, or the reason the

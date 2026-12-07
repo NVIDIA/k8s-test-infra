@@ -35,7 +35,7 @@ func TestTrySynthesize_PortInfo(t *testing.T) {
 	writeMADHeader(mad, ibClassSMI, ibAttrPortInfo)
 
 	binary.BigEndian.PutUint16(send[28:30], 0x101)
-	resp, ok := TrySynthesize(send, g, "mlx5_0")
+	resp, ok := TrySynthesize(send, g, "mlx5_0", 1)
 	require.True(t, ok, "expected synthesize")
 	rm := resp[umadMADOffset:]
 	require.NotEqual(t, byte(0), rm[ibMADMethodOff]&0x80, "response method bit not set")
@@ -53,7 +53,7 @@ func TestTrySynthesize_SelfResolveLID0(t *testing.T) {
 	// dlid 0 self-resolve
 	send[28] = 0
 	send[29] = 0
-	_, ok := TrySynthesize(send, g, "mlx5_0")
+	_, ok := TrySynthesize(send, g, "mlx5_0", 1)
 	require.True(t, ok, "expected synthesize for lid 0 self resolve")
 }
 
@@ -67,7 +67,7 @@ func TestTrySynthesize_PortInfoMod0PhysLinkUp(t *testing.T) {
 	SetField(mad, ibDRHopCntBit, 8, 0)
 	binary.BigEndian.PutUint16(send[28:30], 0xffff)
 
-	resp, ok := TrySynthesize(send, g, "mlx5_0")
+	resp, ok := TrySynthesize(send, g, "mlx5_0", 1)
 	require.True(t, ok, "expected synthesize")
 	pl := resp[umadMADOffset+ibSMPDataOff:]
 	require.Equal(t, uint32(portPhysStateLinkUp), GetFieldSpec(pl, 264, 4), "phys")
@@ -84,7 +84,7 @@ func TestTrySynthesize_ShortSendBuffer(t *testing.T) {
 	writeMADHeader(mad, ibClassSMIDirect, ibAttrPortInfo)
 	SetField(mad, ibDRHopCntBit, 8, 0)
 
-	resp, ok := TrySynthesize(send, g, "mlx5_0")
+	resp, ok := TrySynthesize(send, g, "mlx5_0", 1)
 	require.True(t, ok, "expected synthesize")
 	require.GreaterOrEqual(t, len(resp), minUmadLen, "resp len %d want >= %d", len(resp), minUmadLen)
 	pl := resp[umadMADOffset+ibSMPDataOff:]
@@ -173,7 +173,7 @@ func TestTrySynthesize_SMInfo(t *testing.T) {
 	writeMADHeader(mad, ibClassSMI, ibAttrSMInfo)
 	binary.BigEndian.PutUint16(send[28:30], defaultSMLID)
 
-	resp, ok := TrySynthesize(send, g, "mlx5_0")
+	resp, ok := TrySynthesize(send, g, "mlx5_0", 1)
 	require.True(t, ok, "expected SMInfo synthesize")
 	require.GreaterOrEqual(t, len(resp), minUmadLen, "resp padded to full umad frame")
 	rm := resp[umadMADOffset:]
@@ -193,14 +193,14 @@ func TestTrySynthesize_SMInfoSubnSetIgnored(t *testing.T) {
 	mad := send[umadMADOffset:]
 	writeMADHeader(mad, ibClassSMI, ibAttrSMInfo)
 	mad[ibMADMethodOff] = 0x02 // SubnSet (sminfo -p/-s/-a); mock has no mutable SM
-	_, ok := TrySynthesize(send, g, "mlx5_0")
+	_, ok := TrySynthesize(send, g, "mlx5_0", 1)
 	require.False(t, ok, "SubnSet(SMInfo) must not be synthesized")
 }
 
 func TestTrySynthesize_SMInfoEmptyGraph(t *testing.T) {
 	send := make([]byte, umadMADOffset+64)
 	writeMADHeader(send[umadMADOffset:], ibClassSMI, ibAttrSMInfo)
-	_, ok := TrySynthesize(send, fabric.Build(nil, nil), "mlx5_0")
+	_, ok := TrySynthesize(send, fabric.Build(nil, nil), "mlx5_0", 1)
 	require.False(t, ok, "no master SM without any ports")
 }
 
@@ -220,10 +220,64 @@ func TestTrySynthesize_DROneHopNodeInfo(t *testing.T) {
 	mad[ibDRPathByteOff] = 1
 	binary.BigEndian.PutUint16(send[28:30], 0xffff)
 
-	resp, ok := TrySynthesize(send, g, "mlx5_0")
+	resp, ok := TrySynthesize(send, g, "mlx5_0", 1)
 	require.True(t, ok, "expected synthesize for DR hop")
 	pl := resp[umadMADOffset+ibSMPDataOff:]
 	// PortGuid @ byte 20 should be the peer port (0002).
 	want := []byte{0xa0, 0x88, 0xc2, 0x03, 0x00, 0xab, 0x00, 0x02}
 	require.Equal(t, want, pl[20:28], "peer port guid")
+}
+
+// A self-query through a device's second port answers with that port: its
+// GUID and number, and the device's two ports.
+func TestTrySynthesize_SelfResolveSecondPort(t *testing.T) {
+	g := fabric.Build([]protocol.PortAdvert{
+		{PortGUID: "a088:c203:00ab:0001", NodeGUID: "a088:c203:00ab:0000", LID: 0x101, CAName: "mlx5_0", Port: 1},
+		{PortGUID: "a088:c203:00ab:0002", NodeGUID: "a088:c203:00ab:0000", LID: 0x102, CAName: "mlx5_0", Port: 2},
+	}, nil)
+	query := func(attr uint16) []byte {
+		send := make([]byte, umadMADOffset+ibSMPDataOff+64)
+		writeMADHeader(send[umadMADOffset:], ibClassSMI, attr)
+		resp, ok := TrySynthesize(send, g, "mlx5_0", 2) // dlid 0: self
+		require.True(t, ok)
+		return resp[umadMADOffset+ibSMPDataOff:]
+	}
+
+	ni := query(ibAttrNodeInfo)
+	require.Equal(t, byte(2), ni[3], "NumPorts")
+	require.Equal(t, []byte{0xa0, 0x88, 0xc2, 0x03, 0x00, 0xab, 0x00, 0x02}, ni[20:28], "PortGuid")
+	require.Equal(t, byte(2), ni[36], "LocalPort")
+
+	pi := query(ibAttrPortInfo)
+	require.Equal(t, uint32(0x102), GetFieldSpec(pi, 128, 16), "LID")
+	require.Equal(t, uint32(2), GetFieldSpec(pi, 224, 8), "LocalPort")
+}
+
+// PortInfo through port 1 for port 2 answers with port 2's LID; a port the
+// device doesn't have gets no answer.
+func TestTrySynthesize_PortInfoForAnotherPort(t *testing.T) {
+	g := fabric.Build([]protocol.PortAdvert{
+		{PortGUID: "a088:c203:00ab:0001", NodeGUID: "a088:c203:00ab:0000", LID: 0x101, CAName: "mlx5_0", Port: 1},
+		{PortGUID: "a088:c203:00ab:0002", NodeGUID: "a088:c203:00ab:0000", LID: 0x102, CAName: "mlx5_0", Port: 2},
+	}, nil)
+	query := func(port uint32) ([]byte, bool) {
+		send := make([]byte, umadMADOffset+ibSMPDataOff+64)
+		mad := send[umadMADOffset:]
+		writeMADHeader(mad, ibClassSMI, ibAttrPortInfo)
+		binary.BigEndian.PutUint32(mad[20:24], port)
+		resp, ok := TrySynthesize(send, g, "mlx5_0", 1)
+		if !ok {
+			return nil, false
+		}
+		return resp[umadMADOffset+ibSMPDataOff:], true
+	}
+	pi, ok := query(2)
+	require.True(t, ok)
+	require.Equal(t, uint32(0x102), GetFieldSpec(pi, 128, 16), "LID")
+	require.Equal(t, uint32(2), GetFieldSpec(pi, 224, 8), "LocalPort")
+	pi, ok = query(1)
+	require.True(t, ok)
+	require.Equal(t, uint32(0x101), GetFieldSpec(pi, 128, 16), "LID")
+	_, ok = query(3)
+	require.False(t, ok)
 }

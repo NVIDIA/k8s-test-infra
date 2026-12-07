@@ -32,7 +32,7 @@ outlive a reconcile.
 | `imex` | On every profile: a `/proc/devices` overlay and the capability file the DRA compute-domain plugin reads. On multi-node NVLink profiles also the IMEX `channel0` character device, plus `nvidia-imex` and `nvidia-imex-ctl` from a pinned archive: delivered by the chart's `imex.binaries.image`, or downloaded from NVIDIA into a node cache while the `IMEXDownload` [feature gate](../feature-gates.md) is on. A node without the archive stays ready and stages no IMEX, as a real node without the IMEX package |
 | `nvlink` | The ComputeDomain topology document, which gives the node its NVLink fabric identity. Staged in the overlay for NRI-injected containers and beside the driver tree's `config.yaml`, where the mock library finds it in a process that mounts only the driver root, such as the DRA driver's kubelet plugin |
 | `fabricmanager` | A stand-in for `nv-fabricmanager`, which on a real NVSwitch platform must register GPUs before they are usable                                           |
-| `ib` | A fake `/sys/class/infiniband` tree, the IB shims and CLI tools, and the `mock-ib` daemon serving UMAD and verbs                                         |
+| `ib` | The RDMA device classes (`/sys/class/infiniband`, `infiniband_mad`, `infiniband_verbs`, `/dev/infiniband`), the IB shims and CLI tools, and the `mock-ib` daemon serving UMAD and verbs. On a node whose RDMA devices come from its NIC slots, the devices sit on their NICs' PCI functions; see [RDMA devices on their NICs](#rdma-devices-on-their-nics) |
 | `kernellog` | Announces injected Xids on the node's kernel log, the way a driver's printk does                                                                         |
 
 ### Which nvidia-smi a node runs
@@ -216,6 +216,81 @@ reboot, before the DaemonSet reapplies simulation.
 For configuration, requirements, restart behavior, and removal, see
 [NUMA filesystem simulation](../helm-chart.md#numa-filesystem-simulation).
 
+### RDMA devices on their NICs
+
+On a node whose profile declares NIC slots, with the `NodeNetworkSurfaces`
+[feature gate](../feature-gates.md) on, the node's RDMA devices come from the
+NIC declaration instead of the profile's `infiniband` block. The RDMA source
+enricher decides this for each state, and every simulator reads the result. A
+node keeps its NIC slots as its source when it rejects a new declaration, as
+it keeps the last one it rendered. Every other node, including any node with
+the gate off, renders the `infiniband` block under `/var/lib/nvml-mock/ib` as
+before.
+
+On the NIC slots, `pcibus` renders each RDMA device, its ports and its network
+interfaces below the NIC's PCI function in `/var/lib/nvml-mock/sys`, the tree
+that also holds the GPUs, so a consumer walking from a device finds its NIC
+and the GPU beside it. A port's `device` link targets the function at
+`bus/pci/devices/<bdf>`, and the interface names are the ones the declaration
+resolves. Each RDMA device also gets its verbs device, `uverbsN` in
+`infiniband_verbs/` on the same function, and `sys/class/infiniband` and
+`sys/class/infiniband_verbs` hold links to them, as the kernel lays them out.
+`ib` renders the other device classes beside them, the `infiniband_mad` class and
+the `umad` and `issm` files only where `software.rdma.umad` loads `ib_umad`,
+with `umadMode`, starts `mock-ib` on these devices and gives each InfiniBand port its LID and the subnet manager's
+before the daemon starts or restarts. Each RDMA device's `node_desc` is `<node> <device>`, as `rdma-ndd` sets it,
+where `ib_umad` loads, and empty where it doesn't, as the captures show. If
+`pcibus` can't place a device, `ib` leaves it out too and says so under the
+`ib` component of `/readyz`, which stays ready. The NRI plugin points a container's
+`MOCK_IB_ROOT` at the overlay mount on such a node. The legacy root,
+`/var/lib/nvml-mock/ib`, keeps only links into the overlay root, so tools that
+read it, like those in the agent's own container, see the same devices. A
+container keeps the `MOCK_IB_ROOT` it started with: one started while the node
+was on its NIC slots finds no RDMA devices once the profile drops them, until
+it restarts, since the overlay root then holds no RDMA classes, as on a node
+that never had slots.
+
+Values that software writes at runtime, such as a LID, a GID or a counter,
+survive a re-render and an agent restart. The renderer records the values it
+seeded in `/var/lib/nvml-mock/state/nicsysfs-seeds.json` and keeps any file
+whose value differs from its seed while the device or interface keeps its
+identity, and a port's values while that port keeps its own. When the agent stops, or a
+render removes the device or interface, it saves those values to
+`/var/lib/nvml-mock/state/nicsysfs-kept.json`, and the next render that places
+it gives them back. Writers change a file in place, with one write that never leaves it
+empty, so a reader never sees it missing. An entry that moves to another PCI
+function starts again from its boot values, as a device the kernel
+re-enumerates does. A port that kept its LID keeps it, and the sweep gives the
+other ports LIDs no port holds. Both files stay in `/var/lib/nvml-mock/state`
+when the node leaves its NIC slots or the gate turns off, so the values come
+back when it returns to them.
+
+With the InfiniBand mock tier off (`infiniband.mockTier: off`), the node shows
+no RDMA devices from its NIC slots, as it shows none from the `infiniband`
+block. Its NIC functions and Ethernet netdevs still render; the IPoIB
+netdevs, which the InfiniBand driver makes, go with the RDMA devices. Their
+runtime values stay saved, after a crash too, so they come back when the tier
+is on again.
+
+The agent reports the source under the `rdma-source` component of `/readyz`,
+`nic-slots` or `legacy`, with the gate on or off, and it never fails the probe.
+It also logs the source and records a Normal Event, `RDMASourceSelected`, on
+its pod when the source or its reason changes, the first time included. On the
+NIC slots, the Event says when the profile's `infiniband` block is ignored, and
+on a node that shows no RDMA devices it says why. A node is on its NIC slots
+exactly when it shows its network surfaces: the gate is on and the profile
+declares NIC slots, or the agent kept the NICs last resolved. A declaration the
+agent rejects, with nothing kept, leaves the node on its NIC slots with no
+NICs, and the `nics` component says why. The agent records the source for the
+NRI plugin in `/var/lib/nvml-mock/rdma-source`, which its teardown removes; a
+node on the legacy path has none, since a missing one reads as `legacy`.
+
+Not yet: `nvidia-smi topo -m` lists the NICs once their `device` links
+resolve, but mock NVML doesn't answer the GPU-NIC and NIC-NIC cells from the
+PCI layout, so they don't match the captured node (`NODE` and `SYS`, and `PIX`
+between NIC4 and NIC5 on `gb300`) until
+[#1433](https://github.com/NVIDIA/k8s-test-infra/issues/1433) lands.
+
 ## Health
 
 Both probes are served on port 9091 and answer different questions:
@@ -223,7 +298,7 @@ Both probes are served on port 9091 and answer different questions:
 | Probe | Passes when | Reports |
 |---|---|---|
 | `/healthz` | the last `Stage` wave completed without error | the simulators that failed. Recovers on the next successful staging |
-| `/readyz` | every simulator reports itself ready | which simulator is not serving, under `nics` why the profile's NIC declaration was ignored, if it was, under `pcibus` why the NIC functions don't render beside the GPUs, if they don't, and under `pci-domains` what the node did about declared PCI domains the host uses. None of these fails the probe: the node still serves its GPUs |
+| `/readyz` | every simulator reports itself ready | which simulator is not serving, under `nics` why the profile's NIC declaration was ignored, if it was, under `pcibus` why the NIC functions don't render beside the GPUs, if they don't, under `ib` which RDMA devices it leaves out because `pcibus` couldn't place them, under `rdma-source` where the RDMA devices come from, and under `pci-domains` what the node did about declared PCI domains the host uses. None of these fails the probe: the node still serves its GPUs |
 
 Neither consults the state source. Liveness reflects what staging did, not
 whether new state can be fetched — so an unreachable source leaves the node

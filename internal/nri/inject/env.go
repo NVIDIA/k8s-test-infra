@@ -30,7 +30,7 @@ func setEnvironment(cfg Config, container Container, sel selection, adjustment *
 	}
 	if sel.infiniband {
 		env.setDefault("MOCK_IB", "full")
-		env.setDefault("MOCK_IB_ROOT", filepath.Join(cfg.ContainerOverlayPath, ibRelPath))
+		env.setDefault("MOCK_IB_ROOT", filepath.Join(cfg.ContainerOverlayPath, ibRelPath(cfg)))
 		env.setDefault("MOCK_IB_PING_SOCKET", filepath.Join(cfg.ContainerOverlayPath, "run/mock-ib.sock"))
 	} else {
 		// The IB shims are preloaded for GPU containers too; off makes them

@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 )
 
 // twoRootState is a gb300-shaped node: two host bridges, two GPUs each.
@@ -219,5 +221,25 @@ func TestHasPCITopology_TracksPCITopology(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			require.Equal(t, len(state.PCITopology()) > 0, state.HasPCITopology())
 		})
+	}
+}
+
+// The fabric modules follow the devices a node on its NIC slots renders,
+// RoCE ones included, and the infiniband block on every other node.
+func TestRDMAFabric(t *testing.T) {
+	t.Parallel()
+	devs := nicstate.NICs{Devices: []nicstate.RDMADevice{{Name: "mlx5_0"}}}
+	for _, tc := range []struct {
+		name  string
+		state State
+		want  bool
+	}{
+		{"slots with devices", State{RDMASource: RDMASourceNICSlots, NICs: devs}, true},
+		{"slots without devices, block on", State{RDMASource: RDMASourceNICSlots, NodeShape: NodeShape{Network: NetworkShape{IBEnabled: true}}}, false},
+		{"slots with the tier off", State{RDMASource: RDMASourceNICSlots, NICs: devs, RDMAOff: true}, false},
+		{"legacy, block on", State{RDMASource: RDMASourceLegacy, NodeShape: NodeShape{Network: NetworkShape{IBEnabled: true}}}, true},
+		{"legacy, block off", State{RDMASource: RDMASourceLegacy, NICs: devs}, false},
+	} {
+		require.Equal(t, tc.want, tc.state.RDMAFabric(), tc.name)
 	}
 }

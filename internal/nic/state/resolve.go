@@ -495,6 +495,7 @@ func (r *resolver) addIPoIB(pd *pendingDevice, k int, p v1alpha1.NICPort, guid s
 		Slot:      pd.slot,
 		Port:      p.ID,
 		LinkLayer: LinkLayerInfiniBand,
+		DevPort:   int32(k), //nolint:gosec // k indexes a function's ports, a handful
 		Address:   ipoibAddress(guid),
 		Width:     p.Width,
 		LaneSpeed: p.LaneSpeed,

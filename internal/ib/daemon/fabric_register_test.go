@@ -55,6 +55,22 @@ func TestApplyRegister_LogsOnlyOnChange(t *testing.T) {
 		logs.FilterMessage("peer registered").All()[2].ContextMap()["lid"])
 }
 
+// TestApplyRegister_KeepsNodeGUID pins the node GUID a peer advertises
+// through to the fabric graph, so a remote device's ports report it.
+func TestApplyRegister_KeepsNodeGUID(t *testing.T) {
+	srv := &Server{log: newLogger(), registry: registry.New()}
+	srv.applyRegister(protocol.RegisterBody{
+		NodeName: "node-b",
+		PodIP:    "10.0.0.2",
+		Ports: []protocol.PortAdvert{
+			{PortGUID: "1a2b:3c4d:5e6f:7a81", NodeGUID: "1a2b:3c4d:5e6f:7a81", LID: 0x0400, CAName: "mlx5_0", Port: 1},
+		},
+	})
+	p, ok := srv.graph.ByLID(0x0400)
+	require.True(t, ok)
+	require.Equal(t, "1a2b:3c4d:5e6f:7a81", p.NodeGUID)
+}
+
 // captureLogs redirects the global logger for one test. The daemon logs through
 // zap.L() rather than an injected logger, so assertions on log output have to
 // swap the global and restore it.

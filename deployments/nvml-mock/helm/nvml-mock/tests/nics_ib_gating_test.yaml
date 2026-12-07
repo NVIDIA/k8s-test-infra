@@ -1,10 +1,9 @@
 # Copyright 2026 NVIDIA CORPORATION
 # SPDX-License-Identifier: Apache-2.0
 #
-# The mock InfiniBand stack follows the infiniband block alone until the ib
-# simulator renders the NIC state (#1355): NIC slots (MEP-0016) are resolved
-# and reported, but neither they nor configuration choices change what a node
-# shows.
+# The chart's InfiniBand objects, the ib tier and the ibping Service, follow
+# the infiniband block alone: NIC slots (MEP-0016) and their configuration
+# choices change what the node agent renders, not these.
 suite: InfiniBand gating ignores NIC slots
 templates:
   - templates/daemonset.yaml

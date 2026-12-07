@@ -22,6 +22,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcibus"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcidomain"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/podevents"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/rdmasource"
 	"github.com/urfave/cli/v3"
 	"go.uber.org/zap"
 	"golang.org/x/sync/errgroup"
@@ -298,13 +299,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
-	// PCI domains move first: every later enricher and simulator reads the
-	// addresses the node renders. With NUMA disabled, nothing reads the
-	// node's CPU and memory layout.
-	enrichers := []agent.Enricher{pcidomain.NewEnricher(h, features.Enabled(features.NodeNetworkSurfaces))}
-	if cmd.Bool("numa-simulation") {
-		enrichers = append(enrichers, numatopology.NewEnricher(h))
-	}
+	enrichers := nodeEnrichers(h, features.Enabled(features.NodeNetworkSurfaces), ibMode != ib.ModeOff, cmd.Bool("numa-simulation"))
 
 	events, stopEvents := podEvents(log)
 	defer stopEvents()
@@ -349,6 +344,21 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	g.Go(func() error { return healthSrv.Run(gctx) })
 	g.Go(func() error { return a.Run(gctx) })
 	return g.Wait()
+}
+
+// nodeEnrichers is the agent's enricher chain. PCI domains move first: it
+// reads the NodeNetworkSurfaces gate (networkGate), the only part that does,
+// into State.NetworkSurfaces, and every later enricher and simulator reads
+// that and the addresses the node renders. The RDMA source is decided once
+// per State, gate on or off, so pcibus and ib, which stage concurrently, never
+// disagree on it, and /readyz always says which path the node runs. With NUMA
+// disabled, nothing reads the node's CPU and memory layout.
+func nodeEnrichers(h *host.Host, networkGate, ibSimulated, numaSimulation bool) []agent.Enricher {
+	enrichers := []agent.Enricher{pcidomain.NewEnricher(h, networkGate), rdmasource.NewEnricher(ibSimulated)}
+	if numaSimulation {
+		enrichers = append(enrichers, numatopology.NewEnricher(h))
+	}
+	return enrichers
 }
 
 // criOptions builds the cri simulator's options: without --container-runtime

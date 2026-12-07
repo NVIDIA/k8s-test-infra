@@ -119,6 +119,7 @@ var _ = Describe("nvml-mock node-wide NRI injection", Label("nri"), Ordered, fun
 				p = loadProfile(name)
 				installNRIChart(ctx, h, p, topoValues)
 				assertions.WaitDaemonSetReady(ctx, h.Kube, nvmlMockNamespace, nriDaemonSet, config.ReadyTimeout(), config.PollInterval())
+				p = withRenderedNICs(ctx, h, p)
 				deployNRIAgent(ctx, h)
 			})
 
