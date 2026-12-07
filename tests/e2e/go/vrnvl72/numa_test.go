@@ -86,8 +86,9 @@ func numaCaptureFunctions(t *testing.T) []numaFunction {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(numaCaptureDir, "pci-all-functions.txt"))
 	require.NoError(t, err)
-	var out []numaFunction
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	out := make([]numaFunction, 0, len(lines))
+	for _, line := range lines {
 		fields := strings.Fields(line)
 		attrs := map[string]string{}
 		for _, kv := range fields[1:] {

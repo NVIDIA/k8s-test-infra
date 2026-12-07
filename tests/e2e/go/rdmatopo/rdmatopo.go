@@ -354,18 +354,7 @@ func gpuProblem(n gb300.Node, nic, slot, gpu string, table map[string]int) strin
 // node renders, as rdma_topo reads only the PCI tree, and never by Mokka's
 // NIC declaration.
 func NUMAProblems(n vrnvl72.NUMANode, complexes []NUMAComplex) []string {
-	want := map[string]numaPlace{}
-	for node, g := range n.Groups {
-		for _, addr := range g.GPUs {
-			want[addr] = numaPlace{kindGPU, node}
-		}
-		for _, addr := range g.ConnectX9 {
-			want[addr] = numaPlace{kindConnectX9, node}
-		}
-		for _, addr := range g.BlueField4 {
-			want[addr] = numaPlace{kindBlueField4, node}
-		}
-	}
+	want := numaPlaces(n)
 	var out []string
 	listed, nodes := map[string]bool{}, map[int]bool{}
 	for _, c := range complexes {
@@ -380,17 +369,7 @@ func NUMAProblems(n vrnvl72.NUMANode, complexes []NUMAComplex) []string {
 			out = appendListing(out, want, listed, numaPlace{kindNIC, c.Node}, nic)
 		}
 	}
-	for _, node := range slices.Sorted(maps.Keys(n.Groups)) {
-		if !nodes[node] {
-			out = append(out, fmt.Sprintf("no complex for NUMA node %d", node))
-		}
-	}
-	for _, addr := range slices.Sorted(maps.Keys(want)) {
-		if w := want[addr]; w.kind != kindBlueField4 && !listed[addr] {
-			out = append(out, fmt.Sprintf("%s %s (NUMA node %d) is not listed", w.kind, addr, w.node))
-		}
-	}
-	return out
+	return append(out, numaMissing(n, want, listed, nodes)...)
 }
 
 // numaPlace is a function's kind and NUMA node: as the vrnvl72 table gives
@@ -409,6 +388,23 @@ const (
 	kindBlueField4 = "BlueField-4"
 )
 
+// numaPlaces is where n puts each of its functions, by address.
+func numaPlaces(n vrnvl72.NUMANode) map[string]numaPlace {
+	want := map[string]numaPlace{}
+	for node, g := range n.Groups {
+		for _, addr := range g.GPUs {
+			want[addr] = numaPlace{kindGPU, node}
+		}
+		for _, addr := range g.ConnectX9 {
+			want[addr] = numaPlace{kindConnectX9, node}
+		}
+		for _, addr := range g.BlueField4 {
+			want[addr] = numaPlace{kindBlueField4, node}
+		}
+	}
+	return want
+}
+
 // appendListing appends to out how the function at raw, which rdma_topo lists
 // as got, differs from where want places it, if it does, and records it in
 // listed.
@@ -418,17 +414,43 @@ func appendListing(out []string, want map[string]numaPlace, listed map[string]bo
 		return append(out, fmt.Sprintf("%s %s is listed more than once", got.kind, addr))
 	}
 	listed[addr] = true
-	w, ok := want[addr]
+	if p := listingProblem(addr, got, want[addr]); p != "" {
+		return append(out, p)
+	}
+	return out
+}
+
+// listingProblem says how the function at addr, which rdma_topo lists as got,
+// differs from w, where the table places it, if it does. A function the table
+// doesn't hold has a zero w, whose kind matches neither listing.
+func listingProblem(addr string, got, w numaPlace) string {
 	switch {
 	case got.kind == kindNIC && w.kind == kindBlueField4:
-		return append(out, fmt.Sprintf("BlueField-4 function %s is listed on NUMA node %d, but the pinned rdma_topo "+
-			"doesn't know 15b3:a2df", addr, got.node))
-	case got.kind == kindGPU && (!ok || w.kind != kindGPU):
-		return append(out, fmt.Sprintf("GPU %s on NUMA node %d is not one of the tray's GPUs", addr, got.node))
-	case got.kind == kindNIC && (!ok || w.kind != kindConnectX9):
-		return append(out, fmt.Sprintf("NIC %s on NUMA node %d is not one of the tray's ConnectX-9 functions", addr, got.node))
+		return fmt.Sprintf("BlueField-4 function %s is listed on NUMA node %d, but the pinned rdma_topo "+
+			"doesn't know 15b3:a2df", addr, got.node)
+	case got.kind == kindGPU && w.kind != kindGPU:
+		return fmt.Sprintf("GPU %s on NUMA node %d is not one of the tray's GPUs", addr, got.node)
+	case got.kind == kindNIC && w.kind != kindConnectX9:
+		return fmt.Sprintf("NIC %s on NUMA node %d is not one of the tray's ConnectX-9 functions", addr, got.node)
 	case w.node != got.node:
-		return append(out, fmt.Sprintf("%s %s is on NUMA node %d, want %d", w.kind, addr, got.node, w.node))
+		return fmt.Sprintf("%s %s is on NUMA node %d, want %d", w.kind, addr, got.node, w.node)
+	}
+	return ""
+}
+
+// numaMissing lists each NUMA node of n that no complex lists, and each GPU
+// and ConnectX-9 function in want that no complex lists.
+func numaMissing(n vrnvl72.NUMANode, want map[string]numaPlace, listed map[string]bool, nodes map[int]bool) []string {
+	var out []string
+	for _, node := range slices.Sorted(maps.Keys(n.Groups)) {
+		if !nodes[node] {
+			out = append(out, fmt.Sprintf("no complex for NUMA node %d", node))
+		}
+	}
+	for _, addr := range slices.Sorted(maps.Keys(want)) {
+		if w := want[addr]; w.kind != kindBlueField4 && !listed[addr] {
+			out = append(out, fmt.Sprintf("%s %s (NUMA node %d) is not listed", w.kind, addr, w.node))
+		}
 	}
 	return out
 }

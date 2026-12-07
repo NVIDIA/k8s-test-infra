@@ -140,8 +140,9 @@ func setupRDMATopo(ctx SpecContext, profile, why string) (*harness.Harness, stri
 	script, err := lock.Fetch(ctx, filepath.Join(repoRoot(), rdmaTopoCache))
 	Expect(err).NotTo(HaveOccurred(), "rdma_topo %s", lock.Release)
 	h := setupCluster(ctx, "rdma-topo")
-	var nodes []rdmaTopoNode
-	for _, n := range sgpuNodes(ctx, h) {
+	sgpus := sgpuNodes(ctx, h)
+	nodes := make([]rdmaTopoNode, 0, len(sgpus))
+	for _, n := range sgpus {
 		nodes = append(nodes, rdmaTopoNode{name: n.Name, container: n.Container, agent: nvmlPodOnNode(ctx, h, n.Name)})
 	}
 	return h, script, nodes
