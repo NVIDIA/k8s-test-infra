@@ -130,6 +130,19 @@ func startCommand() *cli.Command {
 				Usage:   "kernel log to announce injected Xids on, as a driver's printk does ('' announces nowhere)",
 				Sources: cli.EnvVars("MOCK_NVML_KMSG"),
 			},
+			// Not rooted at --host-root: the deployment mounts the socket's
+			// host directory at the same path, where node daemons look.
+			&cli.StringFlag{
+				Name:    "lldpd-socket",
+				Value:   netdev.DefaultLLDPSocket,
+				Usage:   "control socket of the node's lldpd, which lists each simulated Ethernet port's switch",
+				Sources: cli.EnvVars("MOKKA_LLDPD_SOCKET"),
+			},
+			&cli.IntFlag{
+				Name:    "lldpd-socket-group",
+				Usage:   "numeric group that may use the lldpd socket, with mode 0660",
+				Sources: cli.EnvVars("MOKKA_LLDPD_SOCKET_GROUP"),
+			},
 			&cli.DurationFlag{
 				Name:    "fabricmanager-init-delay",
 				Usage:   "withhold fabric readiness for this long, simulating NVSwitch registration latency",
@@ -312,6 +325,9 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		Events:          events,
 		Board:           board,
 		StagingLockPath: cmd.String("staging-lock-path"),
+		LLDPSocket:      cmd.String("lldpd-socket"),
+		LLDPSocketGroup: cmd.Int("lldpd-socket-group"),
+		NodeName:        nodeName(),
 	})
 	if err != nil {
 		return err
@@ -471,4 +487,17 @@ func podEvents(log *zap.Logger) (agent.Events, func()) {
 		return nil, func() {}
 	}
 	return rec, rec.Shutdown
+}
+
+// nodeName is the node's name, as the chart passes it, or else the host's.
+func nodeName() string {
+	if n := os.Getenv("NODE_NAME"); n != "" {
+		return n
+	}
+	n, err := os.Hostname()
+	if err != nil {
+		// lldpd then announces its own host name.
+		zap.L().Warn("no node name for LLDP", zap.Error(err))
+	}
+	return n
 }

@@ -10,6 +10,10 @@ emptyDir mounted into only those two containers: a workload that could open it
 could hold the lock and stall staging. */}}
 {{- $stagingGateDir := "/run/nvml-mock" }}
 {{- $stagingLock := printf "%s/nri-staging.lock" $stagingGateDir }}
+{{- /* The node's lldpd, which the node agent runs on profiles with NIC slots
+while the NodeNetworkSurfaces feature gate is on ($netdev), listens here for
+lldpcli on the node. */}}
+{{- $lldpdSocketDir := "/run/nvml-mock/lldpd" }}
 {{- $nriImageOverride := .Values.nri.image | default dict }}
 {{- $nriImage := mergeOverwrite (deepCopy .Values.image) $nriImageOverride }}
 {{- /* The chart digest names the nvml-mock image; it must not pin an NRI repository or tag override. */}}
@@ -220,6 +224,10 @@ spec:
             {{- with dig "binaries" "download" "timeout" "" (.Values.imex | default dict) }}
             - --imex-download-timeout={{ . }}
             {{- end }}
+            {{- if $netdev }}
+            - --lldpd-socket={{ $lldpdSocketDir }}/lldpd.socket
+            - --lldpd-socket-group={{ dig "lldp" "socketGroup" 0 (.Values.nodeAgent | default dict) | int64 }}
+            {{- end }}
             {{- if $runtime.enabled }}
             - --container-runtime={{ $runtime.type }}
             - --container-runtime-restart={{ $runtime.restartMode }}
@@ -401,6 +409,12 @@ spec:
             # Staging and teardown take the NRI gate's lock exclusively.
             - name: staging-gate
               mountPath: {{ $stagingGateDir }}
+            {{- end }}
+            {{- if $netdev }}
+            # The lldpd socket's host directory, at the same path inside, so
+            # lldpcli on the node and in the agent use one path.
+            - name: lldpd-socket
+              mountPath: {{ $lldpdSocketDir }}
             {{- end }}
             {{- if .Values.topology.enabled }}
             # Source for the topology document the nvlink simulator stages into
@@ -653,6 +667,12 @@ spec:
             path: {{ .Values.nri.cdiSpecDir }}
             type: DirectoryOrCreate
         {{- end }}
+        {{- end }}
+        {{- if $netdev }}
+        - name: lldpd-socket
+          hostPath:
+            path: {{ $lldpdSocketDir }}
+            type: DirectoryOrCreate
         {{- end }}
         - name: driver-root-link
           hostPath:

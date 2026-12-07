@@ -174,3 +174,42 @@ func TestKernelLinksGoWithTheFarNamespace(t *testing.T) {
 		return true
 	}, 10*time.Second, 20*time.Millisecond)
 }
+
+// An LLDPDU sent on the far end arrives on the node end as a frame from the
+// far end's MAC to the LLDP multicast address.
+func TestKernelLinksSendLLDPToTheNodeEnd(t *testing.T) {
+	t.Parallel()
+	k, node, _ := openTestLinks(t)
+	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01"))
+	l, err := node.LinkByName("enp3s0f0np0")
+	require.NoError(t, err)
+	fd, err := packetSocketIn(k.nodeNS)
+	require.NoError(t, err)
+	defer func() { _ = unix.Close(fd) }()
+	require.NoError(t, unix.Bind(fd, &unix.SockaddrLinklayer{Protocol: htons(ethTypeLLDP), Ifindex: l.Attrs().Index}))
+	require.NoError(t, unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 5}))
+	require.Eventually(t, func() bool {
+		l, err := node.LinkByName("enp3s0f0np0")
+		return err == nil && l.Attrs().OperState == netlink.OperUp
+	}, 5*time.Second, 10*time.Millisecond)
+
+	require.NoError(t, k.SendLLDP("enp3s0f0np0", mustLLDPDU(t, "leaf-plane0", "swp1", lldpTTL)))
+
+	buf := make([]byte, 1500)
+	n, _, err := unix.Recvfrom(fd, buf, 0)
+	require.NoError(t, err)
+	frame := buf[:n]
+	far, err := k.far.LinkByName("enp3s0f0np0")
+	require.NoError(t, err)
+	require.Equal(t, []byte{0x01, 0x80, 0xc2, 0x00, 0x00, 0x0e}, frame[:6], "nearest-bridge group address")
+	require.Equal(t, []byte(far.Attrs().HardwareAddr), frame[6:12])
+	require.Equal(t, []byte{0x88, 0xcc}, frame[12:14], "LLDP EtherType")
+	nb, ttl, err := decodeLLDPDU(frame[14:])
+	require.NoError(t, err)
+	require.Equal(t, neighbor{Switch: "leaf-plane0", Port: "swp1"}, nb)
+	require.EqualValues(t, lldpTTL, ttl)
+
+	require.Error(t, k.SendLLDP("enp3s0f1np1", mustLLDPDU(t, "leaf-plane1", "swp1", lldpTTL)), "no such port")
+}
+
+func htons(v uint16) uint16 { return v<<8 | v>>8 }

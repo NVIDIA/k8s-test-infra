@@ -26,6 +26,9 @@ const alias = "nvml-mock: simulated Ethernet port"
 type kernelLinks struct {
 	nodeNS, farNS netns.NsHandle
 	node, far     *netlink.Handle
+	// packet is an AF_PACKET socket in the far ends' namespace that sends
+	// the switches' LLDP frames and receives nothing; -1 when closed.
+	packet int
 	// done stops the link watch.
 	done chan struct{}
 }
@@ -44,7 +47,7 @@ func openLinks(nodeNSPath string, events chan<- linkEvent) (links, error) {
 // openLinksIn is openLinks for a node namespace already open; it takes over
 // nodeNS.
 func openLinksIn(nodeNS netns.NsHandle, events chan<- linkEvent) (_ links, err error) {
-	k := &kernelLinks{nodeNS: nodeNS, farNS: netns.None(), done: make(chan struct{})}
+	k := &kernelLinks{nodeNS: nodeNS, farNS: netns.None(), packet: -1, done: make(chan struct{})}
 	defer func() {
 		if err != nil {
 			_ = k.Close() // the open error is what the caller needs; Close only releases what was opened
@@ -58,6 +61,9 @@ func openLinksIn(nodeNS netns.NsHandle, events chan<- linkEvent) (_ links, err e
 	}
 	if k.far, err = netlink.NewHandleAt(k.farNS); err != nil {
 		return nil, fmt.Errorf("netlink in the far ends' network namespace: %w", err)
+	}
+	if k.packet, err = packetSocketIn(k.farNS); err != nil {
+		return nil, fmt.Errorf("LLDP socket in the far ends' network namespace: %w", err)
 	}
 	if err := k.watch(k.nodeNS, false, events); err != nil {
 		return nil, fmt.Errorf("watch links in the node's network namespace: %w", err)
@@ -101,6 +107,46 @@ func newNetNS() (netns.NsHandle, error) {
 	}()
 	r := <-ch
 	return r.ns, r.err
+}
+
+// packetSocketIn opens an AF_PACKET socket in ns. Its protocol is 0, so it
+// sends and never receives.
+func packetSocketIn(ns netns.NsHandle) (int, error) {
+	type result struct {
+		fd  int
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		// As in newNetNS, a thread that may be left in ns exits with this
+		// goroutine.
+		runtime.LockOSThread()
+		orig, err := netns.Get()
+		if err != nil {
+			ch <- result{fd: -1, err: err}
+			return
+		}
+		defer func() { _ = orig.Close() }() // a read-only handle; nothing is lost if closing it fails
+		if err := netns.Set(ns); err != nil {
+			ch <- result{fd: -1, err: err}
+			return
+		}
+		fd, serr := unix.Socket(unix.AF_PACKET, unix.SOCK_RAW|unix.SOCK_CLOEXEC, 0)
+		if err := netns.Set(orig); err != nil {
+			if serr == nil {
+				_ = unix.Close(fd) // the namespace error is the one to report; the fd is unused
+			}
+			ch <- result{fd: -1, err: fmt.Errorf("return to the agent's network namespace: %w", err)}
+			return
+		}
+		runtime.UnlockOSThread()
+		if serr != nil {
+			fd = -1
+		}
+		ch <- result{fd: fd, err: serr}
+	}()
+	r := <-ch
+	return r.fd, r.err
 }
 
 func (k *kernelLinks) List() (map[string]link, error) {
@@ -233,6 +279,21 @@ func (k *kernelLinks) deleteAway(name string) error {
 	return nil
 }
 
+func (k *kernelLinks) SendLLDP(name string, pdu []byte) error {
+	far, err := k.far.LinkByName(name)
+	if err != nil {
+		return fmt.Errorf("find the far end: %w", err)
+	}
+	a := far.Attrs()
+	frame := lldpFrame(a.HardwareAddr, pdu)
+	addr := &unix.SockaddrLinklayer{Ifindex: a.Index, Halen: 6}
+	copy(addr.Addr[:], lldpMulticast)
+	if err := unix.Sendto(k.packet, frame, 0, addr); err != nil {
+		return fmt.Errorf("send on the far end: %w", err)
+	}
+	return nil
+}
+
 func (k *kernelLinks) Close() error {
 	select {
 	case <-k.done:
@@ -240,13 +301,18 @@ func (k *kernelLinks) Close() error {
 	default:
 	}
 	close(k.done)
+	var errs []error
+	if k.packet >= 0 {
+		errs = append(errs, unix.Close(k.packet))
+		k.packet = -1
+	}
 	if k.node != nil {
 		k.node.Close()
 	}
 	if k.far != nil {
 		k.far.Close()
 	}
-	return errors.Join(closeNS(k.farNS), closeNS(k.nodeNS))
+	return errors.Join(append(errs, closeNS(k.farNS), closeNS(k.nodeNS))...)
 }
 
 func closeNS(ns netns.NsHandle) error {
@@ -279,6 +345,7 @@ func (k *kernelLinks) watch(ns netns.NsHandle, far bool, events chan<- linkEvent
 				Name:    u.Attrs().Name,
 				Far:     far,
 				Deleted: u.Header.Type == unix.RTM_DELLINK,
+				Running: u.Flags&unix.IFF_RUNNING != 0,
 			}
 			select {
 			case events <- ev:

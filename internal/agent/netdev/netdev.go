@@ -16,6 +16,11 @@
 // lists a port only while its node end is in the node's namespace. A port
 // moved into another namespace, as dranet moves one into a pod, is away: it
 // leaves the file but is neither missing nor created again.
+//
+// Each port with a switch, a scale-out port, gets that switch's LLDP
+// announcements on its far end, as a cabled switch port would send them, and
+// one lldpd in the node's network namespace listens on the ports, so lldpcli
+// lists each scale-out port's switch as its neighbor.
 package netdev
 
 import (
@@ -88,6 +93,13 @@ type Options struct {
 	// which Run holds while it changes ports between reconciles, as the
 	// agent does while it stages; empty takes no lock.
 	StagingLockPath string
+	// LLDPSocket is the node's lldpd's control socket; empty means
+	// DefaultLLDPSocket.
+	LLDPSocket string
+	// LLDPSocketGroup is the group that may use the socket, with mode 0660.
+	LLDPSocketGroup int
+	// NodeName is the system name the node's lldpd announces.
+	NodeName string
 }
 
 // Simulator owns the node's simulated network interfaces.
@@ -106,9 +118,17 @@ type Simulator struct {
 	open      func(events chan<- linkEvent) (links, error)
 	exclusive func(ctx context.Context, path string) (io.Closer, error)
 
+	// lldpd runs the node's lldpd; tests replace it.
+	lldpd  lldpdRunner
+	timing lldpTiming
+	now    func() time.Time
+
 	linkEvents chan linkEvent
 	// check is how often Run checks the ports; tests shorten it.
 	check time.Duration
+	// portsChanged tells Run that the live scale-out ports' names, or a
+	// port's switch, changed.
+	portsChanged chan struct{}
 
 	mu sync.Mutex
 	// staged is whether Stage has run; want is the ports it was given, which
@@ -136,6 +156,8 @@ type Simulator struct {
 	off string
 	// reported is the last degradation an Event reported; empty when none.
 	reported string
+	// lldp is what the lldp component reports.
+	lldp lldpStatus
 }
 
 // New returns a netdev Simulator. It fails without opts.Board, so a
@@ -147,19 +169,29 @@ func New(h *host.Host, opts Options) (*Simulator, error) {
 	if opts.NodeNetNS == "" {
 		opts.NodeNetNS = DefaultNodeNetNS
 	}
+	if opts.LLDPSocket == "" {
+		opts.LLDPSocket = DefaultLLDPSocket
+	}
 	events := opts.Events
 	if events == nil {
 		events = noEvents{}
 	}
 	s := &Simulator{
-		path:       liveports.Path(h.Root),
-		opts:       opts,
-		events:     events,
-		board:      opts.Board,
-		requeue:    make(chan struct{}, 1),
-		linkEvents: make(chan linkEvent, 256),
-		check:      checkInterval,
-		exclusive:  exclusive,
+		path:   liveports.Path(h.Root),
+		opts:   opts,
+		events: events,
+		board:  opts.Board,
+		lldpd: newLLDPD(lldpdOptions{
+			NodeNetNS: opts.NodeNetNS, Socket: opts.LLDPSocket,
+			SocketGroup: opts.LLDPSocketGroup, SystemName: opts.NodeName,
+		}),
+		timing:       defaultLLDPTiming,
+		now:          time.Now,
+		requeue:      make(chan struct{}, 1),
+		linkEvents:   make(chan linkEvent, 256),
+		check:        checkInterval,
+		portsChanged: make(chan struct{}, 1),
+		exclusive:    exclusive,
 	}
 	s.open = func(ev chan<- linkEvent) (links, error) { return openLinks(opts.NodeNetNS, ev) }
 	return s, nil
@@ -202,6 +234,7 @@ func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 	s.failed = s.reconcile(want)
 	s.report()
 	s.publish()
+	s.reportLLDP()
 	return nil
 }
 
@@ -252,6 +285,7 @@ func (s *Simulator) reconcile(want []liveports.Port) map[string]string {
 		zap.L().Error("network ports not reconciled", zap.Error(err))
 		return failAll(want, err)
 	}
+	s.recable(want)
 	kept := keep(want, existing)
 	if err := s.withdraw(want, kept, existing); err != nil {
 		return failAll(slices.DeleteFunc(slices.Clone(want), func(p liveports.Port) bool { return kept[p.Name] }), err)
@@ -357,8 +391,12 @@ func failAll(want []liveports.Port, err error) map[string]string {
 }
 
 // setLive records the live ports and writes the live-ports file when its
-// content changes.
+// content changes. It tells the LLDP loop when the scale-out ports change,
+// which a port that gains or loses its switch under the same name does too.
 func (s *Simulator) setLive(ports []liveports.Port) error {
+	if !slices.Equal(scaleOutPortNames(s.live), scaleOutPortNames(ports)) {
+		s.signalPortsChanged()
+	}
 	s.live = ports
 	data, err := liveports.Marshal(ports)
 	if err != nil {
@@ -374,6 +412,43 @@ func (s *Simulator) setLive(ports []liveports.Port) error {
 	}
 	s.written = data
 	return nil
+}
+
+func (s *Simulator) signalPortsChanged() {
+	select {
+	case s.portsChanged <- struct{}{}:
+	default:
+	}
+}
+
+// recable sends, for each live or away port that keeps its name but gets
+// another switch or switch port in ports, the old switch's shutdown LLDPDU,
+// so the neighbor's listener drops it at once instead of listing both until
+// the TTL ends, then the new switch's announcement, and has lldpd's
+// neighbors read again soon; s.mu is held.
+func (s *Simulator) recable(ports []liveports.Port) {
+	for _, p := range ports {
+		old, ok := portNamed(s.live, p.Name)
+		if !ok {
+			old, ok = portNamed(s.away, p.Name)
+		}
+		if !ok {
+			continue
+		}
+		if old.Switch != p.Switch || old.SwitchPort != p.SwitchPort {
+			s.sendLLDP(old, 0)
+			s.sendLLDP(p, lldpTTL)
+			s.signalPortsChanged()
+		}
+	}
+}
+
+func portNamed(ports []liveports.Port, name string) (liveports.Port, bool) {
+	i := slices.IndexFunc(ports, func(p liveports.Port) bool { return p.Name == name })
+	if i < 0 {
+		return liveports.Port{}, false
+	}
+	return ports[i], true
 }
 
 // fileChanged says whether the live-ports file differs from what the agent
@@ -453,16 +528,23 @@ func (s *Simulator) publish() {
 	s.board.Set(name, probe)
 }
 
-// Run watches the ports' links until ctx ends. A port whose veth something
-// else deletes, or a link that kept a port from being created goes, is
-// created again here, as is every declared port the periodic check finds
-// missing; the agent's other simulators are not staged again for it.
+// Run keeps the ports, and their LLDP, until ctx ends. A port whose veth
+// something else deletes, or a link that kept a port from being created goes,
+// is created again here, as is every declared port the periodic check finds
+// missing; the agent's other simulators are not staged again for it. The
+// LLDP side runs in a goroutine of its own, which Run waits for.
 func (s *Simulator) Run(ctx context.Context) error {
+	lldpDone := make(chan struct{})
+	go func() {
+		defer close(lldpDone)
+		s.runLLDP(ctx)
+	}()
 	check := time.NewTicker(s.check)
 	defer check.Stop()
 	for {
 		select {
 		case <-ctx.Done():
+			<-lldpDone
 			return nil
 		case ev := <-s.linkEvents:
 			s.onLinkEvent(ctx, ev)
@@ -472,20 +554,33 @@ func (s *Simulator) Run(ctx context.Context) error {
 	}
 }
 
-// onLinkEvent checks the ports when a port's link, or a link in a missing
-// port's way, goes, and when an away port comes back. The event is matched by
-// name, so one from a link already replaced finds nothing missing.
+// onLinkEvent announces a far end that comes up, and checks the ports when
+// a port's link, or a link in a missing port's way, goes, and when an away
+// port comes back. The event is matched by name, so one from a link already
+// replaced finds nothing missing.
 func (s *Simulator) onLinkEvent(ctx context.Context, ev linkEvent) {
+	if ev.Far && ev.Running && !ev.Deleted {
+		// A new or recreated port would otherwise wait up to the 30 s
+		// announcement interval for its neighbor, and /readyz with it.
+		s.announce(ev.Name, lldpTTL)
+		return
+	}
+	if s.affectsPorts(ev) {
+		s.checkPorts(ctx)
+	}
+}
+
+// affectsPorts is whether ev is about a port's link, or a link in a missing
+// port's way, going, or an away port coming back.
+func (s *Simulator) affectsPorts(ev linkEvent) bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	has := func(ports []liveports.Port) bool {
 		return slices.ContainsFunc(ports, func(p liveports.Port) bool { return p.Name == ev.Name })
 	}
 	live, away := has(s.live), has(s.away)
 	_, failed := s.failed[ev.Name]
-	s.mu.Unlock()
-	if ev.Deleted && (live || away || (failed && !ev.Far)) || !ev.Deleted && away && !ev.Far {
-		s.checkPorts(ctx)
-	}
+	return ev.Deleted && (live || away || (failed && !ev.Far)) || !ev.Deleted && away && !ev.Far
 }
 
 // checkPorts makes the declared ports exist again when some are missing.
