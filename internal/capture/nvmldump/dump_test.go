@@ -374,7 +374,7 @@ func TestCallGettersRecordsP2PStatusForEveryPairAndCap(t *testing.T) {
 	calls, skipped := callGetters(peers[0], allSymbols, peers...)
 
 	require.NotContains(t, skipped, "GetP2PStatus")
-	require.Len(t, filterPrefix(calls, "GetP2PStatus("), len(peers)*int(p2pCapsLimit))
+	require.Len(t, filterPrefix(calls, "GetP2PStatus("), len(peers)*6)
 	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_OK}, calls["GetP2PStatus(peer=0,cap=0)"])
 	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_NOT_SUPPORTED}, calls["GetP2PStatus(peer=0,cap=4)"])
 	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_NOT_SUPPORTED}, calls["GetP2PStatus(peer=1,cap=0)"])
@@ -411,7 +411,7 @@ func TestCallGettersRecordsP2PStatusWithNVMLDevice(t *testing.T) {
 	}, d0, d1)
 
 	require.NotContains(t, skipped, "GetP2PStatus")
-	require.Len(t, filterPrefix(calls, "GetP2PStatus("), 2*int(p2pCapsLimit))
+	require.Len(t, filterPrefix(calls, "GetP2PStatus("), 2*6)
 	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_OK}, calls["GetP2PStatus(peer=0,cap=0)"])
 	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_NOT_SUPPORTED}, calls["GetP2PStatus(peer=1,cap=4)"])
 	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_OK}, calls["GetP2PStatus(peer=1,cap=5)"])
