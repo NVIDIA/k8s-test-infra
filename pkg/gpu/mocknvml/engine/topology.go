@@ -497,6 +497,53 @@ func orderedSwitchBDFs(switches []NVSwitchConfig) []string {
 	return out
 }
 
+type switchPortKey struct {
+	bdf  string
+	port int
+}
+
+// collectReservedSwitchPorts records every valid switch port explicitly
+// claimed by an active link targeting a PCI-visible switch so auto-expansion
+// skips those ports instead of colliding with them.
+func collectReservedSwitchPorts(deviceLinkCfgs [][]NVLinkLinkConfig, defaults NVLinkDefaults, bdfToIndex map[string]int, switchOnPCI map[string]bool) map[switchPortKey]bool {
+	reserved := map[switchPortKey]bool{}
+	for _, links := range deviceLinkCfgs {
+		for _, lc := range links {
+			if key, ok := reservedSwitchPort(lc, defaults, bdfToIndex, switchOnPCI); ok {
+				reserved[key] = true
+			}
+		}
+	}
+	return reserved
+}
+
+func linkIsActive(linkState, defaultState string) bool {
+	state := linkState
+	if state == "" {
+		state = defaultState
+	}
+	return state == "" || nvlinkStateActive(state)
+}
+
+func reservedSwitchPort(lc NVLinkLinkConfig, defaults NVLinkDefaults, bdfToIndex map[string]int, switchOnPCI map[string]bool) (switchPortKey, bool) {
+	if lc.RemotePort == nil || *lc.RemotePort < 0 || int64(*lc.RemotePort) > math.MaxUint32 {
+		return switchPortKey{}, false
+	}
+	if !linkIsActive(lc.State, defaults.State) {
+		return switchPortKey{}, false
+	}
+	swBDF := strings.ToLower(strings.TrimSpace(lc.RemotePCIBusID))
+	if !switchOnPCI[swBDF] {
+		return switchPortKey{}, false
+	}
+	kind := parseRemoteKind(lc.RemoteDeviceType)
+	_, isGPU := bdfToIndex[swBDF]
+	if kind == RemoteSwitch || (kind == RemoteNone && lc.RemoteIndex == nil && !isGPU) {
+		return switchPortKey{bdf: swBDF, port: *lc.RemotePort}, true
+	}
+	return switchPortKey{}, false
+}
+
 //nolint:cyclop // existing complexity; refactor deferred
 func (f *NodeFabric) resolveLinks(yc *YAMLConfig, n int, bdfOfDev []string, bdfToIndex map[string]int, switchBDFs map[string]bool) {
 	if yc == nil || yc.NVLink == nil {
@@ -554,6 +601,7 @@ func (f *NodeFabric) resolveLinks(yc *YAMLConfig, n int, bdfOfDev []string, bdfT
 	// so this yields NV{links_per_gpu} between every pair (GB200 -> NV18).
 	switchOrder := orderedSwitchBDFs(nv.Switches)
 	if len(switchOrder) > 0 && nv.LinksPerGPU > 0 {
+		reservedPorts := collectReservedSwitchPorts(deviceLinkCfgs, defaults, bdfToIndex, switchOnPCI)
 		nextSwitchPort := make(map[string]int, len(switchOrder))
 		want := min(nv.LinksPerGPU, f.LinkBound())
 		for i := range n {
@@ -571,6 +619,9 @@ func (f *NodeFabric) resolveLinks(yc *YAMLConfig, n int, bdfOfDev []string, bdfT
 				}
 				if switchOnPCI[swBDF] {
 					port := nextSwitchPort[swBDF]
+					for reservedPorts[switchPortKey{bdf: swBDF, port: port}] {
+						port++
+					}
 					nextSwitchPort[swBDF] = port + 1
 					cfg.RemotePort = &port
 				}

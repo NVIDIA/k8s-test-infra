@@ -159,8 +159,9 @@ func TestGetNvLinkFieldValue_SwitchFabric(t *testing.T) {
 
 // TestGetNvLinkFieldValue_RemoteAndLowPower covers the fields that back
 // `nvidia-smi nvlink -R` (remote NVLink id) and `-gLowPwrInfo` (single-lane
-// power state + threshold range). On a switch fabric every active GPU link
-// reaches the far end at link 0 and reports the High Speed state.
+// power state + threshold range). On a switch fabric where switches have no
+// `device_id` (GB200/GB300), every active GPU link reaches the far end at
+// link 0 and reports the High Speed state.
 func TestGetNvLinkFieldValue_RemoteAndLowPower(t *testing.T) {
 	cd := newSwitchFabricDevice(t)
 
@@ -178,6 +179,15 @@ func TestGetNvLinkFieldValue_RemoteAndLowPower(t *testing.T) {
 		require.Equal(t, nvml.SUCCESS, ret, "REMOTE_NVLINK_ID(link0) = (type=%d,val=%d,ret=%v), want (Uint,0,SUCCESS)", vt, val, ret)
 		require.Equal(t, FieldValueUint, vt, "REMOTE_NVLINK_ID(link0) = (type=%d,val=%d,ret=%v), want (Uint,0,SUCCESS)", vt, val, ret)
 		require.Equal(t, uint64(0), val, "REMOTE_NVLINK_ID(link0) = (type=%d,val=%d,ret=%v), want (Uint,0,SUCCESS)", vt, val, ret)
+	})
+
+	t.Run("remote_nvlink_id_every_link_zero", func(t *testing.T) {
+		for link := range 18 {
+			vt, val, ret := cd.GetNvLinkFieldValue(fiNvlinkRemoteNvlinkID, uint32(link))
+			require.Equal(t, nvml.SUCCESS, ret, "REMOTE_NVLINK_ID(link%d) = (type=%d,val=%d,ret=%v), want (Uint,0,SUCCESS)", link, vt, val, ret)
+			require.Equal(t, FieldValueUint, vt, "REMOTE_NVLINK_ID(link%d) = (type=%d,val=%d,ret=%v), want (Uint,0,SUCCESS)", link, vt, val, ret)
+			require.Equal(t, uint64(0), val, "REMOTE_NVLINK_ID(link%d) = (type=%d,val=%d,ret=%v), want (Uint,0,SUCCESS)", link, vt, val, ret)
+		}
 	})
 
 	t.Run("remote_nvlink_id_out_of_range", func(t *testing.T) {
@@ -346,6 +356,48 @@ func TestGetNvLinkFieldValue_ExplicitRemotePort(t *testing.T) {
 	require.Equal(t, nvml.SUCCESS, ret)
 	require.Equal(t, FieldValueUint, vt)
 	require.Equal(t, uint64(27), val)
+}
+
+func TestGetNvLinkFieldValue_ExplicitRemotePortSkipsAutoExpandedCollision(t *testing.T) {
+	t.Parallel()
+	port := 0
+	yaml := &YAMLConfig{
+		System: SystemConfig{DriverVersion: "580.95.05", NumDevices: 2},
+		NVLink: &NVLinkConfig{
+			Version:     3,
+			LinksPerGPU: 1,
+			Switches:    []NVSwitchConfig{{BDF: "0000:01:00.0", DeviceID: 0x1AF110DE}},
+			DeviceLinks: []DeviceLinksConfig{{
+				Index: 0,
+				Links: []NVLinkLinkConfig{{
+					Link:             0,
+					State:            "active",
+					RemoteDeviceType: "switch",
+					RemotePCIBusID:   "0000:01:00.0",
+					RemotePort:       &port,
+				}},
+			}},
+		},
+	}
+	e := NewEngine(&Config{NumDevices: 2, DriverVersion: "580.95.05", YAMLConfig: yaml})
+	require.Equal(t, nvml.SUCCESS, e.Init())
+	t.Cleanup(func() { _ = e.Shutdown() })
+
+	h0, ret := e.DeviceGetHandleByIndex(0)
+	require.Equal(t, nvml.SUCCESS, ret)
+	cd0 := e.LookupDevice(h0).(*ConfigurableDevice)
+	vt, port0, ret := cd0.GetNvLinkFieldValue(fiNvlinkRemoteNvlinkID, 0)
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, FieldValueUint, vt)
+	require.Equal(t, uint64(0), port0)
+
+	h1, ret := e.DeviceGetHandleByIndex(1)
+	require.Equal(t, nvml.SUCCESS, ret)
+	cd1 := e.LookupDevice(h1).(*ConfigurableDevice)
+	vt, port1, ret := cd1.GetNvLinkFieldValue(fiNvlinkRemoteNvlinkID, 0)
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, FieldValueUint, vt)
+	require.Equal(t, uint64(1), port1)
 }
 
 func TestGetNvLinkFieldValue_RemotePortOutOfRangeWarns(t *testing.T) {
