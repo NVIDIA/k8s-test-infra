@@ -41,6 +41,7 @@ func absentFeatureReturns(d *ConfigurableDevice) map[string]nvml.Return {
 	_, _, retiredV2 := d.GetRetiredPages_v2(nvml.DOUBLE_BIT_ECC)
 	_, pending := d.GetRetiredPagesPendingStatus()
 	_, _, dram := d.GetDramEncryptionMode()
+	_, sparse := d.GetSparseOperationMode()
 	_, memMax := d.GetTemperatureThreshold(nvml.TEMPERATURE_THRESHOLD_MEM_MAX)
 	_, acoustic := d.GetTemperatureThreshold(nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_MAX)
 	_, gps := d.GetTemperatureThreshold(nvml.TEMPERATURE_THRESHOLD_GPS_CURR)
@@ -50,6 +51,7 @@ func absentFeatureReturns(d *ConfigurableDevice) map[string]nvml.Return {
 		"GetRetiredPages_v2":                retiredV2,
 		"GetRetiredPagesPendingStatus":      pending,
 		"GetDramEncryptionMode":             dram,
+		"GetSparseOperationMode":            sparse,
 		"GetTemperatureThreshold(MEM_MAX)":  memMax,
 		"GetTemperatureThreshold(ACOUSTIC)": acoustic,
 		"GetTemperatureThreshold(GPS)":      gps,

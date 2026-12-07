@@ -225,6 +225,10 @@ func TestTemperatureThresholds_OnlyModeledKinds(t *testing.T) {
 	}
 }
 
+// Compare captures under not_supported to validate the profile data before
+// migrating the remaining legacy profiles (#1189). The shipped a100, b200,
+// gb200, gb300, l40s and t4 profiles still report Disabled, where their
+// captures show N/A. This test does not assert their current legacy output.
 func TestProfileSparseModeMatchesHardwareCapture(t *testing.T) {
 	t.Parallel()
 	for _, source := range profileSources() {
