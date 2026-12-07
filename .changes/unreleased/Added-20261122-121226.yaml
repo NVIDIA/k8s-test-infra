@@ -1,7 +1,7 @@
 kind: Added
 body: |-
-  control-plane: Rack groups now support `node.type`. It defaults to `CPU`. Set it to `KWOK` to bind existing virtual Nodes. The type is immutable. To change it, create a rack group with a new ID.
-  mokka-kwok: Enable `kwok.enabled` in Helm to run one replica of the KWOK data-plane service that watches its racks and bound Pods.
+  control-plane: rack groups take `node.type`, `CPU` by default or `KWOK` to bind existing virtual Nodes; it is immutable, so create a rack group with a new ID to change it.
+  mokka-kwok: `kwok.enabled` runs one replica of the KWOK data-plane service, which watches its racks and bound Pods.
 time: 2026-11-22T10:12:26Z
 custom:
   Issue: "1263"
