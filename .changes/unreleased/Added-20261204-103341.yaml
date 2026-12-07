@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  nvml-mock: on a driver 615+ profile, `nvmlEventSetWait_v3` delivers an injected Xid, as a structured GPU Operational Event with a legacy-Xid context record for GPUs subscribed through `nvmlEventSetRegisterGpuOperationalEvents_v1`; see Failure Injection in the Helm chart docs.
+time: 2026-12-04T09:33:41Z
+custom:
+  Issue: "1204"

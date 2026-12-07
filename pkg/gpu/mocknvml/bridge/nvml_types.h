@@ -1682,13 +1682,90 @@ typedef struct
  * functions a real implementation needs the full struct body, copied verbatim
  * from go-nvml's pkg/nvml/nvml.h.
  */
-typedef struct nvmlEventSetGetContextCount_v1_st                        nvmlEventSetGetContextCount_v1_t;
-typedef struct nvmlEventSetGetContextData_v1_st                         nvmlEventSetGetContextData_v1_t;
-typedef struct nvmlEventSetGetContextInfo_v1_st                         nvmlEventSetGetContextInfo_v1_t;
-typedef struct nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1_st nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1_t;
-typedef struct nvmlEventSetWait_v3_st                                   nvmlEventSetWait_v3_t;
-typedef struct nvmlGpuOperationalEventConfig_v1_st                      nvmlGpuOperationalEventConfig_v1_t;
-typedef struct nvmlPerfMetricsSamples_v1_st                             nvmlPerfMetricsSamples_v1_t;
+typedef struct nvmlPerfMetricsSamples_v1_st nvmlPerfMetricsSamples_v1_t;
+
+/*
+ * Structured GPU Operational Events (NVML 13.4): the nvmlEventSetWait_v3
+ * parameter block, the subscription config and the context-record accessors.
+ * Bodies are copied from go-nvml's pkg/nvml/nvml.h; go-nvml hands the bridge
+ * its own Go mirrors of these structs, so the sizes are pinned below.
+ */
+#define NVML_DEVICE_UUID_V2_BUFFER_SIZE 96
+
+typedef struct
+{
+    unsigned int count; //!< [out] Number of context records associated with the most recent event.
+} nvmlEventSetGetContextCount_v1_t;
+_Static_assert(sizeof(nvmlEventSetGetContextCount_v1_t) == 4,
+               "nvmlEventSetGetContextCount_v1_t must stay 4 bytes to match the go-nvml ABI");
+
+typedef struct
+{
+    unsigned int   index;                               //!< [in] Zero-based context index.
+    unsigned int   nvmlGpuOperationalEventContextType;  //!< [out] nvmlGpuOperationalEventContextType_t value.
+    unsigned int   sourceEventContextType;              //!< [out] Source-defined context payload type identifier.
+    unsigned int   dataSize;                            //!< [out] Context payload size in bytes, excluding alignment padding.
+    unsigned short dataFormatVersion;                   //!< [out] Payload format version for sourceEventContextType.
+} nvmlEventSetGetContextInfo_v1_t;
+_Static_assert(sizeof(nvmlEventSetGetContextInfo_v1_t) == 20,
+               "nvmlEventSetGetContextInfo_v1_t must stay 20 bytes to match the go-nvml ABI");
+
+typedef struct
+{
+    void         *data;     //!< [in] Optional caller-owned buffer that receives the raw context payload.
+    unsigned int index;     //!< [in] Zero-based context index.
+    unsigned int dataSize;  //!< [in,out] Size of data on input; actual or required size on output.
+} nvmlEventSetGetContextData_v1_t;
+_Static_assert(sizeof(nvmlEventSetGetContextData_v1_t) == 16,
+               "nvmlEventSetGetContextData_v1_t must stay 16 bytes to match the go-nvml ABI");
+
+typedef struct
+{
+    unsigned int index;    //!< [in] Zero-based context index.
+    unsigned int xidCode;  //!< [out] Legacy Xid code carried in a GPU Operational Event context.
+} nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1_t;
+_Static_assert(sizeof(nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1_t) == 8,
+               "nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1_t must stay 8 bytes to match the go-nvml ABI");
+
+typedef struct nvmlGpuOperationalEventConfig_v1_st
+{
+    char         uuid[NVML_DEVICE_UUID_V2_BUFFER_SIZE]; //!< [in] Target GPU UUID string. Must be a NULL-terminated "GPU-..." UUID.
+    unsigned int minLogLevel;                           //!< [in] nvmlGpuOperationalEventLogLevel_t threshold; 0 means no filter.
+    unsigned int minSeverity;                           //!< [in] nvmlOperationalEventSeverity_t threshold; 0 means no filter.
+} nvmlGpuOperationalEventConfig_v1_t;
+_Static_assert(sizeof(nvmlGpuOperationalEventConfig_v1_t) == 104,
+               "nvmlGpuOperationalEventConfig_v1_t must stay 104 bytes to match the go-nvml ABI");
+
+typedef struct
+{
+    unsigned int        timeoutMs;                             //!< [in] Maximum amount of time to wait, in milliseconds.
+    unsigned int        dataType;                              //!< [out] nvmlEventDataType_t value indicating which event-data format is populated.
+    char                uuid[NVML_DEVICE_UUID_V2_BUFFER_SIZE]; //!< [out] UUID for the GPU where the event occurred. Empty if unavailable.
+    char                sourceModule[16];                      //!< [out] Source module signature for structured events. Empty for NVML event-bit events.
+    unsigned long long  eventType;                             //!< [out] NVML event bit for event-bit events; nvmlEventTypeNone for structured events.
+    unsigned long long  eventData;                             //!< [out] Xid code for nvmlEventTypeXidCriticalError, or 0 when not applicable.
+    unsigned long long  groupCursor;                           //!< [out] Structured event group identifier. 0 for NVML event-bit events.
+    unsigned long long  instanceId;                            //!< [out] Structured event sequence identifier. 0 for NVML event-bit events.
+    unsigned long long  timestampUsec;                         //!< [out] Event timestamp in microseconds. 0 if unavailable.
+    unsigned long long  traceId;                               //!< [out] Structured event trace identifier. 0 for NVML event-bit events.
+    unsigned int        gpuInstanceId;                         //!< [out] MIG GPU instance ID, or NVML_GPU_INSTANCE_ID_ANY when not applicable.
+    unsigned int        computeInstanceId;                     //!< [out] MIG compute instance ID, or NVML_COMPUTE_INSTANCE_ID_ANY when not applicable.
+    unsigned int        severity;                              //!< [out] nvmlOperationalEventSeverity_t value for structured events.
+    unsigned int        categoryId;                            //!< [out] Source-defined structured event category identifier.
+    unsigned int        moduleEventCode;                       //!< [out] Source-module-defined event code. Interpret with sourceModule.
+    unsigned int        scope;                                 //!< [out] Structured event scope identifier.
+    unsigned int        originator;                            //!< [out] Structured event originator identifier.
+    unsigned int        moduleInstance;                        //!< [out] Structured event module instance identifier.
+    unsigned int        chipletId;                             //!< [out] Structured event chiplet identifier.
+    unsigned int        logLevel;                              //!< [out] nvmlGpuOperationalEventLogLevel_t value for structured events.
+    unsigned int        attributes;                            //!< [out] Bitmask of NVML_OPERATIONAL_EVENT_ATTR_* values for structured events.
+    unsigned int        groupCperSize;                         //!< [out] Associated CPER record size in bytes. 0 when unavailable.
+    unsigned int        groupAttributes;                       //!< [out] Bitmask of NVML_OPERATIONAL_EVENT_GROUP_ATTR_* values for structured events.
+    unsigned char       groupSize;                             //!< [out] Total number of events in the structured event group.
+    unsigned char       groupIndex;                            //!< [out] Zero-based index within the structured event group.
+} nvmlEventSetWait_v3_t;
+_Static_assert(sizeof(nvmlEventSetWait_v3_t) == 224,
+               "nvmlEventSetWait_v3_t must stay 224 bytes to match the go-nvml ABI");
 
 /*
  * Completed bodies for the system event set, HIC, driver branch and hostname

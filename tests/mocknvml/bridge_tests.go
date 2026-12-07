@@ -54,6 +54,7 @@ func bridgeTests(deviceCount int) []testResult {
 	results = append(results, testErrorStrings()...)
 	results = append(results, testInvalidIndices(deviceCount)...)
 	results = append(results, testEventSetWait(deviceCount)...)
+	results = append(results, testGpuOperationalEvents(deviceCount)...)
 	results = append(results, testInitShutdownCycles()...)
 	results = append(results, testInternalExportTable()...)
 	results = append(results, testFabricHealth(deviceCount)...)
@@ -1312,7 +1313,7 @@ func testEventSetWaitSymbols() []testResult {
 		}
 	}()
 
-	for _, symbol := range []string{"nvmlEventSetWait", "nvmlEventSetWait_v1", "nvmlEventSetWait_v2"} {
+	for _, symbol := range []string{"nvmlEventSetWait", "nvmlEventSetWait_v1", "nvmlEventSetWait_v2", "nvmlEventSetWait_v3"} {
 		if err := lib.Lookup(symbol); err != nil {
 			results = append(results, testResult{fmt.Sprintf("event/symbol_%s", symbol), false, err.Error()})
 		} else {
@@ -1595,11 +1596,12 @@ func runBridgeTests(deviceCount int) int {
 // suites are the tests that can run alone, by the name given on the command
 // line.
 var suites = map[string]func(deviceCount int) []testResult{
-	"fabric_v4":     testFabricCliques,
-	"bank_remapper": testBankRemapper,
-	"coco":          cocoOnTests,
-	"ppcie":         protectedPCIeTests,
-	"nvlink_rubin":  nvlinkRubinTests,
+	"fabric_v4":          testFabricCliques,
+	"bank_remapper":      testBankRemapper,
+	"operational_events": testGpuOperationalEvents,
+	"coco":               cocoOnTests,
+	"ppcie":              protectedPCIeTests,
+	"nvlink_rubin":       nvlinkRubinTests,
 }
 
 // report logs each result and returns how many failed.

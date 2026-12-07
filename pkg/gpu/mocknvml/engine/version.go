@@ -190,6 +190,17 @@ var functionRegistry = map[string]FunctionVersion{
 	// 615.71.09.
 	"nvmlDevicePerfMetricsGetSamples_v1": {Added: "615.0"},
 
+	// Structured GPU Operational Events are declared first by the CUDA 13.4
+	// header, and 615 is the earliest driver seen exporting them. A consumer
+	// on an older profile must find the symbols missing and stay on
+	// nvmlEventSetWait_v2.
+	"nvmlEventSetRegisterGpuOperationalEvents_v1":           {Added: "615.0"},
+	"nvmlEventSetWait_v3":                                   {Added: "615.0"},
+	"nvmlEventSetGetContextCount_v1":                        {Added: "615.0"},
+	"nvmlEventSetGetContextInfo_v1":                         {Added: "615.0"},
+	"nvmlEventSetGetContextData_v1":                         {Added: "615.0"},
+	"nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1": {Added: "615.0"},
+
 	// The per-GPU hostname pair landed mid-branch: absent from
 	// libnvidia-ml.so.580.65.06, present from 580.95.05. The minor component
 	// matters here, which is why this entry is not rounded to 580.0.

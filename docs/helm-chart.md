@@ -1229,6 +1229,31 @@ so an immediate `TIMEOUT` would spin a CPU core. `ERROR_GPU_IS_LOST` is
 the exception: real NVML returns it promptly, and those same clients
 already back off on it.
 
+`nvmlEventSetWait_v3`, the wait of NVML's structured GPU Operational Events
+API, takes the same Xid from the same queue: it is still delivered once, to
+whichever wait asks first, and the blocking and `ERROR_GPU_IS_LOST` behaviour
+above applies unchanged. What the event looks like depends on whether the
+event set subscribed the GPU that raised it:
+
+| GPU that raised the Xid | `dataType` | where the Xid code is |
+| --- | --- | --- |
+| subscribed with `nvmlEventSetRegisterGpuOperationalEvents_v1` | `NVML_EVENT_DATA_TYPE_GPU_OPERATIONAL_EVENT` | the event's one context record, decoded with `nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1` |
+| not subscribed | `NVML_EVENT_DATA_TYPE_NVML_EVENT` | `eventData`, with `eventType` set to `XID_CRITICAL_ERROR` as `nvmlEventSetWait_v2` reports it; the event has no context records |
+
+A structured event is flagged `NVML_OPERATIONAL_EVENT_GROUP_ATTR_SIMULATED`
+and reported at severity `FATAL` and log level `ERROR`, the highest NVML
+names, so a subscription's `minLogLevel` and `minSeverity` thresholds never
+hide an injected Xid. Its context record stays readable through
+`nvmlEventSetGetContextCount_v1`, `nvmlEventSetGetContextInfo_v1` and
+`nvmlEventSetGetContextData_v1` until the next `nvmlEventSetWait_v3` returns
+an event or the set is freed. The legacy Xid is the only context type the
+mock produces.
+
+These calls exist from driver 615. On a profile that declares an older driver
+they return `NVML_ERROR_FUNCTION_NOT_FOUND`, and a consumer stays on
+`nvmlEventSetWait_v2`. To exercise them, use a profile that declares 615 or
+newer, as `vrnvl72` does, or set `driverVersion` (see [Values](#values)).
+
 A device the config declares *immediately* lost — a bare `mode: lost` /
 `fallen_off_bus` block with no `after_calls` or `probability` gate — fails the
 wait with `NVML_ERROR_GPU_IS_LOST` on its own, so a client that only loops on

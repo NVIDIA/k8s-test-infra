@@ -62,6 +62,7 @@ func nvmlEventSetCreate(set *C.nvmlEventSet_t) C.nvmlReturn_t {
 	if p == nil {
 		return C.NVML_ERROR_MEMORY
 	}
+	eventSets.add(p)
 	*set = C.nvmlEventSet_t(p)
 	return C.NVML_SUCCESS
 }
@@ -69,6 +70,7 @@ func nvmlEventSetCreate(set *C.nvmlEventSet_t) C.nvmlReturn_t {
 //export nvmlEventSetFree
 func nvmlEventSetFree(set C.nvmlEventSet_t) C.nvmlReturn_t {
 	if set != nil {
+		eventSets.remove(unsafe.Pointer(set))
 		C.free(unsafe.Pointer(set))
 	}
 	return C.NVML_SUCCESS
@@ -210,10 +212,16 @@ func waitForXid(set C.nvmlEventSet_t, data *C.nvmlEventData_t, timeoutms C.uint)
 	if set == nil || data == nil {
 		return C.NVML_ERROR_INVALID_ARGUMENT
 	}
+	return waitForEvent(timeoutms, func() bool { return pollPendingXid(data) })
+}
+
+// waitForEvent is the wait every nvmlEventSetWait version shares; deliver
+// writes a pending event into that version's own payload.
+func waitForEvent(timeoutms C.uint, deliver func() bool) C.nvmlReturn_t {
 	delivered, aborted := waitForDeliveryOrAbort(
 		time.Duration(timeoutms)*time.Millisecond,
 		waitPollInterval,
-		func() bool { return pollPendingXid(data) },
+		deliver,
 		anyDeviceLost,
 	)
 	if delivered {

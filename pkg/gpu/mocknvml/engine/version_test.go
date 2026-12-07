@@ -167,6 +167,12 @@ func TestFunctionAvailable(t *testing.T) {
 		// must sit above it rather than at the r600 header boundary.
 		{"perf metric samples not available on 610", "610.57.04", "nvmlDevicePerfMetricsGetSamples_v1", false},
 		{"perf metric samples available on 615", "615.71.09", "nvmlDevicePerfMetricsGetSamples_v1", true},
+
+		// A consumer on a 580 driver must stay on nvmlEventSetWait_v2.
+		{"event wait v3 not available on 580", "580.95.05", "nvmlEventSetWait_v3", false},
+		{"event wait v3 available on 615", "615.71.09", "nvmlEventSetWait_v3", true},
+		{"operational event registration not available on 580", "580.95.05", "nvmlEventSetRegisterGpuOperationalEvents_v1", false},
+		{"operational event registration available on 615", "615.71.09", "nvmlEventSetRegisterGpuOperationalEvents_v1", true},
 	}
 
 	for _, tt := range tests {
