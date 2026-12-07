@@ -12,6 +12,8 @@
 # limitations under the License.
 
 name: Commands
+# Merge evaluation reads the pull request number from this title.
+run-name: "Commands on #${{ github.event.issue.number }}"
 
 "on":
   issue_comment:

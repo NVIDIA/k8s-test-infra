@@ -213,6 +213,13 @@ current open PR list, limited to 100 candidates. It checks each candidate's
 current review and head before it changes approval labels or the merge-policy
 check. Invalid workflow identity or malformed mappings do not start this scan.
 
+A trusted **Commands** completion evaluates only the pull request it names.
+`commands.yml` titles each run `Commands on #<number>`, and an `issue_comment`
+run always uses the default branch's workflow file, so a pull request cannot
+change that title. A run whose command job was skipped, such as one for a
+comment without a command, recorded nothing and evaluates nothing. A Commands
+run without that title evaluates the bounded open pull request set.
+
 ### Native SQUASH auto-merge and source CI
 
 The trusted evaluator job enables GitHub native auto-merge with SQUASH. Its

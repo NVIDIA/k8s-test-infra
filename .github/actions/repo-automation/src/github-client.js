@@ -918,6 +918,9 @@ function createGitHubClient(octokit, owner, repo, options = {}) {
           workflowSourceRef: workflow.workflowSourceRef,
           event: nonEmptyString(data.event, "workflow source event"),
           status: nonEmptyString(data.status, "workflow run status"),
+          // Hints that only narrow what a completion evaluates; absent reads as unknown.
+          conclusion: typeof data.conclusion === "string" ? data.conclusion : null,
+          displayTitle: typeof data.display_title === "string" ? data.display_title : null,
           repository: nonEmptyString(data.repository?.full_name, "workflow run repository").toLowerCase(),
           pullRequestNumbers: pullRequestNumbers.sort((left, right) => left - right),
         };
