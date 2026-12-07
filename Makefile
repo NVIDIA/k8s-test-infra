@@ -758,6 +758,7 @@ image-load:
 #   make e2e-vgpu                  # vGPU host and guest scenario
 #   make e2e-cc                    # Confidential Computing scenario (h100)
 #   make e2e-rdma-topo             # rdma_topo lists the GB300 NIC-GPU pairs (gb300)
+#   make e2e-rdma-topo E2E_PROFILES=vrnvl72  # ... or the vrnvl72 NUMA groups
 # E2E_GINKGO_FLAGS replaces the default filter. Shared check labels span
 # scenarios; keep the exclusions above for a standalone subset.
 # CI builds the image once per run. Every leg loads it into Kind and sets
@@ -838,9 +839,11 @@ e2e-vgpu: ## e2e — vGPU host and guest scenario
 e2e-cc: ## e2e — Confidential Computing scenario (pins h100)
 	$(MAKE) e2e E2E_PROFILES=h100 E2E_GINKGO_FLAGS='--label-filter=cc'
 
-# rdma_topo also runs in the gb300 leg of `make e2e`; this runs it alone.
-e2e-rdma-topo: ## e2e — rdma_topo lists the GB300 NIC-GPU pairs from the rendered PCI tree (pins gb300)
-	$(MAKE) e2e E2E_PROFILES=gb300 E2E_GINKGO_FLAGS='--label-filter=rdma-topo'
+# rdma_topo also runs in the gb300 and vrnvl72 legs of `make e2e`; this runs it
+# alone. Set E2E_PROFILES to the profile the cluster runs, gb300 (the default)
+# or vrnvl72: each profile's spec skips on the other.
+e2e-rdma-topo: ## e2e — rdma_topo on the rendered PCI tree: GB300 NIC-GPU pairs or vrnvl72 NUMA groups (E2E_PROFILES, default gb300)
+	$(MAKE) e2e E2E_PROFILES=$(or $(E2E_PROFILES),gb300) E2E_GINKGO_FLAGS='--label-filter=rdma-topo'
 
 ##@ Documentation
 
