@@ -137,13 +137,8 @@ const (
 	// nvLinkWideMinDriver: NVML_NVLINK_MAX_LINKS was 18 there, so indices
 	// outside [0, 18) are invalid arguments.
 	//
-	// FIDELITY (#255): the bound is the driver's, not the profile's link count.
-	// On a profile with fewer links than the bound (e.g. a100 = 12), indices in
-	// [links_per_gpu, bound) resolve as valid-but-DISABLED, whereas real NVML
-	// returns ERROR_INVALID_ARGUMENT for link >= links_per_gpu. Harmless for
-	// current consumers (nvidia-smi enumerates via LINK_COUNT and stops at the
-	// active links); revisit if a consumer probes beyond the profile's link
-	// count.
+	// The bound is the driver's, not the board's: indices from the board's
+	// link count up to the bound answer NOT_SUPPORTED (see BoardLinks).
 	nvLinkLegacyMaxLinks = 18
 
 	// nvLinkMaxLinks is NVML_NVLINK_MAX_LINKS from nvLinkWideMinDriver on, and
@@ -879,6 +874,21 @@ func (f *NodeFabric) HasNvlink(dev int) bool {
 		return false
 	}
 	return f.nvlinkDeclaredLinks > 0 || f.NumLinks(dev) > 0
+}
+
+// BoardLinks is the number of NVLink ports a device's board has: the
+// profile's links_per_gpu, or past the highest link the fabric declares for
+// the device when that is higher. Indices from here up to LinkBound are ones
+// the driver addresses but the board has no port for.
+func (f *NodeFabric) BoardLinks(dev int) int {
+	if f == nil || dev < 0 || dev >= f.numDevices {
+		return 0
+	}
+	n := f.nvlinkDeclaredLinks
+	for _, l := range f.links[dev] {
+		n = max(n, l.Link+1)
+	}
+	return n
 }
 
 // NumLinks returns the number of resolved links for a device.

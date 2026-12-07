@@ -1152,6 +1152,15 @@ nvlink:
       device_id: 0x22A310DE
 ```
 
+Each NVLink getter answers by where the link index falls:
+
+| Link index | NVML answers |
+|---|---|
+| Below the board's link count: `links_per_gpu`, or past the highest declared link | `SUCCESS`, `active` or `inactive` links alike: an inactive link reports its state as disabled, and still reports its version and far end |
+| From the board's link count up to the driver's link limit (18 before driver 615, 36 from 615 on) | `NVML_ERROR_NOT_SUPPORTED` |
+| At or past the driver's link limit | `NVML_ERROR_INVALID_ARGUMENT` |
+| Any index, on a GPU with no NVLink (no `links_per_gpu` and no links) | `NVML_ERROR_NOT_SUPPORTED` |
+
 `c2c_enabled` is node-level and drives the `GPU C2C Mode` row of `nvidia-smi -q`
 on every attached GPU: `true` reports `Enabled`, while `false` or an absent key
 reports `N/A` — never `Disabled`, because NVML answers
