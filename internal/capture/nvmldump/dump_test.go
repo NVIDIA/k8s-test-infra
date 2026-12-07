@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
+	"github.com/NVIDIA/go-nvml/pkg/nvml/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -351,4 +352,79 @@ func TestLoadKeepsLargeIntegersExact(t *testing.T) {
 	findings := compare(a, b, regexp.MustCompile(defaultIgnore))
 	require.Len(t, findings, 1)
 	require.Equal(t, valueDiffers, findings[0].verdict)
+}
+
+type fakeP2PDevice struct {
+	index int
+}
+
+func (d fakeP2PDevice) GetP2PStatus(peer fakeP2PDevice, capIdx nvml.GpuP2PCapsIndex) (nvml.GpuP2PStatus, nvml.Return) {
+	if capIdx == nvml.P2P_CAPS_INDEX_PCI {
+		return nvml.P2P_STATUS_NOT_SUPPORTED, nvml.SUCCESS
+	}
+	if d.index == peer.index || capIdx == nvml.P2P_CAPS_INDEX_NVLINK || capIdx == nvml.P2P_CAPS_INDEX_UNKNOWN {
+		return nvml.P2P_STATUS_OK, nvml.SUCCESS
+	}
+	return nvml.P2P_STATUS_NOT_SUPPORTED, nvml.SUCCESS
+}
+
+func TestCallGettersRecordsP2PStatusForEveryPairAndCap(t *testing.T) {
+	t.Parallel()
+	peers := []any{fakeP2PDevice{index: 0}, fakeP2PDevice{index: 1}}
+	calls, skipped := callGetters(peers[0], allSymbols, peers...)
+
+	require.NotContains(t, skipped, "GetP2PStatus")
+	require.Len(t, filterPrefix(calls, "GetP2PStatus("), len(peers)*6)
+	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_OK}, calls["GetP2PStatus(peer=0,cap=0)"])
+	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_NOT_SUPPORTED}, calls["GetP2PStatus(peer=0,cap=4)"])
+	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_NOT_SUPPORTED}, calls["GetP2PStatus(peer=1,cap=0)"])
+	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_OK}, calls["GetP2PStatus(peer=1,cap=2)"])
+	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_OK}, calls["GetP2PStatus(peer=1,cap=5)"])
+}
+
+func TestCallGettersSkipsP2PStatusWithoutPeers(t *testing.T) {
+	t.Parallel()
+	calls, skipped := callGetters(fakeP2PDevice{index: 0}, allSymbols)
+
+	require.Contains(t, skipped, "GetP2PStatus")
+	require.Empty(t, filterPrefix(calls, "GetP2PStatus("))
+}
+
+func TestCallGettersRecordsP2PStatusWithNVMLDevice(t *testing.T) {
+	t.Parallel()
+	var d0, d1 nvml.Device
+	d1 = &mock.Device{}
+	d0 = &mock.Device{
+		GetP2PStatusFunc: func(peer nvml.Device, capIdx nvml.GpuP2PCapsIndex) (nvml.GpuP2PStatus, nvml.Return) {
+			if capIdx == nvml.P2P_CAPS_INDEX_PCI {
+				return nvml.P2P_STATUS_NOT_SUPPORTED, nvml.SUCCESS
+			}
+			if peer == d0 || peer == d1 {
+				return nvml.P2P_STATUS_OK, nvml.SUCCESS
+			}
+			return 0, nvml.ERROR_INVALID_ARGUMENT
+		},
+	}
+
+	calls, skipped := callGetters(d0, func(sym string) bool {
+		return sym == "nvmlDeviceGetP2PStatus"
+	}, d0, d1)
+
+	require.NotContains(t, skipped, "GetP2PStatus")
+	require.Len(t, filterPrefix(calls, "GetP2PStatus("), 2*6)
+	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_OK}, calls["GetP2PStatus(peer=0,cap=0)"])
+	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_NOT_SUPPORTED}, calls["GetP2PStatus(peer=1,cap=4)"])
+	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_OK}, calls["GetP2PStatus(peer=1,cap=5)"])
+}
+
+func TestCallGettersRecordsMissingP2PStatusAsNotFound(t *testing.T) {
+	t.Parallel()
+	peers := []any{fakeP2PDevice{index: 0}, fakeP2PDevice{index: 1}}
+	calls, skipped := callGetters(peers[0], func(symbol string) bool {
+		return symbol != "nvmlDeviceGetP2PStatus"
+	}, peers...)
+
+	require.NotContains(t, skipped, "GetP2PStatus")
+	require.Equal(t, call{Ret: "ERROR_FUNCTION_NOT_FOUND"}, calls["GetP2PStatus(peer=0,cap=0)"])
+	require.Equal(t, call{Ret: "ERROR_FUNCTION_NOT_FOUND"}, calls["GetP2PStatus(peer=1,cap=5)"])
 }
