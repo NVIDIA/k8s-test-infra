@@ -73,12 +73,12 @@ func NICRDMADevices() []string {
 	return names
 }
 
-// NICNode is NICs at the addresses one node renders them.
+// NICNode is the tray's NICs, keyed by the addresses one node renders them at.
 type NICNode map[string]NICFunction
 
-// NewNICNode is NICs with each address moved as moves, the node agent's
-// record of the domains it renders as others, says, and each netdev named
-// for its moved address, as the kernel names it.
+// NewNICNode returns NICs at the addresses a node renders them at, given
+// moves, the node agent's record of the PCI domains it moved. A netdev on a
+// moved function is renamed for its new domain, as the kernel names it.
 func NewNICNode(moves map[string]string) NICNode {
 	n := make(NICNode, len(NICs))
 	for addr, f := range NICs {
@@ -89,13 +89,13 @@ func NewNICNode(moves map[string]string) NICNode {
 	return n
 }
 
-// nicDomainPrefix is the P<domain> part of a path-based interface name, the
-// PCI domain in decimal, which systemd leaves out for domain 0.
+// nicDomainPrefix matches the start of a path-based interface name: "en",
+// then "P" and the PCI domain in decimal (left out for domain 0), then "p".
 var nicDomainPrefix = regexp.MustCompile(`^en(P\d+)?p`)
 
-// nicNetdevOn is the name the kernel gives netdev, named for a function in
-// another domain, when the function is at addr: the same name with addr's
-// domain in it.
+// nicNetdevOn returns netdev renamed for the function at addr, with addr's
+// PCI domain in it. It doesn't call the node agent's pcidomain.IfName on
+// purpose: the expected name must not come from the code under test.
 func nicNetdevOn(netdev, addr string) string {
 	loc := nicDomainPrefix.FindStringIndex(netdev)
 	dom, _, ok := strings.Cut(addr, ":")
@@ -113,8 +113,7 @@ func nicNetdevOn(netdev, addr string) string {
 	return prefix + "p" + netdev[loc[1]:]
 }
 
-// NICRendered is what a node shows of its NICs, read the way a consumer
-// reads it.
+// NICRendered is what a node renders of its NICs.
 type NICRendered struct {
 	// RDMA and Netdevs are the entries below each PCI function of the node's
 	// tree, <function>/infiniband/<name> and <function>/net/<name>, by the
@@ -232,6 +231,8 @@ func NICParseNetDev(out []byte) []string {
 
 // nicNeighborsJSON is what `lldpcli -f json0 show neighbors` prints: json0
 // keeps every value in a list, so the shape doesn't change with the count.
+// It copies the node agent's parser in internal/agent/netdev, so this package
+// reads lldpcli without depending on node-agent code.
 type nicNeighborsJSON struct {
 	LLDP []struct {
 		Interface []struct {

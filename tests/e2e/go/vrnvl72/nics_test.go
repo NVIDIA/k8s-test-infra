@@ -105,6 +105,31 @@ func TestNICProblems(t *testing.T) {
 			},
 		},
 		{
+			name: "a second RDMA device on a function",
+			change: func(r *NICRendered) {
+				r.RDMA["0001:03:00.0"] = append(r.RDMA["0001:03:00.0"], "mlx5_12")
+			},
+			want: []string{"ConnectX-9 0001:03:00.0: RDMA devices [mlx5_0 mlx5_12], want [mlx5_0]"},
+		},
+		{
+			name: "a second netdev on a function",
+			change: func(r *NICRendered) {
+				r.Netdevs["0005:41:00.0"] = append(r.Netdevs["0005:41:00.0"], "pf0hpf")
+			},
+			want: []string{"BlueField-4 0005:41:00.0: netdevs [enP5p65s0f0np0 pf0hpf], want [enP5p65s0f0np0]"},
+		},
+		{
+			name: "a netdev on another function",
+			change: func(r *NICRendered) {
+				r.Netdevs["0009:03:00.1"] = r.Netdevs["0009:03:00.0"]
+				delete(r.Netdevs, "0009:03:00.0")
+			},
+			want: []string{
+				"ConnectX-9 0009:03:00.0: netdevs [], want [enP9p3s0np0]",
+				"0009:03:00.1: RDMA devices [] and netdevs [enP9p3s0np0] on a function the tray has no NIC at",
+			},
+		},
+		{
 			name: "netdevs swapped between functions",
 			change: func(r *NICRendered) {
 				r.Netdevs["0005:41:00.0"], r.Netdevs["0005:41:00.1"] = r.Netdevs["0005:41:00.1"], r.Netdevs["0005:41:00.0"]
@@ -220,8 +245,9 @@ func TestNICParseNeighbors(t *testing.T) {
 	require.Error(t, err)
 }
 
-// nicRenderedAsTheCapture is what a node that renders node as the capture
-// shows it reads as, with a stand-in switch on every port that hears one.
+// nicRenderedAsTheCapture is what a healthy node renders for node: each
+// function's RDMA device and netdev, each netdev as a link, and a stand-in
+// switch on every port NICHearsSwitch says hears one.
 func nicRenderedAsTheCapture(node NICNode) NICRendered {
 	r := NICRendered{RDMA: map[string][]string{}, Netdevs: map[string][]string{}, Neighbors: map[string][]string{}}
 	for addr, f := range node {

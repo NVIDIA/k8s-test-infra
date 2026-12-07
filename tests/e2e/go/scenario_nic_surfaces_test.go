@@ -25,8 +25,8 @@ import (
 const nodeNetDev = "/proc/1/net/dev"
 
 // nicEntriesScript prints "<class> <function> <name>" for every RDMA device
-// and netdev below a function of the node's PCI tree, where a consumer that
-// walks /sys/bus/pci/devices finds them.
+// and netdev below a function of the PCI tree the node agent renders
+// (assertions.PCIDevicesDir).
 var nicEntriesScript = "cd " + assertions.PCIDevicesDir + ` && for d in *; do for c in infiniband net; do ` +
 	`for e in "$d/$c"/*; do if [ -e "$e" ]; then echo "$c $d ${e##*/}"; fi; done; done; done`
 
@@ -34,9 +34,9 @@ var nicEntriesScript = "cd " + assertions.PCIDevicesDir + ` && for d in *; do fo
 // of the vrnvl72 capture carries the RDMA device and netdev the capture shows
 // on it, that the netdev is a link in the node's network namespace, and that
 // its port hears an LLDP neighbor if and only if it is a ConnectX-9. It reads
-// the surfaces as a consumer does, from the PCI tree, the node's interfaces
-// and lldpcli, and joins them to the table by PCI address after the node's
-// domain moves, never to Mokka's NIC declaration.
+// the node agent's rendered PCI tree, the node's interfaces and lldpcli, and
+// joins them to the table by PCI address after the node's domain moves, never
+// to Mokka's NIC declaration.
 func requireNICSurfaces(ctx context.Context, h *harness.Harness, profileName string) {
 	GinkgoHelper()
 	if profileName != "vrnvl72" {
