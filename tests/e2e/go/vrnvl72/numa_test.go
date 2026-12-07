@@ -79,7 +79,9 @@ type numaFunction struct {
 	numa                                int
 }
 
-// numaCaptureFunctions reads pci-all-functions.txt.
+// numaCaptureFunctions reads pci-all-functions.txt in address order, the
+// order NUMAGroups lists each node's functions in, so the comparison doesn't
+// hang on the order the capture tool walked the bus.
 func numaCaptureFunctions(t *testing.T) []numaFunction {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(numaCaptureDir, "pci-all-functions.txt"))
@@ -107,8 +109,10 @@ type numaRDMADevice struct {
 	numa         int
 }
 
-// numaCaptureRDMA reads each RDMA device's function, device ID and NUMA node
-// from rdma-sysfs.txt's "== mlx5_N" blocks.
+// numaCaptureRDMA reads where rdma-sysfs.txt's "== mlx5_N" blocks put each
+// RDMA device's function. The capture tool reads them through the RDMA class
+// rather than the PCI bus, so they confirm pci-all-functions.txt's NUMA nodes
+// from a second source.
 func numaCaptureRDMA(t *testing.T) map[string]numaRDMADevice {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(numaCaptureDir, "rdma-sysfs.txt"))
