@@ -137,13 +137,8 @@ const (
 	// nvLinkWideMinDriver: NVML_NVLINK_MAX_LINKS was 18 there, so indices
 	// outside [0, 18) are invalid arguments.
 	//
-	// FIDELITY (#255): the bound is the driver's, not the profile's link count.
-	// On a profile with fewer links than the bound (e.g. a100 = 12), indices in
-	// [links_per_gpu, bound) resolve as valid-but-DISABLED, whereas real NVML
-	// returns ERROR_INVALID_ARGUMENT for link >= links_per_gpu. Harmless for
-	// current consumers (nvidia-smi enumerates via LINK_COUNT and stops at the
-	// active links); revisit if a consumer probes beyond the profile's link
-	// count.
+	// The bound is the driver's, not the board's: indices from the board's
+	// link count up to the bound answer NOT_SUPPORTED (see BoardLinkCount).
 	nvLinkLegacyMaxLinks = 18
 
 	// nvLinkMaxLinks is NVML_NVLINK_MAX_LINKS from nvLinkWideMinDriver on, and
