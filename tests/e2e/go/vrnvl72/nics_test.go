@@ -60,6 +60,21 @@ func TestNICRDMADevicesAreInTheCapturesOrder(t *testing.T) {
 	require.Equal(t, want, NICRDMADevices())
 }
 
+func TestNewNICNodeFollowsDomainMoves(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, NICs, map[string]NICFunction(NewNICNode(nil)))
+
+	// A moved function keeps its RDMA device, and its netdev carries the
+	// new domain in decimal, or none for domain 0.
+	n := NewNICNode(map[string]string{"0001": "0007", "000d": "0010", "0003": "0000"})
+	require.Len(t, n, len(NICs))
+	require.Equal(t, NICFunction{NICConnectX9, "mlx5_0", "enP7p3s0np0"}, n["0007:03:00.0"])
+	require.Equal(t, NICFunction{NICBlueField4, "mlx5_10", "enP16p65s0f1np1"}, n["0010:41:00.1"])
+	require.Equal(t, NICFunction{NICConnectX9, "mlx5_1", "enp1s0np0"}, n["0000:01:00.0"])
+	require.Equal(t, NICs["0004:03:00.0"], n["0004:03:00.0"], "a function in a domain the node keeps")
+	require.NotContains(t, n, "0001:03:00.0")
+}
+
 func TestNICProblems(t *testing.T) {
 	t.Parallel()
 	moves := map[string]string{"0001": "0007"}
@@ -124,15 +139,23 @@ func TestNICProblems(t *testing.T) {
 			name:  "a node that renders a domain it moved",
 			moves: moves,
 			change: func(r *NICRendered) {
-				r.RDMA["0001:03:00.0"], r.Netdevs["0001:03:00.0"] = r.RDMA["0007:03:00.0"], r.Netdevs["0007:03:00.0"]
+				r.RDMA["0001:03:00.0"], r.Netdevs["0001:03:00.0"] = []string{"mlx5_0"}, []string{"enP1p3s0np0"}
 				delete(r.RDMA, "0007:03:00.0")
 				delete(r.Netdevs, "0007:03:00.0")
 			},
 			want: []string{
 				"0001:03:00.0: RDMA devices [mlx5_0] and netdevs [enP1p3s0np0] on a function the tray has no NIC at",
 				"ConnectX-9 0007:03:00.0: RDMA devices [], want [mlx5_0]",
-				"ConnectX-9 0007:03:00.0: netdevs [], want [enP1p3s0np0]",
+				"ConnectX-9 0007:03:00.0: netdevs [], want [enP7p3s0np0]",
 			},
+		},
+		{
+			name:  "a moved function's netdev that keeps its old name",
+			moves: moves,
+			change: func(r *NICRendered) {
+				r.Netdevs["0007:03:00.0"] = []string{"enP1p3s0np0"}
+			},
+			want: []string{"ConnectX-9 0007:03:00.0: netdevs [enP1p3s0np0], want [enP7p3s0np0]"},
 		},
 	}
 	for _, tt := range tests {

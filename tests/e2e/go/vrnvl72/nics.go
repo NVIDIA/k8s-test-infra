@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/gb300"
@@ -75,13 +77,40 @@ func NICRDMADevices() []string {
 type NICNode map[string]NICFunction
 
 // NewNICNode is NICs with each address moved as moves, the node agent's
-// record of the domains it renders as others, says.
+// record of the domains it renders as others, says, and each netdev named
+// for its moved address, as the kernel names it.
 func NewNICNode(moves map[string]string) NICNode {
 	n := make(NICNode, len(NICs))
 	for addr, f := range NICs {
-		n[gb300.MoveDomain(addr, moves)] = f
+		moved := gb300.MoveDomain(addr, moves)
+		f.Netdev = nicNetdevOn(f.Netdev, moved)
+		n[moved] = f
 	}
 	return n
+}
+
+// nicDomainPrefix is the P<domain> part of a path-based interface name, the
+// PCI domain in decimal, which systemd leaves out for domain 0.
+var nicDomainPrefix = regexp.MustCompile(`^en(P\d+)?p`)
+
+// nicNetdevOn is the name the kernel gives netdev, named for a function in
+// another domain, when the function is at addr: the same name with addr's
+// domain in it.
+func nicNetdevOn(netdev, addr string) string {
+	loc := nicDomainPrefix.FindStringIndex(netdev)
+	dom, _, ok := strings.Cut(addr, ":")
+	if loc == nil || !ok {
+		return netdev
+	}
+	d, err := strconv.ParseUint(dom, 16, 16)
+	if err != nil {
+		return netdev
+	}
+	prefix := "en"
+	if d != 0 {
+		prefix += "P" + strconv.FormatUint(d, 10)
+	}
+	return prefix + "p" + netdev[loc[1]:]
 }
 
 // NICRendered is what a node shows of its NICs, read the way a consumer
