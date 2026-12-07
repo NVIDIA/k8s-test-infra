@@ -148,11 +148,14 @@ func TestExecLLDPDStopLeavesASocketInUse(t *testing.T) {
 	require.FileExists(t, l.opts.Socket)
 }
 
-// A socket another lldpd still serves is left as it is, and Start fails.
+// A socket another lldpd still serves is left as it is, with its directory
+// open to that lldpd's clients, and Start fails.
 func TestExecLLDPDLeavesASocketInUse(t *testing.T) {
 	t.Parallel()
 	l := testLLDPD(t)
-	require.NoError(t, os.MkdirAll(filepath.Dir(l.opts.Socket), 0o755))
+	dir := filepath.Dir(l.opts.Socket)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.Chmod(dir, socketDirOpen))
 	ln, err := net.Listen("unix", l.opts.Socket)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, ln.Close()) })
@@ -160,6 +163,9 @@ func TestExecLLDPDLeavesASocketInUse(t *testing.T) {
 	_, err = l.Start(t.Context(), []string{"enp3s0f0np0"})
 	require.ErrorContains(t, err, "another lldpd serves")
 	require.FileExists(t, l.opts.Socket)
+	info, err := os.Stat(dir)
+	require.NoError(t, err)
+	require.Equal(t, socketDirOpen, info.Mode().Perm(), "the other lldpd's clients keep their way in")
 }
 
 // lldpd's command line keeps it on the simulated ports (-I), on Mokka's
