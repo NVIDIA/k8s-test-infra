@@ -1,0 +1,34 @@
+# Paths that set the lowest review depth a pull request can have.
+#
+# docs/contributing/pull-requests.md defines the depths. The author ticks one
+# in the pull request template, and a pull request that touches any path below
+# is at least that depth. When paths match more than one floor, the highest
+# wins. Paths that match nothing set no floor, so the author's pick stands.
+#
+# The pr-prep and review-prep skills under .claude/skills/ read this file.
+# Globs follow areas.yml: `**` matches across directories, `*` within one.
+schemaVersion: 1
+order: [skim, normal, deep, supply-chain]
+floors:
+  supply-chain:
+    - go.mod
+    - go.sum
+    - .github/workflows/**
+    - .github/actions/**
+    - .github/CODEOWNERS
+    - .github/dependabot.yml
+    - .github/copy-pr-bot.yaml
+    - .github/repo-automation/**
+    - OWNERS
+    - "**/Dockerfile"
+    - "**/Dockerfile.*"
+    - hack/verify-release.sh
+    - hack/chart-publish-version.sh
+    - AGENTS.md
+    - .claude/**
+    - .greptile/**
+  deep:
+    - api/**
+    - deployments/*/helm/*/values.yaml
+    - deployments/*/helm/*/values.schema.json
+    - deployments/mokka-crds/**
