@@ -246,6 +246,15 @@ func cocoGpusRevoked(d *Doc) bool {
 	return v
 }
 
+// SetMemoryLimit persists the GPU memory limit nvmlDeviceSetMemoryLimits_v1
+// applied to one cgroup on one device. A nil limit is the clear.
+func SetMemoryLimit(path string, index int, namespace string, limit *engine.MemoryLimitConfig) error {
+	return mutateDevice(path, func(d *Doc) error {
+		d.SetFields(Target{Index: index}, engine.MemoryLimitPatch(namespace, limit))
+		return nil
+	})
+}
+
 // accountingTerminatedKey is the accounting field both accounting setters
 // empty.
 const accountingTerminatedKey = "terminated"

@@ -320,6 +320,10 @@ func (w *fileOverrideWriter) patchAll(patch map[string]any) error {
 	})
 }
 
+func (w *fileOverrideWriter) SetMemoryLimit(index int, namespace string, limit *MemoryLimitConfig) error {
+	return w.patch(index, MemoryLimitPatch(namespace, limit))
+}
+
 func (w *fileOverrideWriter) patch(index int, patch map[string]any) error {
 	return w.mutate(index, func(bucket map[string]any) error {
 		deepMergeMaps(bucket, patch)

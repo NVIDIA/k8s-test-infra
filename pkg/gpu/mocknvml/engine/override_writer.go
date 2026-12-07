@@ -141,6 +141,10 @@ type OverrideWriter interface {
 	// profileReady when none is recorded: another process may have made them
 	// ready since this one last read the document.
 	SetCoCoKeyRotationThreshold(advantage uint64, profileReady bool) error
+
+	// SetMemoryLimit records the GPU memory limit of one cgroup on one device.
+	// A nil limit clears it.
+	SetMemoryLimit(index int, namespace string, limit *MemoryLimitConfig) error
 }
 
 // ErrCoCoGpusReady is what a Confidential Compute writer returns when

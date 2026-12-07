@@ -23,7 +23,7 @@ package main
 */
 import "C"
 
-// 94 stub functions for unimplemented NVML functions.
+// 93 stub functions for unimplemented NVML functions.
 // These return NVML_ERROR_NOT_SUPPORTED (3).
 
 //export nvmlComputeInstanceGetInfo_v1
@@ -89,11 +89,6 @@ func nvmlDeviceGetGridLicensableFeatures_v3(device C.nvmlDevice_t, pGridLicensab
 //export nvmlDeviceGetMPSComputeRunningProcesses_v1
 func nvmlDeviceGetMPSComputeRunningProcesses_v1(device C.nvmlDevice_t, infoCount *C.uint, infos *C.nvmlProcessInfo_v1_t) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceGetMPSComputeRunningProcesses_v1")
-}
-
-//export nvmlDeviceGetMemoryLimits_v1
-func nvmlDeviceGetMemoryLimits_v1(device C.nvmlDevice_t, limits *C.nvmlGetMemoryLimits_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetMemoryLimits_v1")
 }
 
 //export nvmlDeviceGetNvLinkUtilizationControl
