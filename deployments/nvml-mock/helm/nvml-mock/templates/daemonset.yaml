@@ -61,6 +61,13 @@ then removes the setup. Kubernetes reads 0 and "0%" alike as no surge. */}}
 {{- if and $runtime.enabled (gt $maxSurge 0.0) }}
 {{- fail "updateStrategy.rollingUpdate.maxSurge cannot be used with nodeAgent.containerRuntime: the old node pod's revert would remove the new one's setup" }}
 {{- end }}
+{{- /* Two agents on a node would each replace the other's simulated network
+ports. */}}
+{{- $netdevSlots := get (fromYaml (include "nvml-mock.nicSlots" .)) "slots" | default list }}
+{{- $netdev := and $netdevSlots (include "nvml-mock.nodeNetworkSurfaces" .) }}
+{{- if and $netdev (gt $maxSurge 0.0) }}
+{{- fail "updateStrategy.rollingUpdate.maxSurge cannot be used with NIC slots and the NodeNetworkSurfaces feature gate: two node pods would replace each other's network ports" }}
+{{- end }}
 metadata:
   name: {{ include "nvml-mock.fullname" . }}
   labels:
