@@ -91,9 +91,7 @@ func TestNewNodeMovesDomains(t *testing.T) {
 	require.NotContains(t, n.PFs, "0000:03:00.2")
 	require.Equal(t, "nic1", n.PFs["0002:03:00.3"])
 	require.Len(t, n.PFs, len(PFs))
-	require.Equal(t, 1, n.GPUs["0029:06:00.0"])
-	require.NotContains(t, n.GPUs, "0009:06:00.0")
-	require.Equal(t, 0, n.GPUs["0008:06:00.0"])
+	require.Equal(t, map[string]int{"0008:06:00.0": 0, "0029:06:00.0": 1, "0018:06:00.0": 2, "0019:06:00.0": 3}, n.GPUs)
 	require.Equal(t, "0029:03:00.0", n.DataDirect["nic0"])
 	require.Equal(t, "0008:03:00.0", n.DataDirect["nic1"])
 }
