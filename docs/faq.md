@@ -88,7 +88,8 @@ a container.
 
 On a Linux host, yes. With the `NodeNetworkSurfaces` gate on and a profile
 with NIC slots, a node daemon that mounts the node's `/sys` and carries the
-`nvml-mock.nvidia.com/host-sys` label finds them under `class/infiniband` and
+`nvml-mock.nvidia.com/host-sys` label, or matches `nri.hostSys.podSelectors`,
+finds them under `class/infiniband` and
 `class/infiniband_verbs`. On a host without RDMA hardware, the node agent
 loads `ib_core` and `ib_uverbs` for this and leaves them loaded;
 `nodeAgent.rdmaModules.load=false` turns that off. Docker Desktop cannot load

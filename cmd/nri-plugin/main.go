@@ -269,6 +269,11 @@ func hostSysFlags(defaults nri.Config) []cli.Flag {
 			Sources: cli.EnvVars("MOKKA_NRI_STALE_PORTS_PATH"),
 			Usage:   "file where the plugin lists, for the node agent's Warning Event, the running containers that need a restart to see their re-created ports; empty lists none",
 		},
+		&cli.StringFlag{
+			Name:    "host-sys-pod-selectors",
+			Sources: cli.EnvVars("MOKKA_NRI_HOST_SYS_POD_SELECTORS"),
+			Usage:   "JSON list of Kubernetes label selectors; a pod matching any of them is selected as if it carried the host-sys label",
+		},
 	}
 }
 
@@ -283,6 +288,10 @@ func configFrom(cmd *cli.Command) (nri.Config, error) {
 	if err != nil {
 		return nri.Config{}, err
 	}
+
+	// Fail open: a selector that does not parse is ignored and reported,
+	// rather than stopping GPU injection on the node.
+	selectors, invalidSelectors := inject.ParseHostSysPodSelectors(cmd.String("host-sys-pod-selectors"))
 
 	memoryNodes := ""
 	if cmd.Bool("numa-memory-simulation") {
@@ -300,25 +309,27 @@ func configFrom(cmd *cli.Command) (nri.Config, error) {
 		StagingLockPath: cmd.String("staging-lock-path"),
 		StalePortsPath:  cmd.String("stale-ports-path"),
 		Inject: inject.Config{
-			HostOverlayPath:       cmd.String("overlay-host-path"),
-			ContainerOverlayPath:  cmd.String("overlay-mount-path"),
-			NodeName:              cmd.String("node-name"),
-			TopologyHostPath:      cmd.String("topology-host-path"),
-			TopologyContainerPath: cmd.String("topology-mount-path"),
-			DeviceHostPath:        cmd.String("device-host-path"),
-			DeviceInjectionMode:   mode,
-			CDIDeviceName:         cmd.String("cdi-device-name"),
-			CDISpecHostPath:       cmd.String("cdi-spec-host-path"),
-			OptOutAnnotation:      cmd.String("opt-out-annotation"),
-			DeviceAnnotation:      cmd.String("device-annotation"),
-			ImexChannelAnnotation: cmd.String("imex-channel-annotation"),
-			ImexChannelHostPath:   cmd.String("imex-channel-host-path"),
-			InfiniBandAnnotation:  cmd.String("infiniband-annotation"),
-			ExcludedNamespaces:    cmd.StringSlice("excluded-namespaces"),
-			Shims:                 cmd.StringSlice("ld-preload-shims"),
-			NodeNetworkSurfaces:   features.Enabled(features.NodeNetworkSurfaces),
-			HostSysLabel:          cmd.String("host-sys-label"),
-			NodeSysfsPath:         cmd.String("node-sysfs-path"),
+			HostOverlayPath:            cmd.String("overlay-host-path"),
+			ContainerOverlayPath:       cmd.String("overlay-mount-path"),
+			NodeName:                   cmd.String("node-name"),
+			TopologyHostPath:           cmd.String("topology-host-path"),
+			TopologyContainerPath:      cmd.String("topology-mount-path"),
+			DeviceHostPath:             cmd.String("device-host-path"),
+			DeviceInjectionMode:        mode,
+			CDIDeviceName:              cmd.String("cdi-device-name"),
+			CDISpecHostPath:            cmd.String("cdi-spec-host-path"),
+			OptOutAnnotation:           cmd.String("opt-out-annotation"),
+			DeviceAnnotation:           cmd.String("device-annotation"),
+			ImexChannelAnnotation:      cmd.String("imex-channel-annotation"),
+			ImexChannelHostPath:        cmd.String("imex-channel-host-path"),
+			InfiniBandAnnotation:       cmd.String("infiniband-annotation"),
+			ExcludedNamespaces:         cmd.StringSlice("excluded-namespaces"),
+			Shims:                      cmd.StringSlice("ld-preload-shims"),
+			NodeNetworkSurfaces:        features.Enabled(features.NodeNetworkSurfaces),
+			HostSysLabel:               cmd.String("host-sys-label"),
+			NodeSysfsPath:              cmd.String("node-sysfs-path"),
+			HostSysPodSelectors:        selectors,
+			InvalidHostSysPodSelectors: invalidSelectors,
 		},
 	}, nil
 }
@@ -346,6 +357,9 @@ func run(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	if err := cfg.Inject.InvalidHostSysPodSelectors; err != nil {
+		logger.Error("ignoring invalid host /sys pod selectors", zap.Error(err))
+	}
 
 	logger.Info("starting nri plugin",
 		zap.String("overlay_host_path", cfg.Inject.HostOverlayPath),
@@ -356,6 +370,7 @@ func run(ctx context.Context, cmd *cli.Command) error {
 		zap.Bool("node_network_surfaces", cfg.Inject.NodeNetworkSurfaces),
 		zap.String("host_sys_label", cfg.Inject.HostSysLabel),
 		zap.String("node_sysfs_path", cfg.Inject.NodeSysfsPath),
+		zap.Stringers("host_sys_pod_selectors", cfg.Inject.HostSysPodSelectors),
 	)
 	if cfg.Inject.NodeNetworkSurfaces && cfg.Inject.NodeSysfsPath == "" {
 		// The chart leaves it unset on GPU-only nodes, which have no ports.

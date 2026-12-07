@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/labels"
+
 	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
 	"github.com/NVIDIA/k8s-test-infra/internal/imex"
 	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
@@ -77,9 +79,16 @@ type Config struct {
 
 	// Host /sys — node daemons that read the node through a hostPath /sys
 	// and opt in get the simulated node there (MEP-0014). NodeNetworkSurfaces
-	// is the feature gate's value; a pod opts in with the label.
+	// is the feature gate's value; the label and the pod selectors are the
+	// two ways a pod opts in.
 	NodeNetworkSurfaces bool
 	HostSysLabel        string
+	// HostSysPodSelectors select a pod as if it carried HostSysLabel, for
+	// daemons whose charts can't add it.
+	HostSysPodSelectors []labels.Selector
+	// InvalidHostSysPodSelectors names the configured pod selectors that
+	// were ignored because they don't parse; nil when there are none.
+	InvalidHostSysPodSelectors error
 	// NodeSysfsPath is the node's /sys as this plugin sees it, through a
 	// hostPath volume of only its devices/virtual/net: its own /sys shows its
 	// pod's network namespace. The plugin checks there that a simulated

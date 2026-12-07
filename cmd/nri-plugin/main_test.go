@@ -92,3 +92,32 @@ func TestAgentGateFlagsMustBePaired(t *testing.T) {
 	require.Equal(t, "http://127.0.0.1:9091/stagedz", cfg.AgentStagedURL)
 	require.Equal(t, "/run/nvml-mock/nri-staging.lock", cfg.StagingLockPath)
 }
+
+// The chart renders the values selectors as one JSON flag. A selector that
+// does not parse, or one that would select nearly every pod with a hostPath
+// /sys, is ignored and reported: the plugin still starts with the others.
+func TestHostSysPodSelectors(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := runCLI(`--host-sys-pod-selectors=[{"matchLabels":{"app.kubernetes.io/name":"node-inventory"}}]`)
+	require.NoError(t, err)
+	require.Len(t, cfg.Inject.HostSysPodSelectors, 1)
+	require.Equal(t, "app.kubernetes.io/name=node-inventory", cfg.Inject.HostSysPodSelectors[0].String())
+	require.NoError(t, cfg.Inject.InvalidHostSysPodSelectors)
+
+	cfg, err = runCLI()
+	require.NoError(t, err)
+	require.Empty(t, cfg.Inject.HostSysPodSelectors, "nothing is selected by default")
+	require.NoError(t, cfg.Inject.InvalidHostSysPodSelectors)
+
+	cfg, err = runCLI(`--host-sys-pod-selectors=[{},{"matchLabels":{"app":"nfd"}}]`)
+	require.NoError(t, err, "an invalid selector must not stop the plugin")
+	require.Len(t, cfg.Inject.HostSysPodSelectors, 1)
+	require.Equal(t, "app=nfd", cfg.Inject.HostSysPodSelectors[0].String())
+	require.ErrorContains(t, cfg.Inject.InvalidHostSysPodSelectors, "host /sys pod selector 0 {}")
+
+	cfg, err = runCLI(`--host-sys-pod-selectors={"matchLabels":{"app":"nfd"}}`)
+	require.NoError(t, err)
+	require.Empty(t, cfg.Inject.HostSysPodSelectors)
+	require.Error(t, cfg.Inject.InvalidHostSysPodSelectors, "a single object is not a list")
+}

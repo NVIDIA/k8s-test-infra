@@ -4,6 +4,8 @@
 package inject
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -14,6 +16,8 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/procfshook"
 	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
@@ -30,7 +34,7 @@ const nodeSysfs = "/sys"
 // simulated node instead, the merged /sys and /proc/driver, under one rule:
 //
 //	the container mounts the node's /sys through a hostPath
-//	AND its pod carries the host-sys label
+//	AND (its pod carries the host-sys label OR matches a configured pod selector)
 //
 // GPU-only users opt nothing in, so they see no change. Mokka's own pods read
 // the node's real /sys on purpose and are never served.
@@ -40,7 +44,16 @@ func hostSysSelected(cfg Config, container Container) bool {
 	if !cfg.NodeNetworkSurfaces || len(hostSysMounts(cfg, container)) == 0 {
 		return false
 	}
-	return strings.EqualFold(container.PodLabels[cfg.HostSysLabel], "true")
+	if strings.EqualFold(container.PodLabels[cfg.HostSysLabel], "true") {
+		return true
+	}
+	set := labels.Set(container.PodLabels)
+	for _, selector := range cfg.HostSysPodSelectors {
+		if selector.Matches(set) {
+			return true
+		}
+	}
+	return false
 }
 
 // hostSysMounts returns the container's mounts of the node's /sys, or nil
@@ -345,4 +358,61 @@ type Hook struct {
 	Args []string
 	// Timeout is when the runtime kills the hook and fails the container.
 	Timeout time.Duration
+}
+
+// ParseHostSysPodSelectors reads --host-sys-pod-selectors: a JSON list of
+// Kubernetes label selectors, each with matchLabels, matchExpressions or
+// both. It fails open: it returns every selector that parses, and an error
+// naming each one it ignored. A selector without a matchLabels entry or an
+// In or Exists expression is ignored too: made only of NotIn and
+// DoesNotExist terms, or empty, it would select nearly every pod with a
+// hostPath /sys. A field the selector type doesn't have, such as a
+// misspelt matchExpressions, makes its selector invalid rather than
+// silently wider. A list that is not JSON gives no selectors.
+func ParseHostSysPodSelectors(raw string) ([]labels.Selector, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var specs []json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &specs); err != nil {
+		return nil, fmt.Errorf("host /sys pod selectors: %w", err)
+	}
+	selectors := make([]labels.Selector, 0, len(specs))
+	var dropped []error
+	for i, rawSpec := range specs {
+		selector, err := parseHostSysPodSelector(rawSpec)
+		if err != nil {
+			dropped = append(dropped, fmt.Errorf("host /sys pod selector %d %s: %w", i, rawSpec, err))
+			continue
+		}
+		selectors = append(selectors, selector)
+	}
+	return selectors, errors.Join(dropped...)
+}
+
+func parseHostSysPodSelector(raw json.RawMessage) (labels.Selector, error) {
+	var spec metav1.LabelSelector
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&spec); err != nil {
+		return nil, err
+	}
+	if !hasPositiveTerm(spec) {
+		return nil, errors.New("it would select nearly every pod; give it a matchLabels entry or an In or Exists expression")
+	}
+	return metav1.LabelSelectorAsSelector(&spec)
+}
+
+// hasPositiveTerm reports whether spec requires a label a pod must carry,
+// which bounds what it selects.
+func hasPositiveTerm(spec metav1.LabelSelector) bool {
+	if len(spec.MatchLabels) > 0 {
+		return true
+	}
+	for _, req := range spec.MatchExpressions {
+		if req.Operator == metav1.LabelSelectorOpIn || req.Operator == metav1.LabelSelectorOpExists {
+			return true
+		}
+	}
+	return false
 }

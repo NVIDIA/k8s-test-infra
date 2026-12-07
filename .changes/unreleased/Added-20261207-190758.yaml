@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  nvml-mock: `nri.hostSys.podSelectors` selects node daemons for the simulated node by labels they already carry, for charts that cannot add the `nvml-mock.nvidia.com/host-sys` label; see [Node daemons](docs/components/nri-plugin.md#node-daemons-that-read-the-node).
+time: 2026-12-07T19:07:59Z
+custom:
+  Issue: "1455"

@@ -56,8 +56,27 @@ func NewPlugin(cfg Config) *Plugin {
 func (p *Plugin) Liveness() health.Probe { return p.health.liveness() }
 
 // Readiness fails for every window in which injection is silently not
-// happening; wire it to /readyz.
+// happening; wire it to /readyz. Ignored host /sys pod selectors show as the
+// host-sys-pod-selectors component, which never fails the probe: GPU
+// injection and the other ways to opt in still work.
 func (p *Plugin) Readiness() health.Probe {
+	probe := p.injectionReadiness()
+	if err := p.cfg.Inject.InvalidHostSysPodSelectors; err != nil {
+		if probe.Components == nil {
+			probe.Components = map[string]health.Probe{}
+		}
+		probe.Components[HostSysPodSelectorsComponent] = health.Unhealthy("ignored: %v", err)
+	}
+	return probe
+}
+
+// HostSysPodSelectorsComponent is the /readyz component that names the host
+// /sys pod selectors the plugin ignored.
+const HostSysPodSelectorsComponent = "host-sys-pod-selectors"
+
+// injectionReadiness fails while the plugin is not registered or the node
+// agent keeps it from injecting new containers.
+func (p *Plugin) injectionReadiness() health.Probe {
 	if probe := p.health.readiness(); !probe.OK {
 		return probe
 	}
