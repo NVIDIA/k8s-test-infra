@@ -73,7 +73,7 @@ func TestReregisterWarningsAreThrottled(t *testing.T) {
 func TestIgnoredPodSelectorsShowAsAComponent(t *testing.T) {
 	t.Parallel()
 	cfg := DefaultConfig()
-	cfg.Inject.InvalidHostSysPodSelectors = errors.New("host /sys pod selector 0 {}: bad")
+	cfg.InvalidHostSysPodSelectors = errors.New("host /sys pod selector 0 {}: bad")
 	plugin := NewPlugin(cfg)
 	plugin.health.setRegistered(true)
 	readiness := plugin.Readiness()

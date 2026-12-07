@@ -301,35 +301,35 @@ func configFrom(cmd *cli.Command) (nri.Config, error) {
 		}
 	}
 	return nri.Config{
-		MemoryNodes:     memoryNodes,
-		SocketPath:      cmd.String("socket-path"),
-		PluginName:      cmd.String("plugin-name"),
-		PluginIndex:     cmd.String("plugin-index"),
-		AgentStagedURL:  cmd.String("agent-staged-url"),
-		StagingLockPath: cmd.String("staging-lock-path"),
-		StalePortsPath:  cmd.String("stale-ports-path"),
+		MemoryNodes:                memoryNodes,
+		SocketPath:                 cmd.String("socket-path"),
+		PluginName:                 cmd.String("plugin-name"),
+		PluginIndex:                cmd.String("plugin-index"),
+		AgentStagedURL:             cmd.String("agent-staged-url"),
+		StagingLockPath:            cmd.String("staging-lock-path"),
+		StalePortsPath:             cmd.String("stale-ports-path"),
+		InvalidHostSysPodSelectors: invalidSelectors,
 		Inject: inject.Config{
-			HostOverlayPath:            cmd.String("overlay-host-path"),
-			ContainerOverlayPath:       cmd.String("overlay-mount-path"),
-			NodeName:                   cmd.String("node-name"),
-			TopologyHostPath:           cmd.String("topology-host-path"),
-			TopologyContainerPath:      cmd.String("topology-mount-path"),
-			DeviceHostPath:             cmd.String("device-host-path"),
-			DeviceInjectionMode:        mode,
-			CDIDeviceName:              cmd.String("cdi-device-name"),
-			CDISpecHostPath:            cmd.String("cdi-spec-host-path"),
-			OptOutAnnotation:           cmd.String("opt-out-annotation"),
-			DeviceAnnotation:           cmd.String("device-annotation"),
-			ImexChannelAnnotation:      cmd.String("imex-channel-annotation"),
-			ImexChannelHostPath:        cmd.String("imex-channel-host-path"),
-			InfiniBandAnnotation:       cmd.String("infiniband-annotation"),
-			ExcludedNamespaces:         cmd.StringSlice("excluded-namespaces"),
-			Shims:                      cmd.StringSlice("ld-preload-shims"),
-			NodeNetworkSurfaces:        features.Enabled(features.NodeNetworkSurfaces),
-			HostSysLabel:               cmd.String("host-sys-label"),
-			NodeSysfsPath:              cmd.String("node-sysfs-path"),
-			HostSysPodSelectors:        selectors,
-			InvalidHostSysPodSelectors: invalidSelectors,
+			HostOverlayPath:       cmd.String("overlay-host-path"),
+			ContainerOverlayPath:  cmd.String("overlay-mount-path"),
+			NodeName:              cmd.String("node-name"),
+			TopologyHostPath:      cmd.String("topology-host-path"),
+			TopologyContainerPath: cmd.String("topology-mount-path"),
+			DeviceHostPath:        cmd.String("device-host-path"),
+			DeviceInjectionMode:   mode,
+			CDIDeviceName:         cmd.String("cdi-device-name"),
+			CDISpecHostPath:       cmd.String("cdi-spec-host-path"),
+			OptOutAnnotation:      cmd.String("opt-out-annotation"),
+			DeviceAnnotation:      cmd.String("device-annotation"),
+			ImexChannelAnnotation: cmd.String("imex-channel-annotation"),
+			ImexChannelHostPath:   cmd.String("imex-channel-host-path"),
+			InfiniBandAnnotation:  cmd.String("infiniband-annotation"),
+			ExcludedNamespaces:    cmd.StringSlice("excluded-namespaces"),
+			Shims:                 cmd.StringSlice("ld-preload-shims"),
+			NodeNetworkSurfaces:   features.Enabled(features.NodeNetworkSurfaces),
+			HostSysLabel:          cmd.String("host-sys-label"),
+			NodeSysfsPath:         cmd.String("node-sysfs-path"),
+			HostSysPodSelectors:   selectors,
 		},
 	}, nil
 }
@@ -357,8 +357,8 @@ func run(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	if err := cfg.Inject.InvalidHostSysPodSelectors; err != nil {
-		logger.Error("ignoring invalid host /sys pod selectors", zap.Error(err))
+	if err := cfg.InvalidHostSysPodSelectors; err != nil {
+		logger.Warn("ignoring invalid host /sys pod selectors", zap.Error(err))
 	}
 
 	logger.Info("starting nri plugin",

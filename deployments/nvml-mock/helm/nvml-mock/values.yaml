@@ -425,7 +425,8 @@ nri:
   hostSys:
     # -- Kubernetes label selectors (matchLabels, matchExpressions) for pods
     # selected as if they carried `nvml-mock.nvidia.com/host-sys: "true"`, for
-    # charts that cannot add it. Empty selects none. Example: `[{matchLabels: {app.kubernetes.io/name: node-inventory}}]`.
+    # charts that cannot add it. The label set to "false" still keeps a pod out.
+    # Empty selects none. Example: `[{matchLabels: {app.kubernetes.io/name: node-inventory}}]`.
     podSelectors: []
   # -- NRI plugin resource requests; limits are unset by default.
   # Requests only: the plugin runs on every node by default, and no limit is set

@@ -84,11 +84,9 @@ type Config struct {
 	NodeNetworkSurfaces bool
 	HostSysLabel        string
 	// HostSysPodSelectors select a pod as if it carried HostSysLabel, for
-	// daemons whose charts can't add it.
+	// daemons whose charts can't add it. HostSysLabel set to "false" still
+	// keeps a pod out.
 	HostSysPodSelectors []labels.Selector
-	// InvalidHostSysPodSelectors names the configured pod selectors that
-	// were ignored because they don't parse; nil when there are none.
-	InvalidHostSysPodSelectors error
 	// NodeSysfsPath is the node's /sys as this plugin sees it, through a
 	// hostPath volume of only its devices/virtual/net: its own /sys shows its
 	// pod's network namespace. The plugin checks there that a simulated

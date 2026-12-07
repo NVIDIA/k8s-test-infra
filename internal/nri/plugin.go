@@ -30,8 +30,10 @@ import (
 
 // Plugin serves containerd's CreateContainer events for the lifetime of Run.
 type Plugin struct {
-	cfg         Config
-	health      *pluginHealth
+	cfg    Config
+	health *pluginHealth
+	// board holds the /readyz components that report without failing it.
+	board       *health.Board
 	agentClient *http.Client
 	// pluginLock tells the node agent this plugin runs, so the agent keeps
 	// what the plugin injects references to. Run takes it and releases it.
@@ -44,9 +46,14 @@ type Plugin struct {
 
 // NewPlugin returns a Plugin that will register as cfg describes.
 func NewPlugin(cfg Config) *Plugin {
+	board := health.NewBoard()
+	if err := cfg.InvalidHostSysPodSelectors; err != nil {
+		board.Set(HostSysPodSelectorsComponent, health.Unhealthy("ignored: %v", err))
+	}
 	return &Plugin{
 		cfg:           cfg,
 		health:        newPluginHealth(time.Now, wedgeFactor),
+		board:         board,
 		agentClient:   &http.Client{Timeout: agentCheckTimeout},
 		staleInterval: staleCheckInterval,
 	}
@@ -61,12 +68,7 @@ func (p *Plugin) Liveness() health.Probe { return p.health.liveness() }
 // injection and the other ways to opt in still work.
 func (p *Plugin) Readiness() health.Probe {
 	probe := p.injectionReadiness()
-	if err := p.cfg.Inject.InvalidHostSysPodSelectors; err != nil {
-		if probe.Components == nil {
-			probe.Components = map[string]health.Probe{}
-		}
-		probe.Components[HostSysPodSelectorsComponent] = health.Unhealthy("ignored: %v", err)
-	}
+	p.board.Merge(&probe)
 	return probe
 }
 

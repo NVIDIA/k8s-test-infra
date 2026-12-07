@@ -74,6 +74,9 @@ func TestHostSysSelectionRule(t *testing.T) {
 		{"selector without hostPath /sys", "inventory", map[string]string{"app.kubernetes.io/name": "node-inventory"}, nil, true, false},
 		{"every key of a selector", "nfd", map[string]string{"app": "nfd", "role": "worker"}, []Mount{hostSys}, true, true},
 		{"part of a selector", "nfd", map[string]string{"app": "nfd", "role": "master"}, []Mount{hostSys}, true, false},
+		{"selector match with the label set to false", "nfd", map[string]string{"app": "nfd", "role": "worker", "nvml-mock.nvidia.com/host-sys": "false"}, []Mount{hostSys}, true, false},
+		{"selector match with the label set to FALSE", "nfd", map[string]string{"app": "nfd", "role": "worker", "nvml-mock.nvidia.com/host-sys": "FALSE"}, []Mount{hostSys}, true, false},
+		{"selector match with another label value", "nfd", map[string]string{"app": "nfd", "role": "worker", "nvml-mock.nvidia.com/host-sys": "maybe"}, []Mount{hostSys}, true, true},
 		{"a selector's key with another value", "inventory", map[string]string{"app.kubernetes.io/name": "node-exporter"}, []Mount{hostSys}, true, false},
 		{"selector expression", "monitoring", map[string]string{"tier": "node-daemons"}, []Mount{hostSys}, true, true},
 		{"hostPath /sys alone", "monitoring", map[string]string{"app": "node-exporter"}, []Mount{hostSys}, true, false},
@@ -531,7 +534,6 @@ func TestIgnoredPodSelectorKeepsTheOtherOptIns(t *testing.T) {
 	cfg.HostOverlayPath = "/var/lib/nvml-mock"
 	cfg.NodeNetworkSurfaces = true
 	cfg.HostSysPodSelectors = selectors
-	cfg.InvalidHostSysPodSelectors = err
 	for name, labels := range map[string]map[string]string{
 		"labelled": {"nvml-mock.nvidia.com/host-sys": "true"},
 		"matched":  {"app": "nfd"},

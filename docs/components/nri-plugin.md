@@ -198,6 +198,10 @@ simulated node instead, under one rule:
 - and its pod carries the label `nvml-mock.nvidia.com/host-sys: "true"`, or
   matches one of the label selectors in `nri.hostSys.podSelectors`.
 
+A pod labelled `nvml-mock.nvidia.com/host-sys: "false"` is never selected,
+even when a selector matches it, so one DaemonSet can stay out of a broad
+selector and keep everything else.
+
 A pod that mounts only part of `/sys`, such as `/sys/class/net`, is not
 selected. Pods in `kube-system`, in the other excluded namespaces, and
 Mokka's own pods are never selected: Mokka's pods read the node's real `/sys`

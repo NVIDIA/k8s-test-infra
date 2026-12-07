@@ -103,21 +103,21 @@ func TestHostSysPodSelectors(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, cfg.Inject.HostSysPodSelectors, 1)
 	require.Equal(t, "app.kubernetes.io/name=node-inventory", cfg.Inject.HostSysPodSelectors[0].String())
-	require.NoError(t, cfg.Inject.InvalidHostSysPodSelectors)
+	require.NoError(t, cfg.InvalidHostSysPodSelectors)
 
 	cfg, err = runCLI()
 	require.NoError(t, err)
 	require.Empty(t, cfg.Inject.HostSysPodSelectors, "nothing is selected by default")
-	require.NoError(t, cfg.Inject.InvalidHostSysPodSelectors)
+	require.NoError(t, cfg.InvalidHostSysPodSelectors)
 
 	cfg, err = runCLI(`--host-sys-pod-selectors=[{},{"matchLabels":{"app":"nfd"}}]`)
 	require.NoError(t, err, "an invalid selector must not stop the plugin")
 	require.Len(t, cfg.Inject.HostSysPodSelectors, 1)
 	require.Equal(t, "app=nfd", cfg.Inject.HostSysPodSelectors[0].String())
-	require.ErrorContains(t, cfg.Inject.InvalidHostSysPodSelectors, "host /sys pod selector 0 {}")
+	require.ErrorContains(t, cfg.InvalidHostSysPodSelectors, "host /sys pod selector 0 {}")
 
 	cfg, err = runCLI(`--host-sys-pod-selectors={"matchLabels":{"app":"nfd"}}`)
 	require.NoError(t, err)
 	require.Empty(t, cfg.Inject.HostSysPodSelectors)
-	require.Error(t, cfg.Inject.InvalidHostSysPodSelectors, "a single object is not a list")
+	require.Error(t, cfg.InvalidHostSysPodSelectors, "a single object is not a list")
 }

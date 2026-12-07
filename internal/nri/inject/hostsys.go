@@ -35,6 +35,7 @@ const nodeSysfs = "/sys"
 //
 //	the container mounts the node's /sys through a hostPath
 //	AND (its pod carries the host-sys label OR matches a configured pod selector)
+//	AND its pod doesn't set the host-sys label to "false"
 //
 // GPU-only users opt nothing in, so they see no change. Mokka's own pods read
 // the node's real /sys on purpose and are never served.
@@ -44,8 +45,16 @@ func hostSysSelected(cfg Config, container Container) bool {
 	if !cfg.NodeNetworkSurfaces || len(hostSysMounts(cfg, container)) == 0 {
 		return false
 	}
-	if strings.EqualFold(container.PodLabels[cfg.HostSysLabel], "true") {
-		return true
+	// An explicit "false" keeps a pod out even when a selector matches it,
+	// so one DaemonSet can leave a broad selector without opting out of
+	// everything else with the inject annotation.
+	if value, ok := container.PodLabels[cfg.HostSysLabel]; ok {
+		switch {
+		case strings.EqualFold(value, "true"):
+			return true
+		case strings.EqualFold(value, "false"):
+			return false
+		}
 	}
 	set := labels.Set(container.PodLabels)
 	for _, selector := range cfg.HostSysPodSelectors {
