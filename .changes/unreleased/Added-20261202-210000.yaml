@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  nvml-mock: node daemons that mount the node's /sys and carry the `nvml-mock.nvidia.com/host-sys` label find the simulated PCI tree, and its RDMA devices under `class/infiniband` and `class/infiniband_verbs` in that /sys on profiles with NIC slots, behind the `NodeNetworkSurfaces` gate. On a Linux node without RDMA hardware the node agent loads `ib_core` and `ib_uverbs` for those classes and leaves them loaded (`nodeAgent.rdmaModules.load=false` turns that off); on Docker Desktop the devices stay reachable by their PCI functions. A node agent restart or chart upgrade re-creates the simulated ports, so restart those node daemons afterwards; a Warning Event `SysOverlayStalePorts` names them; see [The merged /sys](docs/components/nri-plugin.md#the-merged-sys).
+  nvml-mock: on profiles with NIC slots, node daemons that mount /sys with the `nvml-mock.nvidia.com/host-sys` label see the simulated PCI tree and RDMA classes there; the agent may load `ib_core` and `ib_uverbs`, left loaded. See [The merged /sys](docs/components/nri-plugin.md#the-merged-sys).
 time: 2026-12-02T21:00:00Z
 custom:
   Issue: "1442"
