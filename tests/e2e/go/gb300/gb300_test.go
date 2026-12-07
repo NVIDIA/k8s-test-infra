@@ -82,15 +82,20 @@ func TestDataDirectMatchesTheCapture(t *testing.T) {
 	}
 }
 
+// Every table follows a move: a host that uses a GPU's domain moves that GPU
+// and the Data Direct function in its domain as well as the NICs.
 func TestNewNodeMovesDomains(t *testing.T) {
 	t.Parallel()
-	n := NewNode(map[string]string{"0000": "0001"})
+	n := NewNode(map[string]string{"0000": "0001", "0009": "0029"})
 	require.Equal(t, "nic0", n.PFs["0001:03:00.2"])
 	require.NotContains(t, n.PFs, "0000:03:00.2")
 	require.Equal(t, "nic1", n.PFs["0002:03:00.3"])
 	require.Len(t, n.PFs, len(PFs))
-	require.Equal(t, 1, n.GPUs["0009:06:00.0"])
-	require.Equal(t, "0009:03:00.0", n.DataDirect["nic0"])
+	require.Equal(t, 1, n.GPUs["0029:06:00.0"])
+	require.NotContains(t, n.GPUs, "0009:06:00.0")
+	require.Equal(t, 0, n.GPUs["0008:06:00.0"])
+	require.Equal(t, "0029:03:00.0", n.DataDirect["nic0"])
+	require.Equal(t, "0008:03:00.0", n.DataDirect["nic1"])
 }
 
 func TestGPUProblemMatchesAnyDomainWidth(t *testing.T) {

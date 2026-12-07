@@ -280,6 +280,23 @@ func TestGPUOnlyNodeIsTheSameWithTheGateOnOrOff(t *testing.T) {
 	require.NotContains(t, onSpec, "sys/bus/pci/drivers")
 }
 
+// On a slotted node the CDI spec serves the agent's drivers directory, which
+// the rendered functions' driver links point into, only with the gate on:
+// off, the host's stays visible.
+func TestSlottedNodeServesTheDriversDirectoryWithTheGateOn(t *testing.T) {
+	for _, gate := range []bool{true, false} {
+		t.Run(fmt.Sprintf("gate %v", gate), func(t *testing.T) {
+			h := host.New(t.TempDir())
+			state, _ := remapNode(t, h, nil, "gb300", gate)
+			require.Equal(t, gate, state.NetworkSurfaces)
+			require.NoError(t, crisim.New(h, crisim.Options{}).Apply(t.Context(), state))
+			spec, err := os.ReadFile(h.RunPath("cdi/nvidia.yaml"))
+			require.NoError(t, err)
+			require.Equal(t, gate, strings.Contains(string(spec), "containerPath: /sys/bus/pci/drivers"), string(spec))
+		})
+	}
+}
+
 // A restart keeps the domain the node recorded while the host still avoids
 // it, and a running node never renumbers: when the host takes a domain it
 // renders, it keeps it and reports the clash.

@@ -28,7 +28,10 @@ func testLLDPD(t *testing.T) *execLLDPD {
 	socket := filepath.Join(t.TempDir(), "lldpd", "lldpd.socket")
 	l := newLLDPD(lldpdOptions{Socket: socket, SocketGroup: os.Getgid(), SystemName: "node-a"}).(*execLLDPD)
 	l.confDir = t.TempDir()
-	l.owner = os.Getuid()
+	if os.Geteuid() != 0 {
+		// Only root gives a file away; as root, the owner stays newLLDPD's.
+		l.owner = os.Getuid()
+	}
 	l.command = func(string, []string) *exec.Cmd {
 		return exec.Command("sh", "-c", `: > "$0"; : > "$0.lock"; exec sleep 60`, socket)
 	}
@@ -110,7 +113,6 @@ func TestExecLLDPDGivesTheSocketToRootAndItsGroup(t *testing.T) {
 		t.Skip("needs root to give a file another owner; run make test-privileged")
 	}
 	l := testLLDPD(t)
-	l.owner = 0
 	l.opts.SocketGroup = 4242
 	socket := l.opts.Socket
 	// As lldpd does: its unprivileged user takes both files once bound. The
