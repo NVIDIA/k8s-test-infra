@@ -313,6 +313,10 @@ var _ = Describe("nvml-mock standalone", Ordered, func() {
 				requireNICsBelowTheirParents(ctx, h, pod)
 			})
 
+			It("renders each NIC's RDMA device, netdev and LLDP neighbor on its function", Label("nic", "nic-surfaces"), func(ctx SpecContext) {
+				requireNICSurfaces(ctx, h, name)
+			})
+
 			It("renders the kernel-module surface", Label("kmod"), func(ctx SpecContext) {
 				assertions.KernelModules(ctx, h.Kube, pod, p.RDMAFabric())
 			})

@@ -29,6 +29,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/harness"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/kube"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/profile"
+	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/vrnvl72"
 )
 
 // agentReadyz is the node agent's /readyz body.
@@ -301,7 +302,10 @@ func requireRootOnlyVPD(ctx context.Context, h *harness.Harness, pod kube.PodRef
 // rdmaDevicesByProfile pins the RDMA devices a slotted profile's default
 // configuration renders, as its capture names them, so a resolver bug can't
 // move the expectation with it.
-var rdmaDevicesByProfile = map[string][]string{"gb300": {"mlx5_0", "mlx5_1", "mlx5_2", "mlx5_3", "mlx5_4", "mlx5_5"}}
+var rdmaDevicesByProfile = map[string][]string{
+	"gb300":   {"mlx5_0", "mlx5_1", "mlx5_2", "mlx5_3", "mlx5_4", "mlx5_5"},
+	"vrnvl72": vrnvl72.NICRDMADevices(),
+}
 
 // withRenderedNICs returns p as the nodes render it. A node whose profile
 // declares NIC slots, with the NodeNetworkSurfaces gate on, renders the RDMA
