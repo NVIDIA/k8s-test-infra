@@ -24,6 +24,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/runner"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/gb300"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/rdmatopo"
+	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/vrnvl72"
 )
 
 const (
@@ -65,43 +66,16 @@ var _ = Describe("rdma_topo topology on gb300", Label("rdma-topo"), Ordered, fun
 	)
 
 	BeforeAll(func(ctx SpecContext) {
-		if !slices.Equal(config.SelectedProfileNames(), []string{"gb300"}) {
-			Skip("the pairing table is GB300's; runs with E2E_PROFILES=gb300")
-		}
-		if !config.NodeNetworkSurfaces() {
-			Skip("the NodeNetworkSurfaces gate is off, so the node renders no NIC functions")
-		}
-		_, err := exec.LookPath("python3")
-		Expect(err).NotTo(HaveOccurred(), "rdma_topo is a Python script; install python3 on the test host")
-		lock, err := rdmatopo.LoadLock(filepath.Join(repoRoot(), "tests", "e2e", "rdma-topo.lock.json"))
-		Expect(err).NotTo(HaveOccurred())
-		script, err = lock.Fetch(ctx, filepath.Join(repoRoot(), rdmaTopoCache))
-		Expect(err).NotTo(HaveOccurred(), "rdma_topo %s", lock.Release)
-		h = setupCluster(ctx, "rdma-topo")
-		for _, n := range sgpuNodes(ctx, h) {
-			nodes = append(nodes, rdmaTopoNode{name: n.Name, container: n.Container, agent: nvmlPodOnNode(ctx, h, n.Name)})
-		}
+		h, script, nodes = setupRDMATopo(ctx, "gb300", "the pairing table is GB300's")
 	})
 
 	It("reports the PCI tree, its domain moves and the NIC-slot RDMA source up in the node agent's /readyz", func(ctx SpecContext) {
-		for _, n := range nodes {
-			Eventually(func() error { return componentsUp(ctx, h, n.agent, rdmaTopoComponents) }).WithContext(ctx).
-				WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
-				Should(Succeed(), "node %s", n.name)
-		}
+		expectRDMATopoComponentsUp(ctx, h, nodes)
 	})
 
 	It("lists each scale-out NIC with the Data Direct function and GPU the GB300 capture pairs it with", func(ctx SpecContext) {
 		for _, n := range nodes {
-			tree, err := os.MkdirTemp("", "rdma-topo-"+n.name+"-")
-			Expect(err).NotTo(HaveOccurred())
-			DeferCleanup(os.RemoveAll, tree)
-			// docker cp keeps the tree's relative links, which rdma_topo
-			// resolves to walk each device's upstream path.
-			res, err := runner.RunQuiet(ctx, "docker", "cp", n.container+":"+renderedSysTree, tree)
-			Expect(err).NotTo(HaveOccurred(), "copy %s from %s: %s", renderedSysTree, n.name, res.Combined())
-
-			pairs, err := rdmatopo.Topology(ctx, script, filepath.Join(tree, "sys", "bus", "pci", "devices"))
+			pairs, err := rdmatopo.Topology(ctx, script, copyRenderedDevices(ctx, n))
 			Expect(err).NotTo(HaveOccurred(), "node %s", n.name)
 			GinkgoWriter.Printf("rdma_topo on %s: %+v\n", n.name, pairs)
 			// Only the tables and the domain moves: rdma_topo reads neither
@@ -111,6 +85,93 @@ var _ = Describe("rdma_topo topology on gb300", Label("rdma-topo"), Ordered, fun
 		}
 	})
 })
+
+// A vrnvl72 node has no Data Direct function and its GPUs sit directly on root
+// ports, so rdma_topo reads the tree as NUMA-based: it lists one complex per
+// NUMA node, with that node's GPUs and ConnectX-9 functions, rather than
+// NIC-GPU pairs. rdma_topo groups only ConnectX NIC functions, and v66.0
+// doesn't classify the BlueField-4 (15b3:a2df), so its functions are in no
+// complex; a release that counts it as a ConnectX NIC fails the spec. It runs
+// in the vrnvl72 leg with the NodeNetworkSurfaces gate on and skips elsewhere.
+var _ = Describe("rdma_topo topology on vrnvl72", Label("rdma-topo"), Ordered, func() {
+	var (
+		h      *harness.Harness
+		script string
+		nodes  []rdmaTopoNode
+	)
+
+	BeforeAll(func(ctx SpecContext) {
+		h, script, nodes = setupRDMATopo(ctx, "vrnvl72", "the NUMA groups are vrnvl72's")
+	})
+
+	It("reports the PCI tree, its domain moves and the NIC-slot RDMA source up in the node agent's /readyz", func(ctx SpecContext) {
+		expectRDMATopoComponentsUp(ctx, h, nodes)
+	})
+
+	It("lists each NUMA node with the GPUs and ConnectX-9 functions the vrnvl72 capture places on it", func(ctx SpecContext) {
+		for _, n := range nodes {
+			complexes, err := rdmatopo.NUMATopology(ctx, script, copyRenderedDevices(ctx, n))
+			Expect(err).NotTo(HaveOccurred(), "node %s", n.name)
+			GinkgoWriter.Printf("rdma_topo on %s: %+v\n", n.name, complexes)
+			// As on gb300, only the table and the domain moves: a NIC
+			// declared on another NUMA node lands in another complex.
+			expected := vrnvl72.NewNUMANode(domainMoves(ctx, n))
+			Expect(rdmatopo.NUMAProblems(expected, complexes)).To(BeEmpty(), "node %s", n.name)
+		}
+	})
+})
+
+// setupRDMATopo skips the spec unless the run selects only profile and the
+// NodeNetworkSurfaces gate is on. When it skips for the profile, it gives why
+// as the reason. Otherwise it fetches the pinned rdma_topo and returns the
+// cluster, the script's path and the simulated nodes.
+func setupRDMATopo(ctx SpecContext, profile, why string) (*harness.Harness, string, []rdmaTopoNode) {
+	GinkgoHelper()
+	if !slices.Equal(config.SelectedProfileNames(), []string{profile}) {
+		Skip(why + "; runs with E2E_PROFILES=" + profile)
+	}
+	if !config.NodeNetworkSurfaces() {
+		Skip("the NodeNetworkSurfaces gate is off, so the node renders no NIC functions")
+	}
+	_, err := exec.LookPath("python3")
+	Expect(err).NotTo(HaveOccurred(), "rdma_topo is a Python script; install python3 on the test host")
+	lock, err := rdmatopo.LoadLock(filepath.Join(repoRoot(), "tests", "e2e", "rdma-topo.lock.json"))
+	Expect(err).NotTo(HaveOccurred())
+	script, err := lock.Fetch(ctx, filepath.Join(repoRoot(), rdmaTopoCache))
+	Expect(err).NotTo(HaveOccurred(), "rdma_topo %s", lock.Release)
+	h := setupCluster(ctx, "rdma-topo")
+	sgpus := sgpuNodes(ctx, h)
+	nodes := make([]rdmaTopoNode, 0, len(sgpus))
+	for _, n := range sgpus {
+		nodes = append(nodes, rdmaTopoNode{name: n.Name, container: n.Container, agent: nvmlPodOnNode(ctx, h, n.Name)})
+	}
+	return h, script, nodes
+}
+
+// expectRDMATopoComponentsUp waits until every node's agent reports the
+// components rdma_topo depends on up.
+func expectRDMATopoComponentsUp(ctx SpecContext, h *harness.Harness, nodes []rdmaTopoNode) {
+	GinkgoHelper()
+	for _, n := range nodes {
+		Eventually(func() error { return componentsUp(ctx, h, n.agent, rdmaTopoComponents) }).WithContext(ctx).
+			WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
+			Should(Succeed(), "node %s", n.name)
+	}
+}
+
+// copyRenderedDevices copies n's rendered PCI tree to a temporary directory,
+// removed after the spec, and returns its bus/pci/devices directory.
+func copyRenderedDevices(ctx SpecContext, n rdmaTopoNode) string {
+	GinkgoHelper()
+	tree, err := os.MkdirTemp("", "rdma-topo-"+n.name+"-")
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(os.RemoveAll, tree)
+	// docker cp keeps the tree's relative links, which rdma_topo resolves to
+	// walk each device's upstream path.
+	res, err := runner.RunQuiet(ctx, "docker", "cp", n.container+":"+renderedSysTree, tree)
+	Expect(err).NotTo(HaveOccurred(), "copy %s from %s: %s", renderedSysTree, n.name, res.Combined())
+	return filepath.Join(tree, "sys", "bus", "pci", "devices")
+}
 
 // rdmaTopoNode is a simulated node and the nvml-mock pod whose node agent
 // answers its /readyz.
