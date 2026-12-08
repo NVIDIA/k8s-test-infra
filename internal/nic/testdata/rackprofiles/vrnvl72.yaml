@@ -1,5 +1,5 @@
 # NIC slots of one VR NVL72 compute tray (tests/hardware-captures/vr-nvl72/node-a).
-# Four ConnectX-9 NICs and a BlueField-4 with two host links.
+# Eight ConnectX-9 NICs and a BlueField-4 with two host links.
 # A fragment of an SGPURackProfile: the fields NIC declaration reads.
 apiVersion: mokka.nvidia.com/v1alpha1
 kind: SGPURackProfile

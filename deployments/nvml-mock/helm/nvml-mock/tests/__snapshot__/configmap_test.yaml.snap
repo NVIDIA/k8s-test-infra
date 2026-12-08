@@ -4818,7 +4818,7 @@ should match snapshot with vrnvl72 profile:
                 - "000A:E1:00.0"
 
         # =============================================================================
-        # NICs (MEP-0016): four ConnectX-9 NICs and a BlueField-4 with two host
+        # NICs (MEP-0016): eight ConnectX-9 NICs and a BlueField-4 with two host
         # links, as captured on a VR NVL72 tray (tests/hardware-captures/vr-nvl72).
         # Each slot names a NIC profile in the chart's profiles/nics/ directory and
         # places its PCI devices. GPUs, NIC devices and NIC switch ports share one PCIe
