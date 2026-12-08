@@ -77,11 +77,12 @@ func (c *collector) captureDriver(node string) {
 	c.capture("smi-query-fields.txt", nil, c.drv(sh(`for f in $(nvidia-smi --help-query-gpu | sed -n "s/^\"\([^\"]*\)\".*/\1/p"); do printf "%s: " "$f"; nvidia-smi --query-gpu=$f --format=csv,noheader 2>&1 | paste -sd, -; done`)...)...)
 
 	for _, f := range []struct{ file, script string }{
-		{"proc-nvidia-files.txt", `find /proc/driver/nvidia /proc/driver/nvidia-caps -type f 2>/dev/null | sort`},
+		{"proc-nvidia-files.txt", `find /proc/driver/nvidia /proc/driver/nvidia-caps /proc/driver/nvidia-nvswitch -type f 2>/dev/null | sort`},
 		{"proc-gpu-information.txt", `for f in /proc/driver/nvidia/gpus/*/information; do echo "== $f"; cat "$f"; done`},
 		{"proc-gpu-power.txt", `for f in /proc/driver/nvidia/gpus/*/power; do echo "== $f"; cat "$f"; done`},
 		{"proc-gpu-registry.txt", `for f in /proc/driver/nvidia/gpus/*/registry; do echo "== $f"; cat "$f"; done`},
 		{"proc-capabilities.txt", `for f in $(find /proc/driver/nvidia/capabilities -type f | sort); do echo "== $f"; cat "$f"; done`},
+		{"proc-nvswitch-devices.txt", `ls -l /proc/driver/nvidia-nvswitch/devices 2>&1; for f in $(find /proc/driver/nvidia-nvswitch/devices -type f 2>/dev/null | sort); do echo "== $f"; cat "$f"; done`},
 		{"lib-listing.txt", `ls -l /usr/lib/*/libnvidia-*.so* /usr/lib/*/libcuda*.so* /usr/lib64/libnvidia-*.so* 2>/dev/null; true`},
 		{"firmware-listing.txt", `ls -R /lib/firmware/nvidia 2>/dev/null | head -100`},
 		{"bin-listing.txt", `ls /usr/bin | grep -i nvidia`},

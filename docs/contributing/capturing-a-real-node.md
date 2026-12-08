@@ -29,6 +29,7 @@ capture records and where Mokka produces it today.
 | PCI sysfs and DMI | `host-lspci-*.txt`, `host-pci-*.txt`, `pci-*.txt`, `host-dmi.txt` | profile `pcie_topology`, `libmockfs` |
 | NUMA and CPU | `host-numa*.txt`, `host-lscpu.txt`, `host-pagesize.txt` | `pcie_topology.numa_node` |
 | NVLink and fabric | `smi-nvlink-*.txt`, `smi-q-d-FABRIC.txt`, `proc-capabilities.txt` | profile `nvlink`, IMEX staging |
+| NVSwitch devices | `proc-nvswitch-devices.txt` | not mocked yet |
 | RDMA devices and ports | `rdma-*.txt`, `host-ib*.txt`, `host-rdma-link.txt` | profile `infiniband`, `libibmock` |
 | Network interfaces | `net-*.txt` | node agent |
 | Switch neighbours (LLDP) | `lldp-neighbors.json`, `lldp-frames.txt` | node agent's [stand-in switches](../components/node-daemon.md#lldp-neighbors) |
