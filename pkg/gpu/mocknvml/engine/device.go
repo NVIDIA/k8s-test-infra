@@ -2135,14 +2135,11 @@ func (d *ConfigurableDevice) GetNvLinkRemotePciInfo(link int) (nvml.PciInfo, nvm
 		debugLog("[NVML] nvmlDeviceGetNvLinkRemotePciInfo(link=%d) -> empty\n", link)
 		return pci, nvml.SUCCESS
 	}
-	// NVSwitch-attached links: a real GB200/HGX reports the "invalid"
-	// PCI sentinel (FFFFFFFF:FF:FF.0) for switch endpoints — switches
-	// are not PCI-enumerable from the GPU, so NVML fills 0xFF fields.
-	// Matching this makes `nvlink -p` and `-R` render exactly as on
-	// hardware ("Remote Device FFFFFFFF:FF:FF.0: Link 0"); a real-looking
-	// BDF instead makes `-R` attempt a device lookup that yields
-	// "Not Supported". Direct GPU<->GPU links still return the peer BDF.
-	if l.RemoteKind == RemoteSwitch {
+	// NVSwitch-attached links: when the switch is not on the node's PCI bus
+	// (no device_id, e.g. GB200/GB300 NVL), NVML fills the "invalid" PCI
+	// sentinel (FFFFFFFF:FF:FF.0). On HGX A100/H100 the switches are PCIe
+	// endpoints (device_id set), so NVML returns the switch's real BDF.
+	if l.RemoteKind == RemoteSwitch && !l.RemoteOnPCI {
 		setInvalidRemotePci(&pci)
 		debugLog("[NVML] nvmlDeviceGetNvLinkRemotePciInfo(link=%d) -> switch sentinel\n", link)
 		return pci, nvml.SUCCESS
@@ -2159,8 +2156,8 @@ func (d *ConfigurableDevice) GetNvLinkRemotePciInfo(link int) (nvml.PciInfo, nvm
 }
 
 // invalidRemotePciBusID is the sentinel BDF NVML returns for an NVLink remote
-// endpoint that is not PCI-enumerable (e.g. an NVSwitch). Real GB200/HGX GPUs
-// report this for every switch-attached link.
+// endpoint that is not PCI-enumerable (e.g. an NVSwitch on GB200/GB300 NVL).
+// HGX A100/H100 switches are on the node's PCI bus and report their real BDF.
 const invalidRemotePciBusID = "FFFFFFFF:FF:FF.0"
 
 // invalidRemotePciBusIDLegacy is the 4-digit-domain form of the sentinel for
