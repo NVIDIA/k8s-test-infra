@@ -348,6 +348,11 @@ provides the
 corresponding GPU and GPU-to-NIC topology information, including the
 relationships used by `nvidia-smi topo -m`.
 
+> **Superseded in part by [MEP-0017](../0017-gpu-nic-locality/README.md).** In the merged
+> `class/infiniband` and `class/infiniband_verbs`, a simulated RDMA device
+> named like a host one wins; the host device stays reachable through its PCI
+> path, and the node agent reports the clash.
+
 The rendered PCIe tree must preserve the declared root complexes, switches,
 physical and virtual functions, and GPU-to-NIC associations. Consumers such as
 `rdma_topo` must observe a consistent topology, including cases where a NIC's
@@ -478,6 +483,12 @@ briefly remove simulated NICs and clear faults injected through
 recovery. This applies to every Mokka simulator, not only networking, so
 restart and uninstall behaviour will be decided for all of Mokka in
 [#1167](https://github.com/NVIDIA/k8s-test-infra/issues/1167).
+
+> **Superseded for the network surfaces by [MEP-0017](../0017-gpu-nic-locality/README.md).**
+> Ports and `lldpd` go away when the agent stops and come back when it starts,
+> but the simulated `/sys` layer is kept and updated in place on the next
+> start, since an overlay over sysfs would otherwise serve stale entries.
+> Selected node daemons need a restart after an agent restart or upgrade.
 
 #### 4.3.5 Alternatives and trade-offs
 
@@ -886,6 +897,11 @@ the new scale-out interfaces and their integration with the existing GPU
 topology.
 
 **Filesystem and library interfaces** ([4.3.1](#431-filesystem-and-library-interfaces))
+
+> **Superseded by [MEP-0017](../0017-gpu-nic-locality/README.md).** Only containers that mount the
+> node's `/sys` and opt in, by label or by the chart's
+> `nri.hostSys.podSelectors`, see the simulated entries there, NFD included.
+> "Every consumer's view" below means every selected consumer's view.
 
 | Surface | Expected behaviour | Acceptance criterion | Scope |
 |---|---|---|---|
