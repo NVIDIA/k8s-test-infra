@@ -279,6 +279,14 @@ var _ = Describe("nvml-mock standalone", Ordered, func() {
 				assertions.NVLink(ctx, h.Kube, pod, p)
 			})
 
+			It("prints the captured tray's nvidia-smi topo -m, NICs included", Label("nvidia-smi", "topo-nics"), func(ctx SpecContext) {
+				// #1433: on a profile whose NIC slots lay out a captured tray,
+				// mock NVML answers every GPU-NIC and NIC-NIC cell from the
+				// rendered PCI tree. Skips on other profiles and with the
+				// NodeNetworkSurfaces gate off.
+				assertTopoMatchesCapture(ctx, h, pod, p)
+			})
+
 			It("exposes the InfiniBand mock", Label("ib"), func(ctx SpecContext) {
 				assertions.IBStat(ctx, h.Kube, pod, p)
 				if p.IBEnabled() {

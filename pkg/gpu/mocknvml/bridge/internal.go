@@ -48,6 +48,10 @@ extern nvmlReturn_t mockInternalGetSparseOperationMode(void* handle, unsigned in
 extern int mockInternalIsVgpuHost(void* handle);
 extern int mockInternalGuestLicenseState(void* handle, unsigned int* state);
 
+// Forward declaration of the `nvidia-smi topo -m` cell lookup (defined in
+// topo_matrix.go). Returns 1 and writes the level when it knows the pair.
+extern unsigned int mockInternalTopoMatrixLevel(char* busIdA, char* busIdB);
+
 // Forward declarations of the public excluded-device getters (defined in
 // drain.go), which answer the unlisted-GPU slots.
 extern nvmlReturn_t nvmlGetExcludedDeviceCount(unsigned int* deviceCount);
@@ -79,6 +83,7 @@ static int isDebugEnabled() {
 // every slot its own trampoline and logging which slots each nvidia-smi view
 // hits (580.65.06).
 #define MOCK_SLOT_GPU_RESET 20
+#define MOCK_SLOT_TOPO_MATRIX_LEVEL 23
 #define MOCK_SLOT_VGPU_HOST 72
 #define MOCK_SLOT_DEVICE_HANDLE_BY_INDEX 81
 #define MOCK_SLOT_GUEST_LICENSE_STATE 189
@@ -224,6 +229,18 @@ static nvmlReturn_t internalStubFunction(unsigned int slot, void* arg0, void* ar
                     slot, arg0, arg1, arg2, arg3);
         }
         return NVML_ERROR_NOT_SUPPORTED;
+    }
+
+    // A cell of `nvidia-smi topo -m`: fn(const char* busIdA, const char* busIdB,
+    // unsigned int* level), once per ordered pair of the GPUs and of the NICs
+    // nvidia-smi found under /sys/class/infiniband. Each bus ID is the busId
+    // field of nvidia-smi's record of the device; a NIC's has the 4-digit
+    // domain. The level is not nvmlGpuTopologyLevel_t; see
+    // engine.TopoMatrixLevel. nvidia-smi gives up on the whole matrix at any
+    // error, so a pair the mock cannot place reads SYS and still succeeds.
+    if (slot == MOCK_SLOT_TOPO_MATRIX_LEVEL && arg0 != NULL && arg1 != NULL && arg2 != NULL) {
+        *(unsigned int*)arg2 = mockInternalTopoMatrixLevel((char*)arg0, (char*)arg1);
+        return NVML_SUCCESS;
     }
 
     // Device index lookup: fn(unsigned int index, nvmlDevice_t* out, 0x22, ...).
@@ -437,6 +454,11 @@ static nvmlReturn_t callSlotForTest(unsigned int slot, void* arg0, uintptr_t arg
     return internalStubFunction(slot, arg0, (void*)arg1, NULL, NULL);
 }
 
+// callTopoMatrixSlotForTest asks for one `topo -m` cell the way nvidia-smi does.
+static nvmlReturn_t callTopoMatrixSlotForTest(char* busIdA, char* busIdB, unsigned int* level) {
+    return internalStubFunction(MOCK_SLOT_TOPO_MATRIX_LEVEL, busIdA, busIdB, level, NULL);
+}
+
 static nvmlReturn_t hostMaxPcieLinkGenForTest(void* handle, unsigned int* value) {
     return internalStubFunction(MOCK_SLOT_HOST_MAX_PCIE_LINK_GEN, handle, value, NULL, NULL);
 }
@@ -486,6 +508,20 @@ func internalSlotReadForTest(slot uint, handle unsafe.Pointer) (uint32, nvml.Ret
 // use cgo.
 func internalSlotCallForTest(slot uint, handle unsafe.Pointer, arg1 uintptr) nvml.Return {
 	return nvml.Return(C.callSlotForTest(C.uint(slot), handle, C.uintptr_t(arg1)))
+}
+
+// topoMatrixLevelForTest asks for the `topo -m` cell between two bus IDs as
+// nvidia-smi does, with the output word prefilled, and returns the word as the
+// call left it.
+func topoMatrixLevelForTest(busA, busB string, prefill uint32) (uint32, nvml.Return) {
+	a, b := C.CString(busA), C.CString(busB)
+	defer C.free(unsafe.Pointer(a))
+	defer C.free(unsafe.Pointer(b))
+	out := (*C.uint)(C.malloc(C.size_t(unsafe.Sizeof(C.uint(0)))))
+	defer C.free(unsafe.Pointer(out))
+	*out = C.uint(prefill)
+	ret := nvml.Return(C.callTopoMatrixSlotForTest(a, b, out))
+	return uint32(*out), ret
 }
 
 func hostMaxPcieLinkGenForTest(handle unsafe.Pointer, initial uint32) (uint32, nvml.Return) {
