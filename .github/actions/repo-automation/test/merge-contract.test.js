@@ -1618,11 +1618,22 @@ test("a failed command run still evaluates the pull request it names", async () 
   assert.deepEqual(result.candidates, [42]);
 });
 
-test("a skipped command run evaluates nothing", async () => {
+// An edited or deleted /lgtm comment skips the command job, and the evaluator
+// must still see the withdrawn evidence before native auto-merge acts on it.
+test("a skipped command run evaluates the pull request it names", async () => {
   const { github, result } = await evaluateCommandsCompletion({ conclusion: "skipped" });
 
   assert.deepEqual(github.calls.listOpenPullRequestNumbers, []);
-  assert.deepEqual(result, { status: "planned", candidates: [], pullRequests: [] });
+  assert.deepEqual(result.candidates, [42]);
+});
+
+test("a skipped command run that names no pull request evaluates nothing", async () => {
+  for (const displayTitle of ["Commands", null, "Add GPU memory limits"]) {
+    const { github, result } = await evaluateCommandsCompletion({ conclusion: "skipped", displayTitle });
+
+    assert.deepEqual(github.calls.listOpenPullRequestNumbers, [], String(displayTitle));
+    assert.deepEqual(result, { status: "planned", candidates: [], pullRequests: [] }, String(displayTitle));
+  }
 });
 
 test("a command run without a numbered title scans every bounded open pull request", async () => {

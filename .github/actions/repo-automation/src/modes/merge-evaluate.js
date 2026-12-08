@@ -49,7 +49,7 @@ const TRUSTED_WORKFLOWS = Object.freeze(new Map([
     allOpen: true,
     // commands.yml names each run after its pull request. An issue_comment run
     // always uses the default branch's workflow file, so no pull request can
-    // change the title. A run without it falls back to the open set.
+    // change the title. A run that names none and ran falls back to the open set.
     titleNumber: /^Commands on #([1-9][0-9]{0,14})$/,
   })],
 ]));
@@ -138,10 +138,13 @@ async function candidatesFor({ event, eventName, github, repository, prNumber })
     const expected = trustedRun(run, repository);
     if (expected === null) return [];
     if (expected.titleNumber !== undefined) {
-      // A skipped command job recorded nothing, so no pull request changed.
-      if (run.conclusion === "skipped") return [];
+      // A skipped run still evaluates the pull request it names: an edited or
+      // deleted /lgtm comment skips the command job but withdraws evidence.
       const titled = expected.titleNumber.exec(run.displayTitle ?? "");
       if (titled !== null) return boundedCandidates([Number(titled[1])]);
+      // Without a pull request in its title, a skipped run is a comment on a
+      // plain issue, which changes no pull request.
+      if (run.conclusion === "skipped") return [];
     }
     if (expected.allOpen) return boundedCandidates(await github.listOpenPullRequestNumbers());
     const mapped = boundedCandidates(run.pullRequestNumbers);

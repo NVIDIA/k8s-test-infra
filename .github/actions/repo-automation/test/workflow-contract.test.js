@@ -106,8 +106,12 @@ test("metadata and command workflows use exact trusted code", () => {
   assert.equal(actionStep(metadata.jobs.metadata, "metadata").with["control-directory"], "control");
 
   const commands = readWorkflow("commands.yml").workflow;
-  // Merge evaluation reads the pull request number from this title.
-  assert.equal(commands["run-name"], "Commands on #${{ github.event.issue.number }}");
+  // Merge evaluation reads the pull request number from this title; a comment
+  // on a plain issue names no pull request.
+  assert.equal(
+    commands["run-name"],
+    "${{ github.event.issue.pull_request && format('Commands on #{0}', github.event.issue.number) || 'Commands' }}",
+  );
   assert.deepEqual(commands.on, { issue_comment: { types: ["created", "edited", "deleted"] } });
   assert.deepEqual(commands.permissions, {});
   assert.equal(commands.jobs.command.if, activationGates.commands);
