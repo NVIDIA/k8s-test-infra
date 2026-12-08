@@ -388,11 +388,20 @@ NICs, and the `nics` component says why. The agent records the source for the
 NRI plugin in `/var/lib/nvml-mock/rdma-source`, which its teardown removes; a
 node on the legacy path has none, since a missing one reads as `legacy`.
 
-Not yet: `nvidia-smi topo -m` lists the NICs once their `device` links
-resolve, but mock NVML doesn't answer the GPU-NIC and NIC-NIC cells from the
-PCI layout, so they don't match the captured node (`NODE` and `SYS`, and `PIX`
-between NIC4 and NIC5 on `gb300`) until
-[#1433](https://github.com/NVIDIA/k8s-test-infra/issues/1433) lands.
+`nvidia-smi topo -m` lists each RDMA device as a NIC once its `device` link
+resolves, and mock NVML answers each GPU-NIC and NIC-NIC cell from where the
+two PCI functions sit in the tree `nvidia-smi` reads: `SYS` across NUMA nodes,
+`NODE` between root complexes of one NUMA node, `PHB` between root ports of one
+root complex, `PIX` behind one bridge or PCIe switch, such as the two functions
+of a dual-port NIC, and `PXB` behind more. A cell between two GPUs comes from
+the profile: `NV#` where NVLink joins them, otherwise the level
+`nvmlDeviceGetTopologyCommonAncestor` reports for the pair. On `gb300` and
+`vrnvl72` the matrix and NIC legend match the captured trays', except the CPU
+Affinity column, which lists the node's own CPUs, and GPU NUMA ID. That column
+is a known gap, tracked under
+[#1186](https://github.com/NVIDIA/k8s-test-infra/issues/1186): the trays'
+driver answers `nvmlDeviceGetNumaNodeId` with `NOT_SUPPORTED`, so they print
+`N/A`, while mock NVML answers the GPU's NUMA node.
 
 ## Health
 

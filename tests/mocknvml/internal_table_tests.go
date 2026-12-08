@@ -100,6 +100,7 @@ import (
 // either side has to be deliberate.
 const (
 	slotGpuReset            = 20
+	slotTopoMatrixLevel     = 23
 	slotDeviceHandleByIndex = 81
 	slotGpuResetComplete    = 197
 	slotProcessListFirst    = 213
@@ -132,6 +133,20 @@ const (
 	wantMaxPcieLinkGen   = 4
 )
 
+// Fixture GPUs from util-test-config.yaml's pcie_topology, as NVML spells their
+// bus IDs: the first two of NUMA node 1, and one of NUMA node 0.
+const (
+	topoNode0GPU  = "00000000:07:00.0"
+	topoNode1GPU  = "00000000:87:00.0"
+	topoNode1Peer = "00000000:90:00.0"
+)
+
+// `nvidia-smi topo -m` cells as slot 23 encodes them.
+const (
+	topoMatrixPIX = 0
+	topoMatrixSYS = 4
+)
+
 // guardFill is written across a buffer no call is allowed to touch, so a stray
 // write shows up as a mismatch rather than as a crash whose symptom depends on
 // what the address happened to be.
@@ -162,8 +177,46 @@ func testInternalExportTable() []testResult {
 	results = append(results, testInternalGpuReset(table, handle)...)
 	results = append(results, testInternalSetPersistenceMode(table, handle)...)
 	results = append(results, testInternalExcludedDevices(table)...)
+	results = append(results, testInternalTopoMatrixLevel(table)...)
 	results = append(results, testInternalOtherSlotsDoNotWrite(table, handle)...)
 	return results
+}
+
+// testInternalTopoMatrixLevel checks the slot `nvidia-smi topo -m` fills each
+// cell with: two bus IDs as strings and the level as a scalar out. A GPU pair
+// reads the level the profile gives it; a pair the mock cannot place reads SYS
+// and still succeeds, since nvidia-smi drops the whole matrix on any error. No
+// call may write past the scalar.
+func testInternalTopoMatrixLevel(table unsafe.Pointer) []testResult {
+	const name = "internal/topo_matrix_level"
+	if os.Getenv("MOCK_NVML_CONFIG") == "" {
+		return []testResult{skippedResult(name, "needs MOCK_NVML_CONFIG for the fixture's PCIe topology")}
+	}
+	const unanswered = 0xDEADBEEF
+	for _, tc := range []struct {
+		a, b string
+		want uint32
+	}{
+		{topoNode0GPU, topoNode1GPU, topoMatrixSYS},
+		{topoNode1GPU, topoNode1Peer, topoMatrixPIX},
+		{topoNode1GPU, "00ff:01:00.0", topoMatrixSYS}, // no such function on the bus
+	} {
+		ca, cb := C.CString(tc.a), C.CString(tc.b)
+		const sentinel = 0xA5A5A5A5
+		output := C.mockScalarOutput{before: sentinel, value: unanswered, after: sentinel}
+		ret := C.mockCallSlot(table, C.uint(slotTopoMatrixLevel), unsafe.Pointer(ca), unsafe.Pointer(cb), unsafe.Pointer(&output.value), nil)
+		C.free(unsafe.Pointer(ca))
+		C.free(unsafe.Pointer(cb))
+		switch {
+		case ret != 0:
+			return []testResult{{name, false, fmt.Sprintf("slot %d (%s, %s) returned %d, want NVML_SUCCESS", slotTopoMatrixLevel, tc.a, tc.b, ret)}}
+		case output.before != sentinel || output.after != sentinel:
+			return []testResult{{name, false, fmt.Sprintf("slot %d overwrote a sentinel next to the level", slotTopoMatrixLevel)}}
+		case uint32(output.value) != tc.want:
+			return []testResult{{name, false, fmt.Sprintf("slot %d (%s, %s) wrote %#x, want %#x", slotTopoMatrixLevel, tc.a, tc.b, uint32(output.value), tc.want)}}
+		}
+	}
+	return []testResult{{name, true, ""}}
 }
 
 func testInternalSparseMode(table unsafe.Pointer) []testResult {
@@ -520,6 +573,8 @@ func hasDedicatedTest(slot int) bool {
 	case slot == slotHostMaxPcieLinkGen:
 		return true
 	case slot == slotGpuReset, slot == slotGpuResetComplete:
+		return true
+	case slot == slotTopoMatrixLevel:
 		return true
 	case slot == slotSetPersistenceMode:
 		return true
