@@ -619,6 +619,7 @@ covering the surfaces nvidia-smi and the GPU stack exercise:
   `Destroy`, `GetInfo`, profile and placement calls behind them, and the MIG
   device handles `nvmlDeviceGetMigDeviceHandleByIndex` enumerates
 - **Events**: `nvmlEventSetCreate`, `nvmlEventSetWait_v1`/`nvmlEventSetWait_v2` (EventSetCreate returns `SUCCESS`; the waits deliver an injected Xid, return `ERROR_GPU_IS_LOST` immediately once a lost/`fallen_off_bus` device has tripped, otherwise block for the caller's timeout and return `TIMEOUT`)
+- **Structured GPU Operational Events** (driver 615+): `nvmlEventSetRegisterGpuOperationalEvents_v1`, `nvmlEventSetWait_v3`, `nvmlEventSetGetContextCount_v1`, `nvmlEventSetGetContextInfo_v1`, `nvmlEventSetGetContextData_v1`, `nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1` (the same injected Xid, as a structured event with one legacy-Xid context record for a subscribed GPU and as the classic event bit otherwise; see [Failure Injection](../../../docs/helm-chart.md#failure-injection))
 
 The remaining 228 exports are generated stubs returning
 `NVML_ERROR_NOT_SUPPORTED`, so the library links against any consumer.

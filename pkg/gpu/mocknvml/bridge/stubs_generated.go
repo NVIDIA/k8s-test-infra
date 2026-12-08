@@ -23,7 +23,7 @@ package main
 */
 import "C"
 
-// 93 stub functions for unimplemented NVML functions.
+// 87 stub functions for unimplemented NVML functions.
 // These return NVML_ERROR_NOT_SUPPORTED (3).
 
 //export nvmlComputeInstanceGetInfo_v1
@@ -249,36 +249,6 @@ func nvmlDeviceSetVirtualizationMode(device C.nvmlDevice_t, virtualMode C.nvmlGp
 //export nvmlDeviceVgpuForceGspUnload
 func nvmlDeviceVgpuForceGspUnload(device C.nvmlDevice_t) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceVgpuForceGspUnload")
-}
-
-//export nvmlEventSetGetContextCount_v1
-func nvmlEventSetGetContextCount_v1(set C.nvmlEventSet_t, params *C.nvmlEventSetGetContextCount_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlEventSetGetContextCount_v1")
-}
-
-//export nvmlEventSetGetContextData_v1
-func nvmlEventSetGetContextData_v1(set C.nvmlEventSet_t, params *C.nvmlEventSetGetContextData_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlEventSetGetContextData_v1")
-}
-
-//export nvmlEventSetGetContextInfo_v1
-func nvmlEventSetGetContextInfo_v1(set C.nvmlEventSet_t, params *C.nvmlEventSetGetContextInfo_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlEventSetGetContextInfo_v1")
-}
-
-//export nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1
-func nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1(set C.nvmlEventSet_t, params *C.nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1")
-}
-
-//export nvmlEventSetRegisterGpuOperationalEvents_v1
-func nvmlEventSetRegisterGpuOperationalEvents_v1(eventSet C.nvmlEventSet_t, config *C.nvmlGpuOperationalEventConfig_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlEventSetRegisterGpuOperationalEvents_v1")
-}
-
-//export nvmlEventSetWait_v3
-func nvmlEventSetWait_v3(set C.nvmlEventSet_t, params *C.nvmlEventSetWait_v3_t) C.nvmlReturn_t {
-	return stubReturn("nvmlEventSetWait_v3")
 }
 
 //export nvmlGetVgpuCompatibility
