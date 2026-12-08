@@ -14,8 +14,10 @@ on new branches and leave the original as it is until the user says otherwise.
 
 ## 1. Plan the layers
 
-Read the whole diff against `origin/main` (after `git fetch origin main`).
-Propose layers that each:
+Run `git fetch origin main`, then find where the branch started:
+`base=$(git merge-base origin/main <original>)`. Read the whole diff
+`git diff $base <original>`; that is the work to split, and nothing merged to
+`main` since belongs to it. Propose layers that each:
 
 - build and pass `make lint-fix` and `make test` on their own;
 - do one thing a reviewer can judge alone, in this order where it applies:
@@ -31,7 +33,10 @@ to agree before creating anything.
 ## 2. Build the branches
 
 Name them `<original-branch>-1`, `-2` and so on, unless the user picks names.
-For each layer, starting from `origin/main` and then from the layer below:
+Build the stack on `$base`, the merge base from step 1, not on `origin/main`.
+Whole files copied from `<original>` then carry no stale copy of anything that
+merged to `main` later. For each layer, starting from `$base` and then from the
+layer below:
 
 1. Create the branch from its base.
 2. Bring in that layer's changes with `git checkout <original> -- <paths>` or by
@@ -41,8 +46,13 @@ For each layer, starting from `origin/main` and then from the layer below:
 4. Commit with a Conventional Commits message, signed and signed off:
    `git commit -S -s`.
 
-When the last layer is built, `git diff <original> <last-layer>` must be empty.
-If it is not, show the difference and stop.
+When the last layer is built, `git diff <original> <last-layer>` must be empty:
+both start from `$base`, so the stack holds exactly the original work. If it is
+not empty, show the difference and stop.
+
+Then bring the stack up to date with `main`: rebase the first layer onto
+`origin/main` with the `rebase` skill, then each layer onto the one below it.
+Run the gates on every layer again after the rebase.
 
 ## 3. Open the pull requests
 

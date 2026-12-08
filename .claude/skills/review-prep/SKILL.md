@@ -41,10 +41,17 @@ there unless the user wants to go on.
 
 ## 3. Work out the depth
 
-Read `.github/repo-automation/review-depth.yml` and match the changed paths
-against its floors. Compare the highest floor with the depth the author ticked.
-Say which depth applies and why, and whether the author is outside `OWNERS`
-(then two approvals are needed). For Deep and supply-chain changes, remind the
+1. Read `.github/repo-automation/review-depth.yml` and match the changed paths
+   against its floors.
+2. Judge the depth from what the change does, by the table in the guide. A
+   concurrency, security or behaviour change is Deep wherever it lives, even
+   when no path floor catches it.
+3. The depth that applies is the highest of the path floor, your judgement and
+   the author's tick.
+
+Say which depth applies, why, and whether it is higher than the author's tick.
+Say whether the author is outside `OWNERS`, because then two approvals are
+needed. For Deep and supply-chain changes, remind the
 user that they can add `/hold` to ask for a second reviewer.
 
 ## 4. Read where the author points

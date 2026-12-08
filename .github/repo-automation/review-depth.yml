@@ -25,7 +25,9 @@ floors:
     - hack/verify-release.sh
     - hack/chart-publish-version.sh
     - AGENTS.md
+    - CLAUDE.md
     - .claude/**
+    - skills/mokka/**
     - .greptile/**
   deep:
     - api/**
