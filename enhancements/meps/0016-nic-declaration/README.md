@@ -658,6 +658,12 @@ type NICs struct {
 | `ib` | Renders `class/infiniband`, `infiniband_mad`, `infiniband_verbs`, `/dev/infiniband` and RoCE netdevs from `NetworkShape` (the `infiniband` block) today, and from `State.NICs` with [#1355](https://github.com/NVIDIA/k8s-test-infra/issues/1355). `mock-ib` reloads when the NIC state changes, as today |
 | Netdevs (new, if needed) | IPoIB netdevs and `ethtool` answers, if they don't fit in `ib`. `ethtool` uses ioctl and netlink, so it needs a shim like the IB tools |
 
+> **Superseded by [MEP-0017](../0017-gpu-nic-locality/README.md)** on nodes with
+> NIC slots and the `NodeNetworkSurfaces` gate on. One renderer, `pcibus`
+> through `nicsysfs`, draws the RDMA devices with `class/infiniband` and
+> `class/infiniband_verbs`; `ib` keeps `infiniband_mad`, the runtime values
+> and its daemon. Ethernet netdevs are veths that the `netdev` simulator owns.
+
 Today an HCA's PCI function exists only in `ib`'s own tree. A Data Direct function has to sit under its GPU's root complex, so all PCI functions move to one tree. How the `libmockfs` and `libibmocksys` path redirections share that tree is part of the implementation.
 
 A new state from a profile edit or a configuration change runs `Stage` again. For now every NIC on the node is removed and created again in the new layout, as **Changes** in [Where profiles live](#where-profiles-live-and-how-a-cluster-chooses-them) says; keeping the unaffected NICs in place comes later.
