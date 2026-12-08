@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  nvml-mock: `ibv_devinfo -l` in a pod that opts into InfiniBand through NRI lists the mock HCAs instead of `0 HCAs found`.
+time: 2026-12-07T20:51:16Z
+custom:
+  Issue: "558"

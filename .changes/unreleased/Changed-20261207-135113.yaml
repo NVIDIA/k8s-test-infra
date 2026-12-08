@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  nvml-mock: the InfiniBand tools and libraries come from rdma-core 55.0 (was 44), so `ibv_devinfo` lists ConnectX-9 NICs. In injected pods, libibverbs may print extra warnings to stderr; output and exit status are unchanged.
+time: 2026-12-07T20:51:15Z
+custom:
+  Issue: "1437"
