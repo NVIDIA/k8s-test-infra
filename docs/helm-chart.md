@@ -213,24 +213,26 @@ tree.
 With `nri.enabled=true` the same tools are staged into the node overlay and
 reachable from any injected workload at
 `/opt/nvml-mock/driver/usr/bin/<tool>`. They carry their shared libraries
-(`libibmad`, `libibumad`, `libibverbs`, `libnl`) alongside them in
-`driver/usr/lib64` and an RPATH of `$ORIGIN/../lib64`, so they run from an
-image that ships no InfiniBand stack of its own — a distroless or scratch
-workload, not just a full distro image.
+(`libibmad`, `libibumad`, `libibverbs`, `libnl`) and the mlx5 verbs provider
+(`libmlx5`) alongside them in `driver/usr/lib64` and an RPATH of
+`$ORIGIN/../lib64`, so they run from an image that ships no InfiniBand stack of
+its own — a distroless or scratch workload, not just a full distro image.
 
-Two limits apply there, both independent of the staging:
+The tools come from rdma-core 55.0, which knows NICs as recent as ConnectX-9.
+`ibv_devinfo -l` lists every mock HCA in an injected pod: the plugin sets
+`RDMAV_DRIVERS=mlx5` (unless the pod sets it), so libibverbs loads the staged
+provider rather than looking for one in the workload image. libibverbs may
+print warnings to stderr there that change neither the output nor the exit
+status: that it cannot open `/etc/libibverbs.d` in an image without one, and
+one line for each other provider it cannot load in an image that ships its own
+rdma-core.
 
-- `ibstatus` is a `/bin/sh` script rather than an ELF binary, so it needs an
-  image with a shell.
-- `ibv_devinfo -l` reports `0 HCAs found` in an injected pod. Enumeration
-  needs libibverbs to match the device to a provider driver (`libmlx5`), and
-  the provider ships in the nvml-mock image rather than in the workload. Use
-  `ibstat -l`, which reads the rendered sysfs through `libibmocksys.so` and
-  lists every mock HCA.
-
-The tools are glibc binaries. On a musl image (Alpine) they fail to exec at
-all, because `PT_INTERP` names `/lib/ld-linux-*.so.*` by absolute path and no
-RPATH can redirect that.
+The tools are glibc binaries and need glibc 2.35 or later (Ubuntu 22.04,
+Debian 12); the image build fails if a staged object needs more. On a musl
+image (Alpine) they fail to exec at all, because `PT_INTERP` names
+`/lib/ld-linux-*.so.*` by absolute path and no RPATH can redirect that.
+`ibstatus` is a `/bin/sh` script rather than an ELF binary, so it needs an
+image with a shell.
 
 ### Defaults per profile
 

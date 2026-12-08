@@ -49,7 +49,7 @@ mkdir -p "$BIN_DIR" "$LIB_DIR"
 bundled_tools=""
 for tool in $IB_TOOLS; do
 	path=$(command -v "$tool" 2>/dev/null) || {
-		echo "ERROR: $tool not found in PATH; the image must install infiniband-diags/ibverbs-utils" >&2
+		echo "ERROR: $tool not found in PATH; the image must install rdma-core" >&2
 		exit 1
 	}
 	cp "$path" "$BIN_DIR/$tool"
@@ -69,6 +69,19 @@ done | awk '/=>/ && $3 ~ /^\// {print $3}' | sort -u | while read -r lib; do
 	# -L dereferences the SONAME symlink so the overlay gets a real file.
 	cp -aL "$lib" "$LIB_DIR/$base"
 done
+
+# 2b. The mlx5 verbs provider. libibverbs dlopens it at run time, so ldd never
+#     names it, and it looks for it through /etc/libibverbs.d and a
+#     compile-time directory, both the workload image's. Bundled beside
+#     libibverbs, it loads by bare name through libibverbs' RPATH when
+#     RDMAV_DRIVERS=mlx5 names it, which the NRI injector sets. Without it,
+#     ibv_devinfo drops every HCA it cannot match to a provider: "0 HCAs found".
+provider=$(ls /usr/lib/*/libibverbs/libmlx5-rdmav*.so 2>/dev/null | head -n 1)
+if [ -z "$provider" ]; then
+	echo "ERROR: no mlx5 verbs provider under /usr/lib/*/libibverbs; the image must install rdma-core" >&2
+	exit 1
+fi
+cp -L "$provider" "$LIB_DIR/$(basename "$provider")"
 
 # 3. Set the RPATHs.
 #
@@ -140,9 +153,62 @@ for obj in "$BIN_DIR"/* "$LIB_DIR"/*; do
 		fi
 	done
 done
+if [ ! -e "$LIB_DIR/$(basename "$provider")" ]; then
+	echo "ERROR: the mlx5 provider $(basename "$provider") is not bundled in $LIB_DIR" >&2
+	rc=1
+fi
 if [ "$rc" -ne 0 ]; then
 	exit "$rc"
 fi
+
+# 5. Glibc floor. The bundle carries no C runtime (is_glibc_core), so in a pod
+#    every bundled object binds to the workload image's glibc, and one that
+#    needs a newer symbol version than that glibc has fails to load with
+#    "version `GLIBC_2.xx' not found". A base or toolchain change here would
+#    break those pods with no build or node test noticing. MAX_GLIBC is the
+#    oldest glibc the tools must run on: Ubuntu 22.04's.
+#
+#    ldd -v prints the version needs (the ELF verneed records readelf -V
+#    shows) of an object and of everything it loads, so this needs no
+#    binutils. Each object is read from its own section only, so it is named
+#    once and the build image's own libc never counts.
+MAX_GLIBC=2.35
+versions=$(mktemp)
+for obj in "$BIN_DIR"/* "$LIB_DIR"/*; do
+	echo "@object $obj" >>"$versions"
+	ldd -v "$obj" >>"$versions" || {
+		echo "ERROR: ldd -v $obj failed" >&2
+		exit 1
+	}
+done
+awk -v max="$MAX_GLIBC" '
+	function newer(x, y, a, b) {
+		split(x, a, ".")
+		split(y, b, ".")
+		return a[1] + 0 > b[1] + 0 || (a[1] + 0 == b[1] + 0 && a[2] + 0 > b[2] + 0)
+	}
+	$1 == "@object" { target = $2; next }
+	# A section starts with a tab, the object path and a colon; its needs
+	# follow, e.g. "\t\tlibc.so.6 (GLIBC_2.34) => /lib/...".
+	/^\t[^\t].*:$/ { section = substr($0, 2, length($0) - 2); next }
+	section == target && match($0, /\(GLIBC_[0-9.]+\)/) {
+		v = substr($0, RSTART + 7, RLENGTH - 8)
+		if (highest == "" || newer(v, highest)) highest = v
+		if (newer(v, max) && !((target, v) in reported)) {
+			reported[target, v] = 1
+			print "ERROR: " target " needs GLIBC_" v ", above the floor of GLIBC_" max > "/dev/stderr"
+			bad = 1
+		}
+	}
+	END {
+		if (highest == "") {
+			print "ERROR: ldd -v listed no GLIBC version need for any bundled object" > "/dev/stderr"
+			exit 1
+		}
+		if (!bad) print "Bundled IB objects need at most GLIBC_" highest " (floor GLIBC_" max ")"
+		exit bad
+	}' "$versions"
+rm -f "$versions"
 
 echo "Bundled IB tools:$bundled_tools"
 echo "Bundled IB libraries:$bundled_libs"

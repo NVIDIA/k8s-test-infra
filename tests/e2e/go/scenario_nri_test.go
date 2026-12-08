@@ -185,26 +185,19 @@ var _ = Describe("nvml-mock node-wide NRI injection", Label("nri"), Ordered, fun
 					Skip("profile " + name + " ships infiniband.enabled=false; it exposes no HCAs to enumerate")
 				}
 				for _, tc := range []struct {
-					name, tool     string
-					wantEnumerated bool
+					name, tool string
 				}{
 					// ibstat links libibmad/libibumad directly and reads the
 					// mock sysfs through the LD_PRELOAD shim, so it enumerates.
-					{"nri-ib-ibstat", "ibstat", true},
+					{"nri-ib-ibstat", "ibstat"},
 					// ibv_devinfo covers the transitive dependency: it names
 					// libnl nowhere and reaches it through libibverbs, so it is
 					// the tool that catches a staging tree which resolves only
-					// direct dependencies.
-					//
-					// It is NOT asserted to enumerate. In an NRI-injected pod
-					// it reports "0 HCAs found" — and it does so identically on
-					// debian:bookworm-slim, which was measured on the same
-					// cluster. That gap predates this change and belongs to the
-					// verbs path (libibverbs discards a device it cannot match
-					// to a provider driver), not to library staging. Asserting
-					// enumeration here would be asserting a bug fix that this
-					// change does not make.
-					{"nri-ib-ibv-devinfo", "ibv_devinfo", false},
+					// direct dependencies. It enumerates only through the mlx5
+					// provider staged beside libibverbs (#558): libibverbs
+					// drops a device no provider claims, and this image ships
+					// none, so without it the pod reports "0 HCAs found".
+					{"nri-ib-ibv-devinfo", "ibv_devinfo"},
 				} {
 					phase, logs := runIBToolInMinimalImage(ctx, h, tc.name, tc.tool, "-l")
 
@@ -217,18 +210,39 @@ var _ = Describe("nvml-mock node-wide NRI injection", Label("nri"), Ordered, fun
 					Expect(phase).To(Equal("Succeeded"),
 						"%s exited non-zero in %s:\n%s", tc.tool, nriMinimalImage, logs)
 
-					if tc.wantEnumerated {
-						// Assert the mock HCA by name, not a zero exit. ibstat
-						// exits 0 while printing nothing when it finds no
-						// devices, so an exit-code assertion would hold even
-						// with the mock absent. The device name is what proves
-						// the binary both loaded its libraries and got an
-						// answer back.
-						Expect(logs).To(ContainSubstring("mlx5_0"),
-							"%s did not enumerate the mock HCA from %s\nphase=%s\noutput:\n%s",
-							tc.tool, nriMinimalImage, phase, logs)
-					}
+					// Assert the mock HCA by name, not a zero exit. ibstat
+					// exits 0 while printing nothing when it finds no devices,
+					// so an exit-code assertion would hold even with the mock
+					// absent. The device name is what proves the binary both
+					// loaded its libraries and got an answer back.
+					Expect(logs).To(ContainSubstring("mlx5_0"),
+						"%s did not enumerate the mock HCA from %s\nphase=%s\noutput:\n%s",
+						tc.tool, nriMinimalImage, phase, logs)
 				}
+			})
+
+			// #1437. libibverbs lists an RDMA device only when its provider
+			// knows the device's PCI ID. rdma-core before 54 knows no
+			// ConnectX-9, so on a node with ConnectX-9 and BlueField-4 NICs
+			// ibv_devinfo listed only the BlueField-4. The expected names come
+			// from the profile's hardware capture, not from Mokka's NIC state.
+			It("lists every captured RDMA device through libibverbs on the node and in an injected pod", Label("nri-ib-verbs"), func(ctx SpecContext) {
+				want, ok := ibvDevinfoHCAsByProfile[name]
+				if !ok {
+					Skip("profile " + name + " has no captured ibv_devinfo list")
+				}
+				if !config.NodeNetworkSurfaces() || !p.DeclaresNICSlots() {
+					Skip("the captured list is the NIC slots', which render only with NodeNetworkSurfaces on")
+				}
+
+				node := workers[0].Name
+				res, err := h.Kube.Exec(ctx, nriPluginPodOnNode(ctx, h, node), "ibv_devinfo", "-l")
+				Expect(err).NotTo(HaveOccurred(), "ibv_devinfo -l on node %s:\n%s", node, res.Combined())
+				assertIBVDevinfoLists("node "+node, res.Stdout, want)
+
+				phase, logs := runIBToolInMinimalImage(ctx, h, "nri-ib-verbs-list", "ibv_devinfo", "-l")
+				Expect(phase).To(Equal("Succeeded"), "ibv_devinfo -l exited non-zero in %s:\n%s", nriMinimalImage, logs)
+				assertIBVDevinfoLists("an injected "+nriMinimalImage+" pod", logs, want)
 			})
 
 			// The IB tools share the overlay with the mock driver, and with no
@@ -1430,6 +1444,63 @@ func runIBToolInMinimalImage(ctx context.Context, h *harness.Harness, name, tool
 	logs, err := h.Kube.Logs(ctx, nriWorkloadNS, "app="+name, 100)
 	Expect(err).NotTo(HaveOccurred(), "read logs from %s", name)
 	return phase, logs
+}
+
+// ibvDevinfoHCA is one RDMA device `ibv_devinfo -l` lists on a real node, with
+// the NIC it belongs to.
+type ibvDevinfoHCA struct{ name, nic string }
+
+const (
+	ibvDevinfoConnectX9  = "ConnectX-9 (15b3:1025)"
+	ibvDevinfoBlueField4 = "BlueField-4 (15b3:a2df)"
+)
+
+// ibvDevinfoHCAsByProfile lists, per profile, the RDMA devices ibv_devinfo
+// lists on the captured node: the hca_id and vendor_part_id (4133 is
+// ConnectX-9, 41695 BlueField-4) in
+// tests/hardware-captures/vr-nvl72/node-a/host-ibv-devinfo.txt, matching
+// rdma-dev.txt there.
+var ibvDevinfoHCAsByProfile = map[string][]ibvDevinfoHCA{
+	"vrnvl72": {
+		{"mlx5_0", ibvDevinfoConnectX9},
+		{"mlx5_1", ibvDevinfoConnectX9},
+		{"mlx5_2", ibvDevinfoConnectX9},
+		{"mlx5_3", ibvDevinfoBlueField4},
+		{"mlx5_4", ibvDevinfoBlueField4},
+		{"mlx5_5", ibvDevinfoConnectX9},
+		{"mlx5_6", ibvDevinfoConnectX9},
+		{"mlx5_7", ibvDevinfoConnectX9},
+		{"mlx5_8", ibvDevinfoConnectX9},
+		{"mlx5_9", ibvDevinfoBlueField4},
+		{"mlx5_10", ibvDevinfoBlueField4},
+		{"mlx5_11", ibvDevinfoConnectX9},
+	},
+}
+
+// assertIBVDevinfoLists checks that out, the output of `ibv_devinfo -l`, lists
+// exactly want. Each device is printed indented under an "N HCAs found:"
+// header; libibverbs' warnings start at column 0 and never count. A missing
+// device is reported with its NIC, since a provider that lacks one NIC's PCI
+// ID drops all of that NIC's devices together.
+func assertIBVDevinfoLists(where, out string, want []ibvDevinfoHCA) {
+	GinkgoHelper()
+	var listed []string
+	for line := range strings.Lines(out) {
+		indented := strings.HasPrefix(line, "\t") || strings.HasPrefix(line, " ")
+		if name := strings.TrimSpace(line); indented && name != "" {
+			listed = append(listed, name)
+		}
+	}
+	var missing []string
+	names := make([]string, 0, len(want))
+	for _, hca := range want {
+		names = append(names, hca.name)
+		if !slices.Contains(listed, hca.name) {
+			missing = append(missing, hca.name+" "+hca.nic)
+		}
+	}
+	Expect(missing).To(BeEmpty(), "ibv_devinfo -l in %s does not list every captured device:\n%s", where, out)
+	Expect(listed).To(ConsistOf(names), "ibv_devinfo -l in %s lists devices the capture does not:\n%s", where, out)
 }
 
 // nriDeviceSource reads NVML_MOCK_DEVICE_SOURCE from inside the pod. The
