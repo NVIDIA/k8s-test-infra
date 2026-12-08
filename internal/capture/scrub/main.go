@@ -30,7 +30,12 @@
 //     notation it is written in (0xcc30890300cbbe0e, cc30:8903:00cb:be0e);
 //   - MAC addresses, and interface names derived from them (enx<mac>);
 //   - IPv4 addresses;
-//   - any literal given with -replace, for host and cluster names.
+//   - any literal given with -replace, for host and cluster names;
+//   - in LLDP neighbours (lldpcli's JSON and raw LLDP frames), switch names,
+//     system and port descriptions, chassis and port IDs and VLAN names, read
+//     by field or TLV, as they have no shape of their own;
+//   - in an rdma_topo dump, the serial numbers and unit IDs in each PCI
+//     function's encoded VPD and config space.
 //
 // One value always gets one placeholder, across every file and directory in the
 // run, so a GPU keeps the same placeholder in nvidia-smi, the NVML dump and the
@@ -71,6 +76,7 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/capture/cmdline"
+	"github.com/NVIDIA/k8s-test-infra/internal/capture/collect"
 	"github.com/NVIDIA/k8s-test-infra/internal/capture/redact"
 )
 
@@ -86,6 +92,14 @@ const (
 	kindIPv6    = "ipv6"
 	kindMAC     = "mac"
 	kindIPv4    = "ipv4"
+
+	kindSwitch     = "switch-name"
+	kindSystemDesc = "system-description"
+	kindPortDesc   = "port-description"
+	kindChassisID  = "chassis-id"
+	kindPortID     = "port-id"
+	kindVLAN       = "vlan-name"
+	kindLocation   = "location"
 )
 
 // scrubber holds the numbering shared by every file in one run.
@@ -172,6 +186,8 @@ func (s *scrubber) placeholder(kind, value string) string {
 		if n > 254 {
 			out = fmt.Sprintf("198.51.100.%d", n-254)
 		}
+	default:
+		out = fmt.Sprintf("%s-%d", lldpTextKinds[kind], n)
 	}
 	s.log = append(s.log, substitution{kind, value, out})
 	s.counts[kind]++
@@ -793,6 +809,38 @@ func scrubDump(s *scrubber, name string, raw, smiXML []byte) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// learnFile records the serial numbers and other values that a file names in
+// context, decoding the files whose values are encoded or keyed by field.
+func (s *scrubber) learnFile(name string, raw []byte) {
+	s.learn(string(raw))
+	switch name {
+	case collect.LLDPNeighborsFile:
+		s.learnLLDPNeighbors(raw)
+	case collect.LLDPFramesFile:
+		s.learnLLDPFrames(string(raw))
+	case collect.RDMATopoDumpFile, collect.PCISysfsDumpFile:
+		s.learnRDMATopoDump(raw)
+	case collect.PCIVPDFile:
+		s.learnVPDKeywords(string(raw))
+	}
+}
+
+// scrubFile scrubs a text file: by structure first where its identifiers are
+// encoded or keyed by field, then by the text rules.
+func (s *scrubber) scrubFile(name string, raw []byte) ([]byte, error) {
+	switch name {
+	case collect.LLDPNeighborsFile:
+		return s.scrubLLDPNeighbors(raw)
+	case collect.LLDPFramesFile:
+		return []byte(s.scrubLLDPFrames(string(raw))), nil
+	case collect.RDMATopoDumpFile, collect.PCISysfsDumpFile:
+		return s.scrubRDMATopoDump(raw)
+	case collect.PCIVPDFile:
+		return []byte(s.scrubVPDKeywords(string(raw))), nil
+	}
+	return []byte(s.scrub(string(raw))), nil
+}
+
 func isBinary(b []byte) bool { return bytes.IndexByte(b, 0) >= 0 }
 
 func excluded(name string, patterns []string) bool {
@@ -953,7 +1001,7 @@ func run(opts options, reps [][2]string, srcs []string, stderr io.Writer) int {
 				return nil
 			}
 			if raw, err := os.ReadFile(path); err == nil && !isBinary(raw) && !isDump(d.Name()) {
-				s.learn(string(raw))
+				s.learnFile(d.Name(), raw)
 			}
 			return nil
 		})
@@ -1002,7 +1050,11 @@ func run(opts options, reps [][2]string, srcs []string, stderr io.Writer) int {
 				_, _ = fmt.Fprintf(stderr, "skipped %s (binary)\n", path)
 				return nil
 			}
-			return os.WriteFile(filepath.Join(dst, rel), []byte(s.scrub(string(raw))), 0o644)
+			out, err := s.scrubFile(d.Name(), raw)
+			if err != nil {
+				return fmt.Errorf("%s: %w", path, err)
+			}
+			return os.WriteFile(filepath.Join(dst, rel), out, 0o644)
 		})
 		if err != nil {
 			_, _ = fmt.Fprintln(stderr, err)

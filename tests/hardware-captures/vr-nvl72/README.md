@@ -17,6 +17,11 @@ the same code as `node-a`'s, and what differed is per unit (tray index, slot
 number, device minors, and the identifiers, which are placeholders here). Treat
 those as per-node fields in a profile. The node was idle when captured.
 
+`node-b` is another tray of the same platform, read on 7 December 2026 with
+read-only commands (kernel `7.0.0-2024-nvidia-bos-64k`, the same driver). It
+holds only what `node-a` lacks: the PCI tree as `rdma_topo` reads it, every
+VPD keyword, and the host's versions.
+
 ## Layout
 
 - `node-a/`: the tray. File names say what they hold: `smi-*` is `nvidia-smi`,
@@ -32,8 +37,17 @@ those as per-node fields in a profile. The node was idle when captured.
   files don't record, such as PCI link speeds, modalias, P_Keys, counters and
   which uverbs file serves which device, and its first line names the capture
   files it has no counterpart of.
-- `cluster/`: the Kubernetes view of the whole cluster, so it still covers both
-  nodes (labels, capacity, a second DCGM exporter for GPUs 4-7, the compute domain); only
+- `node-b/`: the second tray's NIC topology.
+  `rdma-topo-v66.txt` is `rdma_topo` from rdma-core v66: `topology`,
+  `topology -j` and `check`, each followed by its exit status; each board's
+  serial number is replaced by `BOARD-SN-<n>`. `pci-vpd-keywords.txt` lists each PCI function
+  with VPD, its device ID, its product name and every keyword, the values that
+  name the unit (`SN`, `V3`, `VA`, `V0`, `VU`, and the NVMe drives' vendor
+  fields) reduced to their length in bytes, such as `<13B>`. `host-versions.txt`
+  holds the kernel, DMI product and BIOS, each RDMA device's firmware and
+  board ID, the loaded NIC and GPU modules, and the host's verbs packages.
+- `cluster/`: the Kubernetes view of the whole cluster on 4 November, so it
+  still covers both nodes of that capture (labels, capacity, a second DCGM exporter for GPUs 4-7, the compute domain); only
   the node-level files in `node-a/` are limited to one tray. `nodes-labels-capacity.yaml` holds each node's
   labels, capacity and `nodeInfo` only; the full node objects, operator pod and
   ConfigMap listings and validator logs are left out.
@@ -84,3 +98,11 @@ the files above, not from documentation.
   no `umad` or `issm` device nodes, and `/sys/module/mlx5_core/version` does not
   exist because the driver is in-kernel.
 - GPU Feature Discovery labels the family `blackwell` while NVML reports `Rubin`.
+- `rdma_topo` (`node-b`) finds one NIC complex per NUMA node: two GPUs and two
+  dual ConnectX-9 boards, each board two NIC functions under different parents.
+  `check` fails only on the ACS settings of the CPU's root ports, and the
+  NICs have no ATS.
+- ConnectX-9 VPD (`node-b`) carries `PN`, `EC`, `V2`, `SN`, `V3`, `VA`, `V0`
+  and `VU`; `V2` repeats the part number. No `mlx5_dd` module is loaded.
+- The host has `ibverbs-providers` and `libibverbs1` but no `rdma-core`
+  package, `mstflint` or MFT.

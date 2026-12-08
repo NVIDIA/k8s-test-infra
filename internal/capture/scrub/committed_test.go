@@ -36,7 +36,8 @@ const capturesDir = "../../../tests/hardware-captures"
 // committed under tests/hardware-captures. A scrubbed file is a fixed point of
 // the scrubber: scrubbing it again changes nothing, because every identifier it
 // would replace (a GPU, MIG or fabric UUID, a serial number, a PDI or GUID, a MAC
-// or IPv6 address, a machine ID) is already a placeholder. A file that still
+// or IPv6 address, a machine ID, a switch's name in LLDP, a serial in an
+// rdma_topo dump's VPD) is already a placeholder. A file that still
 // carries a real identifier changes, and the test names it. It is the counterpart
 // of TestHardwareCapturesAreScrubbed in the nvidiasmi assertions, which covers the
 // `nvidia-smi -q -x` fixtures only.
@@ -90,9 +91,13 @@ func TestCommittedCapturesAreScrubbed(t *testing.T) {
 		text := string(raw)
 		s := newScrubber(nil)
 		s.seedGPUs(text)
-		if got := s.scrub(text); got != text {
+		// LLDP neighbours and rdma_topo dumps are read by structure, as their
+		// identifiers have no shape a text rule finds.
+		got, err := s.scrubFile(name, raw)
+		require.NoError(t, err, rel)
+		if string(got) != text {
 			t.Errorf("%s still carries identifiers the scrubber replaces; run mokka-capture scrub over the capture again:\n%s",
-				rel, firstDifference(text, got))
+				rel, firstDifference(text, string(got)))
 		}
 		return nil
 	})

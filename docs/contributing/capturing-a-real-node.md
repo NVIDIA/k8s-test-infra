@@ -31,15 +31,17 @@ capture records and where Mokka produces it today.
 | NVLink and fabric | `smi-nvlink-*.txt`, `smi-q-d-FABRIC.txt`, `proc-capabilities.txt` | profile `nvlink`, IMEX staging |
 | RDMA devices and ports | `rdma-*.txt`, `host-ib*.txt`, `host-rdma-link.txt` | profile `infiniband`, `libibmock` |
 | Network interfaces | `net-*.txt` | node agent |
+| Switch neighbours (LLDP) | `lldp-neighbors.json`, `lldp-frames.txt` | node agent's [stand-in switches](../components/node-daemon.md#lldp-neighbors) |
+| PCI tree as `rdma_topo` reads it | `rdma-topo-*.txt`, `rdma-topo-*.json`, `pci-sysfs-dump.json` | rendered PCI tree (`internal/pcisysfs`) |
 | Kernel modules and log | `sys-module-*.txt`, `kernel-log-nic-gpu.txt` | `libmockfs` |
 | MIG | `smi-mig-*.txt`, `proc-mig-minors.txt` | `MOCK_MIG_PROFILES_CONFIG` |
 | CDI specs | `cdi-*.txt` | node agent |
 | Kubernetes view | `cluster/*` | Helm chart, e2e assertions |
 
 Some surfaces cannot be read from a node: the switch-side topology of the
-fabric (which NIC is on which rail or leaf), and the attributes a DRA driver
-publishes when none is installed. Capture those from the fabric's owner, or
-after the driver is installed.
+fabric beyond each port's own switch, which LLDP gives when the node runs
+`lldpd`, and the attributes a DRA driver publishes when none is installed.
+Capture those from the fabric's owner, or after the driver is installed.
 
 ## Before you start
 

@@ -54,6 +54,9 @@ const defaultHostPodImage = "ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3
 type config struct {
 	out, operatorNS, driverCtr, toolkitCtr, toolkitCTK string
 	hostPodNS, hostPodImage, dumpBinary                string
+	// rdmaTopo is a local copy of the pinned rdma_topo, for a machine that
+	// can't download it.
+	rdmaTopo string
 	// execIn names a pod the cluster already runs on each node, as
 	// namespace/name-part[/container], to run the host commands in.
 	execIn           string
@@ -86,15 +89,22 @@ type collector struct {
 	hostExec, hostNS, hostCtr string
 	execIn                    *podTarget
 	standIn                   string // the -mock or -host-driver stand-in pod, deleted like the host pod
+
+	// rdmaTopoPin is the rdma_topo script to run on the nodes; tests pin one
+	// of their own. rdmaTopo and rdmaTopoErr hold it, or why there is none,
+	// once the first node asks.
+	rdmaTopoPin scriptPin
+	rdmaTopo    []byte
+	rdmaTopoErr error
 }
 
 // Command is `mokka-capture collect`. Its flags apply to every command under
 // it, written before or after the command's name.
-func Command() *cli.Command { return newCommand("kubectl") }
+func Command() *cli.Command { return newCommand("kubectl", rdmaTopoPin) }
 
-// newCommand is collect running kubectl for every cluster call; tests pass a
-// stand-in.
-func newCommand(kubectl string) *cli.Command {
+// newCommand is collect running kubectl for every cluster call and the
+// rdma_topo pin names; tests pass stand-ins for both.
+func newCommand(kubectl string, pin scriptPin) *cli.Command {
 	var cfg config
 	action := func(ctx context.Context, cmd *cli.Command) error {
 		// An interrupt cancels the run instead of ending the process, so the
@@ -115,7 +125,10 @@ func newCommand(kubectl string) *cli.Command {
 		}
 		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		c := &collector{cfg: cfg, ctx: ctx, stderr: cmd.Root().ErrWriter, kubectl: kubectl, suffix: strconv.Itoa(os.Getpid())}
+		c := &collector{
+			cfg: cfg, ctx: ctx, stderr: cmd.Root().ErrWriter, kubectl: kubectl, suffix: strconv.Itoa(os.Getpid()),
+			rdmaTopoPin: pin,
+		}
 		return cmdline.Exit(c.run(cmd.Name, cmd.StringArgs("node"), cmd.Root().Writer))
 	}
 	onNodes := func(name, usage string) *cli.Command {
@@ -198,6 +211,11 @@ func newCommand(kubectl string) *cli.Command {
 				Destination: &cfg.hostDriver,
 			},
 			&cli.StringFlag{
+				Name:        "rdma-topo",
+				Usage:       "rdma_topo script to run on the nodes instead of downloading the one the e2e lock pins; it must have the pinned sha256",
+				Destination: &cfg.rdmaTopo,
+			},
+			&cli.StringFlag{
 				Name: "exec-in",
 				Usage: "run the host commands in a pod the cluster already runs on each node, given as namespace/name-part[/container] " +
 					"(the first pod on the node whose name contains name-part), instead of a temporary host pod; creates, installs and deletes nothing",
@@ -207,7 +225,8 @@ func newCommand(kubectl string) *cli.Command {
 		Commands: []*cli.Command{
 			onNodes("driver", "nvidia-smi, NVML dump and /proc/driver/nvidia, taken inside the GPU Operator driver container on each node (with -host-driver, from the node's root)"),
 			onNodes("host", "PCI, NUMA, device files, NICs and CDI specs, taken from a temporary privileged pod on each node"),
-			onNodes("network", "NICs, network interfaces, RDMA devices and ports, SR-IOV, kernel modules and kernel log, "+
+			onNodes("network", "NICs, network interfaces, RDMA devices and ports, SR-IOV, LLDP neighbours, rdma_topo, "+
+				"the host's verbs stack, kernel modules and kernel log, "+
 				"plus the cluster's network objects; a subset of host, for adding network surfaces to an existing capture"),
 			{Name: "cluster", Usage: "node labels, ResourceSlices, ClusterPolicy, DCGM metrics", Action: action},
 			onNodes("all", "driver, host, then cluster"),
@@ -307,16 +326,17 @@ func (nopCloser) Close() error { return nil }
 // command whose connection to the cluster dropped is run again, up to
 // captureAttempts times in all: every command only reads, and a lost
 // connection would otherwise leave a file that looks like a missing surface.
-func (c *collector) capture(file string, stdin io.Reader, argv ...string) {
+// It reports whether the command succeeded.
+func (c *collector) capture(file string, stdin io.Reader, argv ...string) bool {
 	if c.ctx.Err() != nil {
-		return
+		return false
 	}
 	var input []byte
 	if stdin != nil {
 		var err error
 		if input, err = io.ReadAll(stdin); err != nil {
 			c.logf("FAILED: %s: %v", file, err)
-			return
+			return false
 		}
 	}
 	errs := c.errorsLog()
@@ -339,12 +359,12 @@ func (c *collector) capture(file string, stdin io.Reader, argv ...string) {
 				_, _ = fmt.Fprintf(errs, "%s%s\n", capturedMark, file)
 				delete(c.failedBefore, file)
 			}
-			return
+			return true
 		}
 		if !c.retry(file, attempt, stderr.Bytes()) {
 			_, _ = fmt.Fprintf(errs, "%s%s\n", failedMark, file)
 			c.logf("FAILED: %s", file)
-			return
+			return false
 		}
 	}
 }
