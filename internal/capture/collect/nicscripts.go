@@ -113,7 +113,26 @@ done
 true
 `
 
-// vpdAwk reads vital product data as the decimal bytes od -tu1 prints.
+// pciVPDKeywordsScript lists every keyword of each PCI function's vital
+// product data on one line, for every function that has VPD and, as before,
+// every NIC function, with VPD or not: "<bus ID>: name=<product name> |
+// PN=<part number> | SN=<serial number> | ...". It reads sysfs, so it needs
+// no lspci, and covers what pci-vpd-fields.txt doesn't: virtual functions and
+// other vendors' devices, such as NVMe drives.
+const pciVPDKeywordsScript = `for d in /sys/bus/pci/devices/*; do
+  if [ -r $d/vpd ]; then
+    printf '%s: ' "${d##*/}"
+    od -An -v -tu1 $d/vpd 2>/dev/null | awk -v oneline=1 '` + vpdAwk + `'
+  elif [ "$(cat $d/vendor 2>/dev/null)" = 0x15b3 ]; then
+    echo "${d##*/}:"
+  fi
+done
+true
+`
+
+// vpdAwk reads vital product data as the decimal bytes od -tu1 prints, and
+// prints each field as lspci -vv does, or with -v oneline=1 all of them on
+// one line as name=value fields.
 const vpdAwk = `
 { for (i = 1; i <= NF; i++) b[n++] = $i }
 function str(from, len,   s, k) {
@@ -133,19 +152,26 @@ function label(k) {
   if (k ~ /^Y/) return "System specific"
   return "Unknown"
 }
+function field(key, value) {
+  if (oneline) line = line (line == "" ? "" : " | ") key "=" value
+  else if (key == "name") printf "Product Name: %s\n", value
+  else printf "[%s] %s: %s\n", key, label(key), value
+}
 END {
   i = 0
+  line = ""
   while (i + 2 < n) {
     tag = b[i]; len = b[i+1] + 256 * b[i+2]
-    if (tag == 130) printf "Product Name: %s\n", str(i + 3, len)
+    if (tag == 130) field("name", str(i + 3, len))
     else if (tag == 144 || tag == 145) {
       for (j = i + 3; j + 2 < i + 3 + len; j += 3 + b[j+2]) {
         key = sprintf("%c%c", b[j], b[j+1])
-        if (key != "RV" && key != "RW") printf "[%s] %s: %s\n", key, label(key), str(j + 3, b[j+2])
+        if (key != "RV" && key != "RW") field(key, str(j + 3, b[j+2]))
       }
     } else break
     i += 3 + len
   }
+  if (oneline) print line
 }
 `
 
@@ -262,4 +288,151 @@ e=$(printf '\033')
   timeout 60 $t -d $b -m </dev/null 2>&1 | sed "s/$e\[[0-9;]*m//g"
 done
 true
+`
+
+// skipNote stops a script whose surface can't be read here, with the reason on
+// standard error. Like need's, its exit status 127 marks the file FAILED in
+// errors.log, the reason beside it.
+const skipNote = `skip() { echo "skipped: $*" >&2; exit 127; }
+`
+
+// lldpNeighborsScript asks the node's lldpd for its neighbours. It finds the
+// daemon among the host's processes, so wherever it runs, on the host or in a
+// container, and its control socket among the Unix sockets of its network
+// namespace, by the path the daemon bound it to under its own root: lldpd
+// rewrites its command line, and Mokka's runs on a socket of its own. A
+// daemon in the node's root, at /host in the pod, comes first: a container's
+// lldpd in a network namespace of its own lists that namespace's neighbours,
+// not the node's, so it is read only when the node runs none. Only trusted
+// clients read it, never a binary from the daemon's root, which any workload
+// could provide: the node's own lldpcli, which speaks the daemon's protocol
+// version, when the daemon runs in the node's root, or else the pod's lldpcli
+// or lldpctl (lldpcli's older name, which prints the neighbour details by
+// default) on the socket under the daemon's root.
+const lldpNeighborsScript = skipNote + `found=""
+inroot=""
+node=""
+[ -d /host ] && node=$(stat -L -c %d:%i /host/ 2>/dev/null)
+for p in /proc/[0-9]*; do
+  c=""
+  { read -r c < $p/comm; } 2>/dev/null
+  [ "$c" = lldpd ] || continue
+  for s in $(awk '$NF ~ /\/lldpd\.socket$/ {print $NF}' $p/net/unix 2>/dev/null | sort -u); do
+    [ -S "$p/root$s" ] || continue
+    if [ -n "$node" ] && [ "$(stat -L -c %d:%i $p/root/ 2>/dev/null)" = "$node" ]; then
+      found="$p/root $s"
+      inroot=1
+      break 2
+    fi
+    # Any other daemon only if the node's own isn't found.
+    [ -n "$found" ] || found="$p/root $s"
+    break
+  done
+done
+[ -n "$found" ] || skip "no lldpd control socket found: no lldpd runs on the node, or the pod cannot see it (it needs the host PID namespace and root)"
+set -- $found
+r=$1
+s=$2
+if [ -n "$inroot" ] && chroot /host sh -c "command -v lldpcli" >/dev/null 2>&1; then
+  exec timeout 30 chroot /host lldpcli -u "$s" -f json show neighbors details </dev/null
+fi
+# The pod's client is set-user-ID to lldpd's user, who may not reach a socket
+# under another process's root; a copy runs as root.
+for t in lldpcli lldpctl; do
+  b=$(command -v $t) || continue
+  d=$(mktemp -d) || skip "cannot create a temp dir for a copy of $t"
+  cp "$b" $d/$t || { rmdir $d; skip "cannot copy the pod's $t to $d"; }
+  case $t in
+    lldpcli) timeout 30 $d/$t -u "$r$s" -f json show neighbors details </dev/null ;;
+    *) timeout 30 $d/$t -u "$r$s" -f json </dev/null ;;
+  esac
+  rc=$?
+  rm -f $d/$t
+  rmdir $d
+  exit $rc
+done
+skip "lldpd listens on $s, but neither the node nor the pod has lldpcli or lldpctl"
+`
+
+// lldpFramesScript records one raw LLDP data unit on each port a switch may be
+// cabled to: an Ethernet netdev of a NIC physical function, the uplink rather
+// than a representor, with a link. It can't tell scale-out ports from
+// front-end ones (only the GPU pairing rdma_topo reports does), so it takes
+// both. The ports are captured at once, so the run waits one timeout however
+// many there are: 35 seconds, past the 30-second interval switches send LLDP
+// at by default. -Q in keeps the frames the node's own lldpd sends on the port
+// out, and -p leaves the port's promiscuous mode alone: a port receives LLDP
+// when something on the node, such as lldpd, listens for it.
+const lldpFramesScript = skipNote + `command -v tcpdump >/dev/null 2>&1 || skip "tcpdump not found"
+command -v timeout >/dev/null 2>&1 || skip "timeout not found"
+w=35
+ports=""
+for i in /sys/class/net/*; do
+  [ "$(cat $i/device/vendor 2>/dev/null)" = 0x15b3 ] || continue
+  [ -e $i/device/physfn ] && continue
+  [ "$(cat $i/type 2>/dev/null)" = 1 ] || continue
+  case "$(cat $i/phys_port_name 2>/dev/null)" in ""|p[0-9]*) ;; *) continue ;; esac
+  [ "$(cat $i/carrier 2>/dev/null)" = 1 ] || continue
+  ports="$ports ${i##*/}"
+done
+[ -n "$ports" ] || skip "no NIC Ethernet port has a link"
+t=$(mktemp -d) || exit 1
+for n in $ports; do
+  (timeout $w tcpdump -n -p -Q in -i $n -c 1 -xx ether proto 0x88cc >$t/$n.out 2>$t/$n.err </dev/null; echo $? >$t/$n.rc) &
+done
+wait
+total=0
+denied=0
+for n in $ports; do
+  total=$((total + 1))
+  echo "== $n"
+  if grep -q "LLDP, length" $t/$n.out; then
+    cat $t/$n.out
+  elif [ "$(cat $t/$n.rc)" = 124 ]; then
+    echo "no LLDPDU within ${w}s"
+  elif grep -qiE "permission|not permitted" $t/$n.err; then
+    denied=$((denied + 1))
+    echo "no permission to capture: $(grep -iE "permission|not permitted" $t/$n.err | head -n 1)"
+  else
+    echo "tcpdump failed: $(tail -n 1 $t/$n.err)"
+  fi
+done
+rm -rf $t
+[ $denied -lt $total ] || skip "the pod may not capture packets on the node's ports; it needs CAP_NET_RAW"
+true
+`
+
+// hostVerbsScript prints the node's own verbs stack, beside the one the pod
+// or image carries: the rdma-core packages and, where MLNX_OFED or DOCA-OFED
+// is installed, its version. It reads the node's package database through the
+// host mount, so it needs the host pod's /host.
+const hostVerbsScript = skipNote + `[ -e /host/etc/os-release ] || skip "the node's root is not mounted at /host"
+if [ -d /host/var/lib/dpkg ]; then
+  echo "== dpkg-query -W rdma-core ibverbs-providers libibverbs1"
+  chroot /host dpkg-query -W rdma-core ibverbs-providers libibverbs1 </dev/null 2>&1
+elif [ -d /host/var/lib/rpm ] || [ -d /host/usr/lib/sysimage/rpm ]; then
+  echo "== rpm -q rdma-core libibverbs"
+  chroot /host rpm -q rdma-core libibverbs </dev/null 2>&1
+else
+  echo "== no dpkg or rpm database on the node"
+fi
+echo "== ofed_info -s"
+chroot /host sh -c 'if command -v ofed_info >/dev/null 2>&1; then ofed_info -s; else echo "ofed_info not installed"; fi' </dev/null 2>&1
+true
+`
+
+// kernelLogScript keeps the NIC and GPU driver lines of the kernel log, the
+// last 300 of them, and the lines that tell whether firmware enables Data
+// Direct wherever they are: the NIC driver logs those at probe, early, and
+// link events can push them out of the last lines.
+const kernelLogScript = `dmesg 2>&1 | grep -i -E "mlx5|NVRM|nvidia|data direct|vuid" | awk '` + kernelLogAwk + `'
+`
+
+// kernelLogAwk keeps the last 300 lines it reads and every Data Direct or
+// QUERY_VUID line before them, in order.
+const kernelLogAwk = `
+{ l[NR] = $0 }
+END {
+  for (i = 1; i <= NR; i++) if (i > NR - 300 || tolower(l[i]) ~ /data direct|mlx5_dd|vuid/) print l[i]
+}
 `

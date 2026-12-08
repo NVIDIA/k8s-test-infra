@@ -55,8 +55,9 @@ files.
 
 The host pod is named `capture-<node>-<pid>` and is deleted when the command
 finishes, is interrupted, or fails. It is privileged, mounts the node's root
-filesystem, and installs `pciutils`, `rdma-core`, `mstflint` and other tools
-with `apt`.
+filesystem, and installs `pciutils`, `rdma-core`, `mstflint`, `tcpdump`,
+`python3`, `lldpd` (its client only; the image starts no service) and other
+tools with `apt`.
 
 `network`, and `host` with it, takes each NIC surface a workload or operator
 can read, as plain text, one file per source:
@@ -64,7 +65,9 @@ can read, as plain text, one file per source:
 - PCI: every function with its config space (`host-lspci-mellanox-vv.txt`),
   each NIC function's sysfs attributes and the bridges above it
   (`pci-nic-sysfs.txt`), and its vital product data decoded from sysfs, as
-  `lspci` prints it (`pci-vpd-fields.txt`).
+  `lspci` prints it (`pci-vpd-fields.txt`). Every keyword of every function
+  with VPD, virtual functions and other vendors' devices such as NVMe drives
+  included, one function a line as `name=… | PN=… | SN=…` (`pci-vpd.txt`).
 - RDMA: devices and ports with GIDs, partition keys and counter names
   (`rdma-sysfs.txt`), `/dev/infiniband` with each node's type and number and
   the verbs and MAD classes behind it (`rdma-char-devices.txt`), `rdma dev`,
@@ -76,16 +79,57 @@ can read, as plain text, one file per source:
   (`devlink-*.txt`), and where MFT or mstflint is present the firmware
   configuration (`fw-mlxconfig.txt`), firmware image (`fw-flint.txt`) and each
   port's link and cable (`cable-mlxlink.txt`).
+- The switches: the neighbours the node's `lldpd` lists
+  (`lldp-neighbors.json`, from `lldpcli -f json show neighbors details`), and
+  one raw LLDP data unit received on each port a switch may be cabled to
+  (`lldp-frames.txt`, from `tcpdump -xx`). `lldpd` may run on the host or in
+  a container; `collect` reads it with the node's `lldpcli` or the pod's, never
+  a binary from the daemon's root. The frames come from each Ethernet port of
+  a NIC physical function that has a link, front-end ports included, as the
+  capture can't tell them from scale-out ports. All ports are captured at once, for at most
+  35 seconds, past the 30 seconds switches send LLDP at by default. `tcpdump`
+  leaves promiscuous mode off, so a port receives LLDP only when something on
+  the node, such as `lldpd`, listens for it.
+- The PCI tree as rdma-core's `rdma_topo` reads it: `topology`
+  (`rdma-topo-topology.txt`), `topology -j` (`rdma-topo-topology.json`),
+  `check` (`rdma-topo-check.txt`) and `dump` (`rdma-topo-dump.json`), which
+  keeps each function's config space and VPD so the others can be run again
+  offline with `-F`. The script is the one
+  [`tests/e2e/rdma-topo.lock.json`](https://github.com/NVIDIA/k8s-test-infra/blob/main/tests/e2e/rdma-topo.lock.json)
+  pins, downloaded on your machine or read from `-rdma-topo`, never run with
+  another checksum, and sent to the pod's or the node's `python3` on standard
+  input, so the nodes need no egress. `check` and text `topology` exit
+  non-zero on a finding or a platform they don't know; their files then end
+  with the exit status, as an answer rather than a failure. `topology -j` is
+  marked `FAILED` instead, as a status line would break its JSON. When there is
+  no dump, as in a pod without `python3`, `collect` reads the same sysfs files
+  and links with the shell (`pci-sysfs-dump.json`, in the dump's format), so
+  `rdma_topo topology -F` and `check -F` still run on it offline. It needs no
+  `lspci` either, as a GPU driver container has neither.
+- The node's own verbs stack, beside the one the pod installs
+  (`host-verbs-stack.txt`): `dpkg-query -W` for `rdma-core`,
+  `ibverbs-providers` and `libibverbs1` (`rpm -q` on an RPM-based node), and
+  `ofed_info -s` where MLNX_OFED or DOCA-OFED is installed.
+- The kernel log's NIC and GPU driver lines (`kernel-log-nic-gpu.txt`): the
+  last 300, and wherever they are the lines that say whether firmware enables
+  Data Direct (`data direct`, `mlx5_dd`, `vuid`), which the driver logs at
+  probe.
 
-A file whose tool the pod lacks is marked `FAILED` in `errors.log`.
+A file whose tool, daemon or permission is missing is marked `FAILED` in
+`errors.log`, with the reason above it: the tool's own error, or a
+`skipped: <reason>` line, such as no `lldpd` control socket, no `CAP_NET_RAW`
+for `tcpdump`, no `python3`, or an `rdma_topo` copy whose checksum differs
+from the pin.
 
 On a cluster where a new privileged pod is not welcome, `-exec-in
 namespace/name-part[/container]` runs the `host` and `network` commands in a pod
 the cluster already runs on each node instead: the first pod on the node, in
 that namespace, whose name contains `name-part`. Nothing is created, installed
-or deleted. The pod should be privileged and on the host network to see the
-node's `/sys` and interfaces, and commands whose tools it lacks fail into
-`errors.log`. A node with no matching pod is skipped.
+or deleted, apart from temporary files the LLDP commands remove. The pod should be privileged and on the host network to see the
+node's `/sys` and interfaces, and in the host PID namespace to find `lldpd`;
+the verbs stack is read from the node's root at `/host`. Commands whose tools
+or access it lacks fail into `errors.log`. A node with no matching pod is
+skipped.
 
 ```bash
 mokka-capture collect -exec-in nvidia-network-operator/nic-configuration-daemon -out real network <node>
@@ -175,6 +219,7 @@ is a gap in the mock.
 | `-host-pod-namespace` | `default` | Namespace for the host pod |
 | `-host-pod-image` | `ubuntu:24.04` pinned by digest | Image for the host pod; pin it by digest |
 | `-exec-in` | none | Run the host commands in an existing pod, `namespace/name-part[/container]`, instead of a host pod |
+| `-rdma-topo` | none | `rdma_topo` script to run instead of downloading the pinned one; it must have the pinned SHA-256 |
 
 `kubectl` uses its own configuration (`KUBECONFIG`, the current context).
 
@@ -199,7 +244,7 @@ every source directory.
 | GPU UUID, MIG UUID | `GPU-0000000N-0000-0000-0000-00000000000N`, `MIG-…` |
 | Other UUIDs (fabric cluster, Kubernetes object UIDs) | `0000000N-0000-0000-0000-00000000000N` |
 | 32-digit machine IDs, the unit fields of PCI vital product data (`V3`, and up to 64 digits of `VU`), and a NIC's switch and port IDs (`switchid` in `ip -d link`, `phys_switch_id`, `phys_port_id`) | 32 hex digits ending in `N` |
-| Serial numbers: `<serial>`, `<chassis_serial_number>`, `Serial Number` lines, VPD `[SN]` | `1650000000NNN` and `1820000000NNN` |
+| Serial numbers: `<serial>`, `<chassis_serial_number>`, `Serial Number` lines, VPD `[SN]`, LLDP-MED serial numbers and asset tags | `1650000000NNN` and `1820000000NNN` |
 | PDIs, fabric GUIDs and other 16-digit hex values (except the masks below) | `0x000000000000000N` |
 | Colon-separated GUIDs (`cc30:8903:00cb:be0e`) | `0000:0000:0000:000N`, the same `N` as the `0x` form of that GUID |
 | Link-local IPv6 addresses (`fe80::…`), such as RDMA GIDs, whose interface ID is a GUID or a MAC | Built from that GUID's or MAC's placeholder: `fe80:0000:0000:0000:0000:0000:0000:000N` or `fe80:0000:0000:0000:0000:00ff:fe00:000N` |
@@ -207,6 +252,8 @@ every source directory.
 | MAC addresses, and `enx<mac>` interface names | `02:00:00:00:00:0N` |
 | IPoIB hardware addresses (20 bytes, ending in the port GUID), whatever their subnet prefix | The first 12 bytes, then the GUID's placeholder: `…:fe:80:00:00:00:00:00:00:00:00:00:00:00:0N` |
 | IPv4 addresses | `192.0.2.N` |
+| In LLDP neighbours and frames: a switch's system name, system description and port description, a chassis ID that is neither a MAC nor an address, a port ID other than a MAC, an address, an interface name or a local name, a VLAN name; in neighbours, an LLDP-MED location | `switch-N`, `system-description-N`, `port-description-N`, `chassis-id-N`, `port-id-N`, `vlan-N`, `location-N` |
+| In LLDP neighbours and frames: the value of an organisation-specific TLV no rule knows; in frames, an LLDP-MED location and a TLV of a reserved type | zeros of the same length |
 | Anything given with `-replace old=new` | `new` |
 
 Rules that follow from keeping the data useful:
@@ -241,6 +288,31 @@ Rules that follow from keeping the data useful:
   multicast and the unspecified address, and IPoIB addresses of multicast GIDs,
   such as the broadcast address; and colon-separated text that is not an
   address on its own: times, `std::vector`, or `a::b`, which has no digit.
+- **Encoded files are decoded first.** A switch's name and description have no
+  shape a pattern finds, and in `lldp-neighbors.json` a switch's name is a
+  key, so `lldp-neighbors.json` is read field by field and `lldp-frames.txt`
+  TLV by TLV. Each value is replaced where it stands: the JSON keeps
+  `lldpcli`'s layout, and each frame is written back as `tcpdump` printed it.
+  A frame the scrubber can't read to its end is dropped. In
+  `rdma-topo-dump.json` and `pci-sysfs-dump.json` each function's VPD and
+  config space are decoded. The VPD keeps what `pci-vpd.txt` keeps (below);
+  its serial number, `V3` and `VU` and the config space's Device Serial Number
+  take the placeholder they have in `pci-vpd-fields.txt` and
+  `host-lspci-mellanox-vv.txt`, and every other VPD value, the writable area
+  included, is zeroed. A switch name, system description or chassis ID found
+  this way, like a serial number, is scrubbed from every file. What describes
+  the fabric rather than a site stays: the switch's port names, the TTL,
+  capabilities, the IEEE 802.1 and 802.3 TLVs, and an LLDP-MED model and
+  revisions. An LLDP or `rdma_topo` file that holds such values but can't be
+  parsed, or a sysfs listing a capture cut short, is refused, and `scrub`
+  exits `1`; leave it out with `-exclude` or capture it again.
+- **`pci-vpd.txt` keeps the product and the length of the rest.** A
+  function's product name, part number (`PN`, and `V2` where it repeats it),
+  engineering change level (`EC`) and manufacturer ID (`MN`) stay; every other
+  keyword, the serial number and the `V3`, `VU`, `VA` and `V0` unit fields
+  among them, becomes its length, such as `SN=<13B>`. A line that doesn't
+  parse keeps only its length after the bus ID. A serial number in it is
+  still scrubbed from every other file.
 - **File and directory names are scrubbed too**, so `-replace worker-7=node-a`
   renames a `worker-7/` directory.
 - **Running it over its own output changes nothing.**
@@ -717,6 +789,6 @@ To dump the mock, run `collect -mock` with the same `-dump-binary` (see
 | Code | Meaning |
 | --- | --- |
 | `0` | The command completed, or printed its help. `collect` succeeds even when single commands on a node fail; those are in `errors.log` |
-| `1` | The cluster was unreachable, a file could not be read or written, the output directory is not empty, NVML failed to initialise, `scrub -check` found an identifier, or `profile` found GPUs that disagree on a key with no per-device form |
+| `1` | The cluster was unreachable, a file could not be read or written, the output directory is not empty, NVML failed to initialise, `scrub -check` found an identifier, `scrub` could not parse an LLDP file or dump, or `profile` found GPUs that disagree on a key with no per-device form |
 | `2` | Bad usage: an unknown command or flag, a missing or extra argument, or an invalid flag value. The reason and the command's help go to standard error |
 | `130` | `collect` was interrupted; the pods it started are deleted first |

@@ -245,7 +245,7 @@ func (c *collector) startHostPod(node string) bool {
 	c.hostExec, c.hostNS, c.hostCtr = c.hostPod, c.cfg.hostPodNS, ""
 	errs := c.errorsLog()
 	defer func() { _ = errs.Close() }()
-	install := `apt-get update -qq && apt-get install -y -qq pciutils numactl rdma-core ibverbs-utils infiniband-diags iproute2 ethtool mstflint >/dev/null`
+	install := `apt-get update -qq && apt-get install -y -qq pciutils numactl rdma-core ibverbs-utils infiniband-diags iproute2 ethtool mstflint tcpdump python3 lldpd >/dev/null`
 	if err := c.exec(nil, io.Discard, errs, c.host(sh(install)...)...); err != nil {
 		c.logf("tool install failed in the host pod; some captures will fail")
 	}
@@ -352,6 +352,7 @@ func (c *collector) captureNetworkSurfaces() {
 		{"rdma-char-devices.txt", rdmaCharDevicesScript},
 		{"pci-nic-sysfs.txt", pciNICSysfsScript},
 		{"pci-vpd-fields.txt", pciVPDScript},
+		{PCIVPDFile, pciVPDKeywordsScript},
 		{"sys-module-rdma.txt", sysModuleRDMAScript},
 		{"net-ecn-qos.txt", netECNQoSScript},
 		{"net-ethtool.txt", netEthtoolScript},
@@ -360,22 +361,25 @@ func (c *collector) captureNetworkSurfaces() {
 		{"fw-mlxconfig.txt", fwMLXConfigScript},
 		{"fw-flint.txt", fwFlintScript},
 		{"cable-mlxlink.txt", cableMLXLinkScript},
+		{LLDPNeighborsFile, lldpNeighborsScript},
+		{LLDPFramesFile, lldpFramesScript},
+		{"host-verbs-stack.txt", hostVerbsScript},
+		{"kernel-log-nic-gpu.txt", kernelLogScript},
 	} {
 		c.capture(f.file, strings.NewReader(f.script), hostScript...)
 	}
 	for _, f := range []struct{ file, script string }{
 		{"pci-all-functions.txt", `for d in /sys/bus/pci/devices/*; do echo "$(basename $d) vendor=$(cat $d/vendor) device=$(cat $d/device) class=$(cat $d/class) numa=$(cat $d/numa_node) driver=$(basename $(readlink $d/driver 2>/dev/null) 2>/dev/null) root=$(readlink -f $d | cut -d/ -f4)"; done`},
 		{"pci-nic-functions.txt", `for d in /sys/bus/pci/devices/*; do [ "$(cat $d/vendor)" = 0x15b3 ] || continue; echo "$(basename $d) subsys=$(cat $d/subsystem_vendor):$(cat $d/subsystem_device) sriov_totalvfs=$(cat $d/sriov_totalvfs 2>&1) sriov_numvfs=$(cat $d/sriov_numvfs 2>&1) physfn=$(readlink $d/physfn 2>&1) virtfn=$(ls -d $d/virtfn* 2>/dev/null | wc -l)"; done`},
-		{"pci-vpd.txt", `for d in /sys/bus/pci/devices/*; do [ "$(cat $d/vendor)" = 0x15b3 ] || continue; echo "$(basename $d): $(tr -c "[:print:]" " " < $d/vpd 2>/dev/null | grep -oE "PN[^ ]* [^ ]*" | tr "\n" " ")"; done`},
 		{"net-sysfs.txt", `for i in /sys/class/net/*; do echo "== $(basename $i)"; for f in address operstate carrier speed duplex mtu type dev_id dev_port; do echo "$f=$(cat $i/$f 2>&1)"; done; for f in addr_len phys_port_name phys_switch_id mode pkey; do [ -e $i/$f ] && v=$(cat $i/$f 2>/dev/null) && echo "$f=$v"; done; echo "device=$(readlink -f $i/device 2>&1)"; echo "files=$(ls $i | tr "\n" "," | sed "s/,$//")"; done`},
 		{"net-ethtool-i.txt", `for i in /sys/class/net/*; do n=$(basename $i); echo "== $n"; ethtool -i $n 2>&1; done`},
 		{"rdma-classes.txt", `for c in infiniband infiniband_verbs infiniband_mad infiniband_cm; do echo "== /sys/class/$c"; ls /sys/class/$c 2>&1; done; true`},
 		{"host-ib-dev.txt", `ls -l /dev/infiniband 2>&1`},
 		{"sys-module-mlx5.txt", `for m in mlx5_core mlx5_ib ib_core ib_uverbs nvidia; do echo "$m version=$(cat /sys/module/$m/version 2>&1) parameters=$(ls /sys/module/$m/parameters 2>&1 | tr "\n" " ")"; done`},
-		{"kernel-log-nic-gpu.txt", `dmesg 2>&1 | grep -i -E "mlx5|NVRM|nvidia" | tail -300`},
 	} {
 		c.capture(f.file, nil, c.host(sh(f.script)...)...)
 	}
+	c.captureRDMATopo()
 }
 
 // captureNetwork takes only the network surfaces, for adding to an existing
@@ -400,6 +404,10 @@ const nodeFeatureNodeLabel = "nfd.node.kubernetes.io/node-name"
 func (c *collector) captureClusterNetwork(nodes []string) {
 	c.enter("cluster")
 	crds, err := c.kubectlOut("get", "crd", "-o", "name")
+	// An interrupted run leaves an earlier run's files alone.
+	if c.ctx.Err() != nil {
+		return
+	}
 	var matched []string
 	for _, l := range strings.Split(strings.TrimSpace(crds), "\n") {
 		if l != "" && crdNetworkRE.MatchString(l) {
@@ -427,6 +435,10 @@ func (c *collector) captureCluster() {
 	ns := c.cfg.operatorNS
 
 	version, err := c.kubectlOut("version", "-o", "yaml")
+	// An interrupted run leaves an earlier run's files alone.
+	if c.ctx.Err() != nil {
+		return
+	}
 	c.captureText("versions.txt", version+time.Now().UTC().Format(time.UnixDate)+"\n", err)
 	c.capture("nodes-wide.txt", nil, "kubectl", "get", "nodes", "-o", "wide")
 	c.capture("nodes.yaml", nil, "kubectl", "get", "nodes", "-o", "yaml")

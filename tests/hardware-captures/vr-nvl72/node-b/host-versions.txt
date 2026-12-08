@@ -1,0 +1,52 @@
+=== context
+uid=0 kernel=7.0.0-2024-nvidia-bos-64k
+product_name=VR NVL72
+board_name=P3809-BMC
+bios_version=NV_SBIOS: 06.07.01.08, OEM_SBIOS: 06.07.01.08
+cx9: 0001:03:00.0
+0003:01:00.0
+0004:03:00.0
+0006:01:00.0
+0009:03:00.0
+000b:01:00.0
+000c:03:00.0
+000e:01:00.0
+bf4: 0005:41:00.0
+0005:41:00.1
+000d:41:00.0
+000d:41:00.1
+cx9 behind switch: 0001:03:00.0; cx9 on root port: 0003:01:00.0
+=== rdma devices: name pci fw board hca
+mlx5_0 0001:03:00.0 fw=82.48.4238 board=MT_0000001658 hca=MT4133
+mlx5_1 0003:01:00.0 fw=82.48.4238 board=MT_0000001658 hca=MT4133
+mlx5_10 000d:41:00.1 fw=82.48.4238 board=MT_0000001875 hca=MT41695
+mlx5_11 000e:01:00.0 fw=82.48.4238 board=MT_0000001658 hca=MT4133
+mlx5_2 0004:03:00.0 fw=82.48.4238 board=MT_0000001658 hca=MT4133
+mlx5_3 0005:41:00.0 fw=82.48.4238 board=MT_0000001875 hca=MT41695
+mlx5_4 0005:41:00.1 fw=82.48.4238 board=MT_0000001875 hca=MT41695
+mlx5_5 0006:01:00.0 fw=82.48.4238 board=MT_0000001658 hca=MT4133
+mlx5_6 0009:03:00.0 fw=82.48.4238 board=MT_0000001658 hca=MT4133
+mlx5_7 000b:01:00.0 fw=82.48.4238 board=MT_0000001658 hca=MT4133
+mlx5_8 000c:03:00.0 fw=82.48.4238 board=MT_0000001658 hca=MT4133
+mlx5_9 000d:41:00.0 fw=82.48.4238 board=MT_0000001875 hca=MT41695
+
+=== pci drivers
+mlx5_core
+mlx5_ib
+nvidia
+nvidia-nvswitch
+
+=== module versions
+nvidia=615.71.09
+mlx5_core=loaded
+mlx5_ib=loaded
+mlx5_dd=absent
+
+=== nvidia-smi --query-gpu=index,pci.bus_id,driver_version,vbios_version --format=csv
+index, pci.bus_id, driver_version, vbios_version
+0, 00000002:81:00.0, 615.71.09, 99.00.16.56.01
+1, 00000002:C1:00.0, 615.71.09, 99.00.16.56.01
+2, 0000000A:81:00.0, 615.71.09, 99.00.16.56.01
+3, 0000000A:E1:00.0, 615.71.09, 99.00.16.56.01
+
+host packages: ibverbs-providers 2607.0.8-1, libibverbs1 2607.0.8-1 (rdma-core, mstflint, mft: not installed)

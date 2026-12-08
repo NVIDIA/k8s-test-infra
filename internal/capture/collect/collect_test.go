@@ -32,7 +32,8 @@ import (
 
 // fakeKubectl writes a kubectl that logs each call, one per line, and answers
 // as a cluster with one driver pod and one toolkit pod on every node. FAIL
-// names an argument that makes a call fail.
+// names an argument that makes a call fail. The standard input of the last
+// call that had one is kept in $LOG.stdin.
 const fakeKubectl = `#!/bin/sh
 echo "$*" >> "$LOG"
 case " $* " in *" $FAIL "*) echo "failed: $*" >&2; exit 1;; esac
@@ -40,10 +41,14 @@ case "$*" in
   *"--field-selector"*) printf 'pod/nvidia-driver-daemonset-x\npod/nvidia-container-toolkit-daemonset-y\n';;
   *"app=nvidia-dcgm-exporter"*) echo pod/nvidia-dcgm-exporter-z;;
   "get crd -o name") printf 'customresourcedefinitions/nicclusterpolicies.mellanox.com\ncustomresourcedefinitions/other.example.com\n';;
-  *" -i "*) cat >/dev/null; echo "stdin for: $*";;
+  *" -i "*) cat >"$LOG.stdin"; echo "stdin for: $*";;
   *) echo "answer to: $*";;
 esac
 `
+
+// noRDMATopo pins no rdma_topo download, so a test that doesn't look at
+// rdma_topo never reaches the network; its files are noted as skipped.
+var noRDMATopo = scriptPin{}
 
 func setup(t *testing.T, fail string) (dir, log, kubectl string) {
 	t.Helper()
@@ -59,7 +64,7 @@ func setup(t *testing.T, fail string) (dir, log, kubectl string) {
 // runCLI runs `mokka-capture collect` with args against kubectl and returns
 // its exit code.
 func runCLI(kubectl string, args ...string) int {
-	root := &cli.Command{Name: "mokka-capture", Commands: []*cli.Command{newCommand(kubectl)}}
+	root := &cli.Command{Name: "mokka-capture", Commands: []*cli.Command{newCommand(kubectl, noRDMATopo)}}
 	return cmdline.Run(context.Background(), root, append([]string{"collect"}, args...), io.Discard, io.Discard)
 }
 
@@ -83,6 +88,9 @@ func TestAllCapturesNodeAndClusterAndCleansUp(t *testing.T) {
 		"node-a/smi-q.xml", "node-a/smi-q-d-FABRIC.txt", "node-a/nvml-dump.json", "node-a/host-ibstat.txt",
 		"node-a/rdma-sysfs.txt", "node-a/pci-vpd-fields.txt", "node-a/fw-flint.txt", "node-a/cdi-toolkit-list.txt", "cluster/nodes.yaml",
 		"cluster/dcgm-nvidia-dcgm-exporter-z.txt", "cluster/versions.txt",
+		"node-a/" + LLDPNeighborsFile, "node-a/" + LLDPFramesFile, "node-a/host-verbs-stack.txt",
+		"node-a/kernel-log-nic-gpu.txt", "node-a/" + RDMATopoDumpFile, "node-a/" + PCIVPDFile,
+		"node-a/" + PCISysfsDumpFile,
 	} {
 		require.FileExists(t, filepath.Join(out, f))
 	}
@@ -238,6 +246,30 @@ func TestDumpBinaryIsRemovedAfterAnInterrupt(t *testing.T) {
 	require.Contains(t, calls(t, log), "-n default exec stand-in -c c -- chroot /host rm -f /tmp/mokka-capture-7")
 }
 
+// An interrupt during the cluster capture leaves an earlier run's versions
+// and CRD list as they were: the kubectl calls fail on the cancelled run, not
+// on the cluster.
+func TestInterruptedRunKeepsEarlierClusterFiles(t *testing.T) {
+	t.Parallel()
+	out := t.TempDir()
+	files := []string{"versions.txt", "crds-network.txt"}
+	require.NoError(t, os.MkdirAll(filepath.Join(out, "cluster"), 0o755))
+	for _, f := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(out, "cluster", f), []byte("earlier"), 0o600))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c := &collector{cfg: config{out: out}, ctx: ctx, stderr: io.Discard, kubectl: "kubectl"}
+	c.captureCluster()
+	c.captureClusterNetwork(nil)
+	for _, f := range files {
+		got, err := os.ReadFile(filepath.Join(out, "cluster", f))
+		require.NoError(t, err)
+		require.Equal(t, "earlier", string(got), f)
+	}
+	require.NoFileExists(t, filepath.Join(out, "cluster", "errors.log"), "an interrupt is no failure")
+}
+
 func TestHostDriverAndMockExcludeEachOther(t *testing.T) {
 	dir, log, kubectl := setup(t, "")
 	require.Equal(t, 2, runCLI(kubectl, "-out", filepath.Join(dir, "c"), "-mock", "-host-driver", "driver", "node-a"))
@@ -266,7 +298,7 @@ func TestNodeWithoutADriverPodPointsAtHostDriver(t *testing.T) {
 	dir := t.TempDir()
 	kubectl := filepath.Join(dir, "kubectl")
 	require.NoError(t, os.WriteFile(kubectl, []byte("#!/bin/sh\necho pod/nvidia-container-toolkit-daemonset-y\n"), 0o755)) //nolint:gosec // an executable test double
-	root := &cli.Command{Name: "mokka-capture", Commands: []*cli.Command{newCommand(kubectl)}}
+	root := &cli.Command{Name: "mokka-capture", Commands: []*cli.Command{newCommand(kubectl, noRDMATopo)}}
 	var stderr strings.Builder
 	out := filepath.Join(dir, "capture")
 	require.Equal(t, 0, cmdline.Run(context.Background(), root, []string{"collect", "-out", out, "driver", "node-a"}, io.Discard, &stderr))

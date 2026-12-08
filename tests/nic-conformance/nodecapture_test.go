@@ -170,7 +170,8 @@ func (c *converter) pciPaths() error {
 	return nil
 }
 
-// vpd reads pci-vpd.txt: "0001:03:00.0: PN 900-9X9BE-00PB-TS5EC".
+// vpd reads pci-vpd.txt, an older capture's "0001:03:00.0: PN 900-9X9BE-00PB-TS5EC"
+// or a newer one's "0001:03:00.0: name=... | PN=900-9X9BE-00PB-TS5 | EC=A2 | ...".
 func (c *converter) vpd() error {
 	lines, err := c.lines("pci-vpd.txt")
 	if err != nil {
@@ -178,8 +179,16 @@ func (c *converter) vpd() error {
 	}
 	for _, line := range lines {
 		addr, rest, _ := strings.Cut(line, ": ")
-		if pn, ok := strings.CutPrefix(rest, "PN "); ok && c.isNIC(addr) {
+		if !c.isNIC(addr) {
+			continue
+		}
+		if pn, ok := strings.CutPrefix(rest, "PN "); ok {
 			c.r.Set("pci/"+addr, "vpd.PN", strings.TrimSpace(pn))
+		}
+		for _, f := range strings.Split(rest, " | ") {
+			if pn, ok := strings.CutPrefix(f, "PN="); ok {
+				c.r.Set("pci/"+addr, "vpd.PN", pn)
+			}
 		}
 	}
 	return nil
