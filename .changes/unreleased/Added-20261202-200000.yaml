@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  node-agent: on a profile with NIC slots, each NIC renders below its PCIe switch ports next to the GPU it serves, so `lspci -t` shows which NIC serves which GPU. On gb300, each NIC's Data Direct function also renders in its GPU's domain, with a root-only binary VPD whose V3 keyword pairs them, so `rdma_topo topology` pairs them too.
+  node-agent: on a profile with NIC slots, each NIC renders below its PCIe switch, with any GPU that shares it, so `lspci -t` shows the pairing; on gb300, each NIC's Data Direct function renders in its GPU's domain, with VPD tying the two, so `rdma_topo topology` pairs them too.
 time: 2026-12-02T20:00:00Z
 custom:
   Issue: "1431"

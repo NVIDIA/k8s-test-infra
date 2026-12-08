@@ -497,9 +497,20 @@ mechanisms rather than competing alternatives: mock libraries for NVML and
 supported userspace RDMA interfaces; character-device nodes and veth network
 interfaces where consumers require kernel-visible objects; and a generic
 topology interface for cluster-wide consumers such as Topograph. Together they
-preserve
-Mokka's ability to run on ordinary CPU infrastructure, including Docker
-Desktop + Kind, without requiring custom kernel modules.
+preserve Mokka's ability to run on ordinary CPU infrastructure, including
+Docker Desktop + Kind, with no custom kernel modules. The only modules Mokka
+loads are the stock `ib_core` and `ib_uverbs`, which a node's kernel needs
+before the simulated RDMA classes can be merged into its `/sys`.
+
+The Helm value `nodeAgent.rdmaModules.load` defaults to `true`. It applies
+only where NRI is enabled and the node gets the merged `/sys`, that is, with
+the `NodeNetworkSurfaces` gate on (its default) and a profile that declares
+NIC slots. A default install there loads `ib_core` and `ib_uverbs` on each
+node that lacks them, and they stay loaded after Mokka is uninstalled. Set it
+to `false` to leave the node's modules alone; on a node that lacks them,
+selected containers then reach the simulated RDMA devices only through their
+PCI functions. See
+[the merged `/sys`](../../../docs/components/nri-plugin.md#the-merged-sys).
 
 The trade-off is that Mokka does not simulate the kernel's RDMA subsystem per
 device, and the generic topology interface does not exercise live fabric

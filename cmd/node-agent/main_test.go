@@ -156,10 +156,11 @@ func (s *oneState) Watch(context.Context) <-chan agent.Update {
 
 func (s *oneState) Close() error { return nil }
 
-// Every fail-open surface the agent builds lists its component on the Board
-// after the first reconcile, with the gate on or off. A surface left without
-// the Board would drop out of /readyz unnoticed.
-func TestEveryFailOpenSurfaceIsOnTheBoard(t *testing.T) {
+// The procfs hook and the sys overlay, the fail-open surfaces failOpenSurfaces
+// builds, list their components on the Board after the first reconcile, with
+// the gate on or off. A surface left without the Board would drop out of
+// /readyz unnoticed.
+func TestProcfsHookAndSysOverlayAreOnTheBoard(t *testing.T) {
 	for _, on := range []bool{true, false} {
 		board := health.NewBoard()
 		h := host.New(t.TempDir())

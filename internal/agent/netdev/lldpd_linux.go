@@ -131,20 +131,22 @@ func (l *execLLDPD) Start(ctx context.Context, ifaces []string) (<-chan error, e
 // prepare makes the socket's directory and closes it to everyone but root,
 // removes what a killed lldpd left, and writes lldpd's configuration into
 // confDir, whose path it returns. It refuses a socket another lldpd still
-// serves.
+// serves, and leaves that socket's directory as it is.
 func (l *execLLDPD) prepare() (string, error) {
 	dir := filepath.Dir(l.opts.Socket)
 	if err := os.MkdirAll(dir, socketDirClosed); err != nil {
 		return "", fmt.Errorf("lldpd socket directory: %w", err)
+	}
+	// Before the directory closes: closing it would lock the other lldpd's
+	// socket-group clients out on every retry.
+	if socketInUse(l.opts.Socket) {
+		return "", fmt.Errorf("another lldpd serves %s", l.opts.Socket)
 	}
 	// lldpd binds its socket for its unprivileged user before awaitSocket
 	// can give it to root; the closed directory keeps that user's uid on
 	// the host from connecting in between.
 	if err := l.socketDir(socketDirClosed); err != nil {
 		return "", err
-	}
-	if socketInUse(l.opts.Socket) {
-		return "", fmt.Errorf("another lldpd serves %s", l.opts.Socket)
 	}
 	// A new lldpd refuses to start over the socket a killed one left.
 	if err := removeSocket(l.opts.Socket); err != nil {

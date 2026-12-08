@@ -28,7 +28,10 @@ func testLLDPD(t *testing.T) *execLLDPD {
 	socket := filepath.Join(t.TempDir(), "lldpd", "lldpd.socket")
 	l := newLLDPD(lldpdOptions{Socket: socket, SocketGroup: os.Getgid(), SystemName: "node-a"}).(*execLLDPD)
 	l.confDir = t.TempDir()
-	l.owner = os.Getuid()
+	if os.Geteuid() != 0 {
+		// Only root gives a file away; as root, the owner stays newLLDPD's.
+		l.owner = os.Getuid()
+	}
 	l.command = func(string, []string) *exec.Cmd {
 		return exec.Command("sh", "-c", `: > "$0"; : > "$0.lock"; exec sleep 60`, socket)
 	}
@@ -110,7 +113,6 @@ func TestExecLLDPDGivesTheSocketToRootAndItsGroup(t *testing.T) {
 		t.Skip("needs root to give a file another owner; run make test-privileged")
 	}
 	l := testLLDPD(t)
-	l.owner = 0
 	l.opts.SocketGroup = 4242
 	socket := l.opts.Socket
 	// As lldpd does: its unprivileged user takes both files once bound. The
@@ -148,11 +150,14 @@ func TestExecLLDPDStopLeavesASocketInUse(t *testing.T) {
 	require.FileExists(t, l.opts.Socket)
 }
 
-// A socket another lldpd still serves is left as it is, and Start fails.
+// A socket another lldpd still serves is left as it is, with its directory
+// open to that lldpd's clients, and Start fails.
 func TestExecLLDPDLeavesASocketInUse(t *testing.T) {
 	t.Parallel()
 	l := testLLDPD(t)
-	require.NoError(t, os.MkdirAll(filepath.Dir(l.opts.Socket), 0o755))
+	dir := filepath.Dir(l.opts.Socket)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.Chmod(dir, socketDirOpen))
 	ln, err := net.Listen("unix", l.opts.Socket)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, ln.Close()) })
@@ -160,6 +165,9 @@ func TestExecLLDPDLeavesASocketInUse(t *testing.T) {
 	_, err = l.Start(t.Context(), []string{"enp3s0f0np0"})
 	require.ErrorContains(t, err, "another lldpd serves")
 	require.FileExists(t, l.opts.Socket)
+	info, err := os.Stat(dir)
+	require.NoError(t, err)
+	require.Equal(t, socketDirOpen, info.Mode().Perm(), "the other lldpd's clients keep their way in")
 }
 
 // lldpd's command line keeps it on the simulated ports (-I), on Mokka's
