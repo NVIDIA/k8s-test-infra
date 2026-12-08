@@ -1575,28 +1575,94 @@ test("workflow completion ignores a refetched workflow with a spoofed path", asy
   assert.deepEqual(result, { status: "planned", candidates: [], pullRequests: [] });
 });
 
-test("trusted command completion scans every bounded open pull request", async () => {
+function commandsRun(overrides = {}) {
+  return {
+    id: 903,
+    name: "Commands",
+    workflowPath: ".github/workflows/commands.yml",
+    workflowSourceRef: "refs/heads/main",
+    event: "issue_comment",
+    status: "completed",
+    conclusion: "success",
+    displayTitle: "Commands on #42",
+    repository: REPOSITORY,
+    pullRequestNumbers: [],
+    ...overrides,
+  };
+}
+
+async function evaluateCommandsCompletion(commandsRunOverrides) {
   const state = evaluatorState({
+    evaluationWorkflowRuns: [commandsRun(commandsRunOverrides)],
+    openPullRequestNumbers: [42],
+  });
+  return run(state, {
+    dryRun: true,
+    event: { ...WORKFLOW_EVENT, action: "completed", workflow_run: { id: 903, status: "completed" } },
+    eventName: "workflow_run",
+    prNumber: "",
+  });
+}
+
+test("trusted command completion evaluates only the pull request its run names", async () => {
+  const { github, result } = await evaluateCommandsCompletion();
+
+  assert.deepEqual(github.calls.listOpenPullRequestNumbers, []);
+  assert.deepEqual(result.candidates, [42]);
+});
+
+test("a failed command run still evaluates the pull request it names", async () => {
+  const { github, result } = await evaluateCommandsCompletion({ conclusion: "failure" });
+
+  assert.deepEqual(github.calls.listOpenPullRequestNumbers, []);
+  assert.deepEqual(result.candidates, [42]);
+});
+
+// An edited or deleted /lgtm comment skips the command job, and the evaluator
+// must still see the withdrawn evidence before native auto-merge acts on it.
+test("a skipped command run evaluates the pull request it names", async () => {
+  const { github, result } = await evaluateCommandsCompletion({ conclusion: "skipped" });
+
+  assert.deepEqual(github.calls.listOpenPullRequestNumbers, []);
+  assert.deepEqual(result.candidates, [42]);
+});
+
+test("a skipped command run that names no pull request evaluates nothing", async () => {
+  for (const displayTitle of ["Commands", null, "Add GPU memory limits"]) {
+    const { github, result } = await evaluateCommandsCompletion({ conclusion: "skipped", displayTitle });
+
+    assert.deepEqual(github.calls.listOpenPullRequestNumbers, [], String(displayTitle));
+    assert.deepEqual(result, { status: "planned", candidates: [], pullRequests: [] }, String(displayTitle));
+  }
+});
+
+test("a command run without a numbered title scans every bounded open pull request", async () => {
+  for (const displayTitle of [null, "Add GPU memory limits", "Commands on #", "Commands on #042", "Commands on #42 "]) {
+    const { github, result } = await evaluateCommandsCompletion({ displayTitle });
+
+    assert.deepEqual(github.calls.listOpenPullRequestNumbers, [{}], String(displayTitle));
+    assert.deepEqual(result.candidates, [42], String(displayTitle));
+  }
+});
+
+test("only a Commands run names its pull request by title", async () => {
+  const { github, result } = await run(evaluatorState({
     evaluationWorkflowRuns: [{
-      id: 903,
-      name: "Commands",
-      workflowPath: ".github/workflows/commands.yml",
+      id: 902,
+      name: "PR metadata",
+      workflowPath: ".github/workflows/pr-metadata.yml",
       workflowSourceRef: "refs/heads/main",
-      event: "issue_comment",
+      event: "workflow_dispatch",
       status: "completed",
+      conclusion: "skipped",
+      displayTitle: "Commands on #42",
       repository: REPOSITORY,
       pullRequestNumbers: [],
     }],
     openPullRequestNumbers: [42],
-  });
-  const event = {
-    ...WORKFLOW_EVENT,
-    action: "completed",
-    workflow_run: { id: 903, status: "completed" },
-  };
-  const { github, result } = await run(state, {
+  }), {
     dryRun: true,
-    event,
+    event: { ...WORKFLOW_EVENT, action: "completed", workflow_run: { id: 902, status: "completed" } },
     eventName: "workflow_run",
     prNumber: "",
   });
