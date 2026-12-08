@@ -420,6 +420,35 @@ func nodePaths(dev cdiDevice) []string {
 	return paths
 }
 
+// --- buildNoneSpec ---
+
+// TestNoneSpec pins the device a container with NVIDIA_VISIBLE_DEVICES=none
+// resolves to: in CDI mode the NVIDIA runtime asks for nvidia.com/gpu=none and
+// fails the container when no spec names it. CDI rejects a device with no
+// edits, so it carries the placeholder variable nvidia-ctk gives its own none
+// device, and nothing else.
+func TestNoneSpec(t *testing.T) {
+	t.Parallel()
+
+	spec := buildNoneSpec()
+	require.Equal(t, "0.6.0", spec.CDIVersion)
+	require.Equal(t, "nvidia.com/gpu", spec.Kind)
+	require.Nil(t, spec.ContainerEdits, "spec-wide edits reach every container that resolves a device from the spec")
+	require.Equal(t, []cdiDevice{{
+		Name:           "none",
+		ContainerEdits: cdiEdits{Env: []string{"NVCT_EMPTY_DEVICE="}},
+	}}, spec.Devices)
+}
+
+// TestNvidiaSpecLeavesNoneToTheNoneSpec pins that none is named once: CDI drops
+// a device that two specs of one kind define, so it would be unresolvable again.
+func TestNvidiaSpecLeavesNoneToTheNoneSpec(t *testing.T) {
+	t.Parallel()
+
+	_, ok := deviceByName(buildNvidiaSpec(twoGPUState(), false, true), "none")
+	require.False(t, ok)
+}
+
 // --- buildNRISpec ---
 
 func TestNRISpecHeader(t *testing.T) {

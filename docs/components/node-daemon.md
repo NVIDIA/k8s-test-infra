@@ -28,7 +28,7 @@ outlive a reconcile.
 | `gpudriver` | Character devices, the mock NVML library, [`nvidia-smi`](#which-nvidia-smi-a-node-runs), procfs entries, the engine config, and a bind mount of the driver tree at `/run/nvidia/driver`, the path GPU Operator expects |
 | `numa` | A [NUMA filesystem tree](#numa-simulation) for kubelet and topology reporters, plus kubelet configuration |
 | `pcibus` | A fake `/sys/bus/pci/devices` tree, the `libmockfs.so` shim, and the NFD feature file that lets Node Feature Discovery label the node. With the `NodeNetworkSurfaces` [feature gate](../feature-gates.md) on, on a profile with NIC slots, every function carries `modalias`, `uevent` and its `driver` link (GPUs bind to `nvidia`), and the tree also holds each NIC function the NIC declaration resolves, with its IDs, class, NUMA node and driver. Each function sits below the root port and PCIe switch ports the declaration places it under, and a GPU that shares a NIC's switch sits below that switch too, so `lspci -t` and a consumer walking up from a NIC find the GPU it serves. The tree holds the NIC's Data Direct functions (`15b3:2100`) in the GPUs' domains, and each function that declares VPD gets a binary `vpd` file, readable only by root (mode 0600), whose `V3` keyword pairs a NIC with its Data Direct function. Only a profile that declares Data Direct functions, such as `gb300`, pairs a NIC with a GPU. On a profile whose NICs share no switch with a GPU and that declares no Data Direct functions, such as `vrnvl72`, locality is per NUMA node instead: a GPU's nearest NICs are all the NICs on its NUMA node, and none is paired with it. A NIC's `bus/pci/devices/<bdf>` link targets its function at `sys/devices/<root complex>/<ports>/<bdf>`. A GPU-only profile renders the same with the gate on or off |
-| `cri` | Two CDI specs that containerd uses to inject mock GPUs into workload containers, and the [container runtime setup](#container-runtime-setup) that registers the `nvidia` handler. While IMEX is staged, the GPU spec also mounts `nvidia-imex` and `nvidia-imex-ctl`, as the NVIDIA Container Toolkit does on a real GB200 or GB300 node, with `nvidia-imex.real` beside Mokka's `nvidia-imex` shim |
+| `cri` | Two CDI specs that containerd uses to inject mock GPUs into workload containers, a third that names the empty `none` device for containers that ask for no GPU, and the [container runtime setup](#container-runtime-setup) that registers the `nvidia` handler. While IMEX is staged, the GPU spec also mounts `nvidia-imex` and `nvidia-imex-ctl`, as the NVIDIA Container Toolkit does on a real GB200 or GB300 node, with `nvidia-imex.real` beside Mokka's `nvidia-imex` shim |
 | `imex` | On every profile: a `/proc/devices` overlay and the capability file the DRA compute-domain plugin reads. On multi-node NVLink profiles also the IMEX `channel0` character device, plus `nvidia-imex` and `nvidia-imex-ctl` from a pinned archive: delivered by the chart's `imex.binaries.image`, or downloaded from NVIDIA into a node cache while the `IMEXDownload` [feature gate](../feature-gates.md) is on. A node without the archive stays ready and stages no IMEX, as a real node without the IMEX package |
 | `nvlink` | The ComputeDomain topology document, which gives the node its NVLink fabric identity. Staged in the overlay for NRI-injected containers and beside the driver tree's `config.yaml`, where the mock library finds it in a process that mounts only the driver root, such as the DRA driver's kubelet plugin |
 | `fabricmanager` | A stand-in for `nv-fabricmanager`, which on a real NVSwitch platform must register GPUs before they are usable                                           |
@@ -479,10 +479,12 @@ unless set.
 
 Every container on the node then runs under the NVIDIA runtime. A container
 whose `NVIDIA_VISIBLE_DEVICES` names GPUs, as the device plugin sets it, gets
-the mock driver for those GPUs; one without the variable runs as it would under
-`runc`. Pods that name `runtimeClassName: nvidia`, as the GPU Operator's own
-pods do, get the same handler. The revert removes the default with Mokka's
-config file, so the node goes back to its own default handler.
+the mock driver for those GPUs. One without the variable, or with `void`, runs
+as it would under `runc`. One with `none` gets no mock driver either, only the
+empty variable `NVCT_EMPTY_DEVICE` from the `none` device. Pods that name
+`runtimeClassName: nvidia`, as the GPU Operator's own pods do, get the same
+handler. The revert removes the default with Mokka's config file, so the node
+goes back to its own default handler.
 
 The toolkit's classic setup and the EKS accelerated AMI configure a node the
 same way. The GPU Operator with CDI on keeps `runc` as the default instead and
