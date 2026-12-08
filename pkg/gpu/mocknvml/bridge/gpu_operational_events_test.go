@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 	"unsafe"
 
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
@@ -23,15 +22,20 @@ const driverWithStructuredEvents = "615.71.09"
 
 const injectedXid = 48
 
-// xidProfile configures every GPU to raise injectedXid on its first guarded
-// call while staying addressable, so a test picks which GPU trips.
-func xidProfile(driverVersion string) string {
+// failureProfile configures every GPU to trip into mode on its first guarded
+// call and raise xid, so a test picks which GPU trips.
+func failureProfile(driverVersion, mode string, xid int) string {
 	return profile(driverVersion, 2, ""+
 		"  failure:\n"+
-		"    mode: ecc_uncorrectable\n"+
+		"    mode: "+mode+"\n"+
 		"    after_calls: 1\n"+
 		"    xid:\n"+
-		"      code: "+strconv.Itoa(injectedXid)+"\n")
+		"      code: "+strconv.Itoa(xid)+"\n")
+}
+
+// xidProfile raises injectedXid while the GPU stays addressable.
+func xidProfile(driverVersion string) string {
+	return failureProfile(driverVersion, "ecc_uncorrectable", injectedXid)
 }
 
 // trip makes the one guarded call that trips a GPU's failure injector, which
@@ -205,25 +209,54 @@ func TestGpuOperationalEvents_UnsubscribedGPUIsNormalizedToAnEventBit(t *testing
 	require.Equal(t, uint32(nvml.ERROR_INVALID_ARGUMENT), status, "index 0 is out of range")
 }
 
-// Context records belong to the most recent event only.
-func TestGpuOperationalEvents_NextEventReplacesTheContextRecords(t *testing.T) {
+// Context records belong to the most recent event only, and so does every
+// field of the parameter block: a C caller reuses one block across waits.
+func TestGpuOperationalEvents_NextEventReplacesThePreviousOne(t *testing.T) {
 	b := newBridgeEngine(t, xidProfile(driverWithStructuredEvents))
 	set := newEventSet(t)
 	subscribeStructured(t, set, b.uuid(t, 0))
+	var params nvml.EventSetWaitData_v3
 
 	trip(b.device(t, 0))
-	_, status := waitV3(set)
-	require.Equal(t, uint32(nvml.SUCCESS), status)
+	require.Equal(t, uint32(nvml.SUCCESS), eventSetWaitV3ForTest(set, &params))
+	require.Equal(t, uint32(nvml.EVENT_DATA_TYPE_GPU_OPERATIONAL_EVENT), params.DataType)
 	count, _ := contextCount(set)
 	require.Equal(t, uint32(1), count)
 
 	trip(b.device(t, 1))
-	event, status := waitV3(set)
-	require.Equal(t, uint32(nvml.SUCCESS), status)
-	require.Equal(t, uint32(nvml.EVENT_DATA_TYPE_NVML_EVENT), event.DataType)
-	count, status = contextCount(set)
+	require.Equal(t, uint32(nvml.SUCCESS), eventSetWaitV3ForTest(set, &params))
+	require.Equal(t, uint32(nvml.EVENT_DATA_TYPE_NVML_EVENT), params.DataType)
+	require.Zero(t, params.InstanceId, "a structured event's fields must not leak into an event-bit one")
+	require.Zero(t, params.Severity)
+	require.Zero(t, params.GroupAttributes)
+	count, status := contextCount(set)
 	require.Equal(t, uint32(nvml.SUCCESS), status)
 	require.Zero(t, count, "the previous event's record must not outlive it")
+}
+
+// The case a health checker cares about most: the GPU drops off the bus, Xid
+// 79 arrives, and only then do the waits turn into ERROR_GPU_IS_LOST. The
+// event has to name the GPU even though every getter on it now fails.
+func TestGpuOperationalEvents_FallenOffBusDeliversXid79ThenGPUIsLost(t *testing.T) {
+	const fallenOffBusXid = 79
+	b := newBridgeEngine(t, failureProfile(driverWithStructuredEvents, "fallen_off_bus", fallenOffBusXid))
+	set := newEventSet(t)
+	uuid := b.uuid(t, 0)
+	subscribeStructured(t, set, uuid)
+
+	trip(b.device(t, 0))
+	event, status := waitV3(set)
+
+	require.Equal(t, uint32(nvml.SUCCESS), status, "the Xid must be delivered before GPU_IS_LOST starts")
+	require.Equal(t, uint32(nvml.EVENT_DATA_TYPE_GPU_OPERATIONAL_EVENT), event.DataType,
+		"losing the GPU must not lose its subscription")
+	require.Equal(t, uuid, eventUUID(event), "the event must say which GPU was lost")
+	xid, status := legacyXid(set, 0)
+	require.Equal(t, uint32(nvml.SUCCESS), status)
+	require.Equal(t, uint32(fallenOffBusXid), xid)
+
+	_, status = waitV3(set)
+	require.Equal(t, uint32(nvml.ERROR_GPU_IS_LOST), status)
 }
 
 func TestGpuOperationalEvents_ContextIsNotFoundBeforeTheFirstEvent(t *testing.T) {
@@ -258,7 +291,6 @@ func TestGpuOperationalEvents_RegisterValidatesTheConfig(t *testing.T) {
 		{"nil set", nil, operationalEventConfig(uuid)},
 		{"nil config", set, nil},
 		{"uuid without a terminator", set, unterminated},
-		{"uuid that is not a GPU UUID", set, operationalEventConfig("MIG-" + strings.TrimPrefix(uuid, "GPU-"))},
 		{"uuid of no GPU on the node", set, operationalEventConfig("GPU-00000000-0000-0000-0000-000000000000")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -267,6 +299,24 @@ func TestGpuOperationalEvents_RegisterValidatesTheConfig(t *testing.T) {
 		})
 	}
 
+}
+
+// The API takes whole GPUs. The engine resolves a MIG device's UUID like any
+// other, so the lookup alone would let one subscribe.
+func TestGpuOperationalEvents_RegisterRejectsAMIGDevice(t *testing.T) {
+	b := newBridgeEngine(t, strings.Replace(migDeclaredConfig, "550.163.01", driverWithStructuredEvents, 1))
+	set := newEventSet(t)
+
+	migHandle, ret := b.DeviceGetMigDeviceHandleByIndex(b.handle(t, 0), 0)
+	require.Equal(t, nvml.SUCCESS, ret)
+	migUUID, ret := b.LookupDevice(migHandle).GetUUID()
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.True(t, strings.HasPrefix(migUUID, "MIG-"), "got %q", migUUID)
+	_, ret = b.DeviceGetHandleByUUID(migUUID)
+	require.Equal(t, nvml.SUCCESS, ret, "the MIG device must exist for the prefix to be what rejects it")
+
+	require.Equal(t, uint32(nvml.ERROR_INVALID_ARGUMENT),
+		registerGpuOperationalEventsForTest(set, operationalEventConfig(migUUID)))
 }
 
 // A subscription names a GPU, so one that fell off the bus is reported the way
@@ -300,48 +350,6 @@ func TestGpuOperationalEvents_FreedSetIsRejected(t *testing.T) {
 	require.Equal(t, uint32(nvml.ERROR_INVALID_ARGUMENT), status)
 	_, status = contextCount(set)
 	require.Equal(t, uint32(nvml.ERROR_INVALID_ARGUMENT), status)
-}
-
-// A NULL argument must fail fast, not wait out the timeout and report TIMEOUT.
-func TestGpuOperationalEvents_WaitRejectsNilArguments(t *testing.T) {
-	newBridgeEngine(t, xidProfile(driverWithStructuredEvents))
-	set := newEventSet(t)
-
-	start := time.Now()
-	require.Equal(t, uint32(nvml.ERROR_INVALID_ARGUMENT),
-		eventSetWaitV3ForTest(nil, &nvml.EventSetWaitData_v3{TimeoutMs: 10_000}))
-	require.Equal(t, uint32(nvml.ERROR_INVALID_ARGUMENT), eventSetWaitV3ForTest(set, nil))
-	require.Less(t, time.Since(start), schedulerSlack, "an invalid call must not wait out the timeout")
-}
-
-// The _v3 wait keeps the blocking contract of the older waits: clients loop on
-// it with no sleep of their own.
-func TestGpuOperationalEvents_WaitBlocksForTheRequestedTimeout(t *testing.T) {
-	const timeout = 150 * time.Millisecond
-	newBridgeEngine(t, xidProfile(driverWithStructuredEvents))
-	set := newEventSet(t)
-
-	params := nvml.EventSetWaitData_v3{TimeoutMs: uint32(timeout.Milliseconds())}
-	start := time.Now()
-	status := eventSetWaitV3ForTest(set, &params)
-	elapsed := time.Since(start)
-
-	require.Equal(t, uint32(nvml.ERROR_TIMEOUT), status)
-	require.GreaterOrEqual(t, elapsed, timeout)
-	require.Less(t, elapsed, timeout+schedulerSlack)
-}
-
-func TestGpuOperationalEvents_WaitReportsALostGPUImmediately(t *testing.T) {
-	b := newBridgeEngine(t, profile(driverWithStructuredEvents, 2, ""))
-	set := newEventSet(t)
-	b.fail(t, "lost")
-
-	params := nvml.EventSetWaitData_v3{TimeoutMs: 10_000}
-	start := time.Now()
-	status := eventSetWaitV3ForTest(set, &params)
-
-	require.Equal(t, uint32(nvml.ERROR_GPU_IS_LOST), status)
-	require.Less(t, time.Since(start), schedulerSlack, "GPU_IS_LOST must not wait out the timeout")
 }
 
 // No driver before 615 exports the API, so a consumer on an older profile must

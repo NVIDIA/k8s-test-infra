@@ -34,7 +34,9 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/engine"
 )
 
-// eventSets holds the per-set state of every live event set.
+// eventSets is kept here rather than in the engine because a set does not
+// depend on one: nvmlEventSetCreate succeeds whatever state the engine is in,
+// as nvidia-smi requires of it, so the set's state cannot wait for an engine.
 var eventSets = newEventSetRegistry()
 
 // operationalEventSequence numbers structured events. Consumers deduplicate on
