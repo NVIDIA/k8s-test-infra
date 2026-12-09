@@ -185,6 +185,22 @@ func TestLLDPDCommandLine(t *testing.T) {
 	require.Equal(t, []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}, cmd.Env)
 }
 
+// The running lldpd moves onto new ports through lldpcli with the same
+// written-out list -I gives at start, never a wildcard.
+func TestLLDPDInterfacePatternAtRuntime(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, []string{"configure", "system", "interface", "pattern", "a,b"},
+		setInterfacesArgs([]string{"a", "b"}))
+}
+
+// An lldpd that isn't running has no pattern to change: the caller starts
+// one instead.
+func TestLLDPDNotRunningRefusesNewInterfaces(t *testing.T) {
+	t.Parallel()
+	l := testLLDPD(t)
+	require.ErrorContains(t, l.SetInterfaces(t.Context(), []string{"a"}), "lldpd isn't running")
+}
+
 // lldpd dies with the agent, SIGKILL included: the agent, a child process
 // here, starts a stand-in through the real start path and is killed.
 func TestLLDPDDiesWithTheAgent(t *testing.T) {

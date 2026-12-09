@@ -49,7 +49,7 @@ func newLLDPD(opts lldpdOptions) lldpdRunner {
 	l := &execLLDPD{opts: opts, confDir: os.TempDir(), owner: 0}
 	l.command = func(conf string, ifaces []string) *exec.Cmd {
 		cmd := exec.Command("nsenter", "--net="+opts.NodeNetNS, "--",
-			lldpdPath, "-d", "-u", opts.Socket, "-O", conf, "-I", strings.Join(ifaces, ","))
+			lldpdPath, "-d", "-u", opts.Socket, "-O", conf, "-I", interfacePattern(ifaces))
 		cmd.Env = lldpdEnv
 		return cmd
 	}
@@ -264,6 +264,27 @@ func (l *execLLDPD) Stop() {
 		}
 	}
 	zap.L().Info("lldpd stopped")
+}
+
+// interfacePattern is the interfaces lldpd listens on, each written out: a
+// wildcard would send LLDP to a real node's switches and take in their frames.
+func interfacePattern(ifaces []string) string { return strings.Join(ifaces, ",") }
+
+// setInterfacesArgs are lldpcli's arguments that set the running lldpd's
+// interface pattern, the same one -I gives at start.
+func setInterfacesArgs(ifaces []string) []string {
+	return []string{"configure", "system", "interface", "pattern", interfacePattern(ifaces)}
+}
+
+func (l *execLLDPD) SetInterfaces(ctx context.Context, ifaces []string) error {
+	if l.cmd == nil {
+		return errors.New("lldpd isn't running")
+	}
+	if _, err := l.lldpcli(ctx, setInterfacesArgs(ifaces)...); err != nil {
+		return err
+	}
+	zap.L().Info("lldpd moved onto new interfaces", zap.Strings("interfaces", ifaces))
+	return nil
 }
 
 func (l *execLLDPD) Neighbors(ctx context.Context) (map[string][]neighbor, error) {

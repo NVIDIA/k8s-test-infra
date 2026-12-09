@@ -126,13 +126,28 @@ func (s *Simulator) runLLDP(ctx context.Context) {
 	}
 }
 
-// sync runs lldpd on the live scale-out ports: it starts lldpd, or starts it
-// again when those ports changed, and stops it when there are none. A
+// sync runs lldpd on the live scale-out ports: it starts lldpd, moves the
+// running one onto those ports when they changed, and stops it when there are
+// none. Moving keeps the neighbors of the ports that stay, which a restart
+// would drop on every port; a move that fails falls back to a restart. A
 // front-end port has no switch to hear, so it gets no lldpd.
 func (l *lldpLoop) sync(ctx context.Context) {
 	names := l.s.scaleOutNames()
 	if l.exited != nil && slices.Equal(names, l.ifaces) {
 		return
+	}
+	if l.exited != nil && len(names) > 0 {
+		err := l.s.lldpd.SetInterfaces(ctx, names)
+		if err == nil {
+			added := slices.DeleteFunc(slices.Clone(names), func(n string) bool { return slices.Contains(l.ifaces, n) })
+			l.ifaces = names
+			// A port lldpd just took on hears its switch at once.
+			for _, n := range added {
+				l.s.announce(n, lldpTTL)
+			}
+			return
+		}
+		zap.L().Warn("lldpd didn't take the new ports; starting it again", zap.Strings("interfaces", names), zap.Error(err))
 	}
 	l.stop()
 	if len(names) == 0 {

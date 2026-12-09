@@ -28,8 +28,10 @@ type fakeLLDPD struct {
 	mu        sync.Mutex
 	ifaces    []string
 	starts    [][]string
+	sets      [][]string
 	exit      chan error
 	failStart error
+	failSet   error
 	// wedged makes a running lldpd leave every read unanswered.
 	wedged bool
 }
@@ -43,6 +45,32 @@ func (l *fakeLLDPD) Start(_ context.Context, ifaces []string) (<-chan error, err
 	}
 	l.ifaces, l.exit = slices.Clone(ifaces), make(chan error, 1)
 	return l.exit, nil
+}
+
+func (l *fakeLLDPD) SetInterfaces(_ context.Context, ifaces []string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.sets = append(l.sets, slices.Clone(ifaces))
+	if l.ifaces == nil {
+		return errors.New("connection refused")
+	}
+	if l.failSet != nil {
+		return l.failSet
+	}
+	l.ifaces = slices.Clone(ifaces)
+	return nil
+}
+
+func (l *fakeLLDPD) setList() [][]string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.sets)
+}
+
+func (l *fakeLLDPD) setFailSet(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.failSet = err
 }
 
 func (l *fakeLLDPD) Stop() {
@@ -234,11 +262,12 @@ func TestLLDPDThatCantStartIsReported(t *testing.T) {
 	require.False(t, component(s, lldpName).OK)
 }
 
-// lldpd restarts on the new scale-out ports when they change, keeps running
-// when only a front-end port changes, and stops when none is left.
+// lldpd moves onto the new scale-out ports when they change, without
+// starting again, keeps running untouched when only a front-end port changes,
+// and stops when none is left.
 func TestLLDPDFollowsThePorts(t *testing.T) {
 	t.Parallel()
-	s, _, _ := newSim(t, true)
+	s, fake, _ := newSim(t, true)
 	fakeD := s.lldpd.(*fakeLLDPD)
 	require.NoError(t, s.Stage(t.Context(), ethernetState()))
 	stop := startRun(t, s)
@@ -251,12 +280,14 @@ func TestLLDPDFollowsThePorts(t *testing.T) {
 	require.Never(t, func() bool { return len(fakeD.startList()) > 1 }, 30*time.Millisecond, time.Millisecond,
 		"the same scale-out ports keep the same lldpd")
 
-	st.NICs.Netdevs = append(st.NICs.Netdevs, nicstate.Netdev{Name: "enp3s0f1np1", Function: "0000:03:00.1",
-		Slot: "nic0", LinkLayer: nicstate.LinkLayerEthernet, Address: "02:00:00:00:00:02",
-		Peer: nicstate.Peer{Switch: "leaf-plane1", Port: "swp1"}})
+	st.NICs.Netdevs = append(st.NICs.Netdevs, secondScaleOutPort())
 	require.NoError(t, s.Stage(t.Context(), st))
-	require.Eventually(t, func() bool { return len(fakeD.startList()) == 2 }, time.Second, time.Millisecond)
-	require.Equal(t, []string{"enp3s0f0np0", "enp3s0f1np1"}, fakeD.startList()[1])
+	require.Eventually(t, func() bool { return len(fakeD.setList()) == 1 }, time.Second, time.Millisecond)
+	require.Equal(t, []string{"enp3s0f0np0", "enp3s0f1np1"}, fakeD.setList()[0])
+	require.Len(t, fakeD.startList(), 1, "lldpd moves onto the new ports without starting again")
+	require.Eventually(t, func() bool {
+		return slices.Contains(fake.heardAll("enp3s0f1np1"), neighbor{Switch: "leaf-plane1", Port: "swp1"})
+	}, time.Second, time.Millisecond, "the new port hears its switch at once")
 
 	st.NICs.Netdevs = st.NICs.Netdevs[1:2]
 	require.NoError(t, s.Stage(t.Context(), st))
@@ -621,4 +652,32 @@ func TestExitErrorNamesACleanExit(t *testing.T) {
 	require.EqualError(t, fmt.Errorf("lldpd exited: %w", exitError(nil)), "lldpd exited: exit status 0")
 	other := errors.New("signal: killed")
 	require.Equal(t, other, exitError(other))
+}
+
+// lldpd that can't take the new ports is started again on them: the node's
+// neighbors come back, if later.
+func TestLLDPDThatCantMoveIsStartedAgain(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newSim(t, true)
+	fakeD := s.lldpd.(*fakeLLDPD)
+	require.NoError(t, s.Stage(t.Context(), ethernetState()))
+	stop := startRun(t, s)
+	defer stop()
+	require.Eventually(t, func() bool { return component(s, lldpName).OK }, time.Second, time.Millisecond)
+
+	fakeD.setFailSet(errors.New("lldpcli: exit status 1"))
+	st := ethernetState()
+	st.NICs.Netdevs = append(st.NICs.Netdevs, secondScaleOutPort())
+	require.NoError(t, s.Stage(t.Context(), st))
+	require.Eventually(t, func() bool { return len(fakeD.startList()) == 2 }, time.Second, time.Millisecond)
+	require.Equal(t, [][]string{{"enp3s0f0np0", "enp3s0f1np1"}}, fakeD.setList())
+	require.Equal(t, []string{"enp3s0f0np0", "enp3s0f1np1"}, fakeD.startList()[1])
+	require.Eventually(t, func() bool { return component(s, lldpName).OK }, time.Second, time.Millisecond)
+}
+
+// secondScaleOutPort is a scale-out port beside ethernetState's one.
+func secondScaleOutPort() nicstate.Netdev {
+	return nicstate.Netdev{Name: "enp3s0f1np1", Function: "0000:03:00.1",
+		Slot: "nic0", LinkLayer: nicstate.LinkLayerEthernet, Address: "02:00:00:00:00:02",
+		Peer: nicstate.Peer{Switch: "leaf-plane1", Port: "swp1"}}
 }

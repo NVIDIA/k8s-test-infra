@@ -152,9 +152,13 @@ lock file belong to root, with mode 0660 and the group
 non-root reader adds that group to its `supplementalGroups`. While `lldpd`
 starts, the directory is root-only, so `lldpcli` from another user fails
 until `lldpd` is up. Anyone who can use
-the socket can also reconfigure this `lldpd`. `lldpd` stops with the daemon,
-and `netdev` starts it again when it exits, or when it leaves three reads of
-its neighbors in a row unanswered.
+the socket can also reconfigure this `lldpd`. When the scale-out ports in the
+node's network namespace change, as when a DRA driver moves one into a pod and
+back, `netdev` sets the running `lldpd`'s interface pattern to the new list
+(`configure system interface pattern`) instead of restarting it, so the ports
+that stay keep their neighbors. `lldpd` stops with the daemon,
+and `netdev` starts it again when it exits, when it leaves three reads of
+its neighbors in a row unanswered, or when it refuses a new pattern.
 
 The daemon's image ships `lldpd` 1.0.18, built from Debian trixie's source
 package without SNMP or XML. Its `lldpcli` protocol is part of Mokka's
