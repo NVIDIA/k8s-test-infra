@@ -230,7 +230,8 @@ func readNodeFeature(ctx context.Context, h *harness.Harness, node string) (node
 	return nf, err
 }
 
-// readNodeLabels returns every label of node.
+// readNodeLabels reads the whole label map, so the scenario can compare what
+// NFD gave the node before and after the merged /sys.
 func readNodeLabels(ctx context.Context, h *harness.Harness, node string) (map[string]string, error) {
 	var obj struct {
 		Metadata struct {

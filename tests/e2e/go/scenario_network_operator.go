@@ -81,7 +81,8 @@ func renderedNICFunctions(nics nicstate.NICs) map[pciFunction]int {
 	return out
 }
 
-// addCounts returns the sum of two function counts.
+// addCounts adds b to a copy of a: NFD's scan must hold the node's own
+// functions as well as the ones Mokka renders.
 func addCounts(a, b map[pciFunction]int) map[pciFunction]int {
 	out := maps.Clone(a)
 	if out == nil {
@@ -93,7 +94,9 @@ func addCounts(a, b map[pciFunction]int) map[pciFunction]int {
 	return out
 }
 
-// nfdLabels returns the labels under NFD's default namespace.
+// nfdLabels keeps the labels under NFD's default namespace. The node's other
+// labels come from Kubernetes, Kind or the operator itself, and the scenario
+// does not check them.
 func nfdLabels(labels map[string]string) map[string]string {
 	out := map[string]string{}
 	for k, v := range labels {
