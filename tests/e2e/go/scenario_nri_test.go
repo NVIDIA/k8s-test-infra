@@ -1798,11 +1798,12 @@ func requireRecreatedLinkReadable(ctx context.Context, h *harness.Harness, conta
 	GinkgoHelper()
 	const link = "mokka-e2e-d0"
 	ifindex := "/sys/devices/virtual/net/" + link + "/ifindex"
-	DeferCleanup(func(ctx SpecContext) {
+	DeferCleanup(func(ctx SpecContext) { //nolint:contextcheck // Ginkgo cleanup ctx is intentionally distinct from the outer spec ctx
 		_, _ = runner.RunQuiet(ctx, "docker", "exec", container, "ip", "link", "del", link) // best effort
 	})
-	var seen []string
-	for range 2 {
+	const rounds = 2
+	seen := make([]string, 0, rounds)
+	for range rounds {
 		res, err := runner.Run(ctx, "docker", "exec", container, "sh", "-c",
 			"ip link del "+link+" 2>/dev/null; ip link add "+link+" type dummy && cat /sys/class/net/"+link+"/ifindex")
 		Expect(err).NotTo(HaveOccurred(), "create %s on the node: %s", link, res.Combined())
