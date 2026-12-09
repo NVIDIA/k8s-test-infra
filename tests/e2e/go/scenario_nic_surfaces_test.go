@@ -98,13 +98,20 @@ func renderedNICSurfaces(ctx context.Context, h *harness.Harness, agent kube.Pod
 // port is moved into, as a DRA driver moves one into a pod.
 const lldpMoveNetNS = "mokka-e2e-lldp-move"
 
+// lldpcliPortGone is what lldpcli prints when a port it listed leaves before
+// it asks lldpd about that port. lldpcli then skips every port after it in
+// that run, so such a read says nothing about the other ports.
+const lldpcliPortGone = "incorrect received message type"
+
 // lldpSamplerScript reads lldpd's neighbors in the node agent's container
 // every 50 ms. It prints a "gap:" line for every read that misses a switch on
-// one of the ports in $2, and exits once the port in $1 has left lldpd's list
-// and come back, or after two minutes.
-const lldpSamplerScript = `sock=$0 moved=$1 others=$2 away=0 end=$(( $(date +%s) + 120 ))
+// one of the ports in $3, and exits once the port in $2 has left lldpd's list
+// and come back, or after two minutes. A read that hit lldpcliPortGone ($1) is
+// read again.
+const lldpSamplerScript = `sock=$0 gone=$1 moved=$2 others=$3 away=0 end=$(( $(date +%s) + 120 ))
 while [ "$(date +%s)" -lt "$end" ]; do
   out=$(lldpcli -u "$sock" -f keyvalue show neighbors 2>&1)
+  case "$out" in *"$gone"*) sleep 0.05; continue ;; esac
   for o in $others; do
     case "$out" in *"lldp.$o.chassis.name="*) ;; *) echo "gap: $o at $(date +%s.%N): $out" | head -c 300; echo;; esac
   done
@@ -153,7 +160,7 @@ func requireLLDPKeptWhileAPortMoves(ctx context.Context, h *harness.Harness, pro
 	go func() {
 		defer GinkgoRecover()
 		res, err := h.Kube.ExecQuiet(ctx, agent, "sh", "-c", lldpSamplerScript,
-			netdev.DefaultLLDPSocket, moved, strings.Join(others, " "))
+			netdev.DefaultLLDPSocket, lldpcliPortGone, moved, strings.Join(others, " "))
 		sampled <- sample{res, err}
 	}()
 	time.Sleep(2 * time.Second) // the sampler's first reads see every port
@@ -188,6 +195,9 @@ func lldpNeighbors(ctx context.Context, h *harness.Harness, agent kube.PodRef) (
 	res, err := h.Kube.ExecQuiet(ctx, agent, "lldpcli", "-u", netdev.DefaultLLDPSocket, "-f", "json0", "show", "neighbors")
 	if err != nil {
 		return nil, fmt.Errorf("lldpcli on %s: %w: %s", agent.Pod, err, res.Combined())
+	}
+	if strings.Contains(res.Combined(), lldpcliPortGone) {
+		return nil, fmt.Errorf("lldpcli on %s read a partial list: %s", agent.Pod, res.Stderr)
 	}
 	heard, err := vrnvl72.NICParseNeighbors([]byte(res.Stdout))
 	if err != nil {

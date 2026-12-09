@@ -219,11 +219,17 @@ func TestLLDPCLIFailureNamesItsMessage(t *testing.T) {
 	require.ErrorContains(t, err, "unable to connect to socket")
 }
 
-// standInLLDPCLI writes a script that runs body in place of lldpcli.
+// standInLLDPCLI writes a script that runs body in place of lldpcli. A child
+// process writes it: a parallel test that forks while this process holds the
+// file open for writing would keep it open, and running it would fail with
+// "text file busy".
 func standInLLDPCLI(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "lldpcli")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755))
+	write := exec.Command("sh", "-c", `cat > "$0" && chmod 755 "$0"`, path)
+	write.Stdin = strings.NewReader("#!/bin/sh\n" + body + "\n")
+	out, err := write.CombinedOutput()
+	require.NoError(t, err, "%s", out)
 	return path
 }
 
