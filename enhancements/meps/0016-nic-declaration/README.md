@@ -398,7 +398,7 @@ A topology tool, such as rdma-core's `rdma_topo`, reads PCI sysfs on a simulated
 | Two nodes report the same GUIDs | Node coordinates are part of every identifier |
 | Putting NIC functions in the shared PCI tree breaks GPU consumers | The rendered-level check and the existing `pcibus` tests |
 | Control-plane delivery isn't built | File mode ships first; control-plane NIC state lands with per-node delivery |
-| A profile ships without real evidence | Only profiles with a capture that passes conformance ship as built-in |
+| A profile ships without real evidence | Only profiles with a capture that passes conformance ship as built-in. A configuration no capture shows yet ships only with each value's source named in the profile, and the conformance suite lists it as awaiting a capture |
 | The privileged node agent gets an API token, where today the DaemonSet mounts none | The token can only create and patch Events in the release namespace and is mounted only in the node-agent container; a chart test pins the Role to Events |
 
 ## Design Details
@@ -566,7 +566,7 @@ The CRD checks field shapes. These rules need more than one field, so the loader
 | [`cx7-hhhl`](#sample-cx7-hhhl) | One card with two links in two domains |
 | [`bf3-b3240`](#sample-bf3-b3240) | A SoC management function without an RDMA device, next to PFs with one; a function type without a VPD identity |
 | [`bf4-vr`](#sample-bf4-vr), [`vrnvl72`](#sample-vrnvl72) | Two host links sharing ports; the system image GUID taken from a named RDMA device |
-| [`cx9-vr`](#sample-cx9-vr) | The VR NVL72 scale-out NIC |
+| [`cx9-vr`](#sample-cx9-vr) | The VR NVL72 scale-out NIC; an InfiniBand configuration without a capture, each value's source recorded |
 | [`cx8-aws-vf`](#sample-cx8-aws-vf), [`aws-gb300`](#sample-aws-gb300) | A cloud VM's VFs and Data Direct functions, with no PF |
 | [`efa-c5n`](#sample-efa-c5n), [`aws-c5n`](#sample-aws-c5n) | EFA: declared node type, absent and empty attributes; a device on the root bus |
 
@@ -965,7 +965,7 @@ spec:
 <a id="sample-cx9-vr"></a>
 #### `cx9-vr`
 
-ConnectX-9 as fitted in a VR NVL72 compute tray.
+ConnectX-9 as fitted in a VR NVL72 compute tray. `eth-1x200` is what the VR NVL72 capture shows. `ib-xdr-4plane` takes its layout from the ConnectX-9 manual and its firmware-set values from the GB300 InfiniBand capture, and the comments name the source of each value.
 
 ```yaml
 kind: SNICProfile
@@ -981,6 +981,11 @@ spec:
     vendorOUI: "0x02c9"
   sources:
     - tests/hardware-captures/vr-nvl72/node-a
+    # No VR NVL72 tray has been captured on InfiniBand: ib-xdr-4plane takes
+    # its layout from the ConnectX-9 manual's C9180 card and its
+    # firmware-set values from the GB300 InfiniBand capture's ConnectX-8.
+    - https://networking-docs.nvidia.com/connectx9hw/port-configurations
+    - tests/hardware-captures/gb300-ib/node-a
   switchPort: {vendorID: "15b3", deviceID: "197c"}
   functionTypes:
     - name: network
@@ -1000,6 +1005,34 @@ spec:
         - {id: p0, technology: roce, width: 1, laneSpeed: XDR, planes: 0}
       functions:
         - {id: pf0, type: network, pciDevice: network, function: 0, class: "0x020000", ports: [p0]}
+      rdmaDevices:
+        - {id: rdma0, function: pf0, ports: [p0]}
+    # InfiniBand, as no VR NVL72 capture shows it. Per value:
+    # - One PF (NUM_OF_PF=1) with one port that carries four planes
+    #   (LINK_TYPE_P1=IB(1), NUM_OF_PLANES_P1=4), 800 Gb/s as four 200G XDR
+    #   lanes: the ConnectX-9 manual's XDR InfiniBand configuration for the
+    #   C9180 card. The manual doesn't list the tray's part, which is assumed
+    #   to offer the same. It lists no single-plane XDR port, so the Ethernet
+    #   capture's 1X XDR doesn't carry over. The tray's PFs sit on PCIe Gen6
+    #   x16 links (VR capture, kernel log), which carry full XDR, not the XDR
+    #   Lite of Gen5 hosts.
+    # - capMask: the GB300 InfiniBand capture's ConnectX-8, whose firmware
+    #   sets it; assumed the same on the ConnectX-9's.
+    # - class 0x020700, InfiniBand controller: the GB300 InfiniBand capture's
+    #   ConnectX-8 PF, whose device ID is the same on Ethernet, as the
+    #   ConnectX-9's is assumed to be.
+    # - The function type (device IDs, VFs) is the VR Ethernet capture's,
+    #   assumed unchanged on InfiniBand.
+    # - The rest, such as LIDs and LMC at boot, GUIDs and IPoIB names, follow
+    #   the generation rules the GB300 InfiniBand capture checks.
+    # umad, issm and IPoIB depend on the node's image (software.rdma). The
+    # VR capture's image loads neither ib_umad nor ib_ipoib; a GB300
+    # InfiniBand image loads both.
+    - name: ib-xdr-4plane
+      ports:
+        - {id: p0, technology: ib, width: 4, laneSpeed: XDR, planes: 4, capMask: "0xa751ec48"}
+      functions:
+        - {id: pf0, type: network, pciDevice: network, function: 0, class: "0x020700", ports: [p0]}
       rdmaDevices:
         - {id: rdma0, function: pf0, ports: [p0]}
 ```

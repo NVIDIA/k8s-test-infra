@@ -13,6 +13,11 @@ spec:
     vendorOUI: "0x02c9"
   sources:
     - tests/hardware-captures/vr-nvl72/node-a
+    # No VR NVL72 tray has been captured on InfiniBand: ib-xdr-4plane takes
+    # its layout from the ConnectX-9 manual's C9180 card and its
+    # firmware-set values from the GB300 InfiniBand capture's ConnectX-8.
+    - https://networking-docs.nvidia.com/connectx9hw/port-configurations
+    - tests/hardware-captures/gb300-ib/node-a
   switchPort: {vendorID: "15b3", deviceID: "197c"}
   functionTypes:
     - name: network
@@ -32,5 +37,33 @@ spec:
         - {id: p0, technology: roce, width: 1, laneSpeed: XDR, planes: 0}
       functions:
         - {id: pf0, type: network, pciDevice: network, function: 0, class: "0x020000", ports: [p0]}
+      rdmaDevices:
+        - {id: rdma0, function: pf0, ports: [p0]}
+    # InfiniBand, as no VR NVL72 capture shows it. Per value:
+    # - One PF (NUM_OF_PF=1) with one port that carries four planes
+    #   (LINK_TYPE_P1=IB(1), NUM_OF_PLANES_P1=4), 800 Gb/s as four 200G XDR
+    #   lanes: the ConnectX-9 manual's XDR InfiniBand configuration for the
+    #   C9180 card. The manual doesn't list the tray's part, which is assumed
+    #   to offer the same. It lists no single-plane XDR port, so the Ethernet
+    #   capture's 1X XDR doesn't carry over. The tray's PFs sit on PCIe Gen6
+    #   x16 links (VR capture, kernel log), which carry full XDR, not the XDR
+    #   Lite of Gen5 hosts.
+    # - capMask: the GB300 InfiniBand capture's ConnectX-8, whose firmware
+    #   sets it; assumed the same on the ConnectX-9's.
+    # - class 0x020700, InfiniBand controller: the GB300 InfiniBand capture's
+    #   ConnectX-8 PF, whose device ID is the same on Ethernet, as the
+    #   ConnectX-9's is assumed to be.
+    # - The function type (device IDs, VFs) is the VR Ethernet capture's,
+    #   assumed unchanged on InfiniBand.
+    # - The rest, such as LIDs and LMC at boot, GUIDs and IPoIB names, follow
+    #   the generation rules the GB300 InfiniBand capture checks.
+    # umad, issm and IPoIB depend on the node's image (software.rdma). The
+    # VR capture's image loads neither ib_umad nor ib_ipoib; a GB300
+    # InfiniBand image loads both.
+    - name: ib-xdr-4plane
+      ports:
+        - {id: p0, technology: ib, width: 4, laneSpeed: XDR, planes: 4, capMask: "0xa751ec48"}
+      functions:
+        - {id: pf0, type: network, pciDevice: network, function: 0, class: "0x020700", ports: [p0]}
       rdmaDevices:
         - {id: rdma0, function: pf0, ports: [p0]}

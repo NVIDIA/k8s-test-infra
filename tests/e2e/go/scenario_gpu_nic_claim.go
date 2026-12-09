@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,44 +53,115 @@ var gpuNICLegs = []gpuNICLeg{
 	{Name: "eth", Technology: v1alpha1.NICTechnologyRoCE},
 }
 
-// gpuNICConfigurations is, per profile and leg, the nics.configurations that
-// runs the profile's NICs that way; empty runs the profile's defaults. A leg
-// missing here is one the profile's NIC profiles can't run;
-// TestGPUNICConfigurationsMatchNICProfiles fails when a NIC profile gains a
-// configuration for it.
-var gpuNICConfigurations = map[string]map[string][]v1alpha1.NICConfigurationChoice{
+// nicValues are the chart values a leg sets.
+type nicValues struct {
+	// Configurations are nics.configurations; empty runs the profile's
+	// defaults.
+	Configurations []v1alpha1.NICConfigurationChoice
+	// RDMA is merged over nics.rdma: the RDMA software of the image the
+	// profile's nodes run that way, where it isn't the profile's.
+	RDMA map[string]any
+}
+
+// gpuNICLegValues is, per profile and leg, the values that run the profile's
+// NICs that way. A leg missing here is one the profile's NIC profiles can't
+// run; TestGPUNICConfigurationsMatchNICProfiles fails when a NIC profile
+// gains a configuration for it.
+var gpuNICLegValues = map[string]map[string]nicValues{
 	// cx8-c8280z runs ib-xdr-4plane by default and declares eth-multiplane.
 	"gb300": {
 		"ib":  {},
-		"eth": {{Slots: []string{"nic0", "nic1", "nic2", "nic3"}, Configuration: "eth-multiplane"}},
+		"eth": {Configurations: []v1alpha1.NICConfigurationChoice{{Slots: []string{"nic0", "nic1", "nic2", "nic3"}, Configuration: "eth-multiplane"}}},
 	},
-	// cx9-vr declares eth-1x200 only, as the vr-nvl72 capture shows.
+	// cx9-vr runs eth-1x200 by default, as the vr-nvl72 capture shows, and
+	// declares ib-xdr-4plane. vrnvl72's image, captured on Ethernet, loads
+	// neither ib_umad nor ib_ipoib; on InfiniBand it is assumed to load both,
+	// as gb300's does.
 	"vrnvl72": {
+		"ib": {
+			Configurations: []v1alpha1.NICConfigurationChoice{{
+				Slots:         []string{"nic0", "nic1", "nic2", "nic3", "nic4", "nic5", "nic6", "nic7"},
+				Configuration: "ib-xdr-4plane",
+			}},
+			RDMA: map[string]any{"umad": true, "ipoib": true},
+		},
 		"eth": {},
 	},
 }
 
-// nicConfigurationValues are Mokka chart values that set nics.configurations
-// to choices. The values are JSON, which Helm reads as YAML.
-func nicConfigurationValues(choices []v1alpha1.NICConfigurationChoice) ([]byte, error) {
-	if choices == nil {
-		choices = []v1alpha1.NICConfigurationChoice{}
+// releaseValuesFor are the nvml-mock release's values for a leg: orig, the
+// release's user values as the scenario found them, with nics.configurations
+// set to the leg's and the leg's RDMA software merged over nics.rdma. A nil
+// leg gives orig back. The release is upgraded with these and
+// --reset-values, so the next leg, or the cleanup, drops what a leg set. The
+// values are JSON, which Helm reads as YAML.
+func releaseValuesFor(orig []byte, leg *nicValues) ([]byte, error) {
+	values := map[string]any{}
+	if err := yaml.Unmarshal(orig, &values); err != nil {
+		return nil, fmt.Errorf("read the release's values: %w", err)
 	}
-	return json.Marshal(map[string]any{"nics": map[string]any{"configurations": choices}})
+	if values == nil {
+		values = map[string]any{}
+	}
+	if leg != nil {
+		nics, err := nicsValue(values)
+		if err != nil {
+			return nil, err
+		}
+		leg.applyTo(nics)
+		values["nics"] = nics
+	}
+	return json.Marshal(values)
 }
 
-// nicConfigurationsOf reads nics.configurations from a release's user values,
-// so the scenario can put back what it found.
-func nicConfigurationsOf(values []byte) ([]v1alpha1.NICConfigurationChoice, error) {
-	var v struct {
-		NICs struct {
-			Configurations []v1alpha1.NICConfigurationChoice `json:"configurations"`
-		} `json:"nics"`
+// sameValues reports whether a and b, Helm values as YAML or JSON, hold the
+// same values, whatever the order of their keys; no values and an empty map
+// are the same.
+func sameValues(a, b []byte) (bool, error) {
+	var maps [2]map[string]any
+	for i, data := range [][]byte{a, b} {
+		if err := yaml.Unmarshal(data, &maps[i]); err != nil {
+			return false, fmt.Errorf("read the values: %w", err)
+		}
+		if maps[i] == nil {
+			maps[i] = map[string]any{}
+		}
 	}
-	if err := yaml.Unmarshal(values, &v); err != nil {
-		return nil, err
+	return reflect.DeepEqual(maps[0], maps[1]), nil
+}
+
+// nicsValue is a copy of the nics map of a release's values, empty when they
+// have none.
+func nicsValue(values map[string]any) (map[string]any, error) {
+	switch nics := values["nics"].(type) {
+	case nil:
+		return map[string]any{}, nil
+	case map[string]any:
+		return maps.Clone(nics), nil
+	default:
+		return nil, fmt.Errorf("the release's nics value is a %T, not a map", nics)
 	}
-	return v.NICs.Configurations, nil
+}
+
+// applyTo sets the leg's values in nics, a release's nics map: its
+// configurations, or none so the profile's defaults run, and its RDMA
+// software over nics.rdma.
+func (v nicValues) applyTo(nics map[string]any) {
+	if len(v.Configurations) > 0 {
+		nics["configurations"] = v.Configurations
+	} else {
+		delete(nics, "configurations")
+	}
+	if len(v.RDMA) == 0 {
+		return
+	}
+	rdma, _ := nics["rdma"].(map[string]any)
+	rdma = maps.Clone(rdma)
+	if rdma == nil {
+		rdma = map[string]any{}
+	}
+	maps.Copy(rdma, v.RDMA)
+	nics["rdma"] = rdma
 }
 
 // simulatedNICAddresses are the PCI addresses, as the node renders them after

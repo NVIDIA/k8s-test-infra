@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  profiles: `vrnvl72`'s ConnectX-9 NICs can run on InfiniBand: select `ib-xdr-4plane` in `nics.configurations`, with `nics.rdma: {umad: true, ipoib: true}` for the umad and issm files and the IPoIB sysfs entries. See the NIC slots section of docs/helm-chart.md.
+time: 2026-12-09T10:20:00Z
+custom:
+  Issue: "1564"

@@ -286,7 +286,9 @@ are both on NUMA node 0. Where Mokka moved a PCI domain the host uses, the
 NIC's name carries the new domain.
 
 On InfiniBand, `gb300`'s default, the pod gets the HCA's device files under
-`/dev/infiniband`. With the NICs on Ethernet (`nics.configurations`, see
+`/dev/infiniband`. `vrnvl72` runs InfiniBand with its NICs in the
+`ib-xdr-4plane` configuration and `nics.rdma: {umad: true, ipoib: true}` (see
+[NIC slots](../helm-chart.md#nic-slots)). With the NICs on Ethernet (`nics.configurations`, see
 [NIC slots](../helm-chart.md#nic-slots)) dranet also moves the port into the
 pod, and gives it back to the node when the pod goes. A claim that matches
 `resource.kubernetes.io/pcieRoot` instead stays `Pending`: on the captured

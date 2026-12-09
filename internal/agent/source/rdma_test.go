@@ -4,6 +4,7 @@
 package source
 
 import (
+	"bytes"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -187,61 +188,71 @@ func TestRDMADevicesOnTheirNICsServeIBAndTheDaemon(t *testing.T) {
 			state := gb300State(t, cfg)
 			n := boot(t.TempDir(), true)
 			n.reconcile(t, state, true)
-			root := n.h.Root
-
-			ports, err := ibsysfs.Scan(root)
-			require.NoError(t, err)
-			require.Len(t, ports, len(state.NICs.Devices))
-			ibPorts := 0
-			for _, p := range ports {
-				d := state.NICs.Devices[slices.IndexFunc(state.NICs.Devices, func(d nicstateDevice) bool { return d.Name == p.CAName })]
-				require.NotEmpty(t, p.PortGUID, p.CAName)
-				require.NotEmpty(t, p.NodeGUID, p.CAName)
-				require.NotEmpty(t, p.DefaultGID, p.CAName)
-				if d.Ports[0].Technology == v1alpha1.NICTechnologyIB {
-					ibPorts++
-					require.NotZero(t, p.LID, "%s has no LID after the SM sweep", p.CAName)
-					require.Equal(t, strings.ReplaceAll(d.NodeGUID, ":", ""), strings.ReplaceAll(p.PortGUID, ":", ""))
-				} else {
-					require.Zero(t, p.LID, "%s is RoCE", p.CAName)
-				}
-			}
-
-			srv, err := daemon.NewServer(daemon.Config{SocketPath: filepath.Join(t.TempDir(), "s.sock"), IBRoot: root})
-			require.NoError(t, err)
-			require.NotNil(t, srv)
-
-			// The verbs devices, on their NICs' functions, and ib's device
-			// classes, one per device and port.
-			require.Len(t, classNames(t, root, nicsysfs.ClassVerbs), len(state.NICs.Devices)+1) // + abi_version
-			requireVerbsDevices(t, root, state)
-			umad, issm := 0, 0
-			for _, e := range classNames(t, root, "sys/class/infiniband_mad") {
-				switch {
-				case strings.HasPrefix(e, "umad"):
-					umad++
-				case strings.HasPrefix(e, "issm"):
-					issm++
-				}
-			}
-			require.Equal(t, len(state.NICs.Devices), umad)
-			require.Equal(t, ibPorts, issm)
-			// The agent container's tools read the legacy root, which shows
-			// the same devices.
-			legacy := n.h.RootPath(ibroot.LegacyRelPath)
-			require.ElementsMatch(t, classNames(t, root, nicsysfs.ClassInfiniband), classNames(t, legacy, nicsysfs.ClassInfiniband))
-			legacyPorts, err := ibsysfs.Scan(legacy)
-			require.NoError(t, err)
-			require.ElementsMatch(t, ports, legacyPorts)
-			require.Equal(t, ibroot.NICSlots, ibroot.Read(root))
-			requireDeviceLinks(t, root, state)
-			// Every class entry is a link into the PCI tree, none a legacy directory.
-			for _, e := range classNames(t, root, nicsysfs.ClassInfiniband) {
-				fi, err := os.Lstat(filepath.Join(root, nicsysfs.ClassInfiniband, e))
-				require.NoError(t, err)
-				require.NotZero(t, fi.Mode()&fs.ModeSymlink, e)
-			}
+			requireNodeServesIB(t, n, state)
 		})
+	}
+}
+
+// requireNodeServesIB checks that ib and mock-ib work on the tree pcibus
+// rendered on n for state: one port per declared device, InfiniBand ports
+// with the LID the subnet manager sweep gave them and the port GUID from
+// GID 0, RoCE ports with none, the device classes ib renders for them, and a
+// legacy root that shows the same devices to the agent container's tools.
+func requireNodeServesIB(t *testing.T, n *node, state *agent.State) {
+	t.Helper()
+	root := n.h.Root
+
+	ports, err := ibsysfs.Scan(root)
+	require.NoError(t, err)
+	require.Len(t, ports, len(state.NICs.Devices))
+	ibPorts := 0
+	for _, p := range ports {
+		d := state.NICs.Devices[slices.IndexFunc(state.NICs.Devices, func(d nicstateDevice) bool { return d.Name == p.CAName })]
+		require.NotEmpty(t, p.PortGUID, p.CAName)
+		require.NotEmpty(t, p.NodeGUID, p.CAName)
+		require.NotEmpty(t, p.DefaultGID, p.CAName)
+		if d.Ports[0].Technology == v1alpha1.NICTechnologyIB {
+			ibPorts++
+			require.NotZero(t, p.LID, "%s has no LID after the SM sweep", p.CAName)
+			require.Equal(t, strings.ReplaceAll(d.NodeGUID, ":", ""), strings.ReplaceAll(p.PortGUID, ":", ""))
+		} else {
+			require.Zero(t, p.LID, "%s is RoCE", p.CAName)
+		}
+	}
+
+	srv, err := daemon.NewServer(daemon.Config{SocketPath: filepath.Join(t.TempDir(), "s.sock"), IBRoot: root})
+	require.NoError(t, err)
+	require.NotNil(t, srv)
+
+	// The verbs devices, on their NICs' functions, and ib's device
+	// classes, one per device and port.
+	require.Len(t, classNames(t, root, nicsysfs.ClassVerbs), len(state.NICs.Devices)+1) // + abi_version
+	requireVerbsDevices(t, root, state)
+	umad, issm := 0, 0
+	for _, e := range classNames(t, root, "sys/class/infiniband_mad") {
+		switch {
+		case strings.HasPrefix(e, "umad"):
+			umad++
+		case strings.HasPrefix(e, "issm"):
+			issm++
+		}
+	}
+	require.Equal(t, len(state.NICs.Devices), umad)
+	require.Equal(t, ibPorts, issm)
+	// The agent container's tools read the legacy root, which shows
+	// the same devices.
+	legacy := n.h.RootPath(ibroot.LegacyRelPath)
+	require.ElementsMatch(t, classNames(t, root, nicsysfs.ClassInfiniband), classNames(t, legacy, nicsysfs.ClassInfiniband))
+	legacyPorts, err := ibsysfs.Scan(legacy)
+	require.NoError(t, err)
+	require.ElementsMatch(t, ports, legacyPorts)
+	require.Equal(t, ibroot.NICSlots, ibroot.Read(root))
+	requireDeviceLinks(t, root, state)
+	// Every class entry is a link into the PCI tree, none a legacy directory.
+	for _, e := range classNames(t, root, nicsysfs.ClassInfiniband) {
+		fi, err := os.Lstat(filepath.Join(root, nicsysfs.ClassInfiniband, e))
+		require.NoError(t, err)
+		require.NotZero(t, fi.Mode()&fs.ModeSymlink, e)
 	}
 }
 
@@ -722,6 +733,69 @@ func TestUMADFollowsTheNodeImage(t *testing.T) {
 				}
 				require.Equal(t, want, strings.TrimSpace(read(t, filepath.Join(root, nicsysfs.ClassInfiniband, d.Name, "node_desc"))), d.Name)
 			}
+		})
+	}
+}
+
+// vrInfiniBand runs vrnvl72's ConnectX-9 slots on InfiniBand.
+const vrInfiniBand = "[{slots: [nic0, nic1, nic2, nic3, nic4, nic5, nic6, nic7], configuration: ib-xdr-4plane}]"
+
+// vrInfiniBandDocuments are vrnvl72's config document with its ConnectX-9
+// NICs on InfiniBand and an image that loads ib_umad and ib_ipoib, as the
+// chart renders it from nics.configurations and nics.rdma, and assembled by
+// hand.
+func vrInfiniBandDocuments(t *testing.T) map[string]func() []byte {
+	t.Helper()
+	docs := documents(t, "vrnvl72", vrInfiniBand,
+		"--set", "nics.configurations[0].slots={nic0,nic1,nic2,nic3,nic4,nic5,nic6,nic7}",
+		"--set", "nics.configurations[0].configuration=ib-xdr-4plane",
+		"--set", "nics.rdma.umad=true", "--set", "nics.rdma.ipoib=true")
+	assembled := docs["assembled"]
+	docs["assembled"] = func() []byte {
+		const captured = "rdma: {umad: false, ipoib: false}"
+		doc := assembled()
+		require.Equal(t, 1, bytes.Count(doc, []byte(captured)), "vrnvl72's software.rdma moved")
+		return bytes.Replace(doc, []byte(captured), []byte("rdma: {umad: true, ipoib: true}"), 1)
+	}
+	return docs
+}
+
+// TestVRNVL72RendersInfiniBand renders vrnvl72's ConnectX-9 NICs on
+// InfiniBand: an InfiniBand RDMA device per NIC at 800 Gb/sec (4X XDR), a
+// umad file per port and an issm file per InfiniBand port, and an IPoIB
+// sysfs entry (type 32) per InfiniBand port, while the BlueField-4's ports
+// stay Ethernet.
+func TestVRNVL72RendersInfiniBand(t *testing.T) {
+	for source, doc := range vrInfiniBandDocuments(t) {
+		t.Run(source, func(t *testing.T) {
+			t.Setenv("NODE_NAME", "node-a")
+			state, err := compileState(doc(), filepath.Join(chartDir, "profiles", "vrnvl72.yaml"))
+			require.NoError(t, err)
+			require.Empty(t, state.NICError)
+			state.Node.NodeName = "node-a"
+			require.True(t, state.NICs.RDMA.UMAD)
+			require.True(t, state.NICs.RDMA.IPoIB)
+
+			n := boot(t.TempDir(), true)
+			n.reconcile(t, state, true)
+			root := n.h.Root
+			class := filepath.Join(root, nicsysfs.ClassInfiniband)
+			ibPorts := 0
+			for _, d := range state.NICs.Devices {
+				port := filepath.Join(class, d.Name, "ports", "1")
+				if d.Ports[0].Technology != v1alpha1.NICTechnologyIB {
+					require.Equal(t, "Ethernet", read(t, filepath.Join(port, "link_layer")), d.Name)
+					continue
+				}
+				ibPorts++
+				require.Equal(t, "InfiniBand", read(t, filepath.Join(port, "link_layer")), d.Name)
+				require.Equal(t, "800 Gb/sec (4X XDR)", read(t, filepath.Join(port, "rate")), d.Name)
+				require.Equal(t, "0xa751ec48", read(t, filepath.Join(port, "cap_mask")), d.Name)
+				netdev := filepath.Join(root, nicsysfs.ClassNet, d.Ports[0].Netdev)
+				require.Equal(t, "32", read(t, filepath.Join(netdev, "type")), "%s's IPoIB netdev %s", d.Name, d.Ports[0].Netdev)
+			}
+			require.Equal(t, 8, ibPorts, "one InfiniBand port per ConnectX-9")
+			requireNodeServesIB(t, n, state)
 		})
 	}
 }
