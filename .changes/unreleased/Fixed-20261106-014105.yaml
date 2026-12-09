@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  nvml-mock: profiles that set `system.absent_features: not_supported` report omitted sparse operation mode as N/A. Temperature threshold, GOM, retired-page and sparse-mode reads also count toward configured failure injection schedules.
-time: 2026-11-06T01:41:05Z
-custom:
-  Issue: "1192"

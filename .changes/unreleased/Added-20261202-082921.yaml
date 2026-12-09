@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  nvml-mock: `nvmlDeviceGetAdaptiveTgpModeInfo_v1` and `nvmlDeviceSetAdaptiveTgpMode_v1` work on a Rubin profile that sets `power.adaptive_tgp` and a `615` or newer driver; see [Adaptive TGP Mode](docs/configuration.md#adaptive-tgp-mode).
-time: 2026-12-02T07:29:21Z
-custom:
-  Issue: "1208"

@@ -1,4 +1,0 @@
-kind: Added
-body: |-
-  mokka-capture: `diff nic` compares two captured nodes' NIC surfaces, one check per surface, counting every difference by cause (schema gap, rule bug, capture blind spot, by design); a causes file explains known ones, `-report` writes a Markdown summary, and an unexplained difference exits 1.
-time: 2026-11-24T02:00:00Z

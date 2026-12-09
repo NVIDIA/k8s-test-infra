@@ -1,4 +1,0 @@
-kind: Added
-body: |-
-  mokka-capture: `collect -exec-in namespace/name-part[/container]` takes the `host` and `network` captures read-only in a pod already on each node, creating nothing (rejects `-mock` and `-host-driver`); a dropped connection is retried, and `network` reads only the captured nodes' NFD `NodeFeature`s.
-time: 2026-11-23T23:30:00Z

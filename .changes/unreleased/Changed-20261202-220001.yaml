@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  node-agent: gb300 and vrnvl72 now take their RDMA devices from their NIC slots and ignore their infiniband block, so names, GUIDs, rates and attributes follow the captured NICs. Set featureGates.NodeNetworkSurfaces=false to keep the infiniband block's devices.
-time: 2026-12-02T22:00:01Z
-custom:
-  Issue: "1434"
