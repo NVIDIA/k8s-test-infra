@@ -17,9 +17,17 @@ import (
 type nodePlacement struct {
 	pr          *problems
 	owners      map[string]string // PCI address -> what claims it
+	devices     map[string]string // PCI device, DDDD:BB:DD -> what places it
 	rootPorts   map[string]string // address -> root complex
 	switchPorts map[string]switchPort
 	parents     []parentRef
+	numa        map[string]numaRef // root complex -> the NUMA node its first device names
+}
+
+// numaRef is the NUMA node a device in a root complex names, and the device.
+type numaRef struct {
+	node int32
+	who  string
 }
 
 type switchPort struct{ rootComplex, parent string }
@@ -29,13 +37,40 @@ type switchPort struct{ rootComplex, parent string }
 type parentRef struct{ who, parent, rootComplex, child string }
 
 func newNodePlacement(pr *problems) *nodePlacement {
-	return &nodePlacement{pr: pr, owners: map[string]string{}, rootPorts: map[string]string{}, switchPorts: map[string]switchPort{}}
+	return &nodePlacement{pr: pr, owners: map[string]string{}, devices: map[string]string{}, rootPorts: map[string]string{},
+		switchPorts: map[string]switchPort{}, numa: map[string]numaRef{}}
+}
+
+// numaNode records the NUMA node who names for its root complex rc. A root
+// complex sits on one NUMA node, so every device in it that knows its node
+// names the same one, or the node's numa_node and local_cpulist files would
+// disagree. -1, no proximity information, as a VM's devices often have,
+// conflicts with nothing.
+func (n *nodePlacement) numaNode(rc string, node int32, who string) {
+	if node < 0 {
+		return
+	}
+	prev, seen := n.numa[rc]
+	if !seen {
+		n.numa[rc] = numaRef{node: node, who: who}
+		return
+	}
+	n.pr.check(prev.node == node, "%s: numaNode %d differs from %s's %d in %s", who, node, prev.who, prev.node, rc)
 }
 
 func (n *nodePlacement) claim(addr, owner string) {
 	prev, taken := n.owners[addr]
 	n.pr.check(!taken, "PCI address %s is used by %s and %s", addr, prev, owner)
 	n.owners[addr] = owner
+}
+
+// claimDevice claims a whole PCI device, DDDD:BB:DD, for one GPU or one PCI
+// device of a NIC: its functions belong to one owner. Two owners sharing a
+// device would each count it as single-function and name its netdevs alike.
+func (n *nodePlacement) claimDevice(device, owner string) {
+	prev, taken := n.devices[device]
+	n.pr.check(!taken, "PCI device %s is placed by %s and %s", device, prev, owner)
+	n.devices[device] = owner
 }
 
 // addRootPorts checks the Node's root ports, each declared once.

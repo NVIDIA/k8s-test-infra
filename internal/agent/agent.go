@@ -31,11 +31,16 @@ type Agent struct {
 	log             *zap.Logger
 	shutdownTimeout time.Duration
 	stagingLockPath string
+	board           *health.Board
 	// enrichRetryFirst is the first delay before a failed enrichment is retried.
 	enrichRetryFirst time.Duration
-	live             atomic.Pointer[health.Probe] // last Stage wave outcome, served on /healthz
-	staged           atomic.Bool                  // latest Stage wave completed; false while restaging and during teardown
-	applied          atomic.Bool                  // an Apply wave has returned, successfully or not
+	live             atomic.Pointer[health.Probe]   // last Stage wave outcome, served on /healthz
+	staged           atomic.Bool                    // latest Stage wave completed; false while restaging and during teardown
+	applied          atomic.Bool                    // an Apply wave has returned, successfully or not
+	nicStatus        atomic.Pointer[string]         // what the node does about an ignored NIC declaration, if one was
+	pciDomains       atomic.Pointer[PCIDomainState] // what the node did about declared PCI domains its host uses, last reconcile
+	rdmaSource       atomic.Pointer[string]         // where the node's RDMA devices come from, as last reported
+	events           Events
 
 	// Daemons launch into this group from reconcile but bind to supervisorCtx,
 	// so they outlive the reconcile that started them.
@@ -54,7 +59,44 @@ type Config struct {
 	Log             *zap.Logger
 	ShutdownTimeout time.Duration
 	StagingLockPath string
+	// Events records what an operator should see on the node agent's pod.
+	// Nil records nothing.
+	Events Events
+	// Board holds the components of fail-open surfaces, which Readiness
+	// shows without failing; the parts that set them get it at
+	// construction. Nil gives the agent a board of its own.
+	Board *health.Board
 }
+
+// Events records Kubernetes Events on the node agent's pod.
+type Events interface {
+	Warning(reason, message string)
+	Normal(reason, message string)
+}
+
+// Event reasons the agent records.
+const (
+	ReasonNICDeclarationIgnored  = "NICDeclarationIgnored"
+	ReasonNICDeclarationResolved = "NICDeclarationResolved"
+	// ReasonPCIDomainRemapped: a declared PCI domain renders as a free one
+	// because the host uses it.
+	ReasonPCIDomainRemapped = "PCIDomainRemapped"
+	// ReasonPCIDomainClash: the node renders a PCI domain the host uses, as
+	// no free domain fits or the host took it while the node ran.
+	ReasonPCIDomainClash = "PCIDomainClash"
+	// ReasonHostNICVisible: a host Mellanox NIC sits in a declared PCI
+	// domain, so a consumer of a merged /sys sees it beside the simulated
+	// NICs.
+	ReasonHostNICVisible = "HostNICVisible"
+	// ReasonRDMASourceSelected: the node's RDMA devices now come from
+	// another source (State.RDMASource).
+	ReasonRDMASourceSelected = "RDMASourceSelected"
+)
+
+type noEvents struct{}
+
+func (noEvents) Warning(string, string) {}
+func (noEvents) Normal(string, string)  {}
 
 // New returns an Agent from cfg.
 func New(cfg Config) *Agent {
@@ -69,7 +111,15 @@ func New(cfg Config) *Agent {
 		shutdownTimeout:  cfg.ShutdownTimeout,
 		stagingLockPath:  cfg.StagingLockPath,
 		enrichRetryFirst: enrichRetryFirst,
+		events:           cfg.Events,
+		board:            cfg.Board,
 		started:          make(map[string]bool),
+	}
+	if a.board == nil {
+		a.board = health.NewBoard()
+	}
+	if a.events == nil {
+		a.events = noEvents{}
 	}
 	a.setLive(health.OK())
 	return a
@@ -113,8 +163,20 @@ func (a *Agent) Readiness() health.Probe {
 		if !ready {
 			probe.OK = false
 		}
-		probe.Components[sim.Name()] = health.Probe{OK: ready}
+		component := health.Probe{OK: ready}
+		if r, ok := sim.(Reasoner); ok {
+			component.Reason = r.Reason()
+		}
+		probe.Components[sim.Name()] = component
 	}
+	// A bad NIC declaration degrades the node rather than failing it: its GPUs
+	// still serve, so readiness stays up and says what the node does instead.
+	if status := a.nicStatus.Load(); status != nil && *status != "" {
+		probe.Components[NICsComponent] = health.Probe{OK: true, Reason: *status}
+	}
+	// Fail-open surfaces, such as pci-domains, say whether they are whole,
+	// never failing the probe.
+	a.board.Merge(&probe)
 	return probe
 }
 
@@ -235,8 +297,13 @@ func (a *Agent) requeues(ctx context.Context) <-chan struct{} {
 // starts (or reloads) the daemons, then runs Apply on all appliers in parallel.
 //
 // Stage holds the staging lock while replacing the tree NRI injects,
-// while the daemons and Apply publish nothing NRI reads when it decides.
+// while the daemons and Apply publish nothing NRI reads when it decides,
+// except sysoverlay's layer, which it changes only in place and serves only
+// once its marker is written.
 func (a *Agent) reconcile(ctx context.Context, state *State) error {
+	a.reportNICs(state)
+	a.reportPCIDomains(state)
+	a.reportRDMASource(state)
 	if err := a.withStagingLock(ctx, func() error {
 		return a.stage(ctx, state)
 	}); err != nil {
@@ -245,7 +312,9 @@ func (a *Agent) reconcile(ctx context.Context, state *State) error {
 	// Open the gate only after the lock is released, so NRI can always take its
 	// shared side once /stagedz passes. Apply publishes nothing NRI needs: the
 	// cri simulator withdraws NRI's CDI spec during Stage, and NRI falls back to
-	// raw device nodes until Apply republishes it. A failed Apply is not retried
+	// raw device nodes until Apply republishes it; sysoverlay's marker is
+	// missing until its layer is whole, and NRI serves the node's /sys until
+	// then. A failed Apply is not retried
 	// until the state changes, so it must not keep the gate shut.
 	a.staged.Store(true)
 
@@ -345,9 +414,10 @@ func (a *Agent) stage(ctx context.Context, state *State) error {
 	return nil
 }
 
-// supervise launches each Daemon's Run once and delivers later States via
-// Reload. Once, because a daemon owns a socket or port that a second instance
-// would fight over rather than converge with.
+// supervise launches each Daemon's Run once, after its Start if it has one,
+// and delivers later States via Reload. Once, because a daemon owns a socket
+// or port that a second instance would fight over rather than converge with.
+// Start and Reload run here, before the Apply wave; Run runs on its own.
 func (a *Agent) supervise(ctx context.Context, state *State) {
 	for _, sim := range a.simulators {
 		d, ok := sim.(Daemon)
@@ -366,6 +436,12 @@ func (a *Agent) supervise(ctx context.Context, state *State) {
 
 		a.started[sim.Name()] = true
 		a.log.Info("starting simulator daemon", zap.String("simulator", sim.Name()))
+		if s, ok := sim.(DaemonStarter); ok {
+			// Non-fatal, as a failed Reload is: Run still starts.
+			if err := s.Start(ctx, state); err != nil {
+				a.log.Error("daemon start failed", zap.String("simulator", sim.Name()), zap.Error(err))
+			}
+		}
 		a.supervisor.Go(func() error {
 			if err := d.Run(a.supervisorCtx); err != nil {
 				a.log.Error("simulator daemon exited", zap.String("simulator", sim.Name()), zap.Error(err))
@@ -416,4 +492,97 @@ func applierName(a Applier) string {
 		return n.Name()
 	}
 	return fmt.Sprintf("%T", a)
+}
+
+// reportNICs publishes what the node does about its NIC declaration on
+// /readyz, and logs and records an Event when that changes, so a bad edit is
+// reported once rather than on every reconcile.
+func (a *Agent) reportNICs(state *State) {
+	status := state.NICStatus()
+	prev := a.nicStatus.Swap(&status)
+	switch {
+	case prev != nil && *prev == status:
+	case status != "":
+		a.log.Error(status)
+		a.events.Warning(ReasonNICDeclarationIgnored, status)
+	case prev != nil && *prev != "":
+		a.log.Info("NIC declaration resolved")
+		a.events.Normal(ReasonNICDeclarationResolved, "NIC declaration resolved")
+	}
+}
+
+// NICsComponent is the /readyz component that says why the node ignored its
+// NIC declaration, present only while it does.
+const NICsComponent = "nics"
+
+// PCIDomainsComponent is the /readyz component that reports the node's PCI
+// domain moves.
+const PCIDomainsComponent = "pci-domains"
+
+// reportPCIDomains publishes what the node did about declared PCI domains its
+// host uses on /readyz, where a clash degrades the component, never the probe
+// (fail open), and logs and records an Event for each remap or
+// problem the previous State didn't have, so each is reported once.
+func (a *Agent) reportPCIDomains(state *State) {
+	cur := state.PCIDomains
+	a.board.Set(PCIDomainsComponent, cur.Status())
+	prev := a.pciDomains.Swap(&cur)
+	if prev == nil {
+		prev = &PCIDomainState{}
+	}
+	for _, r := range cur.Remaps {
+		if !slices.ContainsFunc(prev.Remaps, func(p PCIDomainRemap) bool { return p.From == r.From && p.To == r.To }) {
+			a.log.Info(r.Message())
+			a.events.Normal(ReasonPCIDomainRemapped, r.Message())
+		}
+	}
+	for _, p := range cur.Problems {
+		if !slices.ContainsFunc(prev.Problems, p.same) {
+			a.log.Warn(p.Message)
+			a.events.Warning(p.Reason, p.Message)
+		}
+	}
+}
+
+// RDMASourceComponent is the /readyz component that names where the node's
+// RDMA devices come from. It never fails: its reason is the source.
+const RDMASourceComponent = "rdma-source"
+
+// rdmaSourceMessage says where the node's RDMA devices come from, or why it
+// shows none.
+func rdmaSourceMessage(state *State) string {
+	switch {
+	case state.RDMASource != RDMASourceNICSlots && !state.NodeShape.Network.IBEnabled:
+		return "the node shows no RDMA devices: the profile's infiniband block is off"
+	case state.RDMASource != RDMASourceNICSlots:
+		return "RDMA devices come from the profile's infiniband block (legacy)"
+	case state.RDMAOff:
+		return "the node shows no RDMA devices: the InfiniBand mock tier is off"
+	case len(state.NICs.Devices) == 0:
+		return "the node shows no RDMA devices: its NIC slots declare none"
+	case state.NodeShape.Network.IBEnabled:
+		return "RDMA devices come from the profile's NIC slots; its infiniband block is ignored"
+	default:
+		return "RDMA devices come from the profile's NIC slots"
+	}
+}
+
+// reportRDMASource publishes the node's RDMA source on /readyz, and logs and
+// records an Event when the source or its message differs from the previous
+// State's, the first included: a node that stays on its NIC slots but stops
+// showing RDMA devices gets an Event saying why. The agent's rdmasource
+// enricher sets a source on every State, gate on or off; a State without one
+// (no such enricher) reports nothing.
+func (a *Agent) reportRDMASource(state *State) {
+	cur := state.RDMASource
+	if cur == "" {
+		return // no rdmasource enricher
+	}
+	a.board.Set(RDMASourceComponent, health.Probe{OK: true, Reason: cur})
+	msg := rdmaSourceMessage(state)
+	if prev := a.rdmaSource.Swap(&msg); prev != nil && *prev == msg {
+		return
+	}
+	a.log.Info(msg, zap.String("rdma_source", cur))
+	a.events.Normal(ReasonRDMASourceSelected, msg)
 }

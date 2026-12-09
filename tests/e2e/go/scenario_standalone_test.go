@@ -60,6 +60,7 @@ var _ = Describe("nvml-mock standalone", Ordered, func() {
 
 			BeforeAll(func(ctx SpecContext) {
 				p, pod, _ = setupStandaloneProfile(ctx, h, name)
+				p = withRenderedNICs(ctx, h, p)
 			})
 
 			It("publishes profile ConfigMaps in the fake-GPU-operator's discovery shape", Label("fgo"), func(ctx SpecContext) {
@@ -199,7 +200,7 @@ var _ = Describe("nvml-mock standalone", Ordered, func() {
 				// say whether any memory is protected. Every real board answers
 				// 0 MiB there, CC-capable or not, so the expectation is the same
 				// on every selected profile rather than derived from it.
-				nvidiasmi.ConfComputeMemory(ctx, h.Kube, pod)
+				nvidiasmi.CoCoMemory(ctx, h.Kube, pod)
 			})
 
 			It("reports no S-class units via nvidia-smi -q -u", Label("nvidia-smi"), func(ctx SpecContext) {
@@ -278,6 +279,14 @@ var _ = Describe("nvml-mock standalone", Ordered, func() {
 				assertions.NVLink(ctx, h.Kube, pod, p)
 			})
 
+			It("prints the captured tray's nvidia-smi topo -m, NICs included", Label("nvidia-smi", "topo-nics"), func(ctx SpecContext) {
+				// #1433: on a profile whose NIC slots lay out a captured tray,
+				// mock NVML answers every GPU-NIC and NIC-NIC cell from the
+				// rendered PCI tree. Skips on other profiles and with the
+				// NodeNetworkSurfaces gate off.
+				assertTopoMatchesCapture(ctx, h, pod, p)
+			})
+
 			It("exposes the InfiniBand mock", Label("ib"), func(ctx SpecContext) {
 				assertions.IBStat(ctx, h.Kube, pod, p)
 				if p.IBEnabled() {
@@ -297,12 +306,31 @@ var _ = Describe("nvml-mock standalone", Ordered, func() {
 			})
 
 			It("renders the PCI sysfs topology", Label("pcisysfs"), func(ctx SpecContext) {
+				nicFunctions, nicRoots := nicPCI(renderedNICs(ctx, h, name))
 				assertions.PCISysfs(ctx, h.Kube, pod,
-					p.ExpectedGPUs(), p.ExpectedPCIBridges(), p.ExpectedPCIRoots())
+					p.ExpectedGPUs(), p.ExpectedPCIBridges(), nicFunctions, p.ExpectedPCIRoots()+nicRoots)
+				assertions.PCIDriverLinks(ctx, h.Kube, pod, assertions.PCIDevicesDir, nicFunctions,
+					config.NodeNetworkSurfaces())
+			})
+
+			It("renders the PCI tree off the domains the host uses", Label("pcisysfs", "pci-domains"), func(ctx SpecContext) {
+				requirePCIDomainsMoved(ctx, h, pod)
+			})
+
+			It("renders each NIC below its PCIe switch port, with its VPD", Label("pcisysfs", "nic-pci"), func(ctx SpecContext) {
+				requireNICsBelowTheirParents(ctx, h, pod)
+			})
+
+			It("renders each NIC's RDMA device, netdev and LLDP neighbor on its function", Label("nic", "nic-surfaces"), func(ctx SpecContext) {
+				requireNICSurfaces(ctx, h, name)
 			})
 
 			It("renders the kernel-module surface", Label("kmod"), func(ctx SpecContext) {
-				assertions.KernelModules(ctx, h.Kube, pod, p.IBEnabled())
+				assertions.KernelModules(ctx, h.Kube, pod, p.RDMAFabric())
+			})
+
+			It("resolves the profile's NIC declaration on every node", Label("nic"), func(ctx SpecContext) {
+				waitNoNICError(ctx, h)
 			})
 
 			It("performs cross-node ibping + iblinkinfo", Label("ibping"), func(ctx SpecContext) {
@@ -319,7 +347,7 @@ var _ = Describe("nvml-mock standalone", Ordered, func() {
 					Skip("InfiniBand disabled for profile " + name)
 				}
 				server, client := ibPodPair(ctx, h)
-				assertions.IBNetDiscover(ctx, h.Kube, server, client, p, ibFabricRetries, ibFabricRetrySleep)
+				assertions.IBNetDiscover(ctx, h.Kube, server, client, ibRemotePods(ctx, h, server), p, ibFabricRetries, ibFabricRetrySleep)
 				assertions.SMInfo(ctx, h.Kube, server, client, p, ibFabricRetries, ibFabricRetrySleep)
 			})
 

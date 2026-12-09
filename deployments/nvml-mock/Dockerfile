@@ -51,14 +51,86 @@ RUN make build
 # (MEP-0006): the runtime, its CDI hook and nvidia-ctk, taken from the toolkit's
 # own image. Its rpm tree is built on CentOS 7, so the binaries need glibc 2.17
 # or later on the host. Pinned by the multi-architecture index digest.
-FROM nvcr.io/nvidia/k8s/container-toolkit:v1.19.1@sha256:c927adbc9b7755c5cb90022fdcc5c1295f5fe5fe1f38200a2dc65e85632b029c AS container-toolkit
+FROM nvcr.io/nvidia/k8s/container-toolkit:v1.20.2@sha256:58b5a82a618b531747e7c287c91a6c9f346de108fb935050ce356acdacbbc57d AS container-toolkit
+
+# lldpd for the node's LLDP neighbors (docs/components/node-daemon.md#lldp-neighbors).
+# The release is a contract with readers' lldpcli, and bookworm's 1.0.16 can't
+# talk to the 1.0.18 that Ubuntu 24.04 ships, so the image builds 1.0.18 from
+# Debian trixie's source package, which apt verifies against trixie's signed
+# Release file, on the runtime's own bookworm base. No SNMP or XML: only
+# libevent, libcap and libbsd, about 2 MB. It takes trixie's current
+# revision of 1.0.18, so a Debian update of the package doesn't break the
+# build, and fails if trixie moves to another release.
+FROM debian:trixie-slim AS lldpd-source
+ARG LLDPD_VERSION=1.0.18
+RUN set -eux; \
+    sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends dpkg-dev; \
+    mkdir /work; cd /work; \
+    apt-get source --only-source lldpd/trixie; \
+    mv "lldpd-${LLDPD_VERSION}" /src
+
+FROM debian:bookworm-slim AS lldpd
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends gcc libc6-dev make pkg-config libevent-dev libcap-dev libbsd-dev
+COPY --from=lldpd-source /src /src
+WORKDIR /src
+RUN set -eux; \
+    ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
+        --without-snmp --without-xml --without-readline --without-seccomp \
+        --with-privsep-user=_lldpd --with-privsep-group=_lldpd --with-privsep-chroot=/run/lldpd \
+        --disable-shared --enable-static; \
+    make -j"$(nproc)"; \
+    make install DESTDIR=/out; \
+    install -D -m 0644 debian/copyright /out/usr/share/doc/lldpd/copyright; \
+    /out/usr/sbin/lldpd -v
+
+# rdma-core for the verbs and InfiniBand tools and the mlx5 provider. bookworm
+# ships 44, whose libmlx5 predates ConnectX-9 (15b3:1025, first listed in
+# 54.0), so libibverbs drops a ConnectX-9 it cannot match to a provider and
+# ibv_devinfo lists none of the ConnectX-9 on a vrnvl72 node. 55.0 is the last
+# release before 56.0, from which libibmad sends SMPs only through a port with
+# its SM enabled: a multi-plane InfiniBand port has its SM disabled and leaves
+# that to SMI plane devices Mokka doesn't render yet (#1553), so iblinkinfo,
+# ibnetdiscover and sminfo would fail on gb300. This builds the pinned upstream
+# release on the runtime's own bookworm base, so the tools keep bookworm's
+# glibc floor: the node agent injects them into workload pods, where they run
+# on the workload image's glibc (build/bundle-ib-tools.sh). The tag is signed
+# by the rdma-core maintainers; the checksum pins the release tarball. No
+# pyverbs, man pages or static libraries.
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS rdma-core
+ARG RDMA_CORE_VERSION=55.0
+ARG RDMA_CORE_SHA256=6f8b97267807cdae54845f542ee3d75de80fdc24fe2632f5db1573ecef132d0f
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev cmake ninja-build \
+        pkg-config python3 libnl-3-dev libnl-route-3-dev; \
+    curl -fsSL -o /tmp/rdma-core.tar.gz \
+        "https://github.com/linux-rdma/rdma-core/releases/download/v${RDMA_CORE_VERSION}/rdma-core-${RDMA_CORE_VERSION}.tar.gz"; \
+    echo "${RDMA_CORE_SHA256}  /tmp/rdma-core.tar.gz" | sha256sum -c -; \
+    mkdir /src; \
+    tar -xzf /tmp/rdma-core.tar.gz -C /src --strip-components=1; \
+    cmake -S /src -B /build -GNinja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR="lib/$(gcc -print-multiarch)" \
+        -DCMAKE_INSTALL_SYSCONFDIR=/etc -DCMAKE_INSTALL_RUNDIR=/run \
+        -DNO_PYVERBS=1 -DNO_MAN_PAGES=1 -DENABLE_STATIC=0; \
+    ninja -C /build; \
+    DESTDIR=/out ninja -C /build install; \
+    # Only the tools, libraries, providers and their config reach the image:
+    # no headers, service units, udev rules or module options. \
+    rm -rf /out/usr/include /out/usr/lib/*/pkgconfig /out/usr/lib/systemd /out/usr/lib/sysusers.d \
+        /out/usr/lib/udev /out/etc/init.d /out/etc/modprobe.d; \
+    for f in /src/COPYING.*; do install -D -m 0644 "$f" "/out/usr/share/doc/rdma-core/$(basename "$f")"; done; \
+    LD_LIBRARY_PATH="/out/usr/lib/$(gcc -print-multiarch)" /out/usr/sbin/ibstat -V
 
 # Every nvidia-smi the image ships, one per driver branch, each in a directory
 # named after the driver it came from (/out/<version>/nvidia-smi). A real node's
 # nvidia-smi always comes with its driver, and the NVML field ids and NVLink
 # count it reads changed between branches, so the node agent stages the one
 # matching the profile's driver (internal/agent/gpudriver/nvidia_smi.go).
-FROM debian:bookworm-slim AS nvidia-smi
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS nvidia-smi
 ARG TARGETARCH
 # 580 from NVIDIA's CUDA repository (Ubuntu 22.04: glibc 2.35, runs on
 # bookworm). It renders the full GB200/GB300 NVLink5 surface (`nvlink
@@ -121,7 +193,7 @@ RUN set -eux; \
     # CDI-injected /usr/bin/.
     for smi in /out/*/nvidia-smi; do patchelf --set-rpath '$ORIGIN/../lib64' "${smi}"; done
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG TARGETARCH
 COPY --from=nvidia-smi /out/ /usr/local/libexec/nvml-mock/nvidia-smi/
 COPY --from=container-toolkit \
@@ -141,7 +213,13 @@ COPY --from=builder /src/dist/nvml-mock-ctl /usr/local/bin/nvml-mock-ctl
 COPY --from=builder /src/dist/check-fabric     /usr/local/bin/check-fabric
 COPY --from=builder /src/dist/node-agent /usr/local/bin/node-agent
 COPY --from=builder /src/dist/mokka-kubelet-helper /usr/local/bin/mokka-kubelet-helper
+# Static: the node agent installs it on the node, and the container runtime
+# runs it there, outside this image.
+COPY --from=builder /src/dist/mokka-procfs-hook /usr/local/bin/mokka-procfs-hook
 COPY --from=builder /src/dist/nvidia-imex-shim /usr/local/bin/nvidia-imex-shim
+COPY --from=lldpd /out/usr/sbin/lldpd /out/usr/sbin/lldpcli /usr/sbin/
+COPY --from=lldpd /out/usr/share/doc/lldpd/copyright /usr/share/doc/lldpd/copyright
+COPY --from=rdma-core /out/ /
 # Build-time only: it needs ldd and patchelf, both purged from the final image.
 COPY deployments/nvml-mock/build/bundle-ib-tools.sh /usr/local/bin/bundle-ib-tools.sh
 RUN set -eux; \
@@ -149,11 +227,15 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends ca-certificates patchelf \
         pciutils \
         kmod \
-        infiniband-diags rdma-core ibverbs-utils ibverbs-providers; \
+        libnl-3-200 libnl-route-3-200 \
+        libevent-2.1-7 libcap2 libbsd0; \
+    # lldpd drops privileges to _lldpd in a chroot at /run/lldpd. \
+    useradd --system --user-group --home-dir /run/lldpd --shell /usr/sbin/nologin _lldpd; \
+    mkdir -p /run/lldpd; \
     # libibverbs prints "couldn't open config directory '/etc/libibverbs.d'"
-    # when the dir is missing. ibverbs-providers ships .driver files there,
+    # when the dir is missing. The rdma-core stage ships .driver files there,
     # but keep an explicit mkdir as a belt-and-braces guarantee so the
-    # warning never appears even if the providers package is purged. \
+    # warning never appears even if the providers are dropped. \
     mkdir -p /etc/libibverbs.d; \
     # The nvidia-smi on the image's own PATH is the oldest bundled one, as a
     # bare `docker run` gets. In the DaemonSet the node agent points it at the

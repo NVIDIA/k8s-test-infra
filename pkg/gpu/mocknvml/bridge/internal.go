@@ -41,10 +41,21 @@ extern unsigned int mockInternalFillProcessList(void* handle, void* buf, unsigne
 // below in Go). It returns NOT_SUPPORTED when the profile omits the host value.
 extern int mockInternalHostMaxPcieLinkGen(void* handle, unsigned int* value);
 
+extern nvmlReturn_t mockInternalGetSparseOperationMode(void* handle, unsigned int* mode);
+
 // Forward declarations of the vGPU lookups (defined below in Go). Both return 1
 // when the device is the kind the slot asks about, 0 otherwise.
 extern int mockInternalIsVgpuHost(void* handle);
 extern int mockInternalGuestLicenseState(void* handle, unsigned int* state);
+
+// Forward declaration of the `nvidia-smi topo -m` cell lookup (defined in
+// topo_matrix.go). Returns 1 and writes the level when it knows the pair.
+extern unsigned int mockInternalTopoMatrixLevel(char* busIdA, char* busIdB);
+
+// Forward declarations of the public excluded-device getters (defined in
+// drain.go), which answer the unlisted-GPU slots.
+extern nvmlReturn_t nvmlGetExcludedDeviceCount(unsigned int* deviceCount);
+extern nvmlReturn_t nvmlGetExcludedDeviceInfoByIndex(unsigned int index, nvmlExcludedDeviceInfo_t* info);
 
 // Forward declaration of the public persistence-mode setter (defined in device.go).
 extern nvmlReturn_t nvmlDeviceSetPersistenceMode(nvmlDevice_t device, nvmlEnableState_t mode);
@@ -72,6 +83,7 @@ static int isDebugEnabled() {
 // every slot its own trampoline and logging which slots each nvidia-smi view
 // hits (580.65.06).
 #define MOCK_SLOT_GPU_RESET 20
+#define MOCK_SLOT_TOPO_MATRIX_LEVEL 23
 #define MOCK_SLOT_VGPU_HOST 72
 #define MOCK_SLOT_DEVICE_HANDLE_BY_INDEX 81
 #define MOCK_SLOT_GUEST_LICENSE_STATE 189
@@ -79,6 +91,7 @@ static int isDebugEnabled() {
 #define MOCK_SLOT_PROCESS_LIST_FIRST 213
 #define MOCK_SLOT_PROCESS_LIST_LAST 215
 #define MOCK_SLOT_HOST_MAX_PCIE_LINK_GEN 230
+#define MOCK_SLOT_SPARSE_OPERATION_MODE 249
 #define MOCK_SLOT_SET_PERSISTENCE_MODE 251
 
 // The table holds MOCK_EXPORT_TABLE_SLOTS words: the size word, then one
@@ -89,16 +102,20 @@ static int isDebugEnabled() {
 
 // Entry points a 615 nvidia-smi calls past the end of the 580.65.06 table,
 // recovered the same way from 615.71.09. Every command that changes GPU state
-// counts unlisted GPUs first (270); `--gpu-reset` then allocates a group of the
+// counts unlisted GPUs first (270) and reads each one (271); `--gpu-reset` then allocates a group of the
 // GPUs it took through slots 20 and 197 (272), runs it (273) and frees it
 // through slot 184.
 #define MOCK_SLOT_UNLISTED_GPU_COUNT 270
+#define MOCK_SLOT_UNLISTED_GPU_INFO 271
 #define MOCK_SLOT_RESET_GROUP_ALLOC 272
 #define MOCK_SLOT_RESET_GROUP_RUN 273
 
 // The versioned parameter blocks those entries take, tagged the way NVML tags
 // its versioned structs: version in the top byte, size in bytes below it.
 #define MOCK_UNLISTED_GPU_COUNT_V1 0x01000008u // { version, count }
+#define MOCK_UNLISTED_GPU_INFO_V1 0x01000048u  // { version, nvmlPciInfo_t }
+_Static_assert(sizeof(nvmlPciInfo_t) + sizeof(unsigned int) == (MOCK_UNLISTED_GPU_INFO_V1 & 0xFFFFFF),
+               "the unlisted-GPU info block is a version tag followed by nvmlPciInfo_t");
 #define MOCK_RESET_GROUP_RUN_V1 0x01000030u    // { version, pad, group, buf, buf, scope*, word }
 
 // The words of the run block, counted in pointers. Of everything the block
@@ -119,9 +136,24 @@ static nvmlReturn_t internalStubFunction(unsigned int slot, void* arg0, void* ar
     uintptr_t rawArg0 = (uintptr_t)arg0;
     uintptr_t rawArg2 = (uintptr_t)arg2;
 
+    // nvidia-smi 580.65.06 reads table byte offset 0x7c8 (slot 249),
+    // passing (device, unsigned int*), before rendering sparse_operation_mode.
+    // Its previous SUCCESS/zero fallback meant "Disabled", even when the
+    // profile declared no support. Handle this before the generic probe path
+    // so NULL outputs and invalid devices do not get acknowledged as success.
+    if (slot == MOCK_SLOT_SPARSE_OPERATION_MODE) {
+        return mockInternalGetSparseOperationMode(arg0, (unsigned int*)arg1);
+    }
+
     // Unlisted GPUs are GPUs the driver manages but does not enumerate:
-    // fn({ version, count }*). A 615 nvidia-smi stops at any error here, so
-    // the mock reports none, as a node without them does.
+    // fn({ version, count }*) and fn(index, { version, nvmlPciInfo_t }*). A 615
+    // nvidia-smi stops at any error here, and `--gpu-reset` prints one
+    // "Unlisted GPU <bus id> was successfully reset" line per entry. The mock's
+    // excluded GPUs are the ones the driver sees but NVML does not list, so
+    // both slots answer from the public excluded-device calls; a node without
+    // excluded GPUs reports none. Struct layouts were read off nvidia-smi 615's
+    // disassembly: the version tag is the struct size with version 1 in the
+    // top byte.
     if (slot == MOCK_SLOT_UNLISTED_GPU_COUNT) {
         unsigned int* block = (unsigned int*)arg0;
         if (block == NULL || block[0] != MOCK_UNLISTED_GPU_COUNT_V1) {
@@ -131,11 +163,26 @@ static nvmlReturn_t internalStubFunction(unsigned int slot, void* arg0, void* ar
             }
             return NVML_ERROR_ARGUMENT_VERSION_MISMATCH;
         }
-        block[1] = 0;
+        nvmlReturn_t ret = nvmlGetExcludedDeviceCount(&block[1]);
         if (isDebugEnabled()) {
-            fprintf(stderr, "[C-STUB] slot %u unlisted GPU count -> 0\n", slot);
+            fprintf(stderr, "[C-STUB] slot %u unlisted GPU count -> %u (ret=%d)\n", slot, block[1], ret);
         }
-        return NVML_SUCCESS;
+        return ret;
+    }
+    if (slot == MOCK_SLOT_UNLISTED_GPU_INFO) {
+        unsigned int* req = (unsigned int*)arg1;
+        if (req == NULL || req[0] != MOCK_UNLISTED_GPU_INFO_V1) {
+            return NVML_ERROR_ARGUMENT_VERSION_MISMATCH;
+        }
+        nvmlExcludedDeviceInfo_t info;
+        nvmlReturn_t ret = nvmlGetExcludedDeviceInfoByIndex((unsigned int)rawArg0, &info);
+        if (ret == NVML_SUCCESS) {
+            memcpy(&req[1], &info.pciInfo, sizeof(info.pciInfo));
+        }
+        if (isDebugEnabled()) {
+            fprintf(stderr, "[C-STUB] slot %u unlisted GPU %u -> ret=%d\n", slot, (unsigned int)rawArg0, ret);
+        }
+        return ret;
     }
 
     // Reset group: fn(group* out, nvmlPciInfo_t* gpus, unsigned int count,
@@ -182,6 +229,18 @@ static nvmlReturn_t internalStubFunction(unsigned int slot, void* arg0, void* ar
                     slot, arg0, arg1, arg2, arg3);
         }
         return NVML_ERROR_NOT_SUPPORTED;
+    }
+
+    // A cell of `nvidia-smi topo -m`: fn(const char* busIdA, const char* busIdB,
+    // unsigned int* level), once per ordered pair of the GPUs and of the NICs
+    // nvidia-smi found under /sys/class/infiniband. Each bus ID is the busId
+    // field of nvidia-smi's record of the device; a NIC's has the 4-digit
+    // domain. The level is not nvmlGpuTopologyLevel_t; see
+    // engine.TopoMatrixLevel. nvidia-smi gives up on the whole matrix at any
+    // error, so a pair the mock cannot place reads SYS and still succeeds.
+    if (slot == MOCK_SLOT_TOPO_MATRIX_LEVEL && arg0 != NULL && arg1 != NULL && arg2 != NULL) {
+        *(unsigned int*)arg2 = mockInternalTopoMatrixLevel((char*)arg0, (char*)arg1);
+        return NVML_SUCCESS;
     }
 
     // Device index lookup: fn(unsigned int index, nvmlDevice_t* out, 0x22, ...).
@@ -357,6 +416,10 @@ static nvmlReturn_t internalStubFunction(unsigned int slot, void* arg0, void* ar
 // internal entry point nvidia-smi called instead of having to guess from the
 // argument shape. The 32x16 expansion is only a way to write 512 distinct
 // function bodies; slot number is hi*16 + lo, matching the table index.
+//
+// nvidia-smi does not ask how long the table is, so it must cover every slot
+// a supported release calls: 615 calls slot 256 from `-q`, and a 256-entry
+// table sent it through whatever followed the array in memory.
 #define MOCK_SLOT_STUB(hi, lo) \
     static nvmlReturn_t mockSlotStub_##hi##_##lo(void* a0, void* a1, void* a2, void* a3) { \
         return internalStubFunction(hi * 16 + lo, a0, a1, a2, a3); \
@@ -391,6 +454,11 @@ static nvmlReturn_t callSlotForTest(unsigned int slot, void* arg0, uintptr_t arg
     return internalStubFunction(slot, arg0, (void*)arg1, NULL, NULL);
 }
 
+// callTopoMatrixSlotForTest asks for one `topo -m` cell the way nvidia-smi does.
+static nvmlReturn_t callTopoMatrixSlotForTest(char* busIdA, char* busIdB, unsigned int* level) {
+    return internalStubFunction(MOCK_SLOT_TOPO_MATRIX_LEVEL, busIdA, busIdB, level, NULL);
+}
+
 static nvmlReturn_t hostMaxPcieLinkGenForTest(void* handle, unsigned int* value) {
     return internalStubFunction(MOCK_SLOT_HOST_MAX_PCIE_LINK_GEN, handle, value, NULL, NULL);
 }
@@ -398,6 +466,12 @@ static nvmlReturn_t hostMaxPcieLinkGenForTest(void* handle, unsigned int* value)
 // callSlot4ForTest makes an export-table call that takes all four arguments.
 static nvmlReturn_t callSlot4ForTest(unsigned int slot, void* arg0, void* arg1, uintptr_t arg2, uintptr_t arg3) {
     return internalStubFunction(slot, arg0, arg1, (void*)arg2, (void*)arg3);
+}
+
+// callSlotIndexForTest makes an export-table call whose first argument is an
+// index by value.
+static nvmlReturn_t callSlotIndexForTest(unsigned int slot, uintptr_t index, void* arg1) {
+    return internalStubFunction(slot, (void*)index, arg1, NULL, NULL);
 }
 */
 import "C"
@@ -434,6 +508,20 @@ func internalSlotReadForTest(slot uint, handle unsafe.Pointer) (uint32, nvml.Ret
 // use cgo.
 func internalSlotCallForTest(slot uint, handle unsafe.Pointer, arg1 uintptr) nvml.Return {
 	return nvml.Return(C.callSlotForTest(C.uint(slot), handle, C.uintptr_t(arg1)))
+}
+
+// topoMatrixLevelForTest asks for the `topo -m` cell between two bus IDs as
+// nvidia-smi does, with the output word prefilled, and returns the word as the
+// call left it.
+func topoMatrixLevelForTest(busA, busB string, prefill uint32) (uint32, nvml.Return) {
+	a, b := C.CString(busA), C.CString(busB)
+	defer C.free(unsafe.Pointer(a))
+	defer C.free(unsafe.Pointer(b))
+	out := (*C.uint)(C.malloc(C.size_t(unsafe.Sizeof(C.uint(0)))))
+	defer C.free(unsafe.Pointer(out))
+	*out = C.uint(prefill)
+	ret := nvml.Return(C.callTopoMatrixSlotForTest(a, b, out))
+	return uint32(*out), ret
 }
 
 func hostMaxPcieLinkGenForTest(handle unsafe.Pointer, initial uint32) (uint32, nvml.Return) {
@@ -483,9 +571,23 @@ func resetGroupRunForTest(version uint32, group uint64, scopePrefill uint32) (ui
 	return uint32(*scope), ret
 }
 
+// unlistedGPUInfoForTest reads unlisted GPU index through slot 271 as a 615
+// nvidia-smi does, with the block tagged version, and returns the bus id the
+// slot wrote.
+func unlistedGPUInfoForTest(index, version uint32) (string, nvml.Return) {
+	block := (*C.uint)(C.calloc(1, C.MOCK_UNLISTED_GPU_INFO_V1&0xffffff))
+	defer C.free(unsafe.Pointer(block))
+	*block = C.uint(version)
+	ret := nvml.Return(C.callSlotIndexForTest(C.MOCK_SLOT_UNLISTED_GPU_INFO,
+		C.uintptr_t(index), unsafe.Pointer(block)))
+	pci := (*C.nvmlPciInfo_t)(unsafe.Add(unsafe.Pointer(block), unsafe.Sizeof(C.uint(0))))
+	return C.GoString(&pci.busId[0]), ret
+}
+
 // The 615 entry points and their parameter-block tags, for the tests.
 const (
 	unlistedGPUCountSlotForTest = C.MOCK_SLOT_UNLISTED_GPU_COUNT
+	unlistedGPUInfoV1ForTest    = C.MOCK_UNLISTED_GPU_INFO_V1
 	resetGroupAllocSlotForTest  = C.MOCK_SLOT_RESET_GROUP_ALLOC
 	unlistedGPUCountV1ForTest   = C.MOCK_UNLISTED_GPU_COUNT_V1
 	resetGroupRunV1ForTest      = C.MOCK_RESET_GROUP_RUN_V1
@@ -525,6 +627,22 @@ func mockInternalHostMaxPcieLinkGen(handle unsafe.Pointer, value *C.uint) C.int 
 	}
 	*value = C.uint(gen)
 	return C.NVML_SUCCESS
+}
+
+//export mockInternalGetSparseOperationMode
+func mockInternalGetSparseOperationMode(handle unsafe.Pointer, mode *C.uint) C.nvmlReturn_t {
+	if mode == nil {
+		return C.NVML_ERROR_INVALID_ARGUMENT
+	}
+	dev := engine.GetEngine().LookupConfigurableDevice(handle)
+	if dev == nil {
+		return C.NVML_ERROR_INVALID_ARGUMENT
+	}
+	state, ret := dev.GetSparseOperationMode()
+	if ret == nvml.SUCCESS {
+		*mode = C.uint(state)
+	}
+	return toReturn(ret)
 }
 
 // mockInternalIsVgpuHost reports whether the GPU runs the vGPU manager.

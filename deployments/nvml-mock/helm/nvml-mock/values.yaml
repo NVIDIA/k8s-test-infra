@@ -118,6 +118,19 @@ gpu:
     instances: []
     guest: {}
 
+  # Confidential Computing simulation for the whole node. Non-empty fields
+  # overlay the profile's top-level confidential_compute block. "on" and
+  # "devtools" need Hopper or newer; Protected PCIe needs Hopper with CC off,
+  # NVLE Blackwell or newer with CC on or devtools.
+  # Behaviour and the full block: docs/configuration.md#confidential-computing.
+  confidentialCompute:
+    # -- Confidential Computing mode: "" (the profile's), off, on or devtools.
+    mode: ""
+    # -- Multi-GPU protection: "" (the profile's), none, protected_pcie (Hopper, CC off) or nvle (Blackwell or newer, CC on or devtools).
+    multiGpuMode: ""
+    # -- CPU CC capability: "" (the profile's, default none), none, amd_sev, intel_tdx, amd_sev_snp or amd_snp_vtom.
+    cpuCaps: ""
+
 image:
   # -- Container image repository for the node agent.
   repository: ghcr.io/nvidia/nvml-mock
@@ -185,6 +198,13 @@ nodeAgent:
     level: info    # debug | info | warn | error
     # -- Log encoding for the node agent.
     format: json   # json | plain
+  # On a profile with NIC slots, while the NodeNetworkSurfaces feature gate is
+  # on, the node agent runs an lldpd 1.0.18 in the node's network namespace
+  # that lists each simulated Ethernet port's switch. Its socket is
+  # /run/nvml-mock/lldpd/lldpd.socket on the node, owned by root, mode 0660.
+  lldp:
+    # -- Numeric group of the node's lldpd socket, for a non-root reader that adds it to its `supplementalGroups`; 0 lets only root use it.
+    socketGroup: 0
   # On Kubernetes 1.29+, enabling NRI gates plugin startup on the node agent's
   # /startedz endpoint until its first Stage and Apply waves complete. Kubernetes runs no
   # liveness probe until then, so this is also how long a node agent whose
@@ -198,6 +218,15 @@ nodeAgent:
     # TODO: remove the flag and make it on by default
     # -- Announce injected Xids through the host kernel log.
     enabled: false
+  # With NodeNetworkSurfaces on, a profile that declares NIC slots and NRI,
+  # the node agent loads ib_core and ib_uverbs on a node whose kernel has no
+  # /sys/class/infiniband or infiniband_verbs, such as a cloud VM without
+  # RDMA hardware, so selected containers see the simulated RDMA classes.
+  # It reads the node's /lib/modules and never unloads them: they stay
+  # loaded after an uninstall.
+  rdmaModules:
+    # -- Load the RDMA kernel modules a node lacks for the simulated RDMA classes.
+    load: true
   # Sets up each node's container runtime for the mock GPUs (MEP-0006): installs
   # the NVIDIA container runtime and its CDI hook, and registers them as the
   # default `nvidia` handler in CDI mode, so a pod with NVIDIA_VISIBLE_DEVICES
@@ -391,6 +420,14 @@ nri:
   imexChannelAnnotation: nvml-mock.nvidia.com/imex-channels
   # -- Namespaces excluded from NRI injection.
   excludedNamespaces: []
+  # Node daemons that read the node through a hostPath /sys and opt in get the
+  # simulated node. See docs/components/nri-plugin.md#node-daemons-that-read-the-node.
+  hostSys:
+    # -- Kubernetes label selectors (matchLabels, matchExpressions) for pods
+    # selected as if they carried `nvml-mock.nvidia.com/host-sys: "true"`, for
+    # charts that cannot add it. The label set to "false" still keeps a pod out.
+    # Empty selects none. Example: `[{matchLabels: {app.kubernetes.io/name: node-inventory}}]`.
+    podSelectors: []
   # -- NRI plugin resource requests; limits are unset by default.
   # Requests only: the plugin runs on every node by default, and no limit is set
   # until its usage under load has been measured.
@@ -531,6 +568,26 @@ infiniband:
       # -- Namespaces besides the release's whose nvml-mock pods may reach the port, for a fleet split across namespaces. Empty admits the release's namespace only, which keeps OVN-Kubernetes from re-listing every Pod in the cluster on each Pod event.
       peerNamespaces: []
 
+# NICs as data (MEP-0016). A GPU profile that has captured NICs (gb300,
+# vrnvl72) declares them as NIC slots: each slot names an SNICProfile, a NIC
+# model in the chart's profiles/nics/ directory, and places its PCI devices.
+# The chart appends the profiles the slots name, and the configuration choices,
+# to the node agent's config document. Profiles without slots keep their
+# infiniband block.
+nics:
+  # -- NIC slots that replace the GPU profile's, for a platform the profile doesn't describe. Same schema as `nics.slots` in profiles/gb300.yaml. Setting them also drops the profile's `nics.rootPorts` and `nics.gpuParents`, whose addresses belong to its own slots.
+  slots: []
+  # -- PCIe root ports for `nics.slots`, which their devices and switch ports name as parents. Same schema as `nics.rootPorts` in profiles/gb300.yaml.
+  rootPorts: []
+  # -- Where each GPU sits for `nics.slots`, by GPU index: a root port or a NIC switch port, for example `{0: "0008:05:00.0"}`. A GPU left out has no parent.
+  gpuParents: {}
+  # -- The configuration NIC slots run, as an SGPUInventory's `nicConfigurations` select it: each entry names `slots` and one `configuration` of their profile, and a slot appears in one entry at most. A slot no entry names runs its profile's default. For example `[{slots: [nic0, nic1, nic2, nic3], configuration: eth-multiplane}]` runs GB300's ConnectX-8 NICs on Ethernet.
+  configurations: []
+  # -- Changes to the GPU profile's `software.rdma`, merged over it field by field: `umad`, `ipoib`, `umadMode` and `driverVersion`. For example `{ipoib: false}` keeps ib_ipoib unloaded on a profile that loads it.
+  rdma: {}
+  # -- SNICProfiles for NIC models the chart doesn't ship, in the schema of the files in profiles/nics/, `apiVersion` included. A name must not repeat a shipped profile's.
+  customProfiles: []
+
 imex:
   # Mock IMEX capability surface for the NVIDIA DRA driver's compute-domain
   # kubelet plugin. That plugin reads a device major for
@@ -538,9 +595,10 @@ imex:
   # there is no NVIDIA kernel module, so the entry is absent and the plugin
   # aborts with "error parsing '/proc/devices': unexpected regex match: []".
   #
-  # Multi-node NVLink profiles (nvlink.multi_node, such as gb200) render:
+  # Every profile renders what the kernel module registers on any node:
   #   <hostPath>/imex/proc-devices                       substitute /proc/devices
   #   <driverRoot>/proc/driver/nvidia/capabilities/...   fabric-imex-mgmt
+  # Multi-node NVLink profiles (nvlink.multi_node, such as gb200) also render:
   #   <driverRoot>/dev/nvidia-caps-imex-channels/channel0  channel device node
   #
   # Pair it with the DRA driver chart 0.5.0 or later, which runs its upstream
@@ -548,8 +606,7 @@ imex:
   #   --set altProcDevices=/var/lib/nvml-mock/imex/proc-devices
   #   --set resources.computeDomains.enabled=true
   #
-  # Other profiles render none of it. The settings below pick its device
-  # numbers.
+  # The settings below pick its device numbers.
   deviceNumbers:
     # Device majors advertised in the rendered proc-devices file. Defaults match
     # the DRA driver's own CI fixtures. They must differ from each other. A
@@ -645,6 +702,37 @@ integrations:
     profileLabels:
       # -- Additional label applied to generated fake-gpu-operator profiles.
       run.ai/gpu-profile: "true"
+
+# Run the rack-scoped watcher on a real node in a cluster with KWOK installed.
+kwok:
+  # -- Deploy the single KWOK data-plane replica.
+  enabled: false
+  # -- Image shared by KWOK workloads.
+  image:
+    repository: ghcr.io/nvidia/mokka-kwok
+    tag: ""  # Defaults to the chart appVersion.
+    digest: ""
+    pullPolicy: ""
+  dataPlane:
+    # -- Resource requests and limits for the KWOK data-plane container.
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+    # -- Additional Pod labels. The chart owns the name and instance labels.
+    podLabels: {}
+    # -- Placement settings for the data-plane Pod. It must run on a real Node.
+    nodeSelector: {}
+    affinity: {}
+    priorityClassName: ""
+    topologySpreadConstraints: []
+    tolerations: []
+    # -- Additional labels on the StatefulSet.
+    labels: {}
+    # -- Additional annotations on the StatefulSet.
+    annotations: {}
+    # -- Override individual container security settings.
+    securityContext: {}
 
 # Mokka Control Plane (MEP-0001). Defaults to disabled.
 controlPlane:

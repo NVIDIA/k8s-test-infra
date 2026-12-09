@@ -30,8 +30,14 @@ func setEnvironment(cfg Config, container Container, sel selection, adjustment *
 	}
 	if sel.infiniband {
 		env.setDefault("MOCK_IB", "full")
-		env.setDefault("MOCK_IB_ROOT", filepath.Join(cfg.ContainerOverlayPath, ibRelPath))
+		env.setDefault("MOCK_IB_ROOT", filepath.Join(cfg.ContainerOverlayPath, ibRelPath(cfg)))
 		env.setDefault("MOCK_IB_PING_SOCKET", filepath.Join(cfg.ContainerOverlayPath, "run/mock-ib.sock"))
+		// libibverbs finds its providers through /etc/libibverbs.d, a
+		// compile-time path the workload image owns and rarely ships. The
+		// staged mlx5 provider sits beside the staged libibverbs, which loads
+		// a provider named here from its own directory, so the HCAs enumerate
+		// in any image.
+		env.setDefault("RDMAV_DRIVERS", "mlx5")
 	} else {
 		// The IB shims are preloaded for GPU containers too; off makes them
 		// no-ops, so a GPU selection does not imply fabric access.

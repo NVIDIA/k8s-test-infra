@@ -96,13 +96,15 @@ const (
 // ResolvedLink is the derived per-(device,link) view used by all NVLink
 // getters. It is computed once from the adjacency configuration.
 type ResolvedLink struct {
-	Link       int
-	Active     bool
-	RemoteKind RemoteKind
-	RemoteBDF  string
-	RemotePeer int // device index when RemoteKind==RemoteGPU, else -1
-	Version    uint32
-	Caps       uint32 // bitmap indexed by nvml.NvLinkCapability
+	Link        int
+	Active      bool
+	RemoteKind  RemoteKind
+	RemoteBDF   string
+	RemotePeer  int    // device index when RemoteKind==RemoteGPU, else -1
+	RemotePort  uint32 // remote link/port id (NVML_FI_DEV_NVLINK_REMOTE_NVLINK_ID)
+	RemoteOnPCI bool   // true when a RemoteSwitch has a PCI device_id
+	Version     uint32
+	Caps        uint32 // bitmap indexed by nvml.NvLinkCapability
 
 	bwBytesSec uint64
 	seed       uint64
@@ -115,9 +117,10 @@ type ResolvedLink struct {
 // (they are what fake-fabricmanager manages) but are intentionally not
 // surfaced through the nvmlUnit* API, matching real GPU nodes.
 type NVSwitch struct {
-	Index int
-	BDF   string
-	UUID  string
+	Index    int
+	BDF      string
+	UUID     string
+	DeviceID uint32
 }
 
 const (
@@ -473,7 +476,7 @@ func (f *NodeFabric) resolveSwitches(yc *YAMLConfig) map[string]bool {
 	}
 	f.version = uint32(yc.NVLink.Version)
 	for si, sw := range yc.NVLink.Switches {
-		f.switches = append(f.switches, NVSwitch{Index: si, BDF: sw.BDF, UUID: sw.UUID})
+		f.switches = append(f.switches, NVSwitch{Index: si, BDF: sw.BDF, UUID: sw.UUID, DeviceID: sw.DeviceID})
 		if bdf := strings.ToLower(strings.TrimSpace(sw.BDF)); bdf != "" {
 			switchBDFs[bdf] = true
 		}
@@ -492,6 +495,53 @@ func orderedSwitchBDFs(switches []NVSwitchConfig) []string {
 		}
 	}
 	return out
+}
+
+type switchPortKey struct {
+	bdf  string
+	port int
+}
+
+// collectReservedSwitchPorts records every valid switch port explicitly
+// claimed by an active link targeting a PCI-visible switch so auto-expansion
+// skips those ports instead of colliding with them.
+func collectReservedSwitchPorts(deviceLinkCfgs [][]NVLinkLinkConfig, defaults NVLinkDefaults, bdfToIndex map[string]int, switchOnPCI map[string]bool) map[switchPortKey]bool {
+	reserved := map[switchPortKey]bool{}
+	for _, links := range deviceLinkCfgs {
+		for _, lc := range links {
+			if key, ok := reservedSwitchPort(lc, defaults, bdfToIndex, switchOnPCI); ok {
+				reserved[key] = true
+			}
+		}
+	}
+	return reserved
+}
+
+func linkIsActive(linkState, defaultState string) bool {
+	state := linkState
+	if state == "" {
+		state = defaultState
+	}
+	return state == "" || nvlinkStateActive(state)
+}
+
+func reservedSwitchPort(lc NVLinkLinkConfig, defaults NVLinkDefaults, bdfToIndex map[string]int, switchOnPCI map[string]bool) (switchPortKey, bool) {
+	if lc.RemotePort == nil || *lc.RemotePort < 0 || int64(*lc.RemotePort) > math.MaxUint32 {
+		return switchPortKey{}, false
+	}
+	if !linkIsActive(lc.State, defaults.State) {
+		return switchPortKey{}, false
+	}
+	swBDF := strings.ToLower(strings.TrimSpace(lc.RemotePCIBusID))
+	if !switchOnPCI[swBDF] {
+		return switchPortKey{}, false
+	}
+	kind := parseRemoteKind(lc.RemoteDeviceType)
+	_, isGPU := bdfToIndex[swBDF]
+	if kind == RemoteSwitch || (kind == RemoteNone && lc.RemoteIndex == nil && !isGPU) {
+		return switchPortKey{bdf: swBDF, port: *lc.RemotePort}, true
+	}
+	return switchPortKey{}, false
 }
 
 //nolint:cyclop // existing complexity; refactor deferred
@@ -533,6 +583,15 @@ func (f *NodeFabric) resolveLinks(yc *YAMLConfig, n int, bdfOfDev []string, bdfT
 		deviceLinkCfgs[0] = nv.Links
 	}
 
+	switchOnPCI := make(map[string]bool, len(f.switches))
+	for _, sw := range f.switches {
+		if sw.DeviceID != 0 {
+			if bdf := strings.ToLower(strings.TrimSpace(sw.BDF)); bdf != "" {
+				switchOnPCI[bdf] = true
+			}
+		}
+	}
+
 	// Auto-expand switch-attached links so the NV# matrix is fully populated
 	// for HGX/NVSwitch profiles without hand-authoring N*links_per_gpu YAML
 	// entries. A device with no explicit link list, on a profile that
@@ -542,6 +601,8 @@ func (f *NodeFabric) resolveLinks(yc *YAMLConfig, n int, bdfOfDev []string, bdfT
 	// so this yields NV{links_per_gpu} between every pair (GB200 -> NV18).
 	switchOrder := orderedSwitchBDFs(nv.Switches)
 	if len(switchOrder) > 0 && nv.LinksPerGPU > 0 {
+		reservedPorts := collectReservedSwitchPorts(deviceLinkCfgs, defaults, bdfToIndex, switchOnPCI)
+		nextSwitchPort := make(map[string]int, len(switchOrder))
 		want := min(nv.LinksPerGPU, f.LinkBound())
 		for i := range n {
 			if deviceLinkCfgs[i] != nil {
@@ -549,12 +610,22 @@ func (f *NodeFabric) resolveLinks(yc *YAMLConfig, n int, bdfOfDev []string, bdfT
 			}
 			synth := make([]NVLinkLinkConfig, want)
 			for k := range want {
-				synth[k] = NVLinkLinkConfig{
+				swBDF := switchOrder[k%len(switchOrder)]
+				cfg := NVLinkLinkConfig{
 					Link:             k,
 					State:            defaults.State,
 					RemoteDeviceType: "switch",
-					RemotePCIBusID:   switchOrder[k%len(switchOrder)],
+					RemotePCIBusID:   swBDF,
 				}
+				if switchOnPCI[swBDF] {
+					port := nextSwitchPort[swBDF]
+					for reservedPorts[switchPortKey{bdf: swBDF, port: port}] {
+						port++
+					}
+					nextSwitchPort[swBDF] = port + 1
+					cfg.RemotePort = &port
+				}
+				synth[k] = cfg
 			}
 			deviceLinkCfgs[i] = synth
 		}
@@ -562,8 +633,13 @@ func (f *NodeFabric) resolveLinks(yc *YAMLConfig, n int, bdfOfDev []string, bdfT
 
 	for i := range n {
 		for _, lc := range deviceLinkCfgs[i] {
-			rl := resolveLink(lc, defaults, uint32(nv.Version), bw, rate, defaults.CounterSeed, defaults.ErrorRate, bdfOfDev, bdfToIndex, switchBDFs)
+			rl := resolveLink(lc, defaults, uint32(nv.Version), bw, rate, defaults.CounterSeed, defaults.ErrorRate, bdfOfDev, bdfToIndex, switchBDFs, switchOnPCI)
 			f.links[i] = append(f.links[i], rl)
+			if lc.RemotePort != nil && (*lc.RemotePort < 0 || int64(*lc.RemotePort) > math.MaxUint32) {
+				f.warnings = append(f.warnings, fmt.Sprintf(
+					"device %d link %d: remote_port %d out of uint32 range, ignoring",
+					i, lc.Link, *lc.RemotePort))
+			}
 			if rl.Active && rl.RemoteBDF != "" && rl.RemoteKind != RemoteCPU &&
 				rl.RemoteKind != RemoteSwitch && rl.RemotePeer < 0 {
 				f.warnings = append(f.warnings, fmt.Sprintf(
@@ -575,7 +651,7 @@ func (f *NodeFabric) resolveLinks(yc *YAMLConfig, n int, bdfOfDev []string, bdfT
 }
 
 //nolint:cyclop // existing complexity; refactor deferred
-func resolveLink(lc NVLinkLinkConfig, defaults NVLinkDefaults, version uint32, bw uint64, rate float64, seed uint64, errRate float64, bdfOfDev []string, bdfToIndex map[string]int, switchBDFs map[string]bool) ResolvedLink {
+func resolveLink(lc NVLinkLinkConfig, defaults NVLinkDefaults, version uint32, bw uint64, rate float64, seed uint64, errRate float64, bdfOfDev []string, bdfToIndex map[string]int, switchBDFs, switchOnPCI map[string]bool) ResolvedLink {
 	state := lc.State
 	if state == "" {
 		state = defaults.State
@@ -621,19 +697,27 @@ func resolveLink(lc NVLinkLinkConfig, defaults NVLinkDefaults, version uint32, b
 		}
 	}
 
+	remoteOnPCI := kind == RemoteSwitch && switchOnPCI[strings.ToLower(remoteBDF)]
+	var remotePort uint32
+	if lc.RemotePort != nil && *lc.RemotePort >= 0 && int64(*lc.RemotePort) <= math.MaxUint32 {
+		remotePort = uint32(*lc.RemotePort)
+	}
+
 	return ResolvedLink{
-		Link:       lc.Link,
-		Active:     active,
-		RemoteKind: kind,
-		RemoteBDF:  remoteBDF,
-		RemotePeer: peer,
-		Version:    version,
-		Caps:       caps,
-		bwBytesSec: bw,
-		seed:       seed,
-		rate:       rate,
-		errSeed:    0,
-		errRate:    errRate,
+		Link:        lc.Link,
+		Active:      active,
+		RemoteKind:  kind,
+		RemoteBDF:   remoteBDF,
+		RemotePeer:  peer,
+		RemotePort:  remotePort,
+		RemoteOnPCI: remoteOnPCI,
+		Version:     version,
+		Caps:        caps,
+		bwBytesSec:  bw,
+		seed:        seed,
+		rate:        rate,
+		errSeed:     0,
+		errRate:     errRate,
 	}
 }
 

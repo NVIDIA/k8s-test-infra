@@ -4,14 +4,17 @@
 package pcibus
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcidomain"
 	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
 )
 
@@ -47,7 +50,7 @@ func stateWithTopology() *agent.State {
 
 func TestStage_RendersTopology(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Stage(t.Context(), stateWithTopology()))
 	require.False(t, sim.Ready(), "Stage does not publish the NFD feature file")
@@ -60,7 +63,7 @@ func TestStage_RendersTopology(t *testing.T) {
 
 func TestStage_NopWhenNoTopology(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 	state := &agent.State{} // no topology, no devices
 
 	require.NoError(t, sim.Stage(t.Context(), state))
@@ -73,25 +76,77 @@ func TestStage_NopWhenNoTopology(t *testing.T) {
 
 func TestStage_Idempotent(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 	state := stateWithTopology()
 
 	require.NoError(t, sim.Stage(t.Context(), state))
 	require.NoError(t, sim.Stage(t.Context(), state), "second Stage must not error")
 }
 
+// stateOnSecondSocket places one GPU behind pci0000:40 on NUMA node 1, so a
+// copy that defaults the root or the node to the first one is caught.
+func stateOnSecondSocket() *agent.State {
+	return &agent.State{
+		NodeShape: agent.NodeShape{
+			Topology: agent.PCIeTopology{
+				RootComplexes: []agent.RootComplex{
+					{ID: "pci0000:40", NUMANode: 1, DeviceBDFs: []string{"0000:4a:00.0"}},
+				},
+			},
+		},
+		Devices: []agent.DeviceSpec{
+			{Index: 0, PCIBusID: "0000:4a:00.0", PCIDeviceID: 0x233010DE, PCISubsystemID: 0x16C110DE},
+		},
+	}
+}
+
+// The DRA kubelet plugin mounts only the driver root and reads the tree from
+// $NVIDIA_DRA_SYSFS_ROOT through an os.DirFS, the access path this test takes.
+// It resolves the PCIe root from the BDF link's target and the NUMA node from
+// the file behind it (#1373).
+func TestStage_RendersTreeUnderDriverRoot(t *testing.T) {
+	h := testHost(t)
+	sim := New(h, Options{})
+
+	require.NoError(t, sim.Stage(t.Context(), stateOnSecondSocket()))
+
+	sysfs, ok := os.DirFS(h.RootPath("driver/sys")).(fs.ReadLinkFS)
+	require.True(t, ok)
+
+	target, err := fs.ReadLink(sysfs, "bus/pci/devices/0000:4a:00.0")
+	require.NoError(t, err)
+	require.Equal(t, "devices/pci0000:40/0000:4a:00.0",
+		filepath.Clean(filepath.Join("bus/pci/devices", target)))
+
+	numa, err := fs.ReadFile(sysfs, "bus/pci/devices/0000:4a:00.0/numa_node")
+	require.NoError(t, err)
+	require.Equal(t, "1", strings.TrimSpace(string(numa)))
+}
+
+func TestStage_EmptiesDriverRootTreeWhenTopologyGoes(t *testing.T) {
+	h := testHost(t)
+	sim := New(h, Options{})
+
+	require.NoError(t, sim.Stage(t.Context(), stateOnSecondSocket()))
+	require.NoError(t, sim.Stage(t.Context(), &agent.State{}))
+
+	entries, err := os.ReadDir(h.RootPath("driver", pcisysfs.PCIDevicesRelPath))
+	require.NoError(t, err)
+	require.Empty(t, entries, "the driver root still lists a withdrawn GPU")
+}
+
 // ─── Discard ─────────────────────────────────────────────────────────────────
 
 func TestDiscard_NopWhenNotReady(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Discard(t.Context()))
 }
 
 func TestDiscard_EmptiesSysTree(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Stage(t.Context(), stateWithTopology()))
 	require.NoError(t, sim.Discard(t.Context()))
@@ -109,7 +164,7 @@ func TestDiscard_EmptiesSysTree(t *testing.T) {
 // empty tree no restage can reach.
 func TestDiscard_KeepsTheDirectoriesTheCDISpecMounts(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Stage(t.Context(), stateWithTopology()))
 
@@ -126,9 +181,34 @@ func TestDiscard_KeepsTheDirectoriesTheCDISpecMounts(t *testing.T) {
 	}
 }
 
+// A running DRA plugin holds the driver root's directories, so Discard empties
+// the copy in place, as it does the CDI-served tree.
+func TestDiscard_EmptiesDriverRootTreeInPlace(t *testing.T) {
+	h := testHost(t)
+	sim := New(h, Options{})
+
+	require.NoError(t, sim.Stage(t.Context(), stateOnSecondSocket()))
+
+	for _, rel := range []string{pcisysfs.SysDevicesRelPath, pcisysfs.PCIDevicesRelPath} {
+		path := h.RootPath("driver", rel)
+		before, err := os.Stat(path)
+		require.NoError(t, err)
+
+		require.NoError(t, sim.Discard(t.Context()))
+
+		after, err := os.Stat(path)
+		require.NoError(t, err, "%s must outlive the teardown", rel)
+		require.True(t, os.SameFile(before, after), "%s was replaced rather than emptied", rel)
+
+		entries, err := os.ReadDir(path)
+		require.NoError(t, err)
+		require.Empty(t, entries, "%s still carries a discarded profile", rel)
+	}
+}
+
 func TestDiscard_SysGoneIsNotError(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Stage(t.Context(), stateWithTopology()))
 
@@ -142,7 +222,7 @@ func TestDiscard_SysGoneIsNotError(t *testing.T) {
 
 func TestApply_WritesNFDFeatureFile(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Apply(t.Context(), nil))
 	require.True(t, sim.Ready())
@@ -154,7 +234,7 @@ func TestApply_WritesNFDFeatureFile(t *testing.T) {
 
 func TestRevoke_RemovesNFDFile(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Apply(t.Context(), nil))
 	require.NoError(t, sim.Revoke(t.Context()))
@@ -165,14 +245,14 @@ func TestRevoke_RemovesNFDFile(t *testing.T) {
 
 func TestRevoke_IdempotentWhenFileAbsent(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Revoke(t.Context()), "Revoke on absent file must not error")
 }
 
 func TestApply_Idempotent(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Apply(t.Context(), nil))
 	require.NoError(t, sim.Apply(t.Context(), nil), "second Apply must not error")
@@ -181,13 +261,13 @@ func TestApply_Idempotent(t *testing.T) {
 // ─── Ready ───────────────────────────────────────────────────────────────────
 
 func TestReady_FalseBeforeStage(t *testing.T) {
-	sim := New(testHost(t))
+	sim := New(testHost(t), Options{})
 	require.False(t, sim.Ready())
 }
 
 func TestReady_TrueAfterApply(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Stage(t.Context(), stateWithTopology()))
 	require.False(t, sim.Ready())
@@ -197,7 +277,7 @@ func TestReady_TrueAfterApply(t *testing.T) {
 
 func TestReady_SurvivesDiscard(t *testing.T) {
 	h := testHost(t)
-	sim := New(h)
+	sim := New(h, Options{})
 
 	require.NoError(t, sim.Stage(t.Context(), stateWithTopology()))
 	require.NoError(t, sim.Apply(t.Context(), nil))
@@ -207,4 +287,21 @@ func TestReady_SurvivesDiscard(t *testing.T) {
 	// Discard removes staged artifacts but does not withdraw published ones;
 	// Revoke runs first during teardown and clears readiness.
 	require.True(t, sim.Ready(), "Discard does not reset ready flag")
+}
+
+// A stage with a move records it, with the declared domains it was chosen
+// for; a later stage on the same host that moves nothing removes the record,
+// so no capture undoes a move the node no longer makes.
+func TestStage_RemovesThePCIDomainRecordWhenNothingMoves(t *testing.T) {
+	h := testHost(t)
+	sim := New(h, Options{})
+	moved := stateWithTopology()
+	require.NoError(t, pcidomain.Apply(moved, pcidomain.Map{0: 1}))
+	moved.PCIDomains = agent.PCIDomainState{Remaps: []agent.PCIDomainRemap{{From: "0000", To: "0001", Reason: "the host uses it"}}}
+	require.NoError(t, sim.Stage(t.Context(), moved))
+	record := h.RootPath(pcidomain.RecordFile)
+	require.Equal(t, pcidomain.Map{0: 1}, pcidomain.Recorded(record, []uint16{0}))
+
+	require.NoError(t, sim.Stage(t.Context(), stateWithTopology()))
+	require.NoFileExists(t, record)
 }

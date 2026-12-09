@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
 )
 
 func requireNoEnvKey(t *testing.T, env []string, key string) {
@@ -82,11 +84,46 @@ func TestAdjustPointsInfiniBandToolsAtTheOverlay(t *testing.T) {
 	require.Contains(t, adjustment.Env, "MOCK_IB=full")
 	require.Contains(t, adjustment.Env, "MOCK_IB_ROOT=/opt/nvml-mock/ib")
 	require.Contains(t, adjustment.Env, "MOCK_IB_PING_SOCKET=/opt/nvml-mock/run/mock-ib.sock")
+	require.Contains(t, adjustment.Env, "RDMAV_DRIVERS=mlx5")
 	require.Contains(t, adjustment.Env, "MOCK_NVML_VISIBLE_DEVICES=none")
 	// ComputeDomain topology describes GPUs, so it stays with the GPU selection.
 	for _, key := range []string{"MOCK_NVML_CONFIG", "MOCK_PCI_ROOT", "GFD_MACHINE_TYPE_FILE", "NODE_NAME", "MOCK_TOPOLOGY_CONFIG"} {
 		requireNoEnvKey(t, adjustment.Env, key)
 	}
+}
+
+// A workload that ships its own verbs providers picks them itself: mlx5 is
+// only a default, and re-emitting the authored value would claim ownership.
+func TestAdjustKeepsAnAuthoredRDMAVDrivers(t *testing.T) {
+	t.Parallel()
+
+	cfg := DefaultConfig()
+	cfg.HostOverlayPath = stageTopology(t)
+
+	adjustment, ok := Adjust(cfg, Container{
+		Namespace:      "default",
+		PodAnnotations: map[string]string{"nvml-mock.nvidia.com/infiniband": "true"},
+		Env:            []string{"RDMAV_DRIVERS=efa"},
+	})
+	require.True(t, ok)
+	requireNoEnvKey(t, adjustment.Env, "RDMAV_DRIVERS")
+}
+
+// A node whose RDMA devices come from its NIC slots keeps its RDMA class
+// tree in the overlay root itself, and says so in the file it records.
+func TestAdjustPointsInfiniBandToolsAtANICSlotsNodesRoot(t *testing.T) {
+	t.Parallel()
+
+	cfg := DefaultConfig()
+	cfg.HostOverlayPath = stageTopology(t)
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.HostOverlayPath, ibroot.File), []byte(ibroot.NICSlots+"\n"), 0o644))
+
+	adjustment, ok := Adjust(cfg, Container{
+		Namespace:      "default",
+		PodAnnotations: map[string]string{"nvml-mock.nvidia.com/infiniband": "true"},
+	})
+	require.True(t, ok)
+	require.Contains(t, adjustment.Env, "MOCK_IB_ROOT=/opt/nvml-mock")
 }
 
 // The machine type reaches GFD as a default, so a cluster that pins its own

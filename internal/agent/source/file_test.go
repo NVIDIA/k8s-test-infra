@@ -54,16 +54,17 @@ func TestCompileState_FabricState(t *testing.T) {
 	require.Positive(t, state.Fabric.LinksPerGPU)
 }
 
-// The IMEX surface follows the board, not a chart switch: a multi-node NVLink
-// profile gets it with the chart's device numbers, and an HGX profile, whose NVLink
-// fabric stays on one baseboard, gets none.
+// The IMEX surface follows the board, not a chart switch. Every board gets the
+// device numbers the NVIDIA kernel module registers wherever it loads, with the
+// chart's majors; only a multi-node NVLink board also gets the channel and the
+// IMEX node software. An HGX board's NVLink fabric stays on one baseboard.
 func TestCompileState_IMEXFollowsMultiNodeNVLink(t *testing.T) {
 	for _, tc := range []struct {
 		config string
 		want   agent.IMEXState
 	}{
-		{config: "mock-nvml-config-gb200.yaml", want: agent.IMEXState{Enabled: true, IMEXMajor: 240, CapsMajor: 241}},
-		{config: "mock-nvml-config-h100.yaml", want: agent.IMEXState{}},
+		{config: "mock-nvml-config-gb200.yaml", want: agent.IMEXState{Enabled: true, MultiNode: true, IMEXMajor: 240, CapsMajor: 241}},
+		{config: "mock-nvml-config-h100.yaml", want: agent.IMEXState{Enabled: true, IMEXMajor: 240, CapsMajor: 241}},
 	} {
 		t.Run(tc.config, func(t *testing.T) {
 			t.Setenv("IMEX_CHANNEL_MAJOR", "240")
@@ -267,20 +268,22 @@ func shippedConfigs(t *testing.T) []string {
 }
 
 // The runtime ConfigMap is rendered from the Helm profiles (see
-// nvml-mock.gpuConfigBase in _helpers.tpl), and only those carry an
+// nvml-mock.nodeConfig in _helpers.tpl), and only those carry NIC slots or an
 // infiniband block — the pkg/gpu/mocknvml/configs copies do not.
 func TestCompileState_NetworkResolvedForEveryProfile(t *testing.T) {
+	t.Setenv("NODE_NAME", "node-a")
 	profiles, err := filepath.Glob(helmProfileGlob)
 	require.NoError(t, err)
 	require.NotEmpty(t, profiles, "no Helm profiles found")
 
 	for _, path := range profiles {
 		t.Run(filepath.Base(path), func(t *testing.T) {
-			data, err := os.ReadFile(path)
-			require.NoError(t, err)
+			// The chart appends the NIC profiles a profile's slots name.
+			data := assembledDocument(t, strings.TrimSuffix(filepath.Base(path), ".yaml"), "[]")
 
 			state, err := compileState(data, path)
 			require.NoError(t, err)
+			require.Empty(t, state.NICError)
 
 			net := state.NodeShape.Network
 			if !net.IBEnabled {
@@ -1301,7 +1304,7 @@ func TestFileSource_NodeIdentityIsConsistentAcrossState(t *testing.T) {
 		f := NewFileSource(path, "", 0, zap.NewNop()).WithNodeIdentity(node)
 		derive, err := f.identityDeriver(nil)
 		require.NoError(t, err)
-		state, err := compileStateFor(data, path, derive)
+		state, err := compileStateWith(data, path, nil, derive)
 		require.NoError(t, err)
 		raw, err := deriveRaw(data, derive)
 		require.NoError(t, err)

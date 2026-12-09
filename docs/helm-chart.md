@@ -26,7 +26,8 @@ Deploys a DaemonSet that creates on every node:
 - A fake kernel-module surface at `/var/lib/nvml-mock/proc/modules` and
   `/var/lib/nvml-mock/sys/module/...`. `/sys/module/nvidia/refcnt` exists, and
   `lsmod` lists `nvidia`, `nvidia_uvm`, `nvidia_modeset`, `gdrdrv` and
-  `nvidia_fs`, plus `nvidia_peermem` and `mlx5_core` when InfiniBand is enabled.
+  `nvidia_fs`, plus `nvidia_peermem` and `mlx5_core` when the node shows RDMA
+  devices (InfiniBand enabled, or NIC slots that render any device).
   That covers every module the GPU Operator validator greps for and the `nvidia`
   refcount it stats. The node's own modules are mirrored beside them.
   `libmockfs.so` redirects both paths for libc consumers. Both CDI specs
@@ -88,7 +89,7 @@ at any level. The pods simply start with no mock GPU.
 
 **Published image:** The nvml-mock container image is published at
 `ghcr.io/nvidia/nvml-mock`, tagged with the release version on every release,
-and with the chart `appVersion` (the next `-dev` version, such as `0.8.0-dev`)
+and with the chart `appVersion` (the next `-dev` version, such as `0.9.0-dev`)
 on pushes to `main`. The chart installs the image tagged with
 its `appVersion` by default, so a released chart pulls its own release and the
 chart on `main` pulls the latest `main` build. If the
@@ -167,7 +168,12 @@ helm install nvml-mock oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock \
 
 Each profile carries an `infiniband:` block alongside the GPU config. When the
 DaemonSet starts, `mock-ib` reads it and writes a fake sysfs tree at
-`/var/lib/nvml-mock/ib/sys/class/infiniband/...`. Inside the container, three
+`/var/lib/nvml-mock/ib/sys/class/infiniband/...`. A profile that declares NIC
+slots, such as `gb300`, takes its RDMA devices from the slots instead while
+the `NodeNetworkSurfaces` [feature gate](feature-gates.md) is on, and ignores
+this block; see
+[RDMA devices on their NICs](components/node-daemon.md#rdma-devices-on-their-nics).
+Inside the container, three
 LD_PRELOAD shims cooperate (preload order
 `libibmockumad.so:libibmockverbs.so:libibmocksys.so`):
 
@@ -207,24 +213,26 @@ tree.
 With `nri.enabled=true` the same tools are staged into the node overlay and
 reachable from any injected workload at
 `/opt/nvml-mock/driver/usr/bin/<tool>`. They carry their shared libraries
-(`libibmad`, `libibumad`, `libibverbs`, `libnl`) alongside them in
-`driver/usr/lib64` and an RPATH of `$ORIGIN/../lib64`, so they run from an
-image that ships no InfiniBand stack of its own — a distroless or scratch
-workload, not just a full distro image.
+(`libibmad`, `libibumad`, `libibverbs`, `libnl`) and the mlx5 verbs provider
+(`libmlx5`) alongside them in `driver/usr/lib64` and an RPATH of
+`$ORIGIN/../lib64`, so they run from an image that ships no InfiniBand stack of
+its own — a distroless or scratch workload, not just a full distro image.
 
-Two limits apply there, both independent of the staging:
+The tools come from rdma-core 55.0, which knows NICs as recent as ConnectX-9.
+`ibv_devinfo -l` lists every mock HCA in an injected pod: the plugin sets
+`RDMAV_DRIVERS=mlx5` (unless the pod sets it), so libibverbs loads the staged
+provider rather than looking for one in the workload image. libibverbs may
+print warnings to stderr there that change neither the output nor the exit
+status: that it cannot open `/etc/libibverbs.d` in an image without one, and
+one line for each other provider it cannot load in an image that ships its own
+rdma-core.
 
-- `ibstatus` is a `/bin/sh` script rather than an ELF binary, so it needs an
-  image with a shell.
-- `ibv_devinfo -l` reports `0 HCAs found` in an injected pod. Enumeration
-  needs libibverbs to match the device to a provider driver (`libmlx5`), and
-  the provider ships in the nvml-mock image rather than in the workload. Use
-  `ibstat -l`, which reads the rendered sysfs through `libibmocksys.so` and
-  lists every mock HCA.
-
-The tools are glibc binaries. On a musl image (Alpine) they fail to exec at
-all, because `PT_INTERP` names `/lib/ld-linux-*.so.*` by absolute path and no
-RPATH can redirect that.
+The tools are glibc binaries and need glibc 2.35 or later (Ubuntu 22.04,
+Debian 12); the image build fails if a staged object needs more. On a musl
+image (Alpine) they fail to exec at all, because `PT_INTERP` names
+`/lib/ld-linux-*.so.*` by absolute path and no RPATH can redirect that.
+`ibstatus` is a `/bin/sh` script rather than an ELF binary, so it needs an
+image with a shell.
 
 ### Defaults per profile
 
@@ -235,8 +243,76 @@ RPATH can redirect that.
 | `b200`  | yes | ConnectX-7 (`MT4129`) | NDR 400 Gb/s | 1 |
 | `gb200` | yes | ConnectX-7 (`MT4129`) | NDR 400 Gb/s | 1 |
 | `gb300` | yes | ConnectX-7 (`MT4129`) | NDR 400 Gb/s | 1 |
+| `vrnvl72` | yes, RoCE | ConnectX-9 (`MT4133`) | 200 Gb/s | 3 |
 | `l40s`  | no  | — | — | — |
 | `t4`    | no  | — | — | — |
+
+### NIC slots
+
+A profile with a captured NIC layout, `gb300` or `vrnvl72`, also declares its
+NICs as data (MEP-0016). The node agent resolves them into its NIC state.
+With the `NodeNetworkSurfaces` [feature gate](feature-gates.md) on, it
+renders that state, the NIC functions with their RDMA devices and netdevs, in
+place of what the `infiniband:` block declares; see
+[RDMA devices on their NICs](components/node-daemon.md#rdma-devices-on-their-nics).
+With the gate off, the `infiniband:` block decides what a node shows. Each NIC model is an
+`SNICProfile` in the chart's `profiles/nics/` directory: its PCI identity, firmware, and every firmware configuration it can
+run, each declared as the ports, PCI functions and RDMA devices it produces.
+The GPU profile's `nics.slots` places NIC instances on the node, each naming a
+profile and placing its PCI devices. A slot runs its profile's default
+configuration unless `nics.configurations` selects another, and always
+reports the profile's firmware version. GPUs, NIC devices
+and NIC switch ports share one PCIe tree: `nics.rootPorts` lists the root
+ports, and `nics.gpuParents` names the root port or NIC switch port each GPU
+sits below. The [CRD reference](crd-reference.md#snicprofile) lists the
+fields.
+
+The chart appends the NIC profiles the slots name, and the configuration
+choices, to the node agent's configuration. `nics.configurations` takes the
+shape of an `SGPUInventory` rack group's `nicConfigurations`: each entry names
+`slots` and one `configuration` of their profile, and a slot appears in one
+entry at most. `nics.rdma` changes the profile's RDMA software, field by
+field:
+
+```bash
+# GB300's four ConnectX-8 NICs in their Ethernet multi-plane configuration
+helm install nvml-mock oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock \
+  --namespace mokka --create-namespace \
+  --set gpu.profile=gb300 \
+  --set 'nics.configurations[0].slots={nic0,nic1,nic2,nic3}' \
+  --set 'nics.configurations[0].configuration=eth-multiplane'
+```
+
+`nics.customProfiles` adds NIC models the chart doesn't ship, under names of
+their own, for slots to name. `nics.slots` replaces the profile's slots, root
+ports and GPU parents, which name each other's addresses; set `nics.rootPorts`
+and `nics.gpuParents` with it. The render fails, listing the valid choices, on
+a slot naming an unknown NIC profile; a field the NIC CRDs don't define, in
+`nics.slots`, `nics.rootPorts` or a custom profile; a configuration choice
+without `slots`,
+naming a slot the node doesn't have or a configuration its profile doesn't
+have, or naming a slot another choice names; a custom profile whose default
+configuration it doesn't define; a GPU profile document that repeats a
+top-level NIC key; and one that sets `nic_profiles` or `nic_configurations`,
+which the chart writes from values. Any
+change to the document rolls the node agents.
+
+A declaration the node agent still can't resolve, such as a PCI device placed
+outside its root complex, a NIC on an address a GPU or NVSwitch already has,
+or a ConfigMap edited by hand, doesn't stop the node. The agent checks the
+node's whole PCI tree, GPUs and NICs together: it keeps the NICs it last
+accepted if they still form a valid tree with the current GPUs and
+NVSwitches, and otherwise runs without NICs, each GPU placed directly below
+its root port: the new document's root ports if they hold up, else the last
+accepted ones, else none. Its GPUs are simulated as usual
+either way. The agent logs the error, records it as a Warning Event on its
+pod (`NICDeclarationIgnored`), and `/readyz` names it under `nics` while the
+probe stays OK. A fixed declaration applies on the same pod, without a
+restart. The kept state lives in the agent's memory only, so a restarted
+agent starts like a new node.
+
+The node agent resolves each slot into PCI functions, RDMA devices and netdevs
+with identifiers derived from the node's name.
 
 ### `infiniband:` block schema
 
@@ -329,6 +405,12 @@ $ cat /var/lib/nvml-mock/sys/devices/pci0000:00/0000:07:00.0/numa_node
 0
 ```
 
+The driver root mirrors a node root, so the simulator renders the same tree a
+second time under it, at `/var/lib/nvml-mock/driver/sys/...`, for consumers that
+see the node only through the driver root. See
+[PCIe Root Complex (DRA driver)](#pcie-root-complex-dra-driver) for how the NVIDIA
+DRA driver can read it.
+
 ### Defaults per profile
 
 | Profile | Root complexes | NUMA nodes | GPUs per root | NVSwitch bridges |
@@ -337,7 +419,7 @@ $ cat /var/lib/nvml-mock/sys/devices/pci0000:00/0000:07:00.0/numa_node
 | `h100`  | 2 (`pci0000:00`, `pci0000:80`) | 2 (dual socket) | 4 | 4 |
 | `b200`  | 2 (`pci0000:00`, `pci0000:80`) | 2 (dual socket) | 4 | 0 |
 | `gb200` | 2 (`pci0000:00`, `pci0000:40`) | 2 (one per Grace CPU) | 2 | 0 |
-| `gb300` | 2 (`pci0000:00`, `pci0000:40`) | 2 (one per Grace CPU) | 2 | 0 |
+| `gb300` | 4 (`pci0008:00`, `pci0009:00`, `pci0018:00`, `pci0019:00`) | 2 (one per Grace CPU) | 1 | 0 |
 | `l40s`  | 2 (`pci0000:00`, `pci0000:80`) | 2 (dual socket) | 4 | 0 |
 | `t4`    | 1 (`pci0000:00`) | 1 | 4 | 0 |
 
@@ -433,18 +515,26 @@ read-only at the kernel paths:
 |---|---|
 | `/var/lib/nvml-mock/sys/devices` | `/sys/devices` |
 | `/var/lib/nvml-mock/sys/bus/pci/devices` | `/sys/bus/pci/devices` |
+| `/var/lib/nvml-mock/sys/bus/pci/drivers` | `/sys/bus/pci/drivers`, with the `NodeNetworkSurfaces` [feature gate](feature-gates.md) on, on a node whose profile declares NIC slots |
 
-Both, always together. The entries under `sys/bus/pci/devices` are relative
-symlinks into `../../../devices/pciDDDD:BB`, so mounting that directory alone
-yields entries that list but whose every attribute read fails with `ENOENT`.
+Mount the first two together. The entries under `sys/bus/pci/devices` are relative symlinks
+into `../../../devices/pciDDDD:BB`, so mounting that directory alone yields
+entries that list but whose every attribute read fails with `ENOENT`. With the
+gate on, on a node with NIC slots, each function's `driver` link points into `sys/bus/pci/drivers`, which
+lists the functions each driver binds; it hides the host's PCI drivers the same
+way the lookup directory hides its devices.
 
 **Trade-off:** `/sys/devices` is mounted whole, which hides the host's other
 device classes — CPU topology among them — from served containers. Narrowing it
 to the profile's root complexes is not possible: the runtime would have to create
 the mountpoint, and sysfs is read-only in a container, so container creation
 fails outright rather than degrading. Profiles routinely declare root complexes
-the node does not have. [#689](https://github.com/NVIDIA/k8s-test-infra/issues/689)
-tracks removing the trade-off.
+the node does not have. On a node with NIC slots and the `NodeNetworkSurfaces`
+gate on (the default), `/sys/bus/pci/drivers` is mounted whole too, so served
+containers see Mokka's drivers directory in place of the host's. GPU-only
+profiles such as `gb200` keep the host's.
+[#689](https://github.com/NVIDIA/k8s-test-infra/issues/689) tracks removing
+both.
 
 A workload that needs the node's real device tree must not request
 `nvidia.com/gpu`, since the mount rides the CDI spec the container toolkit
@@ -789,7 +879,7 @@ namespace, on the pod IP where the kubelet reaches it.
 | `image.tag` | `""` (chart `appVersion`) | Container image tag. When empty, the chart `appVersion`: the release version in a released chart, the next `-dev` version on `main`. |
 | `image.pullPolicy` | `IfNotPresent` | Image pull policy. When empty, the Kubernetes default for the rendered image: `Always` for the `latest` tag, `IfNotPresent` otherwise. |
 | `featureGates` | `{}` | Feature gates passed to the node agent, NRI plugin and control plane, as `Name: true\|false`. See [Feature Gates](feature-gates.md). |
-| `driverVersion` | `""` (auto) | NVIDIA driver version to mock. When empty, read from `system.driver_version` of the resolved GPU config (the selected `gpu.profile` file, or `gpu.customConfig` if set), so the profile is the single source of truth (every shipped profile pins `580.65.06`). Set explicitly to override the profile — the version also decides which NVML functions exist, since the mock refuses the ones its declared driver predates. |
+| `driverVersion` | `""` (auto) | NVIDIA driver version to mock. When empty, read from `system.driver_version` of the resolved GPU config (the selected `gpu.profile` file, or `gpu.customConfig` if set), so the profile is the single source of truth (the shipped profiles pin `580.65.06`, except `vrnvl72`, which pins `615.71.09`). Set explicitly to override the profile — the version also decides which NVML functions exist, since the mock refuses the ones its declared driver predates. |
 | `driverBranch` | `""` (derived) | Branch `nvmlSystemGetDriverBranch` reports. Derived from the driver version when empty (`580.65.06` → `r580_00`); set it to model a point-release branch such as `r570_40` |
 | `hic` | `[]` | Host interface cards `nvmlSystemGetHicVersion` reports, which is what `nvidia-smi -q -u` prints. Entries are `{id, firmwareVersion}`. Real HICs only exist on the retired S-class enclosures, so no profile configures any. |
 | `nodeSelector` | `{}` | Node selector for DaemonSet |
@@ -827,6 +917,7 @@ namespace, on the pod IP where the kubelet reaches it.
 | `nri.imexChannelAnnotation` | `nvml-mock.nvidia.com/imex-channels` | Pod annotation; value `true` gives the pod the mock `/dev/nvidia-caps-imex-channels/channel0` node the node agent stages on multi-node NVLink profiles (none on other profiles), and nothing else. Same trust boundary as `nri.deviceAnnotation` |
 | `nri.infinibandAnnotation` | `nvml-mock.nvidia.com/infiniband` | Pod annotation; value `true` gives the pod the overlay with the mock InfiniBand tools active (`MOCK_IB=full`). Without mock GPUs unless the pod also selects them. Same trust boundary as `nri.deviceAnnotation` |
 | `nri.excludedNamespaces` | `[]` | Extra namespaces to skip. The release namespace and `kube-system` are always excluded |
+| `nri.hostSys.podSelectors` | `[]` | Kubernetes label selectors for node daemons whose charts can't add the `nvml-mock.nvidia.com/host-sys` label: a pod that mounts the node's `/sys` and matches one gets the simulated node there. See [Node daemons that read the node](components/nri-plugin.md#node-daemons-that-read-the-node) |
 | `nri.healthPort` | `8080` | Port serving `/healthz` and `/readyz`. Bound only in the pod's network namespace — this DaemonSet does not use `hostNetwork`, so nothing is exposed on the node |
 | `nri.readinessProbe` | `/readyz`, `periodSeconds: 10`, `failureThreshold: 2` | Detects that the node has stopped injecting. Set to `null` to drop. See [NRI plugin failure modes](#nri-plugin-failure-modes) |
 | `nri.livenessProbe` | `/healthz`, `periodSeconds: 10`, `failureThreshold: 3` | Restarts a wedged plugin. Threshold follows containerd's `plugin_request_timeout`; do not tune the two independently. Set to `null` to drop |
@@ -868,10 +959,15 @@ That is a limit of how NFD is deployed, not of the rendered tree. Pointed at
 exactly `pci-10de.present` on its own. The rendered devices already carry all
 five attributes its PCI source treats as mandatory. Only visibility is missing,
 and nothing nvml-mock can do supplies it without editing a third party's
-DaemonSet, which is why the local source is the route the chart uses.
+DaemonSet, which is why the local source is the route the chart uses. The
+exception is a selected node daemon on a profile with NIC slots: an NFD worker
+that carries the `nvml-mock.nvidia.com/host-sys` label, or matches
+`nri.hostSys.podSelectors` by the labels its chart already sets, gets the
+simulated functions in the `bus/pci/devices` it mounts; see [the merged `/sys`](components/nri-plugin.md#the-merged-sys).
 
 Writing a feature file rather than the label is why the DaemonSet needs no
-cluster RBAC at all: nothing in the pod calls the Kubernetes API.
+cluster RBAC: the only API call in the pod is the node agent recording Events
+on itself.
 
 ### GPU Profiles
 
@@ -1135,6 +1231,31 @@ so an immediate `TIMEOUT` would spin a CPU core. `ERROR_GPU_IS_LOST` is
 the exception: real NVML returns it promptly, and those same clients
 already back off on it.
 
+`nvmlEventSetWait_v3`, the wait of NVML's structured GPU Operational Events
+API, takes the same Xid from the same queue: it is still delivered once, to
+whichever wait asks first, and the blocking and `ERROR_GPU_IS_LOST` behaviour
+above applies unchanged. What the event looks like depends on whether the
+event set subscribed the GPU that raised it:
+
+| GPU that raised the Xid | `dataType` | where the Xid code is |
+| --- | --- | --- |
+| subscribed with `nvmlEventSetRegisterGpuOperationalEvents_v1` | `NVML_EVENT_DATA_TYPE_GPU_OPERATIONAL_EVENT` | the event's one context record, decoded with `nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1` |
+| not subscribed | `NVML_EVENT_DATA_TYPE_NVML_EVENT` | `eventData`, with `eventType` set to `XID_CRITICAL_ERROR` as `nvmlEventSetWait_v2` reports it; the event has no context records |
+
+A structured event is flagged `NVML_OPERATIONAL_EVENT_GROUP_ATTR_SIMULATED`
+and reported at severity `FATAL` and log level `ERROR`, the highest NVML
+names, so a subscription's `minLogLevel` and `minSeverity` thresholds never
+hide an injected Xid. Its context record stays readable through
+`nvmlEventSetGetContextCount_v1`, `nvmlEventSetGetContextInfo_v1` and
+`nvmlEventSetGetContextData_v1` until the next `nvmlEventSetWait_v3` returns
+an event or the set is freed. The legacy Xid is the only context type the
+mock produces.
+
+These calls exist from driver 615. On a profile that declares an older driver
+they return `NVML_ERROR_FUNCTION_NOT_FOUND`, and a consumer stays on
+`nvmlEventSetWait_v2`. To exercise them, use a profile that declares 615 or
+newer, as `vrnvl72` does, or set `driverVersion` (see [Values](#values)).
+
 A device the config declares *immediately* lost — a bare `mode: lost` /
 `fallen_off_bus` block with no `after_calls` or `probability` gate — fails the
 wait with `NVML_ERROR_GPU_IS_LOST` on its own, so a client that only loops on
@@ -1223,7 +1344,9 @@ The chart deploys:
    `MOCK_MIG_PROFILES_CONFIG`. Rendered only for the five MIG-capable
    profiles, and never with `gpu.customConfig`, whose table is the user's —
    see [where the table lives](mig.md#where-the-table-lives)
-3. **ServiceAccount** — no cluster RBAC; nothing in the pod calls the API
+3. **ServiceAccount** — no cluster RBAC. A Role lets the node agent record
+   Events in the release namespace, and only the node-agent container mounts
+   a token
 
 Consumer components (DRA driver, device plugin) mount `/var/lib/nvml-mock`
 and use `--nvidia-driver-root=/var/lib/nvml-mock/driver` to discover GPUs
@@ -1237,7 +1360,7 @@ discovery and monitoring. Some host-level subsystems are not mocked:
 | What's Missing | Affected Consumer | Impact |
 |----------------|-------------------|--------|
 | `/sys/bus/pci/devices/{busID}` sysfs entries **in a container the mock does not serve** | Any Go consumer | Go's `os` package issues raw syscalls that the `LD_PRELOAD` shim cannot intercept, so a Go binary reads the host's real sysfs. Containers served the `nvidia.com/gpu` CDI spec get the tree bind-mounted at the kernel paths instead; ones reached only by the NRI plugin still see the host's — see [PCI sysfs in containers](#pci-sysfs-in-containers) |
-| The host's other device classes **in a container the mock does serve** | Anything reading `/sys/devices` | `/sys/devices` is replaced wholesale, so CPU topology and the container's namespaced sysfs are not visible there. Tracked in [#689](https://github.com/NVIDIA/k8s-test-infra/issues/689) |
+| The host's other device classes and PCI drivers **in a container the mock does serve** | Anything reading `/sys/devices` or `/sys/bus/pci/drivers` | `/sys/devices` is replaced wholesale, so CPU topology and the container's namespaced sysfs are not visible there. On a node with NIC slots and the `NodeNetworkSurfaces` gate on, `/sys/bus/pci/drivers` is replaced too, so the host's driver bindings aren't visible. Tracked in [#689](https://github.com/NVIDIA/k8s-test-infra/issues/689) |
 | `/sys/bus/pci/devices/{busID}/numa_node` **in a container the mock does not serve** | Device plugin | NUMA-aware topology hints unavailable there; scheduling works but NUMA affinity not enforced. A served device plugin does get the hints — the renderer writes `numa_node` for every device |
 | `/sys/bus/pci/devices/*/vendor,device,class` **as NFD reads them** (`/host-sys/…`, fixed at link time) | NFD (Node Feature Discovery) | PCI feature labels not auto-detected. `pci-10de.present` is created by NFD from a feature file nvml-mock drops in `nodeLabels.featuresDir` — see [Node Labels](#node-labels) |
 
@@ -1256,8 +1379,17 @@ The driver resolves PCIe root complex topology by `readlink()`-ing
 `/sys/bus/pci/devices/{busID}`, and it is a Go binary, so `libmockfs.so` cannot
 redirect that read to the rendered tree. A container served the `nvidia.com/gpu`
 CDI spec gets the tree at that path and resolves the root; one the mock does not
-serve reads the node's real sysfs and logs the warning above. GPUs are fully
-allocatable either way — only the `dra.k8s.io/pcieRoot` attribute is affected.
+serve reads the node's real sysfs and logs the warning above. The GPU kubelet
+plugin is such a container: with `PassthroughSupport` off it sees the node only
+through the driver root. GPUs are fully allocatable either way; only the
+`resource.kubernetes.io/pcieRoot` and `numaNode` attributes are affected.
+
+The driver root mirrors a node root and carries the tree at `sys/`, so the
+plugin publishes both attributes once `NVIDIA_DRA_SYSFS_ROOT=/driver-root/sys`
+points it there. A real node does not set that variable, so it is an interim
+override, not part of the default install; the
+[DRA guide](guides/dra.md#optional-pcie-roots-and-numa-nodes-interim-override)
+shows it.
 
 **What its absence blocks:** DRA topology-aware scheduling that uses `pcieRoot`
 to align devices on the same PCIe root complex — for example, co-scheduling a GPU
@@ -1265,7 +1397,8 @@ with an SR-IOV virtual function (VF) from the same root for optimal data path
 locality. Without `pcieRoot`, ResourceClaims that express cross-device topology
 constraints cannot be validated.
 
-Confirming the attribute end-to-end against the pinned driver version is tracked
+The `dra-topology` e2e spec checks both attributes against the pinned driver
+version with that override applied; topology-aware scheduling on them is tracked
 in [#265](https://github.com/NVIDIA/k8s-test-infra/issues/265). Note the upstream
 constraint the shape of the tree has to satisfy: `deviceattribute` rejects a
 symlink whose resolved target does not start with `devices/pci`, so the mock's
@@ -1305,7 +1438,8 @@ docker exec "$NODE_CONTAINER" cat /var/lib/nvml-mock/driver/config/config.yaml
 kubectl -n nvidia logs -l app.kubernetes.io/name=dra-driver-nvidia-gpu --tail=100
 ```
 
-**PCIe root warnings from DRA driver**: See [Known Limitations](#known-limitations).
+**PCIe root warnings from DRA driver**: The GPU kubelet plugin is reading the
+node's real sysfs; see [PCIe Root Complex (DRA driver)](#pcie-root-complex-dra-driver).
 
 **Privileged pods blocked**: Your cluster may have PodSecurity or OPA/Gatekeeper
 policies blocking `privileged: true` or `hostPID: true`. KIND allows both by

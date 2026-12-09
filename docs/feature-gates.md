@@ -11,6 +11,7 @@ effect when the service restarts.
 | Gate | Stage | Default | Since | Read by | Issue |
 |------|-------|---------|-------|---------|-------|
 | `IMEXDownload` | Beta | On | 0.6 | node agent | [#821](https://github.com/NVIDIA/k8s-test-infra/issues/821) |
+| `NodeNetworkSurfaces` | Beta | On | 0.9 | node agent, NRI plugin | [#1313](https://github.com/NVIDIA/k8s-test-infra/issues/1313) |
 
 `IMEXDownload` lets the node agent on a multi-node NVLink profile, such as
 gb200, download the IMEX archive it pins from NVIDIA into a node cache under
@@ -23,10 +24,56 @@ real node without the IMEX package. The download needs HTTPS access to
 the internet.
 It is to be deprecated once Mokka publishes the IMEX binaries image.
 
+`NodeNetworkSurfaces` shows the NICs a node's profile declares to the
+software on that node, on every node whose profile declares NIC slots, such as
+`gb300` and `vrnvl72`. With the gate on, the node agent renders each NIC's PCI
+functions in the node's PCI tree, next to the GPUs, with the IDs, class,
+driver and NUMA node the NIC declaration resolves, below the root and switch
+ports it declares, with Data Direct functions and `vpd` files where it
+declares them (`gb300`); a GPU that shares a NIC's switch moves below it (see
+the `pcibus` row in
+[Node daemon](components/node-daemon.md)). It also renders each PCI
+domain the profile declares and the host already uses, such as `0000`, as a
+free one, so the simulated functions don't hide the host's wherever a free
+domain fits; where none does, the `pci-domains` component of `/readyz` reports
+the clash. See
+[PCI domains the host already uses](components/node-daemon.md#pci-domains-the-host-already-uses).
+The node's RDMA devices then sit on their NICs' functions, with the ports and
+interfaces the NIC declaration resolves, and the profile's `infiniband` block
+is ignored; see
+[RDMA devices on their NICs](components/node-daemon.md#rdma-devices-on-their-nics).
+Each Ethernet port also gets a
+[network interface](components/node-daemon.md#network-ports) in the node's
+network namespace, with an
+[LLDP neighbor](components/node-daemon.md#lldp-neighbors) on each scale-out
+port.
+On those nodes, it also gives each PCI function, GPUs included, the files the
+kernel adds (`modalias`, `uevent`, and the `subsystem` and `driver` links) and
+serves `/sys/bus/pci/drivers` to the containers it serves the PCI tree to. A
+GPU-only node renders the same with the gate on or off. Off, the PCI tree holds
+only GPUs and NVSwitches, in the domains the profile declares, without kernel
+files or driver links, containers see the host's `/sys/bus/pci/drivers`, and
+the agent removes what the gate rendered, creates no network interface and
+runs no `lldpd`. It keeps
+the run-time values software set on the RDMA devices in
+`/var/lib/nvml-mock/state`, so they come back when the gate turns on again.
+Every node reports where its RDMA devices come from under the `rdma-source`
+component of `/readyz`: `nic-slots`, or `legacy` on a node without NIC slots
+and on every node with the gate off. The other network components read
+`off: <why>` there.
+
+On nodes whose profile declares NIC slots, the gate also has the NRI plugin
+merge the simulated PCI tree into the node's `/sys` and serve the simulated
+GPUs at `/proc/driver/nvidia` for the containers it
+[selects as node daemons](components/nri-plugin.md#node-daemons-that-read-the-node).
+Turning it off changes only containers created afterwards: they get the node's
+own `/sys` and `/proc/driver`, and running ones keep the simulated view until
+they restart.
+
 ## Set gates
 
 Set gates through the chart, which passes the same list to the node agent, the
-NRI plugin and the control plane:
+NRI plugin, the control plane, and the KWOK data plane when enabled:
 
 ```yaml
 featureGates:
@@ -34,7 +81,7 @@ featureGates:
 ```
 
 Each of these services accepts every Mokka gate and ignores the ones it does
-not read, so one list serves all three. Changing the list restarts all of
+not read, so one list serves them all. Changing the list restarts all of
 their pods, including the node agent on every node, even when only one service
 reads the gate that changed.
 

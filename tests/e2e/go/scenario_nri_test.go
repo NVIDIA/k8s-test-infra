@@ -65,6 +65,9 @@ const (
 	// what check-fabric reports inside the injected pods.
 	nriDomainName = "node-wide-domain"
 	nriDomainUUID = "00000000-0000-0000-0000-0000000000cd"
+	// nriZeroClusterUUID is what a single-node NVLink board reports: no
+	// multi-node clique.
+	nriZeroClusterUUID = "00000000-0000-0000-0000-000000000000"
 
 	// Mock IMEX channel injection (#437). Like a real node's driver, the node
 	// agent stages channel0 only.
@@ -79,6 +82,20 @@ const (
 	nriDeviceAnnotation = "nvml-mock.nvidia.com/devices"
 	// nriIBAnnotation is the per-pod opt-in for the mock InfiniBand tools.
 	nriIBAnnotation = "nvml-mock.nvidia.com/infiniband"
+	// nriHostSysLabel selects a pod that mounts the node's /sys as a node
+	// daemon, which then gets the simulated node (#1454).
+	nriHostSysLabel = "nvml-mock.nvidia.com/host-sys"
+	// nriHostSysSelectorKey and nriHostSysSelectorValue are the label a node
+	// daemon already carries that the chart's nri.hostSys.podSelectors
+	// matches, the other way to opt in.
+	nriHostSysSelectorKey   = "node-daemon"
+	nriHostSysSelectorValue = "inventory"
+	// nriProcfsHookServing is the marker the node agent writes once the procfs
+	// hook is installed and serves new containers.
+	nriProcfsHookServing = nriOverlayHostPath + "/procfs-hook/serving"
+	// nriSysLayerReady is the marker the node agent writes once the layer of
+	// the merged /sys is whole and the kernel accepts it.
+	nriSysLayerReady = nriOverlayHostPath + "/sys-layer/ready"
 )
 
 // A dedicated Kind cluster with containerd NRI enabled is created once; the
@@ -110,19 +127,15 @@ var _ = Describe("nvml-mock node-wide NRI injection", Label("nri"), Ordered, fun
 
 	for _, name := range selectedProfiles {
 		Context("profile "+name, Label(name), Ordered, func() {
-			var (
-				p             profile.Profile
-				computeDomain bool
-			)
+			var p profile.Profile
 
 			BeforeAll(func(ctx SpecContext) {
 				p = loadProfile(name)
-				// Only profiles that declare a device_defaults.fabric block
-				// (h100/gb200/gb300) expose ComputeDomain identity; NVSwitch-only
-				// profiles like a100 report "fabric NOT SUPPORTED".
-				computeDomain = p.HasFabric()
-				installNRIChart(ctx, h, p, topoValues, computeDomain)
+				installNRIChart(ctx, h, p, topoValues, map[string]string{
+					"nri.hostSys.podSelectors[0].matchLabels." + nriHostSysSelectorKey: nriHostSysSelectorValue,
+				})
 				assertions.WaitDaemonSetReady(ctx, h.Kube, nvmlMockNamespace, nriDaemonSet, config.ReadyTimeout(), config.PollInterval())
+				p = withRenderedNICs(ctx, h, p)
 				deployNRIAgent(ctx, h)
 			})
 
@@ -138,12 +151,9 @@ var _ = Describe("nvml-mock node-wide NRI injection", Label("nri"), Ordered, fun
 
 			// #780. GPU-management workloads receive the driver overlay containing
 			// this capability. IMEX-only opt-in pods receive channel devices, not
-			// the overlay, so they are not the consumer of this file.
+			// the overlay, so they are not the consumer of this file. Every
+			// profile stages it, as the kernel module does on any node (#1399).
 			It("serves the IMEX capability at the GPU-management workload kernel path", Label("compute-domain"), func(ctx SpecContext) {
-				if !p.MultiNodeNVLink() {
-					Skip("profile " + name + " is not multi-node NVLink, so its nodes stage no IMEX capability")
-				}
-
 				managementPod := nriAgentPodOnNode(ctx, h, workers[0].Name)
 				res, err := h.Kube.Exec(ctx, managementPod, "cat", "/proc/driver/nvidia/capabilities/fabric-imex-mgmt")
 				Expect(err).NotTo(HaveOccurred(),
@@ -175,26 +185,19 @@ var _ = Describe("nvml-mock node-wide NRI injection", Label("nri"), Ordered, fun
 					Skip("profile " + name + " ships infiniband.enabled=false; it exposes no HCAs to enumerate")
 				}
 				for _, tc := range []struct {
-					name, tool     string
-					wantEnumerated bool
+					name, tool string
 				}{
 					// ibstat links libibmad/libibumad directly and reads the
 					// mock sysfs through the LD_PRELOAD shim, so it enumerates.
-					{"nri-ib-ibstat", "ibstat", true},
+					{"nri-ib-ibstat", "ibstat"},
 					// ibv_devinfo covers the transitive dependency: it names
 					// libnl nowhere and reaches it through libibverbs, so it is
 					// the tool that catches a staging tree which resolves only
-					// direct dependencies.
-					//
-					// It is NOT asserted to enumerate. In an NRI-injected pod
-					// it reports "0 HCAs found" — and it does so identically on
-					// debian:bookworm-slim, which was measured on the same
-					// cluster. That gap predates this change and belongs to the
-					// verbs path (libibverbs discards a device it cannot match
-					// to a provider driver), not to library staging. Asserting
-					// enumeration here would be asserting a bug fix that this
-					// change does not make.
-					{"nri-ib-ibv-devinfo", "ibv_devinfo", false},
+					// direct dependencies. It enumerates only through the mlx5
+					// provider staged beside libibverbs (#558): libibverbs
+					// drops a device no provider claims, and this image ships
+					// none, so without it the pod reports "0 HCAs found".
+					{"nri-ib-ibv-devinfo", "ibv_devinfo"},
 				} {
 					phase, logs := runIBToolInMinimalImage(ctx, h, tc.name, tc.tool, "-l")
 
@@ -207,18 +210,39 @@ var _ = Describe("nvml-mock node-wide NRI injection", Label("nri"), Ordered, fun
 					Expect(phase).To(Equal("Succeeded"),
 						"%s exited non-zero in %s:\n%s", tc.tool, nriMinimalImage, logs)
 
-					if tc.wantEnumerated {
-						// Assert the mock HCA by name, not a zero exit. ibstat
-						// exits 0 while printing nothing when it finds no
-						// devices, so an exit-code assertion would hold even
-						// with the mock absent. The device name is what proves
-						// the binary both loaded its libraries and got an
-						// answer back.
-						Expect(logs).To(ContainSubstring("mlx5_0"),
-							"%s did not enumerate the mock HCA from %s\nphase=%s\noutput:\n%s",
-							tc.tool, nriMinimalImage, phase, logs)
-					}
+					// Assert the mock HCA by name, not a zero exit. ibstat
+					// exits 0 while printing nothing when it finds no devices,
+					// so an exit-code assertion would hold even with the mock
+					// absent. The device name is what proves the binary both
+					// loaded its libraries and got an answer back.
+					Expect(logs).To(ContainSubstring("mlx5_0"),
+						"%s did not enumerate the mock HCA from %s\nphase=%s\noutput:\n%s",
+						tc.tool, nriMinimalImage, phase, logs)
 				}
+			})
+
+			// #1437. libibverbs lists an RDMA device only when its provider
+			// knows the device's PCI ID. rdma-core before 54 knows no
+			// ConnectX-9, so on a node with ConnectX-9 and BlueField-4 NICs
+			// ibv_devinfo listed only the BlueField-4. The expected names come
+			// from the profile's hardware capture, not from Mokka's NIC state.
+			It("lists every captured RDMA device through libibverbs on the node and in an injected pod", Label("nri-ib-verbs"), func(ctx SpecContext) {
+				want, ok := ibvDevinfoHCAsByProfile[name]
+				if !ok {
+					Skip("profile " + name + " has no captured ibv_devinfo list")
+				}
+				if !config.NodeNetworkSurfaces() || !p.DeclaresNICSlots() {
+					Skip("the captured list is the NIC slots', which render only with NodeNetworkSurfaces on")
+				}
+
+				node := workers[0].Name
+				res, err := h.Kube.Exec(ctx, nriPluginPodOnNode(ctx, h, node), "ibv_devinfo", "-l")
+				Expect(err).NotTo(HaveOccurred(), "ibv_devinfo -l on node %s:\n%s", node, res.Combined())
+				assertIBVDevinfoLists("node "+node, res.Stdout, want)
+
+				phase, logs := runIBToolInMinimalImage(ctx, h, "nri-ib-verbs-list", "ibv_devinfo", "-l")
+				Expect(phase).To(Equal("Succeeded"), "ibv_devinfo -l exited non-zero in %s:\n%s", nriMinimalImage, logs)
+				assertIBVDevinfoLists("an injected "+nriMinimalImage+" pod", logs, want)
 			})
 
 			// The IB tools share the overlay with the mock driver, and with no
@@ -268,11 +292,110 @@ var _ = Describe("nvml-mock node-wide NRI injection", Label("nri"), Ordered, fun
 					"an inherited InfiniBand node must not hide the mock GPUs from an annotated privileged pod")
 			})
 
+			// #1454. A node daemon that mounts the node's /sys and opts in, by
+			// the label or by matching the chart's pod selectors, finds the
+			// simulated GPUs at /proc/driver/nvidia, read-only, on a profile
+			// with NIC slots. A pod that opts in neither way, here one that
+			// carries a selector's key with another value, keeps the node's
+			// own /proc/driver, which on a Kind node has no nvidia entry; so
+			// does every pod on a profile without NIC slots or with the
+			// NodeNetworkSurfaces gate off.
+			It("shows the simulated GPUs at /proc/driver to selected node daemons", Label("host-sys"), func(ctx SpecContext) {
+				node := workers[0]
+				served := config.NodeNetworkSurfaces() && p.DeclaresNICSlots()
+				if served {
+					waitProcfsHookServing(ctx, node.Container)
+				}
+
+				plain := nriHostSysWorkload("nri-host-sys-plain", node.Name, nriHostSysNearMiss)
+				plainPod := applyNRIWorkload(ctx, h, plain.Render(), plain.Name)
+				res, err := h.Kube.ExecSh(ctx, plainPod, `test ! -e /proc/driver/nvidia`)
+				Expect(err).NotTo(HaveOccurred(),
+					"a pod that does not opt in must keep the node's own /proc/driver:\n%s", res.Combined())
+
+				for _, optIn := range nriHostSysOptIns {
+					selected := nriHostSysWorkload("nri-host-sys-"+optIn.name, node.Name, optIn.labels)
+					selectedPod := applyNRIWorkload(ctx, h, selected.Render(), selected.Name)
+					if !served {
+						res, err := h.Kube.ExecSh(ctx, selectedPod, `test ! -e /proc/driver/nvidia`)
+						Expect(err).NotTo(HaveOccurred(),
+							"a profile without NIC slots, or the gate off, must not serve /proc/driver, even to a %s pod:\n%s", optIn.name, res.Combined())
+						continue
+					}
+					res, err = h.Kube.ExecSh(ctx, selectedPod,
+						`ls /proc/driver/nvidia/gpus/*/information | wc -l`)
+					Expect(err).NotTo(HaveOccurred(), "list the GPUs at /proc/driver of the %s pod:\n%s", optIn.name, res.Combined())
+					Expect(strings.TrimSpace(res.Stdout)).To(Equal(strconv.Itoa(p.ExpectedGPUs())),
+						"a %s pod must find every simulated GPU at /proc/driver/nvidia", optIn.name)
+					res, err = h.Kube.ExecSh(ctx, selectedPod,
+						`grep -q '^Device Minor:' /proc/driver/nvidia/gpus/*/information &&
+awk '$5 == "/proc/driver" { print $6 }' /proc/self/mountinfo | grep -q '^ro,' &&
+! touch /proc/driver/nvidia/probe 2>/dev/null`)
+					Expect(err).NotTo(HaveOccurred(),
+						"/proc/driver of the %s pod must hold the GPUs' information and be mounted read-only:\n%s", optIn.name, res.Combined())
+				}
+			})
+
+			// #1442. The same node daemons also find the simulated PCI tree in
+			// the /sys they mount: each GPU's function under bus/pci/devices,
+			// beside every one of the node's own, which an overlay that replaced
+			// the directory would lose. A pod that doesn't opt in reads only
+			// the node's, and so does a selected one without NIC slots or with
+			// the NodeNetworkSurfaces gate off.
+			It("merges the simulated PCI tree into selected node daemons' /sys", Label("host-sys"), func(ctx SpecContext) {
+				node := workers[0]
+				addrs := p.PCIAddresses()
+				Expect(addrs).NotTo(BeEmpty(), "profile %s lists no PCI addresses", p.Name)
+				present := "for a in " + strings.Join(addrs, " ") + "; do test -e /sys/bus/pci/devices/$a/vendor || exit 1; done"
+				absent := "for a in " + strings.Join(addrs, " ") + "; do test ! -e /sys/bus/pci/devices/$a || exit 1; done"
+				served := config.NodeNetworkSurfaces() && p.DeclaresNICSlots()
+				if served {
+					waitOnNode(ctx, node.Container, nriSysLayerReady, "the node agent never served the merged /sys")
+				}
+
+				plain := nriHostSysWorkload("nri-merged-sys-plain", node.Name, nriHostSysNearMiss)
+				plainPod := applyNRIWorkload(ctx, h, plain.Render(), plain.Name)
+				res, err := h.Kube.ExecSh(ctx, plainPod, absent)
+				Expect(err).NotTo(HaveOccurred(),
+					"a pod that does not opt in must read only the node's own /sys:\n%s", res.Combined())
+				res, err = h.Kube.ExecSh(ctx, plainPod, `ls -1 /sys/bus/pci/devices`)
+				Expect(err).NotTo(HaveOccurred(), "list the node's own PCI functions:\n%s", res.Combined())
+				hostFunctions := strings.Fields(res.Stdout)
+
+				for _, optIn := range nriHostSysOptIns {
+					selected := nriHostSysWorkload("nri-merged-sys-"+optIn.name, node.Name, optIn.labels)
+					selectedPod := applyNRIWorkload(ctx, h, selected.Render(), selected.Name)
+					if !served {
+						res, err := h.Kube.ExecSh(ctx, selectedPod, absent)
+						Expect(err).NotTo(HaveOccurred(),
+							"a profile without NIC slots, or the gate off, must not merge /sys, even for a %s pod:\n%s", optIn.name, res.Combined())
+						continue
+					}
+					res, err = h.Kube.ExecSh(ctx, selectedPod, present+` &&
+grep -q '^[^ ]* [^ ]* [^ ]* [^ ]* /sys/bus/pci/devices ro,.* - overlay ' /proc/self/mountinfo &&
+! touch /sys/bus/pci/devices/probe 2>/dev/null`)
+					Expect(err).NotTo(HaveOccurred(),
+						"a %s pod must find every simulated GPU function under a read-only bus/pci/devices overlay:\n%s", optIn.name, res.Combined())
+					if len(hostFunctions) > 0 {
+						res, err = h.Kube.ExecSh(ctx, selectedPod,
+							"for a in "+strings.Join(hostFunctions, " ")+"; do test -e /sys/bus/pci/devices/$a || { echo missing $a; exit 1; }; done")
+						Expect(err).NotTo(HaveOccurred(),
+							"a %s pod must still find every one of the node's own PCI functions:\n%s", optIn.name, res.Combined())
+					}
+				}
+			})
+
 			It("carries per-node ComputeDomain fabric identity through NRI", Label("compute-domain"), func(ctx SpecContext) {
-				if !computeDomain {
+				switch {
+				case p.MultiNodeNVLink():
+					assertNodeCliqueIdentities(ctx, h, workers)
+				case p.HasFabric():
+					// #1399. A single baseboard reports the fabric but belongs
+					// to no multi-node clique, so it carries the zero UUID.
+					assertNodeNoClique(ctx, h, workers)
+				default:
 					Skip("profile " + name + " declares no device_defaults.fabric block; ComputeDomain identity is unsupported")
 				}
-				assertNodeCliqueIdentities(ctx, h, workers)
 			})
 		})
 	}
@@ -296,7 +419,7 @@ var _ = Describe("nvml-mock node-wide NRI injection", Label("nri"), Ordered, fun
 			p = loadProfile(selectedProfiles[0])
 			// The allocation watcher (#506) rides in this context because it is
 			// the only one where the device plugin actually allocates GPUs.
-			installNRIChart(ctx, h, p, topoValues, p.HasFabric(), map[string]string{
+			installNRIChart(ctx, h, p, topoValues, map[string]string{
 				"allocationWatcher.enabled": "true",
 				// Poll faster than the 2s default so the e2e is not dominated
 				// by waiting; the engine's own override TTL still applies.
@@ -529,7 +652,7 @@ var _ = Describe("nvml-mock node-wide NRI injection", Label("nri"), Ordered, fun
 		AfterAll(func(ctx SpecContext) {
 			// Put the release back on the default mechanism so any spec ordered
 			// after this Context sees the shipped configuration.
-			installNRIChart(ctx, h, p, topoValues, p.HasFabric())
+			installNRIChart(ctx, h, p, topoValues)
 			assertions.WaitDaemonSetReady(ctx, h.Kube, nvmlMockNamespace, nriDaemonSet, config.ReadyTimeout(), config.PollInterval())
 		})
 
@@ -601,7 +724,7 @@ var _ = Describe("nvml-mock node-wide NRI injection", Label("nri"), Ordered, fun
 		BeforeAll(func(ctx SpecContext) {
 			Expect(selectedProfiles).NotTo(BeEmpty())
 			p := loadProfile(selectedProfiles[0])
-			installNRIChart(ctx, h, p, topoValues, p.HasFabric())
+			installNRIChart(ctx, h, p, topoValues)
 			assertions.WaitDaemonSetReady(ctx, h.Kube, nvmlMockNamespace, nriDaemonSet, config.ReadyTimeout(), config.PollInterval())
 			node = workers[0]
 		})
@@ -642,7 +765,7 @@ var _ = Describe("nvml-mock node-wide NRI injection", Label("nri"), Ordered, fun
 			if !p.MultiNodeNVLink() {
 				Skip("profile " + p.Name + " is not multi-node NVLink, so its nodes stage no IMEX channels")
 			}
-			installNRIChart(ctx, h, p, topoValues, p.HasFabric())
+			installNRIChart(ctx, h, p, topoValues)
 			assertions.WaitDaemonSetReady(ctx, h.Kube, nvmlMockNamespace, nriDaemonSet, config.ReadyTimeout(), config.PollInterval())
 			gpuNode = workers[0].Name
 		})
@@ -707,7 +830,7 @@ var _ = Describe("nvml-mock node-wide NRI injection", Label("nri"), Ordered, fun
 		It("withholds stale adjustments and resumes after restaging", func(ctx SpecContext) {
 			Expect(selectedProfiles).NotTo(BeEmpty())
 			p := loadProfile(selectedProfiles[0])
-			installNRIChart(ctx, h, p, topoValues, p.HasFabric())
+			installNRIChart(ctx, h, p, topoValues)
 			assertions.WaitDaemonSetReady(ctx, h.Kube, nvmlMockNamespace, nriDaemonSet, config.ReadyTimeout(), config.PollInterval())
 
 			victim := workers[0]
@@ -791,7 +914,7 @@ var _ = Describe("nvml-mock node-wide NRI injection", Label("nri"), Ordered, fun
 		BeforeAll(func(ctx SpecContext) {
 			Expect(selectedProfiles).NotTo(BeEmpty())
 			p := loadProfile(selectedProfiles[0])
-			installNRIChart(ctx, h, p, topoValues, p.HasFabric())
+			installNRIChart(ctx, h, p, topoValues)
 			assertions.WaitDaemonSetReady(ctx, h.Kube, nvmlMockNamespace, nriDaemonSet, config.ReadyTimeout(), config.PollInterval())
 			deployNRIAgent(ctx, h)
 
@@ -956,11 +1079,13 @@ func nriProcessHostPID(ctx context.Context, container, binary string) string {
 }
 
 // installNRIChart (re)installs the nvml-mock release with the NRI plugin
-// enabled. Fabric-attached profiles additionally get the generated
+// enabled. Multi-node NVLink profiles additionally get the generated
 // ComputeDomain overlay via `-f` (a structured merge of topology.domains, never
-// --set-file which would stuff the raw bytes in as a string literal).
+// --set-file which would stuff the raw bytes in as a string literal). A
+// single-node board such as h100 reports a fabric but spans no nodes, so a
+// cross-node clique would contradict its zero cluster UUID (#1399).
 func installNRIChart(ctx context.Context, h *harness.Harness, p profile.Profile, topoValues string,
-	withComputeDomain bool, extraSet ...map[string]string,
+	extraSet ...map[string]string,
 ) {
 	GinkgoHelper()
 	repo, tag := splitImage(config.Image())
@@ -985,7 +1110,7 @@ func installNRIChart(ctx context.Context, h *harness.Harness, p profile.Profile,
 			rel.Set[k] = v
 		}
 	}
-	if withComputeDomain {
+	if p.MultiNodeNVLink() {
 		rel.ValuesFiles = []string{topoValues}
 	}
 	By("helm upgrade --install nvml-mock with NRI enabled (profile=" + p.Name + ")")
@@ -1093,6 +1218,26 @@ func assertNodeCliqueIdentities(ctx context.Context, h *harness.Harness, workers
 	}
 }
 
+// assertNodeNoClique runs check-fabric on every worker of a single-node NVLink
+// profile and asserts each GPU reports the zero cluster UUID and clique 0, the
+// identity a real HGX H100 reports and the DRA driver's no-clique fallback
+// keys on.
+func assertNodeNoClique(ctx context.Context, h *harness.Harness, workers []cluster.Node) {
+	GinkgoHelper()
+	for _, w := range workers {
+		pod := nriAgentPodOnNode(ctx, h, w.Name)
+		res, err := h.Kube.ExecSh(ctx, pod, "check-fabric 2>&1")
+		Expect(err).NotTo(HaveOccurred(), "check-fabric on %s: %s", w.Name, res.Combined())
+		out := res.Combined()
+		Expect(out).To(ContainSubstring("clusterUuid : "+nriZeroClusterUUID),
+			"%s: expected the zero clusterUuid from check-fabric\n%s", w.Name, strings.TrimSpace(out))
+		Expect(out).NotTo(MatchRegexp(`clusterUuid : [0-9a-f-]*[1-9a-f]`),
+			"%s: a GPU reports a nonzero clusterUuid\n%s", w.Name, strings.TrimSpace(out))
+		Expect(out).NotTo(MatchRegexp(`cliqueId +: [1-9]`),
+			"%s: a GPU reports a nonzero cliqueId\n%s", w.Name, strings.TrimSpace(out))
+	}
+}
+
 // deployDevicePluginOnWorkers reuses deployDevicePlugin and extends the
 // capacity wait to every worker, so the composition specs can pin pods to a
 // node knowing it advertises the full profile count.
@@ -1134,6 +1279,50 @@ func nriWorkload(name string) pod.Spec {
 		Command: []string{"/bin/sh", "-c"},
 		Args:    []string{"trap 'exit 0' TERM; sleep 3600 & wait"},
 	}
+}
+
+// nriHostSysWorkload renders a node daemon that mounts the node's /sys, as
+// node_exporter or a topology agent does, with labels: none, the opt-in
+// label, or labels that match the chart's pod selectors.
+func nriHostSysWorkload(name, node string, labels map[string]string) pod.Spec {
+	spec := nriWorkload(name)
+	spec.Node = node
+	spec.ReadOnlyHostPaths = []string{"/sys"}
+	spec.Labels = labels
+	return spec
+}
+
+// nriHostSysOptIns are the two ways a node daemon opts in to the simulated
+// node: the host-sys label, or labels it already carries that match the
+// chart's pod selectors.
+var nriHostSysOptIns = []struct {
+	name   string
+	labels map[string]string
+}{
+	{"labelled", map[string]string{nriHostSysLabel: "true"}},
+	{"matched", map[string]string{nriHostSysSelectorKey: nriHostSysSelectorValue}},
+}
+
+// nriHostSysNearMiss opts in neither way: it carries the selector's key with
+// another value, so a plugin that matched on the key alone would serve it.
+var nriHostSysNearMiss = map[string]string{nriHostSysSelectorKey: "other"}
+
+// waitProcfsHookServing waits until the node agent has installed the procfs
+// hook on the node. The plugin adds the hook only to containers created after
+// that, so a pod created earlier would keep the node's /proc/driver.
+func waitProcfsHookServing(ctx context.Context, container string) {
+	GinkgoHelper()
+	waitOnNode(ctx, container, nriProcfsHookServing, "the node agent never installed the procfs hook")
+}
+
+// waitOnNode waits until path exists on the Kind node.
+func waitOnNode(ctx context.Context, container, path, msg string) {
+	GinkgoHelper()
+	Eventually(func() error {
+		_, err := runner.Run(ctx, "docker", "exec", container, "test", "-e", path)
+		return err
+	}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
+		Should(Succeed(), "%s on %s", msg, container)
 }
 
 // nriAnyGPUNode places a pod on whichever node runs the mock, unless the caller
@@ -1255,6 +1444,63 @@ func runIBToolInMinimalImage(ctx context.Context, h *harness.Harness, name, tool
 	logs, err := h.Kube.Logs(ctx, nriWorkloadNS, "app="+name, 100)
 	Expect(err).NotTo(HaveOccurred(), "read logs from %s", name)
 	return phase, logs
+}
+
+// ibvDevinfoHCA is one RDMA device `ibv_devinfo -l` lists on a real node, with
+// the NIC it belongs to.
+type ibvDevinfoHCA struct{ name, nic string }
+
+const (
+	ibvDevinfoConnectX9  = "ConnectX-9 (15b3:1025)"
+	ibvDevinfoBlueField4 = "BlueField-4 (15b3:a2df)"
+)
+
+// ibvDevinfoHCAsByProfile lists, per profile, the RDMA devices ibv_devinfo
+// lists on the captured node: the hca_id and vendor_part_id (4133 is
+// ConnectX-9, 41695 BlueField-4) in
+// tests/hardware-captures/vr-nvl72/node-a/host-ibv-devinfo.txt, matching
+// rdma-dev.txt there.
+var ibvDevinfoHCAsByProfile = map[string][]ibvDevinfoHCA{
+	"vrnvl72": {
+		{"mlx5_0", ibvDevinfoConnectX9},
+		{"mlx5_1", ibvDevinfoConnectX9},
+		{"mlx5_2", ibvDevinfoConnectX9},
+		{"mlx5_3", ibvDevinfoBlueField4},
+		{"mlx5_4", ibvDevinfoBlueField4},
+		{"mlx5_5", ibvDevinfoConnectX9},
+		{"mlx5_6", ibvDevinfoConnectX9},
+		{"mlx5_7", ibvDevinfoConnectX9},
+		{"mlx5_8", ibvDevinfoConnectX9},
+		{"mlx5_9", ibvDevinfoBlueField4},
+		{"mlx5_10", ibvDevinfoBlueField4},
+		{"mlx5_11", ibvDevinfoConnectX9},
+	},
+}
+
+// assertIBVDevinfoLists checks that out, the output of `ibv_devinfo -l`, lists
+// exactly want. Each device is printed indented under an "N HCAs found:"
+// header; libibverbs' warnings start at column 0 and never count. A missing
+// device is reported with its NIC, since a provider that lacks one NIC's PCI
+// ID drops all of that NIC's devices together.
+func assertIBVDevinfoLists(where, out string, want []ibvDevinfoHCA) {
+	GinkgoHelper()
+	var listed []string
+	for line := range strings.Lines(out) {
+		indented := strings.HasPrefix(line, "\t") || strings.HasPrefix(line, " ")
+		if name := strings.TrimSpace(line); indented && name != "" {
+			listed = append(listed, name)
+		}
+	}
+	var missing []string
+	names := make([]string, 0, len(want))
+	for _, hca := range want {
+		names = append(names, hca.name)
+		if !slices.Contains(listed, hca.name) {
+			missing = append(missing, hca.name+" "+hca.nic)
+		}
+	}
+	Expect(missing).To(BeEmpty(), "ibv_devinfo -l in %s does not list every captured device:\n%s", where, out)
+	Expect(listed).To(ConsistOf(names), "ibv_devinfo -l in %s lists devices the capture does not:\n%s", where, out)
 }
 
 // nriDeviceSource reads NVML_MOCK_DEVICE_SOURCE from inside the pod. The

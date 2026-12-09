@@ -73,7 +73,7 @@ func TestTryFabricSend_SkipsSubnetMAD(t *testing.T) {
 	srv.graphMu.RLock()
 	g := srv.graph
 	srv.graphMu.RUnlock()
-	resp, ok := subnet.TrySynthesize(send, g, h.caName)
+	resp, ok := subnet.TrySynthesize(send, g, h.caName, h.port)
 	require.True(t, ok, "TrySynthesize: expected peer PORT_INFO")
 	pl := resp[umadMADOffset+64:]
 	require.Equal(t, uint32(5), subnet.GetFieldSpec(pl, 264, 4), "peer phys: want 5 (link up)")

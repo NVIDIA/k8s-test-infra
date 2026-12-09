@@ -10,6 +10,16 @@ emptyDir mounted into only those two containers: a workload that could open it
 could hold the lock and stall staging. */}}
 {{- $stagingGateDir := "/run/nvml-mock" }}
 {{- $stagingLock := printf "%s/nri-staging.lock" $stagingGateDir }}
+{{- /* The node's lldpd, which the node agent runs on profiles with NIC slots
+while the NodeNetworkSurfaces feature gate is on ($netdev), listens here for
+lldpcli on the node. */}}
+{{- $lldpdSocketDir := "/run/nvml-mock/lldpd" }}
+{{- /* The NRI plugin lists here the running selected containers that need a
+restart to see their re-created ports; the node agent records it as an Event. */}}
+{{- $staleDir := "/run/nvml-mock-stale" }}
+{{- $stalePorts := and .Values.nri.enabled (include "nvml-mock.mergedSys" .) }}
+{{- /* dig: an upgrade with --reuse-values renders without the key. */}}
+{{- $rdmaModules := and .Values.nri.enabled (include "nvml-mock.mergedSys" .) (dig "rdmaModules" "load" true (.Values.nodeAgent | default dict)) }}
 {{- $nriImageOverride := .Values.nri.image | default dict }}
 {{- $nriImage := mergeOverwrite (deepCopy .Values.image) $nriImageOverride }}
 {{- /* The chart digest names the nvml-mock image; it must not pin an NRI repository or tag override. */}}
@@ -61,6 +71,13 @@ then removes the setup. Kubernetes reads 0 and "0%" alike as no surge. */}}
 {{- if and $runtime.enabled (gt $maxSurge 0.0) }}
 {{- fail "updateStrategy.rollingUpdate.maxSurge cannot be used with nodeAgent.containerRuntime: the old node pod's revert would remove the new one's setup" }}
 {{- end }}
+{{- /* Two agents on a node would each replace the other's simulated network
+ports. */}}
+{{- $netdevSlots := get (fromYaml (include "nvml-mock.nicSlots" .)) "slots" | default list }}
+{{- $netdev := and $netdevSlots (include "nvml-mock.nodeNetworkSurfaces" .) }}
+{{- if and $netdev (gt $maxSurge 0.0) }}
+{{- fail "updateStrategy.rollingUpdate.maxSurge cannot be used with NIC slots and the NodeNetworkSurfaces feature gate: two node pods would replace each other's network ports" }}
+{{- end }}
 metadata:
   name: {{ include "nvml-mock.fullname" . }}
   labels:
@@ -84,8 +101,8 @@ spec:
         {{- with omit (.Values.podAnnotations | default dict) "checksum/config" "checksum/mig-profiles" "kubectl.kubernetes.io/default-container" }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-        # Roll the DaemonSet on any config.yaml change.
-        checksum/config: {{ include "nvml-mock.gpuConfig" . | sha256sum }}
+        # Roll the DaemonSet on any config.yaml change, NIC part included.
+        checksum/config: {{ include "nvml-mock.nodeConfig" . | sha256sum }}
         {{- if $migProfiles }}
         # And on any change to the board's MIG table, which is a ConfigMap of
         # its own and so does not move the checksum above.
@@ -110,9 +127,9 @@ spec:
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.affinity }}
+      {{- with include "nvml-mock.realNodeAffinity" (dict "affinity" .Values.affinity "excludeKWOK" (.Values.kwok | default dict).enabled) }}
       affinity:
-        {{- toYaml . | nindent 8 }}
+        {{- . | nindent 8 }}
       {{- end }}
       {{- with .Values.tolerations }}
       tolerations:
@@ -207,11 +224,21 @@ spec:
             {{- with include "nvml-mock.featureGates" . }}
             - --feature-gates={{ . }}
             {{- end }}
+            {{- if $rdmaModules }}
+            - --load-rdma-modules
+            {{- end }}
+            {{- if $stalePorts }}
+            - --stale-ports-path={{ $staleDir }}/containers
+            {{- end }}
             {{- if $imexBinaries }}
             - --imex-provided-dir={{ $imexProvidedDir }}
             {{- end }}
             {{- with dig "binaries" "download" "timeout" "" (.Values.imex | default dict) }}
             - --imex-download-timeout={{ . }}
+            {{- end }}
+            {{- if $netdev }}
+            - --lldpd-socket={{ $lldpdSocketDir }}/lldpd.socket
+            - --lldpd-socket-group={{ dig "lldp" "socketGroup" 0 (.Values.nodeAgent | default dict) | int64 }}
             {{- end }}
             {{- if $runtime.enabled }}
             - --container-runtime={{ $runtime.type }}
@@ -231,6 +258,20 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+            # The pod the agent records its Events on, such as an ignored NIC
+            # declaration.
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
             - name: GPU_COUNT
               value: "{{ include "nvml-mock.gpuCount" . }}"
             - name: DRIVER_VERSION
@@ -273,11 +314,13 @@ spec:
             # The env below serves `kubectl exec` rather than the agent itself:
             # nvidia-smi, ibstat and nvml-mock-ctl run in this container and must
             # resolve the same profile, overrides and mock trees a workload sees.
+            # The profile is the one the agent stages for workloads, not the
+            # ConfigMap: the agent rewrites it, for example to move the PCI
+            # domains the host uses, so the ConfigMap's addresses can differ.
             - name: MOCK_NVML_CONFIG
-              value: /etc/nvml-mock/config.yaml
-            # The engine resolves overrides via ConfigOverridePathFor, which would
-            # otherwise look next to MOCK_NVML_CONFIG -- a read-only ConfigMap mount
-            # the CLI can never write to.
+              value: /var/lib/nvml-mock/driver/config/config.yaml
+            # Named rather than left to ConfigOverridePathFor, which looks next
+            # to MOCK_NVML_CONFIG: the file the CLI writes and workloads read.
             - name: MOCK_NVML_OVERRIDES
               value: /var/lib/nvml-mock/driver/config/overrides.yaml
             # Where the agent announces an injected Xid, as a driver's printk
@@ -300,10 +343,9 @@ spec:
               value: /etc/nvml-mock/topology/topology.yaml
             {{- end }}
             {{- if $migProfiles }}
-            # Names the MIG table mount below. The engine's other way of
-            # finding a table is a sibling of MOCK_NVML_CONFIG, which a
-            # ConfigMap mounted at its own path is not, so leaving this unset
-            # is what leaves the board not MIG-capable.
+            # Names the MIG table mount below, which sits at its own path, not
+            # beside the staged config MOCK_NVML_CONFIG names (the agent stages
+            # its own copy there for consumer processes).
             - name: MOCK_MIG_PROFILES_CONFIG
               value: /etc/nvml-mock/mig/mig-profiles.yaml
             {{- end }}
@@ -350,6 +392,11 @@ spec:
             # Where the simulators write. Every path they stage is rooted here.
             - name: mokka-root
               mountPath: /host/var/lib/nvml-mock
+            # API access for this container alone, which the pod doesn't
+            # automount: the Role allows recording Events and nothing else.
+            - name: node-agent-token
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
             # The same tree at the path its contents name. MOCK_PCI_ROOT and
             # MOCK_IB_ROOT are host-absolute, so the LD_PRELOAD shims and any
             # tool run via `kubectl exec` only resolve them through this mount.
@@ -381,6 +428,17 @@ spec:
             # Staging and teardown take the NRI gate's lock exclusively.
             - name: staging-gate
               mountPath: {{ $stagingGateDir }}
+            {{- end }}
+            {{- if $netdev }}
+            # The lldpd socket's host directory, at the same path inside, so
+            # lldpcli on the node and in the agent use one path.
+            - name: lldpd-socket
+              mountPath: {{ $lldpdSocketDir }}
+            {{- end }}
+            {{- if $stalePorts }}
+            - name: stale-ports
+              mountPath: {{ $staleDir }}
+              readOnly: true
             {{- end }}
             {{- if .Values.topology.enabled }}
             # Source for the topology document the nvlink simulator stages into
@@ -420,6 +478,13 @@ spec:
             # only in practice: nothing here reads it back.
             - name: kernel-log
               mountPath: /dev/kmsg
+            {{- end }}
+            {{- if $rdmaModules }}
+            # The node's kernel modules, at the path modprobe reads, for
+            # ib_core and ib_uverbs on a node without RDMA hardware.
+            - name: kernel-modules
+              mountPath: /lib/modules
+              readOnly: true
             {{- end }}
             # Keep the host root available for disable-and-restore upgrades.
             - name: host-fs
@@ -491,6 +556,13 @@ spec:
             - --imex-channel-host-path={{ .Values.nri.overlay.hostPath }}/driver/dev/nvidia-caps-imex-channels
             - --infiniband-annotation={{ .Values.nri.infinibandAnnotation }}
             - --excluded-namespaces={{ .Release.Namespace }},kube-system{{- range .Values.nri.excludedNamespaces }},{{ . }}{{- end }}
+            {{- if include "nvml-mock.mergedSys" . }}
+            - --node-sysfs-path=/host/sys
+            - --stale-ports-path={{ $staleDir }}/containers
+            {{- end }}
+            {{- with dig "hostSys" "podSelectors" list .Values.nri }}
+            - {{ printf "--host-sys-pod-selectors=%s" (toJson .) | quote }}
+            {{- end }}
             - --node-name=$(NODE_NAME)
             - --health-addr=:{{ .Values.nri.healthPort }}
             - --agent-staged-url=http://127.0.0.1:9091/stagedz
@@ -531,12 +603,26 @@ spec:
             - name: staging-gate
               mountPath: {{ $stagingGateDir }}
               readOnly: true
+            {{- if $stalePorts }}
+            - name: stale-ports
+              mountPath: {{ $staleDir }}
+            {{- end }}
             - name: {{ $nriOverlayVolume }}
               mountPath: {{ .Values.nri.overlay.hostPath }}
               readOnly: true
             - name: {{ $nriCDIVolume }}
               mountPath: {{ .Values.nri.cdiSpecDir }}
               readOnly: true
+            {{- if include "nvml-mock.mergedSys" . }}
+            # The node's network devices, where the plugin checks that a
+            # simulated port's interface exists before it mounts over the
+            # kernel's entry for it; the container's own /sys shows the pod's
+            # network namespace. Only this directory: readOnly on a hostPath
+            # /sys would leave its submounts, such as /sys/fs/cgroup, writable.
+            - name: node-sysfs-net
+              mountPath: /host/sys/devices/virtual/net
+              readOnly: true
+            {{- end }}
         {{- end }}
         {{- if .Values.allocationWatcher.enabled }}
         # #506: mirrors each pod's nvidia.com/gpu claim into the same runtime
@@ -591,6 +677,23 @@ spec:
         - name: mokka-profile
           configMap:
             name: {{ include "nvml-mock.fullname" . }}-config
+        # What the API server would automount, for the node agent only.
+        - name: node-agent-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3607
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
         - name: cdi-specs
           hostPath:
             path: /var/run/cdi
@@ -604,6 +707,12 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 1Mi
+        {{- if $stalePorts }}
+        - name: stale-ports
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        {{- end }}
         {{- if ne .Values.nri.overlay.hostPath "/var/lib/nvml-mock" }}
         - name: nri-overlay
           hostPath:
@@ -616,6 +725,18 @@ spec:
             path: {{ .Values.nri.cdiSpecDir }}
             type: DirectoryOrCreate
         {{- end }}
+        {{- if include "nvml-mock.mergedSys" . }}
+        - name: node-sysfs-net
+          hostPath:
+            path: /sys/devices/virtual/net
+            type: Directory
+        {{- end }}
+        {{- end }}
+        {{- if $netdev }}
+        - name: lldpd-socket
+          hostPath:
+            path: {{ $lldpdSocketDir }}
+            type: DirectoryOrCreate
         {{- end }}
         - name: driver-root-link
           hostPath:
@@ -656,6 +777,13 @@ spec:
           hostPath:
             path: /dev/kmsg
             type: CharDevice
+        {{- end }}
+        {{- if $rdmaModules }}
+        # No type, as kube-proxy mounts it: a node without /lib/modules still
+        # starts, and the module load fails open.
+        - name: kernel-modules
+          hostPath:
+            path: /lib/modules
         {{- end }}
         - name: host-fs
           hostPath:

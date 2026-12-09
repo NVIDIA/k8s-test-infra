@@ -1,0 +1,9 @@
+{
+  "repo": "https://github.com/linux-rdma/rdma-core",
+  "release": "v66.0",
+  "commit": "0fa90c60fbc274edb3495f30c1afd02b3f5fd38e",
+  "script": {
+    "url": "https://raw.githubusercontent.com/linux-rdma/rdma-core/0fa90c60fbc274edb3495f30c1afd02b3f5fd38e/kernel-boot/rdma_topo",
+    "sha256": "8c008f46d0ba162aee690c9a08ff6101a6f916d61311bb860e57612ccf269d8d"
+  }
+}

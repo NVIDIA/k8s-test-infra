@@ -44,7 +44,7 @@ var functionRegistry = map[string]FunctionVersion{
 	"nvmlDeviceGetGpuMaxPcieLinkGeneration": {Added: "470.0"},
 
 	// 510.x additions
-	"nvmlDeviceGetMemoryInfo_v2":               {Added: "510.0"},
+	"nvmlDeviceGetMemoryInfo_v2":                 {Added: "510.0"},
 	"nvmlDeviceGetComputeRunningProcesses_v3":    {Added: "510.0"},
 	"nvmlDeviceGetGraphicsRunningProcesses_v3":   {Added: "510.0"},
 	"nvmlDeviceGetMPSComputeRunningProcesses_v3": {Added: "510.0"},
@@ -67,6 +67,22 @@ var functionRegistry = map[string]FunctionVersion{
 	// 525.x additions. Confidential Compute arrived with Hopper CC.
 	"nvmlDeviceGetConfComputeMemSizeInfo":          {Added: "525.0"},
 	"nvmlDeviceGetConfComputeProtectedMemoryUsage": {Added: "525.0"},
+
+	// The rest of the Confidential Compute surface first appears in the NVML
+	// 12.2 header (driver 535); settings and key rotation in 12.4 (driver
+	// 550). Dated from go-nvml's nvml.h history, which carries every header
+	// from 12.1 on.
+	"nvmlSystemGetConfComputeCapabilities":         {Added: "535.0"},
+	"nvmlSystemGetConfComputeState":                {Added: "535.0"},
+	"nvmlSystemGetConfComputeGpusReadyState":       {Added: "535.0"},
+	"nvmlSystemSetConfComputeGpusReadyState":       {Added: "535.0"},
+	"nvmlDeviceGetConfComputeGpuCertificate":       {Added: "535.0"},
+	"nvmlDeviceGetConfComputeGpuAttestationReport": {Added: "535.0"},
+	"nvmlDeviceSetConfComputeUnprotectedMemSize":   {Added: "535.0"},
+
+	"nvmlSystemGetConfComputeSettings":                 {Added: "550.0"},
+	"nvmlSystemGetConfComputeKeyRotationThresholdInfo": {Added: "550.0"},
+	"nvmlSystemSetConfComputeKeyRotationThresholdInfo": {Added: "550.0"},
 
 	// 535.x additions. GPM (GPU Performance Monitoring) — DCGM's profiling
 	// path on Hopper+ (DCGM_FI_PROF_*).
@@ -158,6 +174,33 @@ var functionRegistry = map[string]FunctionVersion{
 	// symbol is absent, and fall back to nvmlDeviceGetGpuFabricInfoV.
 	"nvmlDeviceGetGpuFabricInfo_v4": {Added: "615.0"},
 
+	// The bank remapper is Rubin's, and no driver before 615 exports it. The
+	// field ids that read the same state are gated with it.
+	"nvmlDeviceGetBankRemapperStatus_v1": {Added: "615.0"},
+
+	// Adaptive TGP Mode first appears in the CUDA 13.4 header, and 615 is
+	// the earliest driver seen exporting the pair.
+	"nvmlDeviceGetAdaptiveTgpModeInfo_v1": {Added: "615.0"},
+	"nvmlDeviceSetAdaptiveTgpMode_v1":     {Added: "615.0"},
+
+	// Performance metric samples report the DLPPC and PFPP power controllers,
+	// which the engine does not model, and nothing in the Kubernetes GPU stack
+	// calls the function, so past the gate it stays a generated stub answering
+	// NOT_SUPPORTED. Absent from libnvidia-ml.so.610.57.04, present from
+	// 615.71.09.
+	"nvmlDevicePerfMetricsGetSamples_v1": {Added: "615.0"},
+
+	// Structured GPU Operational Events are declared first by the CUDA 13.4
+	// header, and 615 is the earliest driver seen exporting them. A consumer
+	// on an older profile must find the symbols missing and stay on
+	// nvmlEventSetWait_v2.
+	"nvmlEventSetRegisterGpuOperationalEvents_v1":           {Added: "615.0"},
+	"nvmlEventSetWait_v3":                                   {Added: "615.0"},
+	"nvmlEventSetGetContextCount_v1":                        {Added: "615.0"},
+	"nvmlEventSetGetContextInfo_v1":                         {Added: "615.0"},
+	"nvmlEventSetGetContextData_v1":                         {Added: "615.0"},
+	"nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1": {Added: "615.0"},
+
 	// The per-GPU hostname pair landed mid-branch: absent from
 	// libnvidia-ml.so.580.65.06, present from 580.95.05. The minor component
 	// matters here, which is why this entry is not rounded to 580.0.
@@ -200,6 +243,12 @@ var functionRegistry = map[string]FunctionVersion{
 	"nvmlDeviceSetNvlinkBwMode":                  {Added: "570.0"},
 	"nvmlDeviceGetNvlinkSupportedBwModes":        {Added: "570.0"},
 	"nvmlDeviceGetNvLinkInfo":                    {Added: "580.0"},
+
+	// The Rubin-or-newer NVLink pair arrived with the NVML 13.4 header, newer
+	// than the r595 one, so like BBXTimeData_v1 above 600.0 records only that
+	// the shipped driver lines lack them.
+	"nvmlDeviceGetNvLinkTelemetrySamples_v1": {Added: "600.0"},
+	"nvmlDeviceSetNvlinkBwModeAsync_v1":      {Added: "600.0"},
 
 	// CPU / memory affinity functions
 	"nvmlDeviceGetCpuAffinity":            {Added: "331.0"},
@@ -248,13 +297,18 @@ func FunctionAvailable(funcName, driverVersion string) bool {
 // FieldAvailable reports whether the given driver version knows a field id.
 // Power smoothing arrived in 570 as a unit, the field ids that read it with the
 // setters that write it, so a driver without the setters reports none of the
-// fields rather than a feature nothing can control. Other ids default to
+// fields rather than a feature nothing can control. The bank remapper ids
+// arrived with the call that reads the same state. Other ids default to
 // available, as unknown functions do.
 func FieldAvailable(fieldID uint32, driverVersion string) bool {
-	if isPowerSmoothingField(fieldID) {
+	switch {
+	case isPowerSmoothingField(fieldID):
 		return FunctionAvailable("nvmlDevicePowerSmoothingSetState", driverVersion)
+	case isBankRemapperField(fieldID):
+		return FunctionAvailable("nvmlDeviceGetBankRemapperStatus_v1", driverVersion)
+	default:
+		return true
 	}
-	return true
 }
 
 // CompareDriverVersions compares two NVIDIA driver version strings.

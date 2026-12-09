@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  node-agent: when another lldpd already serves Mokka's lldpd socket, the node agent no longer closes the socket's directory on each retry, which locked that lldpd's socket-group clients out.
+time: 2026-12-07T20:36:36Z
+custom:
+  Issue: "1540"

@@ -86,7 +86,7 @@ func (c *Catalog) Upsert(node *corev1.Node) {
 		Name: node.Name, UID: node.UID,
 		CreationTimestamp: node.CreationTimestamp.Time,
 		Terminating:       node.DeletionTimestamp != nil,
-		Labels:            node.Labels,
+		Labels:            allocate.PlacementLabels(node),
 	}
 	record := &Record{
 		node:       node,
@@ -166,8 +166,8 @@ func (c *Catalog) Snapshot() *Snapshot {
 	return c.snapshot
 }
 
-// Candidates returns a positively indexed candidate set when the selector has
-// one. Negative and match-all selectors correctly use the universe.
+// Candidates returns the smallest positively indexed candidate set. Selectors
+// without a positive index use the full snapshot.
 func (c *Catalog) Candidates(selector labels.Selector) []*Record {
 	if labels.MatchesNothing(selector) {
 		return nil
@@ -176,36 +176,67 @@ func (c *Catalog) Candidates(selector labels.Selector) []*Record {
 	if !selectable {
 		return nil
 	}
-	for _, requirement := range requirements {
-		switch requirement.Operator() {
-		case selection.Equals, selection.DoubleEquals, selection.In:
-			c.mu.RLock()
-			set := make(recordSet)
-			for _, value := range requirement.Values().List() {
-				for record := range c.byLabelValue[labelValue{key: requirement.Key(), value: value}] {
-					set[record] = struct{}{}
-				}
-			}
-			records := recordsFromSet(set)
-			c.mu.RUnlock()
-			return records
-		default:
-			continue
-		}
-	}
-	for _, requirement := range requirements {
-		if requirement.Operator() == selection.Exists {
-			c.mu.RLock()
-			records := recordsFromSet(c.byLabelKey[requirement.Key()])
-			c.mu.RUnlock()
-			return records
-		}
+	if records := c.indexedCandidates(requirements); records != nil {
+		return records
 	}
 	return c.Snapshot().Records()
 }
 
+// indexedCandidates returns nil when no requirement has an index.
+func (c *Catalog) indexedCandidates(requirements labels.Requirements) []*Record {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	var smallest []recordSet
+	var smallestSize int
+	for _, requirement := range requirements {
+		buckets := c.indexBucketsLocked(requirement)
+		if buckets == nil {
+			continue
+		}
+
+		// A Node has one value per label key, so these buckets are disjoint.
+		size := 0
+		for _, bucket := range buckets {
+			size += len(bucket)
+		}
+		if size == 0 {
+			return []*Record{}
+		}
+		if smallest == nil || size < smallestSize {
+			smallest, smallestSize = buckets, size
+		}
+	}
+	if smallest == nil {
+		return nil
+	}
+	records := make([]*Record, 0, smallestSize)
+	for _, bucket := range smallest {
+		for record := range bucket {
+			records = append(records, record)
+		}
+	}
+	return records
+}
+
+func (c *Catalog) indexBucketsLocked(requirement labels.Requirement) []recordSet {
+	switch requirement.Operator() {
+	case selection.Equals, selection.DoubleEquals, selection.In:
+		values := requirement.Values()
+		buckets := make([]recordSet, 0, len(values))
+		for value := range values {
+			buckets = append(buckets, c.byLabelValue[labelValue{key: requirement.Key(), value: value}])
+		}
+		return buckets
+	case selection.Exists:
+		return []recordSet{c.byLabelKey[requirement.Key()]}
+	default:
+		return nil
+	}
+}
+
 func (c *Catalog) indexLocked(record *Record) {
-	for key, value := range record.node.Labels {
+	for key, value := range record.allocation.Labels {
 		addToSet(c.byLabelKey, key, record)
 		addToSet(c.byLabelValue, labelValue{key: key, value: value}, record)
 	}
@@ -215,7 +246,7 @@ func (c *Catalog) removeLocked(record *Record) {
 	if c.byName[record.node.Name] == record {
 		delete(c.byName, record.node.Name)
 	}
-	for key, value := range record.node.Labels {
+	for key, value := range record.allocation.Labels {
 		removeFromSet(c.byLabelKey, key, record)
 		removeFromSet(c.byLabelValue, labelValue{key: key, value: value}, record)
 	}
@@ -244,14 +275,6 @@ func removeFromSet[K comparable](index map[K]recordSet, key K, record *Record) {
 	if len(set) == 0 {
 		delete(index, key)
 	}
-}
-
-func recordsFromSet(set recordSet) []*Record {
-	records := make([]*Record, 0, len(set))
-	for record := range set {
-		records = append(records, record)
-	}
-	return records
 }
 
 func sortRecords(records []*Record) {

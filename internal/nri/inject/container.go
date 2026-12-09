@@ -54,6 +54,11 @@ type Adjustment struct {
 	// both: emitting the same GPUs twice would widen the container and defeat
 	// the mock engine's detectVisibleDevices filter.
 	CDIDevices []string
+	// Hooks are OCI createContainer hooks the runtime runs before the
+	// container starts.
+	Hooks []Hook
+	// Annotations are added to the container's own.
+	Annotations map[string]string
 }
 
 // Mount describes a bind mount in a runtime-neutral form.

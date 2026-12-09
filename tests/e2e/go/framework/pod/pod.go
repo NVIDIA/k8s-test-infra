@@ -79,6 +79,9 @@ type Spec struct {
 	// CPU and Memory set equal requests and limits for Guaranteed CPU/memory allocation.
 	CPU    string
 	Memory string
+	// ReadOnlyHostPaths mounts each node path read-only at the same path in the
+	// container, the way node daemons such as node_exporter mount /sys.
+	ReadOnlyHostPaths []string
 	// Privileged runs the container privileged, so the runtime hands it every
 	// device on the node under a wildcard cgroup rule.
 	Privileged bool

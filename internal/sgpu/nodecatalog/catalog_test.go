@@ -51,6 +51,32 @@ func TestCatalogMaintainsImmutableIndexedSnapshots(t *testing.T) {
 	require.NotSame(t, initial, catalog.Snapshot())
 }
 
+func TestCatalogCandidatesUseSmallestIndex(t *testing.T) {
+	t.Parallel()
+	catalog := New()
+	for _, pool := range []string{"a", "b", "c"} {
+		nodeLabels := map[string]string{"mokka.nvidia.com/node-type": "KWOK", "mokka.nvidia.com/pool": pool}
+		if pool == "b" {
+			nodeLabels["draining"] = ""
+		}
+		catalog.Upsert(catalogNode(pool, types.UID(pool), 1, nodeLabels))
+	}
+
+	const kwok = "mokka.nvidia.com/node-type in (KWOK)"
+	for _, tc := range []struct {
+		selector string
+		want     []string
+	}{
+		{kwok + ",mokka.nvidia.com/pool=a", []string{"a"}},
+		{kwok + ",mokka.nvidia.com/pool in (a,c)", []string{"a", "c"}},
+		{kwok + ",draining", []string{"b"}},
+		{kwok + ",mokka.nvidia.com/pool=absent", []string{}},
+		{"!draining", []string{"a", "b", "c"}},
+	} {
+		require.Equal(t, tc.want, recordNames(catalog.Candidates(mustSelector(t, tc.selector))), tc.selector)
+	}
+}
+
 func TestCatalogDeleteUsesExactNodeIdentity(t *testing.T) {
 	catalog := New()
 	catalog.Upsert(catalogNode("same", "old-uid", 1, map[string]string{"pool": "blue"}))

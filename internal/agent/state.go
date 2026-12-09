@@ -5,10 +5,14 @@ package agent
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/health"
+	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
 	"github.com/NVIDIA/k8s-test-infra/internal/migcaps"
+	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 )
 
 // State is the compiled desired simulation state the agent reconciles toward.
@@ -24,6 +28,43 @@ type State struct {
 	Fabric     FabricState
 	IMEX       IMEXState
 	MIG        MIGState
+	// NICs is the node's resolved NIC state (MEP-0016): empty for a profile
+	// without NIC slots. With the NodeNetworkSurfaces feature gate on, pcibus
+	// renders its PCI functions, with its RDMA devices and netdevs, in place of
+	// the ones NodeShape.Network declares. When
+	// the NIC declaration is invalid, it is the state last accepted, if that
+	// still fits the node's GPUs, or no NICs, with the GPUs and root ports.
+	NICs nicstate.NICs
+	// NICError says why the NIC declaration was ignored; empty when it
+	// resolved. A bad NIC declaration never stops the GPUs from rendering.
+	NICError string
+	// NICsKept is set when NICs is the state last resolved, kept in place of
+	// the declaration NICError names.
+	NICsKept bool
+	// NICsDeclared is set when the profile declares NIC slots, whether or not
+	// the declaration resolves.
+	NICsDeclared bool
+	// NetworkSurfaces says whether this node shows its network surfaces: the
+	// NIC functions and their kernel files, the domain move, and RDMA devices
+	// on the NICs. It is set once, by the first enricher (pcidomain), to the
+	// NodeNetworkSurfaces gate and NICsDeclared || NICsKept, and every part
+	// reads it in place of either. A rejected declaration with nothing kept
+	// leaves the surfaces on but empty; the nics component says why. A
+	// GPU-only node never shows them, so the gate changes nothing there.
+	NetworkSurfaces bool
+	// PCIDomains says which declared PCI domains this node renders as others
+	// because the host uses them, as the pcidomain enricher decided. That
+	// enricher has already rewritten every address and derived name in this
+	// State, so the rest of the agent reads rendered addresses only.
+	PCIDomains PCIDomainState
+	// RDMASource says where the node's RDMA devices come from, as the
+	// rdmasource enricher decided: RDMASourceNICSlots or RDMASourceLegacy.
+	// pcibus, ib and the kernel modules (RDMAFabric) branch on it alone.
+	RDMASource string
+	// RDMAOff is set when the InfiniBand mock tier is off: the node renders
+	// no RDMA devices from either source. On the NIC slots its netdevs and
+	// PCI functions still render.
+	RDMAOff bool
 	// ConfigRaw holds the raw YAML profile bytes so gpudriver can write the
 	// engine config without re-deriving it from the narrower State fields.
 	// TODO(https://github.com/NVIDIA/k8s-test-infra/issues/717): replace with Profile/Runtime *config.YAMLConfig split — Profile carries
@@ -42,6 +83,17 @@ type State struct {
 	// environment that could name it anywhere else.
 	MIGProfilesRaw []byte
 }
+
+// Where a node's RDMA devices come from (State.RDMASource); see ibroot.
+const (
+	// RDMASourceNICSlots: the RDMA devices and netdevs State.NICs resolves,
+	// each on its NIC's PCI function, rendered by pcibus in the overlay root.
+	// The profile's infiniband block is ignored.
+	RDMASourceNICSlots = ibroot.NICSlots
+	// RDMASourceLegacy: the ib simulator's standalone tree, from the
+	// profile's infiniband block.
+	RDMASourceLegacy = ibroot.Legacy
+)
 
 // DefaultRootComplexID is the host bridge a synthesized layout hangs every
 // device off, matching what a single-socket profile declares explicitly.
@@ -402,7 +454,13 @@ type FabricState struct {
 
 // IMEXState describes the IMEX capability surface for the DRA compute-domain plugin.
 type IMEXState struct {
-	Enabled   bool
+	// Enabled stages what the NVIDIA kernel module registers on every node it
+	// loads on: the IMEX device numbers in /proc/devices and the
+	// fabric-imex-mgmt capability.
+	Enabled bool
+	// MultiNode also stages channel0 and the IMEX node software, which only a
+	// board whose NVLink domain spans nodes uses.
+	MultiNode bool
 	IMEXMajor int
 	CapsMajor int
 }
@@ -492,4 +550,99 @@ type Update struct {
 	State *State
 	Err   error
 	At    time.Time
+}
+
+// NICStatus says what the node does about an ignored NIC declaration, for
+// the log, the node agent's Event and /readyz; empty when the declaration
+// resolved.
+func (s *State) NICStatus() string {
+	switch {
+	case s.NICError == "":
+		return ""
+	case s.NICsKept:
+		return "NIC declaration ignored, keeping the NICs last resolved: " + s.NICError
+	default:
+		return "NIC declaration ignored, the node has no NICs until it resolves: " + s.NICError
+	}
+}
+
+// PCIDomainState is what a node did about the PCI domains its profile
+// declares and its host uses.
+type PCIDomainState struct {
+	// Off says why the node renders every domain as declared without looking
+	// at the host; empty when it looked.
+	Off string `json:"off,omitempty"`
+	// Remaps are the declared domains the node renders as others, by
+	// declared domain.
+	Remaps []PCIDomainRemap `json:"remaps,omitempty"`
+	// Problems are what the node renders although a consumer of a merged
+	// /sys sees host functions beside or under the simulated ones.
+	Problems []PCIDomainProblem `json:"problems,omitempty"`
+}
+
+// PCIDomainRemap is one declared PCI domain rendered as another.
+type PCIDomainRemap struct {
+	// From is the declared domain and To the rendered one, four lowercase
+	// hex digits.
+	From string `json:"from"`
+	To   string `json:"to"`
+	// Reason says which host functions use From.
+	Reason string `json:"reason"`
+}
+
+// PCIDomainProblem is a clash the node renders anyway (fail open).
+type PCIDomainProblem struct {
+	// Reason is the Event reason: ReasonPCIDomainClash or
+	// ReasonHostNICVisible.
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
+	// Subject is what the problem is about, such as a declared domain or a
+	// host function's address. Two problems with one Reason and Subject are
+	// the same problem, whatever counts their messages give.
+	Subject string `json:"-"`
+}
+
+// same reports whether p and q are the same problem.
+func (p PCIDomainProblem) same(q PCIDomainProblem) bool {
+	if p.Subject == "" || q.Subject == "" {
+		return p == q
+	}
+	return p.Reason == q.Reason && p.Subject == q.Subject
+}
+
+// Status is the pci-domains component of /readyz: degraded while a clash
+// stands, never failing the probe. A host NIC in a declared domain is a note:
+// after the move it sits in a domain apart from the simulated devices, which
+// it never pairs with, so a merged /sys shows it as the extra real NIC it is.
+func (p PCIDomainState) Status() health.Probe {
+	if p.Off != "" {
+		return health.Probe{OK: true, Reason: "off: " + p.Off}
+	}
+	var parts []string
+	for _, r := range p.Remaps {
+		parts = append(parts, r.Message())
+	}
+	for _, pr := range p.Problems {
+		parts = append(parts, pr.Message)
+	}
+	if len(parts) == 0 {
+		return health.Probe{OK: true, Reason: "every declared PCI domain renders as declared"}
+	}
+	clash := slices.ContainsFunc(p.Problems, func(pr PCIDomainProblem) bool { return pr.Reason != ReasonHostNICVisible })
+	return health.Probe{OK: !clash, Reason: strings.Join(parts, "; ")}
+}
+
+// Message describes the remap for a log line, an Event and /readyz.
+func (r PCIDomainRemap) Message() string {
+	return "PCI domain " + r.From + " renders as " + r.To + ": " + r.Reason
+}
+
+// RDMAFabric reports whether the node shows RDMA devices, so the kernel
+// modules that need a fabric load: on its NIC slots, whether they render any
+// device, InfiniBand or RoCE; otherwise, whether the infiniband block is on.
+func (s *State) RDMAFabric() bool {
+	if s.RDMASource == RDMASourceNICSlots {
+		return !s.RDMAOff && len(s.NICs.Devices) > 0
+	}
+	return s.NodeShape.Network.IBEnabled
 }

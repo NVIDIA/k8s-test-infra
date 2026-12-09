@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"go.uber.org/zap"
 
@@ -17,6 +18,8 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/cpulocality"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
+	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+	"github.com/NVIDIA/k8s-test-infra/internal/nicsysfs"
 	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
 )
 
@@ -26,6 +29,12 @@ const (
 	kernelDMIRelPath = "devices/virtual/dmi/id"
 	// mockDMIRelPath is the same directory inside the rendered tree.
 	mockDMIRelPath = pcisysfs.SysDevicesRelPath + "/virtual/dmi/id"
+	// driverRootRelPath is the driver root. It mirrors a node root, so the PCI
+	// tree is rendered a second time under it, at driver/sys, for consumers
+	// that see the node only through the driver root. The NVIDIA DRA driver's
+	// GPU kubelet plugin is one when PassthroughSupport is off, and
+	// NVIDIA_DRA_SYSFS_ROOT=/driver-root/sys is one way to point it there.
+	driverRootRelPath = "driver"
 )
 
 // dmiMountTargets are the DMI attributes a container reads through
@@ -77,15 +86,50 @@ func stageDMI(h *host.Host) error {
 }
 
 // stageSysfs renders the PCI sysfs tree under h.Root, plus the DMI mount
-// targets a container served that tree needs. A state with no PCI topology
-// empties the tree and stages no DMI, since nothing is served.
-func stageSysfs(h *host.Host, state *agent.State) error {
-	if err := pcisysfs.Render(pcisysfs.Options{
-		Topology:    buildTopology(state, cpulocality.Online(h)),
-		Identities:  buildIdentities(state),
-		OverlayRoot: h.Root,
-	}); err != nil {
-		return err
+// targets a container served that tree needs. On a node whose RDMA devices
+// come from its NIC slots, the tree also holds the NIC functions next to the
+// GPUs, and each RDMA device and netdev in its function with its class link.
+// With kernel set, every function also gets the files the kernel adds. A
+// state with no PCI topology empties the tree and stages no DMI, since
+// nothing is served. log, when set, reports NIC functions that don't fit.
+func stageSysfs(h *host.Host, state *agent.State, kernel bool, log *nicLog) error {
+	p := place(state, cpulocality.Online(h))
+	log.report(p.fitErr)
+	topo, ids, entries, dirs := p.topo, p.ids, p.entries, p.dirs
+	slotted := state.RDMASource == agent.RDMASourceNICSlots
+
+	// One list for both sides: each entry's directory in its function and
+	// its class link come from one plan, and entries the state dropped leave
+	// before their functions do.
+	if slotted {
+		// Render below reports the entries Plan leaves out.
+		plan, _ := nicsysfs.Plan(entries, dirs)
+		if err := nicsysfs.Retract(h.Root, plan, dirs); err != nil {
+			zap.L().Error("NIC entries the state dropped not all removed", zap.Error(err))
+		}
+	} else if err := nicsysfs.Clear(h.Root); err != nil {
+		return fmt.Errorf("clear NIC entries: %w", err)
+	}
+
+	for _, root := range []string{h.Root, h.RootPath(driverRootRelPath)} {
+		if err := pcisysfs.Render(pcisysfs.Options{
+			Topology:    topo,
+			Identities:  ids,
+			OverlayRoot: root,
+			KernelFiles: kernel,
+		}); err != nil {
+			return fmt.Errorf("render under %s: %w", root, err)
+		}
+	}
+
+	if slotted {
+		// Fail open: an entry that can't be placed is left out, and the
+		// others render.
+		if err := nicsysfs.Render(nicsysfs.Options{
+			Root: h.Root, NICs: entries, Dirs: dirs, NodeDesc: nodeDesc(state),
+		}); err != nil {
+			zap.L().Error("NIC RDMA devices and netdevs not all rendered", zap.Error(err))
+		}
 	}
 
 	if !state.HasPCITopology() {
@@ -93,6 +137,112 @@ func stageSysfs(h *host.Host, state *agent.State) error {
 	}
 
 	return stageDMI(h)
+}
+
+// nodeDesc is the host name rdma-ndd puts in node_desc. The captures show it
+// where ib_umad loads, as on gb300, and leave node_desc empty where it
+// doesn't, as on vrnvl72.
+func nodeDesc(state *agent.State) string {
+	if !state.NICs.RDMA.UMAD {
+		return ""
+	}
+	return state.Node.NodeName
+}
+
+// placement is the PCI tree a state renders and, on a node on its NIC slots,
+// the RDMA devices and netdevs to place in it.
+type placement struct {
+	topo    *pcisysfs.PCIeTopology
+	ids     map[string]pcisysfs.PCI
+	entries *nicstate.NICs
+	dirs    map[string]string
+	// fitErr says why the NIC functions don't render beside the GPUs.
+	fitErr error
+}
+
+// place decides where everything of state renders, without writing it.
+func place(state *agent.State, online []int) placement {
+	p := placement{topo: buildTopology(state, online), ids: buildIdentities(state)}
+	if state.RDMASource != agent.RDMASourceNICSlots {
+		return p
+	}
+	// Fail open: the source resolved and checked this tree with the GPUs, so
+	// a NIC tree that doesn't fit here is a bug, and the GPUs render as they
+	// would without NICs rather than not at all. This covers withNICs only: a
+	// tree that fits here but fails in pcisysfs.Render still fails the whole
+	// stage, GPUs included.
+	t, i, err := withNICs(p.topo, p.ids, &state.NICs, func(rc agent.RootComplex) string {
+		return localCPUList(state, declaredOr(state, rc), online)
+	})
+	p.fitErr = err
+	var nics *nicstate.NICs
+	if err == nil {
+		p.topo, p.ids, nics = t, i, &state.NICs
+	}
+	p.entries = entriesOf(nics, state.RDMAOff)
+	p.dirs = entryDirs(p.topo, p.ids, nics)
+	return p
+}
+
+// PlacedRDMADevices is the RDMA devices of a node on its NIC slots that
+// pcibus renders, in the state's order, so the device classes ib renders name
+// the same ones; the error says why any are left out. It renders nothing.
+func PlacedRDMADevices(h *host.Host, state *agent.State) ([]nicstate.RDMADevice, error) {
+	if state.RDMASource != agent.RDMASourceNICSlots {
+		return nil, nil
+	}
+	p := place(state, cpulocality.Online(h))
+	plan, err := nicsysfs.Plan(p.entries, p.dirs)
+	if p.fitErr != nil {
+		err = fmt.Errorf("NIC PCI functions not rendered: %w", p.fitErr)
+	}
+	placed := map[string]bool{}
+	for _, e := range plan {
+		if e.Kind == nicsysfs.RDMA {
+			placed[e.Name] = true
+		}
+	}
+	var out []nicstate.RDMADevice
+	for _, d := range state.NICs.Devices {
+		if placed[d.Name] {
+			out = append(out, d)
+		}
+	}
+	if len(out) == len(state.NICs.Devices) || state.RDMAOff {
+		err = nil
+	}
+	return out, err
+}
+
+// entriesOf is what nicsysfs renders of nics: with the InfiniBand mock tier
+// off (rdmaOff), the RDMA devices go, as on the legacy path, and so do the
+// IPoIB netdevs, which the InfiniBand driver makes; the Ethernet netdevs
+// stay.
+func entriesOf(nics *nicstate.NICs, rdmaOff bool) *nicstate.NICs {
+	if nics == nil || !rdmaOff {
+		return nics
+	}
+	out := &nicstate.NICs{}
+	for _, n := range nics.Netdevs {
+		if n.LinkLayer != nicstate.LinkLayerInfiniBand {
+			out.Netdevs = append(out.Netdevs, n)
+		}
+	}
+	return out
+}
+
+// entryDirs is the directory of every PCI function the tree renders; nil
+// when there are no NICs to place in them.
+func entryDirs(topo *pcisysfs.PCIeTopology, ids map[string]pcisysfs.PCI, nics *nicstate.NICs) map[string]string {
+	if nics == nil || topo == nil {
+		return nil
+	}
+	dirs, err := pcisysfs.DeviceDirs(topo, ids)
+	if err != nil {
+		zap.L().Error("NIC RDMA devices and netdevs not rendered", zap.Error(err))
+		return nil
+	}
+	return dirs
 }
 
 // shimGlob locates the shim in the container image. A package var so tests can
@@ -135,22 +285,70 @@ func buildTopology(state *agent.State, online []int) *pcisysfs.PCIeTopology {
 		return nil
 	}
 
-	declared := len(state.NodeShape.Topology.RootComplexes) > 0
 	topo := &pcisysfs.PCIeTopology{RootComplexes: make([]pcisysfs.RootComplex, 0, len(rcs))}
 	for _, rc := range rcs {
-		var cpus []int
-		if declared {
-			cpus = cpulocality.Local(rc, state.NodeShape.Topology.CoresPerNUMA, online, state.NodeShape.NUMA)
-		}
 		topo.RootComplexes = append(topo.RootComplexes, pcisysfs.RootComplex{
 			ID:       rc.ID,
 			NUMANode: rc.NUMANode,
 			Devices:  rc.DeviceBDFs,
-			CPUList:  cpulist.Format(cpus),
+			CPUList:  localCPUList(state, rc, online),
 		})
 	}
 
 	return topo
+}
+
+// declaredOr is the root complex the profile declares with rc's ID, which
+// carries its CPU affinity, or rc when the profile declares none.
+func declaredOr(state *agent.State, rc agent.RootComplex) agent.RootComplex {
+	for _, d := range state.NodeShape.Topology.RootComplexes {
+		if d.ID == rc.ID {
+			return d
+		}
+	}
+	return rc
+}
+
+// nicLog logs NIC functions that don't fit the GPUs' tree once per error,
+// rather than on every reconcile, and logs when they fit again.
+type nicLog struct {
+	mu   sync.Mutex
+	last string
+}
+
+func (l *nicLog) report(err error) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	switch {
+	case err != nil && err.Error() != l.last:
+		zap.L().Error("NIC PCI functions not rendered; the GPUs render without them", zap.Error(err))
+		l.last = err.Error()
+	case err == nil && l.last != "":
+		zap.L().Info("NIC PCI functions rendered again")
+		l.last = ""
+	}
+}
+
+// reason is what /readyz shows while the NIC functions don't render.
+func (l *nicLog) reason() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.last == "" {
+		return ""
+	}
+	return "NIC PCI functions not rendered; the GPUs render without them: " + l.last
+}
+
+// localCPUList is the CPU list local to rc, or empty when the profile
+// declares no root complexes to place CPUs by.
+func localCPUList(state *agent.State, rc agent.RootComplex, online []int) string {
+	if len(state.NodeShape.Topology.RootComplexes) == 0 {
+		return ""
+	}
+	return cpulist.Format(cpulocality.Local(rc, state.NodeShape.Topology.CoresPerNUMA, online, state.NodeShape.NUMA))
 }
 
 // buildIdentities maps each PCI function's lowercased BDF to its identity for

@@ -129,17 +129,7 @@ func applyYAMLConfig(config *Config, yamlConfig *YAMLConfig, configPath string) 
 	config.YAMLConfig = yamlConfig
 	// Apply system-level config from YAML
 	config.DriverVersion = yamlConfig.System.DriverVersion
-	config.NumDevices = len(yamlConfig.Devices)
-	if config.NumDevices == 0 {
-		config.NumDevices = 8 // Default if no devices specified
-	}
-
-	// system.num_devices overrides the device list count.
-	// The node agent stamps it from the runtime GPU count so the .so knows the
-	// desired count without consumers needing to set env vars.
-	if yamlConfig.System.NumDevices > 0 {
-		config.NumDevices = yamlConfig.System.NumDevices
-	}
+	config.NumDevices = yamlDeviceCount(yamlConfig)
 
 	// Topology overlay: when a cluster-level topology ConfigMap is
 	// mounted into the pod we look up the current Kubernetes node
@@ -351,6 +341,7 @@ func validateYAMLConfig(config *YAMLConfig) error {
 		validateGPUOperationModes,
 		validateBoardIDs,
 		validateFabricCliques,
+		validateCoCo,
 		validateVGPUConfig,
 	} {
 		if err := validate(config); err != nil {
@@ -1191,6 +1182,21 @@ func knownPDI(dev *DeviceConfig, uuid string) (uint64, bool) {
 	return 0, false
 }
 
+// yamlDeviceCount is how many GPUs the engine creates from a profile, at
+// indexes 0 to n-1: one per device override, eight when there are none, and
+// system.num_devices over either. The node agent stamps num_devices from the
+// runtime GPU count so the .so knows the desired count without consumers
+// needing to set env vars.
+func yamlDeviceCount(config *YAMLConfig) int {
+	if config.System.NumDevices > 0 {
+		return config.System.NumDevices
+	}
+	if n := len(config.Devices); n > 0 {
+		return n
+	}
+	return 8
+}
+
 // deviceIndices lists every device the config brings into being: those the
 // count covers, plus any the overrides declare beyond it.
 func deviceIndices(config *YAMLConfig) []int {
@@ -1317,6 +1323,15 @@ func mergeDeviceOverride(base *DeviceConfig, override *DeviceOverride) {
 	if override.ECC != nil {
 		base.ECC = override.ECC
 	}
+	if override.RetiredPages != nil {
+		base.RetiredPages = override.RetiredPages
+	}
+	if override.BankRemapper != nil {
+		base.BankRemapper = override.BankRemapper
+	}
+	if override.SparseOperationMode != nil {
+		base.SparseOperationMode = override.SparseOperationMode
+	}
 	if override.DynamicMetrics != nil {
 		base.DynamicMetrics = override.DynamicMetrics
 	}
@@ -1331,6 +1346,9 @@ func mergeDeviceOverride(base *DeviceConfig, override *DeviceOverride) {
 	}
 	if override.Processes != nil {
 		base.Processes = override.Processes // nil = not overridden; [] = explicit clear
+	}
+	if override.MemoryLimits != nil {
+		base.MemoryLimits = mergeMemoryLimits(base.MemoryLimits, override.MemoryLimits)
 	}
 	if override.Accounting != nil {
 		base.Accounting = override.Accounting

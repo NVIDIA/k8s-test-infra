@@ -114,6 +114,12 @@ func ExpectNRI() bool { return envBool("E2E_EXPECT_NRI") }
 // IMEXDownload feature gate off.
 func IMEXDownload() bool { return envBoolDefault("E2E_IMEX_DOWNLOAD", true) }
 
+// NodeNetworkSurfaces reports whether the NodeNetworkSurfaces feature gate is
+// on, its default. A job that sets E2E_NODE_NETWORK_SURFACES=false turns it
+// off on every nvml-mock install the suite makes, and expects every node as
+// it was before the gate existed.
+func NodeNetworkSurfaces() bool { return envBoolDefault("E2E_NODE_NETWORK_SURFACES", true) }
+
 // IMEXBinariesImage is the IMEX binaries image (repo:tag) the ComputeDomain specs
 // install the chart with, already loaded into the cluster. With it set, the
 // node agent never downloads IMEX; empty leaves it to the IMEXDownload default.

@@ -443,6 +443,7 @@ devices:
     pci:
       bus_id: "0000:4E:00.0"
     minor_number: 3
+    sparse_operation_mode: true
     # The only graphics process in the fixture, so the graphics running-process
     # query has a non-empty answer to probe: the defaults run a compute process
     # and device 1 runs none, which between them cover neither.
@@ -492,6 +493,7 @@ devices:
     pci:
       bus_id: "0000:90:00.0"
     minor_number: 5
+    sparse_operation_mode: false
     # The one device that models power smoothing, so the bridge suite drives
     # the setters (testPowerPolicy) while every other A100 refuses them. A
     # device's power block replaces the default one whole, hence the limits.
@@ -548,6 +550,17 @@ devices:
     pci:
       bus_id: "0000:BD:00.0"
     minor_number: 7
+    # The fixture's one Rubin board, the only architecture with a bank
+    # remapper: testBankRemapper reads a pending remap and a bank group out of
+    # spares here, and NOT_SUPPORTED from the Ampere boards.
+    architecture: "rubin"
+    bank_remapper:
+      active_remappings: 3
+      inactive_remappings: 1
+      pending: true
+      histogram:
+        max_spare_groups: 250
+        no_spare_groups: 2
 
 # =============================================================================
 # NVLink topology

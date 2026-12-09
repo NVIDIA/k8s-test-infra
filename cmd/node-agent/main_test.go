@@ -7,12 +7,18 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v3"
+	"go.uber.org/zap"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/agent"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcidomain"
 	"github.com/NVIDIA/k8s-test-infra/internal/cri"
 	"github.com/NVIDIA/k8s-test-infra/internal/cri/containerd"
+	"github.com/NVIDIA/k8s-test-infra/internal/health"
 )
 
 // parseStart parses args through the real start command and returns the
@@ -102,4 +108,78 @@ func TestNewRuntime(t *testing.T) {
 
 	_, err = newRuntime("cri-o", cri.RuntimeOptions{})
 	require.ErrorContains(t, err, "containerd", "the error lists what is supported")
+}
+
+// After the first reconcile, /readyz lists the components the agent's own
+// enrichers report, gate on or off: pci-domains, off with the reason where the
+// move doesn't apply, and rdma-source, which is never off and names the path.
+// A component that drops out of the wiring fails here.
+func TestReadyzListsTheComponentsAfterTheFirstReconcile(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		gate, declared   bool
+		domains, rdmaSrc string
+	}{
+		{"gate off", false, true, "off: " + pcidomain.OffGate, agent.RDMASourceLegacy},
+		{"GPU-only", true, false, "off: " + pcidomain.OffNoSlots, agent.RDMASourceLegacy},
+		{"NIC slots", true, true, "every declared PCI domain renders as declared", agent.RDMASourceNICSlots},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := host.New(t.TempDir())
+			a := agent.New(agent.Config{
+				Enrichers: nodeEnrichers(h, tc.gate, true, false),
+				Source:    &oneState{state: &agent.State{NICsDeclared: tc.declared}},
+				Log:       zap.NewNop(),
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- a.Run(ctx) }()
+			require.Eventually(t, func() bool { return a.Started().OK }, 5*time.Second, time.Millisecond, "the first reconcile")
+			require.Equal(t, map[string]health.Probe{
+				agent.PCIDomainsComponent: {OK: true, Reason: tc.domains},
+				agent.RDMASourceComponent: {OK: true, Reason: tc.rdmaSrc},
+			}, a.Readiness().Components)
+			cancel()
+			require.NoError(t, <-done)
+		})
+	}
+}
+
+// oneState is a StateSource that sends one State and then nothing.
+type oneState struct{ state *agent.State }
+
+func (s *oneState) Watch(context.Context) <-chan agent.Update {
+	ch := make(chan agent.Update, 1)
+	ch <- agent.Update{State: s.state, At: time.Now()}
+	return ch
+}
+
+func (s *oneState) Close() error { return nil }
+
+// The procfs hook and the sys overlay, the fail-open surfaces failOpenSurfaces
+// builds, list their components on the Board after the first reconcile, with
+// the gate on or off. A surface left without the Board would drop out of
+// /readyz unnoticed.
+func TestProcfsHookAndSysOverlayAreOnTheBoard(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		board := health.NewBoard()
+		h := host.New(t.TempDir())
+		surfaces, err := failOpenSurfaces(h, board, surfaceOptions{Enabled: on})
+		require.NoError(t, err)
+		state := &agent.State{}
+		for _, sim := range surfaces {
+			require.NoError(t, sim.Stage(t.Context(), state))
+			if app, ok := sim.(agent.Applier); ok {
+				require.NoError(t, app.Apply(t.Context(), state))
+			}
+		}
+		var probe health.Probe
+		board.Merge(&probe)
+		listed := make([]string, 0, len(probe.Components))
+		for name, c := range probe.Components {
+			require.True(t, c.OK, "%s with the gate %v: %s", name, on, c.Reason)
+			listed = append(listed, name)
+		}
+		require.ElementsMatch(t, []string{"procfs-hook", "sys-overlay"}, listed, "gate on: %v", on)
+	}
 }

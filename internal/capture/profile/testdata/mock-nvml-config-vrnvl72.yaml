@@ -280,6 +280,13 @@ device_defaults:
       partial: 0                    # GetRowRemapperHistogram.Partial, idle reading
       low: 0                        # GetRowRemapperHistogram.Low, idle reading
       none: 0                       # GetRowRemapperHistogram.None, idle reading
+  bank_remapper:
+    active_remappings: 0            # GetBankRemapperStatus_v1.ActiveRemappings, idle reading
+    inactive_remappings: 0          # GetBankRemapperStatus_v1.InactiveRemappings, idle reading
+    pending: false                  # GetBankRemapperStatus_v1.BPending = 0, idle reading
+    histogram:
+      max_spare_groups: 252         # GetBankRemapperStatus_v1.Histogram.MaxSpareGroupCount, idle reading
+      no_spare_groups: 0            # GetBankRemapperStatus_v1.Histogram.NoSpareGroupCount, idle reading
   display:
     mode: "enabled"                 # GetDisplayMode = 1
     active: "disabled"              # GetDisplayActive = 0
@@ -361,6 +368,10 @@ nvlink:
     scope: "device"                 # GetNvlinkBwMode answers per device
     supported: [0, 4, 8, 12, 16, 20, 24, 28, 32, 36] # GetNvlinkSupportedBwModes.BwModes[:TotalBwModes]
   # switches: left out, NVSwitches sit in switch trays outside the captured node; pass -base to copy it
+
+imex:
+  enabled: true                     # host-proc-devices.txt = 504 nvidia-caps-imex-channels, 503 nvidia-caps
+  create_channel0: false            # proc-nvidia-params.txt CreateImexChannel0 = 0
 
 infiniband:
   enabled: true                     # 12 RDMA devices in host-ib-sysfs.txt; no virtual functions in pci-nic-functions.txt

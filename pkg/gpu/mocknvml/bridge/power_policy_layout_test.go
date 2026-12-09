@@ -25,10 +25,12 @@ import (
 //	DevicePowerMizerModes_v1: currentMode(4) + mode(4) + supportedPowerMizerModes(4) = 12
 //	PowerSmoothingProfile:    version(4) + profileId(4) + paramId(4) + pad(4) + value(8) = 24
 //	PowerSmoothingState:      version(4) + state(4) = 8
+//	AdaptiveTgpModeInfo_v1:   four nvmlEnableState_t(4) + adjustedLimitMw(4) = 20
 const (
 	expectedPowerMizerModesSize       uintptr = 12
 	expectedPowerSmoothingProfileSize uintptr = 24
 	expectedPowerSmoothingStateSize   uintptr = 8
+	expectedAdaptiveTgpModeInfoSize   uintptr = 20
 )
 
 func TestPowerPolicyStructLayouts(t *testing.T) {
@@ -42,6 +44,7 @@ func TestPowerPolicyStructLayouts(t *testing.T) {
 		{"DevicePowerMizerModes_v1", unsafe.Sizeof(nvml.DevicePowerMizerModes_v1{}), expectedPowerMizerModesSize},
 		{"PowerSmoothingProfile", unsafe.Sizeof(nvml.PowerSmoothingProfile{}), expectedPowerSmoothingProfileSize},
 		{"PowerSmoothingState", unsafe.Sizeof(nvml.PowerSmoothingState{}), expectedPowerSmoothingStateSize},
+		{"AdaptiveTgpModeInfo_v1", unsafe.Sizeof(nvml.AdaptiveTgpModeInfo_v1{}), expectedAdaptiveTgpModeInfoSize},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

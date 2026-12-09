@@ -27,13 +27,16 @@ outlive a reconcile.
 |---|----------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `gpudriver` | Character devices, the mock NVML library, [`nvidia-smi`](#which-nvidia-smi-a-node-runs), procfs entries, the engine config, and a bind mount of the driver tree at `/run/nvidia/driver`, the path GPU Operator expects |
 | `numa` | A [NUMA filesystem tree](#numa-simulation) for kubelet and topology reporters, plus kubelet configuration |
-| `pcibus` | A fake `/sys/bus/pci/devices` tree, the `libmockfs.so` shim, and the NFD feature file that lets Node Feature Discovery label the node                  |
-| `cri` | Two CDI specs that containerd uses to inject mock GPUs into workload containers, and the [container runtime setup](#container-runtime-setup) that registers the `nvidia` handler. While IMEX is staged, the GPU spec also mounts `nvidia-imex` and `nvidia-imex-ctl`, as the NVIDIA Container Toolkit does on a real GB200 or GB300 node, with `nvidia-imex.real` beside Mokka's `nvidia-imex` shim |
-| `imex` | On multi-node NVLink profiles: IMEX channel character devices, a `/proc/devices` overlay, and the capability file the DRA compute-domain plugin reads, plus `nvidia-imex` and `nvidia-imex-ctl` from a pinned archive: delivered by the chart's `imex.binaries.image`, or downloaded from NVIDIA into a node cache while the `IMEXDownload` [feature gate](../feature-gates.md) is on. A node without the archive stays ready and stages no IMEX, as a real node without the IMEX package |
+| `pcibus` | A fake `/sys/bus/pci/devices` tree, the `libmockfs.so` shim, and the NFD feature file that lets Node Feature Discovery label the node. With the `NodeNetworkSurfaces` [feature gate](../feature-gates.md) on, on a profile with NIC slots, every function carries `modalias`, `uevent` and its `driver` link (GPUs bind to `nvidia`), and the tree also holds each NIC function the NIC declaration resolves, with its IDs, class, NUMA node and driver. Each function sits below the root port and PCIe switch ports the declaration places it under, and a GPU that shares a NIC's switch sits below that switch too, so `lspci -t` and a consumer walking up from a NIC find the GPU it serves. The tree holds the NIC's Data Direct functions (`15b3:2100`) in the GPUs' domains, and each function that declares VPD gets a binary `vpd` file, readable only by root (mode 0600), whose `V3` keyword pairs a NIC with its Data Direct function. Only a profile that declares Data Direct functions, such as `gb300`, pairs a NIC with a GPU. On a profile whose NICs share no switch with a GPU and that declares no Data Direct functions, such as `vrnvl72`, locality is per NUMA node instead: a GPU's nearest NICs are all the NICs on its NUMA node, and none is paired with it. A NIC's `bus/pci/devices/<bdf>` link targets its function at `sys/devices/<root complex>/<ports>/<bdf>`. A GPU-only profile renders the same with the gate on or off |
+| `cri` | Two CDI specs that containerd uses to inject mock GPUs into workload containers, a third that names the empty `none` device for containers that ask for no GPU, and the [container runtime setup](#container-runtime-setup) that registers the `nvidia` handler. While IMEX is staged, the GPU spec also mounts `nvidia-imex` and `nvidia-imex-ctl`, as the NVIDIA Container Toolkit does on a real GB200 or GB300 node, with `nvidia-imex.real` beside Mokka's `nvidia-imex` shim |
+| `imex` | On every profile: a `/proc/devices` overlay and the capability file the DRA compute-domain plugin reads. On multi-node NVLink profiles also the IMEX `channel0` character device, plus `nvidia-imex` and `nvidia-imex-ctl` from a pinned archive: delivered by the chart's `imex.binaries.image`, or downloaded from NVIDIA into a node cache while the `IMEXDownload` [feature gate](../feature-gates.md) is on. A node without the archive stays ready and stages no IMEX, as a real node without the IMEX package |
 | `nvlink` | The ComputeDomain topology document, which gives the node its NVLink fabric identity. Staged in the overlay for NRI-injected containers and beside the driver tree's `config.yaml`, where the mock library finds it in a process that mounts only the driver root, such as the DRA driver's kubelet plugin |
 | `fabricmanager` | A stand-in for `nv-fabricmanager`, which on a real NVSwitch platform must register GPUs before they are usable                                           |
-| `ib` | A fake `/sys/class/infiniband` tree, the IB shims and CLI tools, and the `mock-ib` daemon serving UMAD and verbs                                         |
+| `ib` | The RDMA device classes (`/sys/class/infiniband`, `infiniband_mad`, `infiniband_verbs`, `/dev/infiniband`), the IB shims and CLI tools, and the `mock-ib` daemon serving UMAD and verbs. On a node whose RDMA devices come from its NIC slots, the devices sit on their NICs' PCI functions; see [RDMA devices on their NICs](#rdma-devices-on-their-nics) |
 | `kernellog` | Announces injected Xids on the node's kernel log, the way a driver's printk does                                                                         |
+| `netdev` | On a profile with NIC slots, a [network interface per Ethernet port](#network-ports) in the node's network namespace, the live-ports file that lists them, and an `lldpd` that lists each scale-out port's [LLDP neighbor](#lldp-neighbors) |
+| `sys-overlay` | On profiles with NIC slots, with the `NodeNetworkSurfaces` [feature gate](../feature-gates.md) on: the layer of the [merged `/sys`](nri-plugin.md#the-merged-sys), a copy of `pcibus`' rendered PCI tree that the NRI plugin stacks over the `/sys` of selected node daemons. Kept in `Apply`, after `pcibus` renders the tree |
+| `procfs-hook` | On profiles with NIC slots, with the `NodeNetworkSurfaces` [feature gate](../feature-gates.md) on: the [procfs hook](mokka-procfs-hook.md) binary the NRI plugin injects into [selected node daemons](nri-plugin.md#node-daemons-that-read-the-node), and copies of the node's own `/proc/driver` entries beside the simulated `nvidia/` |
 
 ### Which nvidia-smi a node runs
 
@@ -69,6 +72,106 @@ pinned checksum, so any source will do: Launchpad, the Ubuntu archive, or one
 added to the `NVIDIA_SMI_615_URLS` build argument. `make nvidia-smi-smoke` runs each of them
 against the mock NVML without a cluster.
 
+### Network ports
+
+On a node whose profile declares NIC slots, `netdev` turns each Ethernet port
+in the node's resolved NIC state into a real network interface, so `ip link`
+and netlink consumers find it with its declared name and MAC. Each port is one
+end of a veth pair in the node's network namespace, with the alias
+`nvml-mock: simulated Ethernet port`. The other end sits where the switch
+would be, in a network namespace only the daemon holds. `netdev` never touches
+a link without the alias: a real link with a port's name stays as it is, and
+that port is reported as not created.
+
+The ports live as long as the daemon's process. A crash, a `SIGKILL` or an
+uninstall leaves no links on the node, and the daemon creates the ports again
+when it starts, with new interface indexes. A port that something else deletes
+comes back at once, and one that couldn't be created is tried again every 30
+seconds. A port moved into a pod's network namespace, as dranet does, stays
+there and is not created again; one that comes back is down, as the kernel
+leaves a moved link, until something sets it up. A daemon restart, such as an
+upgrade, a crash or a rollout restart, takes a moved port out of its pod for
+good: its far end goes with the old daemon's namespace, which deletes the pair,
+and the new daemon creates the port again in the node's namespace
+([#1167](https://github.com/NVIDIA/k8s-test-infra/issues/1167) tracks restart
+behavior). Two daemons on a node would replace each other's ports, so the chart refuses a rollout with `maxSurge` on a profile
+with NIC slots while the feature gate is on.
+
+`netdev` lists the ports in the node's network namespace in `network/ports`
+under the daemon's host path, `/var/lib/nvml-mock`, one line per port:
+
+```text
+# ifname mac function switch switch-port
+enp3s0f0np0 02:6e:1f:3a:9c:10 0000:03:00.0 leaf-plane0 swp1
+enP22p1s0f0np0 02:4d:88:05:b2:7e 0016:01:00.0 - -
+```
+
+`function` is the PCI address of the NIC function the port is on, and `switch`
+and `switch-port` the switch port it is cabled to, `-` for none. Until a
+generated fabric cables the node, a stand-in gives each port of a NIC that
+serves GPUs a leaf per plane, the same on every node: `leaf-plane<K>` for the
+port's physical port `pK`, at switch port `swp<n>`, where `n` is its slot's
+place among the node's NIC slots. Front-end NICs, which serve no GPU, get no
+switch. The file never lists a port whose interface doesn't exist; Go readers
+use `internal/liveports`, whose package documentation says how to read it.
+
+A port that can't be created never fails the daemon: the `netdev` component of
+`/readyz` turns `ok: false` and names it, and a `NetworkPortNotCreated`
+Warning Event on the daemon's pod says why. While the file can't be written,
+no port is deleted and the file stays as it was, and the component says so
+too. The
+`NodeNetworkSurfaces` [feature gate](../feature-gates.md) turns all of it off.
+
+### LLDP neighbors
+
+Each port with a switch, a scale-out port, hears that switch over LLDP, as a
+cabled port would: the daemon sends the switch's frames on the port's far end
+every 30 seconds, and a shutdown frame when it stops cleanly, so listeners drop
+the neighbor at once. A frame names the switch as system name and the switch
+port as port ID and description, with the system description
+`Mokka stand-in switch`. A port moved into a pod keeps hearing its switch.
+Front-end ports get no frames.
+
+On a node with a scale-out port, `netdev` also runs one `lldpd` in the node's
+network namespace, limited to the scale-out ports, so a node daemon can ask it
+which switch each port is on:
+
+```shell
+lldpcli -u /run/nvml-mock/lldpd/lldpd.socket show neighbors
+```
+
+The socket lives in a directory of Mokka's own, so it never meets a node's own
+`lldpd` at `/run/lldpd.socket`; a node that runs its own keeps it, and that one
+hears the stand-in switches too. Keep `configure system interface description`
+off in a node's own `lldpd`: it rewrites the alias `netdev` recognises its
+ports by, and `netdev` then takes them for foreign links and reports them as
+not created. The chart mounts the host's
+`/run/nvml-mock/lldpd` into the daemon at the same path. The socket and its
+lock file belong to root, with mode 0660 and the group
+`nodeAgent.lldp.socketGroup` (root by default), so a
+non-root reader adds that group to its `supplementalGroups`. While `lldpd`
+starts, the directory is root-only, so `lldpcli` from another user fails
+until `lldpd` is up. Anyone who can use
+the socket can also reconfigure this `lldpd`. `lldpd` stops with the daemon,
+and `netdev` starts it again when it exits, or when it leaves three reads of
+its neighbors in a row unanswered.
+
+The daemon's image ships `lldpd` 1.0.18, built from Debian trixie's source
+package without SNMP or XML. Its `lldpcli` protocol is part of Mokka's
+contract: a reader needs an `lldpcli` that speaks 1.0.18's. `lldpcli` 1.0.18
+against an `lldpd` 1.0.23 prints an empty neighbor list and exits 0, and
+against 1.0.16, Debian bookworm's, it fails to decode. Ubuntu 24.04 ships
+1.0.18; use the daemon's own, `/usr/sbin/lldpcli` in its image, when in doubt.
+
+The `lldp` component of `/readyz` is `ok` once `lldpd` lists a neighbor from
+its switch on every scale-out port in the node's network namespace, and on
+nodes without one, such as the default `gb300`, whose only Ethernet ports are
+front-end ones; a port that couldn't be created is the `netdev` component's to
+report. Until then it says what is missing: `lldpd` not running, or the ports
+without a neighbor. It never fails the probe, and a degradation that lasts a
+minute is recorded as an `LLDPNeighborsMissing` Warning Event on the daemon's
+pod, with `LLDPNeighborsReady` on recovery.
+
 ## The reconcile lifecycle
 
 The state source builds the desired state from the profile; it never reads the
@@ -77,11 +180,11 @@ implements its staging, publication, and daemon interfaces.
 
 | Interface | Implemented by | Purpose |
 |---|---|---|
-| `Enricher` | the NUMA topology enricher, registered only with NUMA simulation enabled | `Enrich` reads the node, never changes it, and writes only the state fields it owns |
+| `Enricher` | the PCI domain enricher, first; then the NUMA topology enricher, registered only with NUMA simulation enabled | `Enrich` reads the node and never changes it. It writes the state fields it owns; the PCI domain enricher also rewrites every address and name derived from one, so it runs before anything reads them |
 | `StagePreparer` | `numa` | `PrepareStage` restores a changed host setup before any simulator stages files, under the staging lock |
 | `Simulator` | all simulators | `Stage` writes artifacts that are not yet externally visible. Idempotent, re-runs on every state change |
-| `Applier` | `numa`, `gpudriver`, `pcibus`, `cri` | `Apply` publishes artifacts that something *outside* the node acts on — containerd, NFD, the GPU Operator validator |
-| `Daemon` | `fabricmanager`, `ib`, `kernellog` | `Run` supervises a long-lived process; `Reload` delivers later state to it without a restart |
+| `Applier` | `numa`, `gpudriver`, `pcibus`, `cri`, `sys-overlay` | `Apply` publishes artifacts that something *outside* the node acts on — containerd, NFD, the GPU Operator validator |
+| `Daemon` | `fabricmanager`, `ib`, `kernellog`, `netdev`, `procfs-hook` | `Run` supervises a long-lived process; `Reload` delivers later state to it without a restart |
 
 Each state update runs through enrichment, host preparation, and three waves:
 
@@ -110,6 +213,56 @@ keeps the last fully enriched state, and the agent retries the enrichment with
 a delay that starts at 5 seconds and doubles up to 5 minutes. Before the first
 success, nothing is staged. Simulators share enriched fields, so none of them
 ever sees a state with some of those fields missing.
+
+### PCI domains the host already uses
+
+A profile declares the PCI addresses of the hardware it was captured from, and
+most hosts use domain `0000` too. A node whose profile declares NIC slots
+shows its simulated functions to workloads in one `/sys` with the host's, where
+a simulated function would hide a host function on the same address and two
+`pci0000:00` root complexes would merge. So, on such a node with the
+`NodeNetworkSurfaces` [feature gate](../feature-gates.md) on, the PCI domain
+enricher runs first and renders each declared domain the host uses at all as a
+free one. Bus, device and function numbers stay. The free domain is the lowest
+four-hex-digit domain that neither the host nor the profile uses and that
+keeps every interface name derived from an address within 15 characters, so
+on `gb300`, on Docker Desktop and most hosts, `0000` renders as `0001`. The
+domains the profile uses include the engine config's, such as NVLink switch
+addresses.
+
+The enricher rewrites the whole state, so every surface shows the same
+addresses: the PCI tree, mock NVML's PCI info and PCIe topology, the root
+complexes DRA reads as `pcieRoot`, and the NIC interface names derived from an
+address (`enp3s0f0np0` becomes `enP1p3s0f0np0`). The node agent's own
+container reads the rewritten profile too, so `nvidia-smi` and `nvml-mock-ctl`
+run there show the moved addresses. A GPU without a declared `board_id`
+reports the board ID mock NVML derives from its address, so a moved GPU's
+board ID moves with it. GPU-only profiles keep their declared addresses
+whatever the host uses.
+
+`pcibus` records the moves in `/var/lib/nvml-mock/pci-domains.yaml`, with the
+declared domains they were chosen for, and a restarted agent keeps them while
+the host still avoids the domain it moved to; one that can't read the host's
+`/sys` keeps them all and moves nothing else. A node whose profile declares
+another set of domains ignores the record and chooses as a fresh node on that
+host would, so the choice depends on the host and the profile only. A record
+that can't be read is ignored with a warning.
+A running agent never renumbers its node, not even when it rejects a new NIC
+declaration. When a new state shows that the host now uses a domain the node
+renders, it keeps it and reports the clash. A profile that declares no root
+complex hangs its devices off `pci0000:00`, and that root moves with them; it
+then counts as a declared root complex on NUMA node 0, so its functions show
+that node's `local_cpulist` where a flat tree shows none. No shipped profile
+with NIC slots is flat. The
+agent reports what it did under the `pci-domains` component of `/readyz`,
+which is `off` with the reason on a node the move doesn't apply to, and never
+fails the probe. It also records Events on its pod once per change:
+
+| Event | Type | When |
+|---|---|---|
+| `PCIDomainRemapped` | Normal | A declared domain renders as another |
+| `PCIDomainClash` | Warning | The node renders a domain the host uses: no free domain fits, the host took it while the node ran, or the host's `/sys` can't be read. The component is degraded. A clash about the same domain is not reported again when only the host's function count changes |
+| `HostNICVisible` | Warning | A host Mellanox NIC sits in a declared domain, so a consumer of a merged `/sys` sees it beside the simulated NICs. After the move it sits in a domain apart from them and pairs with none, so the component stays OK and notes it with its address |
 
 With NUMA simulation enabled, the NUMA topology enricher reads the node's real
 CPUs and RAM and resolves one layout in `State.NodeShape.NUMA`. The NUMA
@@ -166,6 +319,90 @@ reboot, before the DaemonSet reapplies simulation.
 For configuration, requirements, restart behavior, and removal, see
 [NUMA filesystem simulation](../helm-chart.md#numa-filesystem-simulation).
 
+### RDMA devices on their NICs
+
+On a node whose profile declares NIC slots, with the `NodeNetworkSurfaces`
+[feature gate](../feature-gates.md) on, the node's RDMA devices come from the
+NIC declaration instead of the profile's `infiniband` block. The RDMA source
+enricher decides this for each state, and every simulator reads the result. A
+node keeps its NIC slots as its source when it rejects a new declaration, as
+it keeps the last one it rendered. Every other node, including any node with
+the gate off, renders the `infiniband` block under `/var/lib/nvml-mock/ib` as
+before.
+
+On the NIC slots, `pcibus` renders each RDMA device, its ports and its network
+interfaces below the NIC's PCI function in `/var/lib/nvml-mock/sys`, the tree
+that also holds the GPUs, so a consumer walking from a device finds its NIC
+and the GPUs near it, as the `pcibus` row of [Simulators](#simulators) describes. A port's `device` link targets the function at
+`bus/pci/devices/<bdf>`, and the interface names are the ones the declaration
+resolves. Each RDMA device also gets its verbs device, `uverbsN` in
+`infiniband_verbs/` on the same function, and `sys/class/infiniband` and
+`sys/class/infiniband_verbs` hold links to them, as the kernel lays them out.
+`ib` renders the other device classes beside them, the `infiniband_mad` class and
+the `umad` and `issm` files only where `software.rdma.umad` loads `ib_umad`,
+with `umadMode`, starts `mock-ib` on these devices and gives each InfiniBand port its LID and the subnet manager's
+before the daemon starts or restarts. Each RDMA device's `node_desc` is `<node> <device>`, as `rdma-ndd` sets it,
+where `ib_umad` loads, and empty where it doesn't, as the captures show. If
+`pcibus` can't place a device, `ib` leaves it out too and says so under the
+`ib` component of `/readyz`, which stays ready. The NRI plugin points a container's
+`MOCK_IB_ROOT` at the overlay mount on such a node. The legacy root,
+`/var/lib/nvml-mock/ib`, keeps only links into the overlay root, so tools that
+read it, like those in the agent's own container, see the same devices. A
+container keeps the `MOCK_IB_ROOT` it started with: one started while the node
+was on its NIC slots finds no RDMA devices once the profile drops them, until
+it restarts, since the overlay root then holds no RDMA classes, as on a node
+that never had slots.
+
+Values that software writes at runtime, such as a LID, a GID or a counter,
+survive a re-render and an agent restart. The renderer records the values it
+seeded in `/var/lib/nvml-mock/state/nicsysfs-seeds.json` and keeps any file
+whose value differs from its seed while the device or interface keeps its
+identity, and a port's values while that port keeps its own. When the agent stops, or a
+render removes the device or interface, it saves those values to
+`/var/lib/nvml-mock/state/nicsysfs-kept.json`, and the next render that places
+it gives them back. Writers change a file in place, with one write that never leaves it
+empty, so a reader never sees it missing. An entry that moves to another PCI
+function starts again from its boot values, as a device the kernel
+re-enumerates does. A port that kept its LID keeps it, and the sweep gives the
+other ports LIDs no port holds. Both files stay in `/var/lib/nvml-mock/state`
+when the node leaves its NIC slots or the gate turns off, so the values come
+back when it returns to them.
+
+With the InfiniBand mock tier off (`infiniband.mockTier: off`), the node shows
+no RDMA devices from its NIC slots, as it shows none from the `infiniband`
+block. Its NIC functions and Ethernet netdevs still render; the IPoIB
+netdevs, which the InfiniBand driver makes, go with the RDMA devices. Their
+runtime values stay saved, after a crash too, so they come back when the tier
+is on again.
+
+The agent reports the source under the `rdma-source` component of `/readyz`,
+`nic-slots` or `legacy`, with the gate on or off, and it never fails the probe.
+It also logs the source and records a Normal Event, `RDMASourceSelected`, on
+its pod when the source or its reason changes, the first time included. On the
+NIC slots, the Event says when the profile's `infiniband` block is ignored, and
+on a node that shows no RDMA devices it says why. A node is on its NIC slots
+exactly when it shows its network surfaces: the gate is on and the profile
+declares NIC slots, or the agent kept the NICs last resolved. A declaration the
+agent rejects, with nothing kept, leaves the node on its NIC slots with no
+NICs, and the `nics` component says why. The agent records the source for the
+NRI plugin in `/var/lib/nvml-mock/rdma-source`, which its teardown removes; a
+node on the legacy path has none, since a missing one reads as `legacy`.
+
+`nvidia-smi topo -m` lists each RDMA device as a NIC once its `device` link
+resolves, and mock NVML answers each GPU-NIC and NIC-NIC cell from where the
+two PCI functions sit in the tree `nvidia-smi` reads: `SYS` across NUMA nodes,
+`NODE` between root complexes of one NUMA node, `PHB` between root ports of one
+root complex, `PIX` behind one bridge or PCIe switch, such as the two functions
+of a dual-port NIC, and `PXB` behind more. A cell between two GPUs comes from
+the profile: `NV#` where NVLink joins them, otherwise the level
+`nvmlDeviceGetTopologyCommonAncestor` reports for the pair. On `gb300` and
+`vrnvl72` the matrix and NIC legend match the captured trays', except the CPU
+Affinity column, which lists the node's own CPUs, and GPU NUMA ID. That column
+is a known gap, tracked under
+[#1186](https://github.com/NVIDIA/k8s-test-infra/issues/1186): the trays'
+driver answers `nvmlDeviceGetNumaNodeId` with `NOT_SUPPORTED`, so they print
+`N/A`, while mock NVML answers the GPU's NUMA node.
+
 ## Health
 
 Both probes are served on port 9091 and answer different questions:
@@ -173,7 +410,7 @@ Both probes are served on port 9091 and answer different questions:
 | Probe | Passes when | Reports |
 |---|---|---|
 | `/healthz` | the last `Stage` wave completed without error | the simulators that failed. Recovers on the next successful staging |
-| `/readyz` | every simulator reports itself ready | which simulator is not serving |
+| `/readyz` | every simulator reports itself ready | which simulator is not serving. Fail-open surfaces report under their own component without failing the probe, since the node still serves its GPUs: `nics` says why the profile's NIC declaration was ignored, if it was, `pcibus` why the NIC functions don't render beside the GPUs, if they don't, `ib` which RDMA devices it leaves out because `pcibus` couldn't place them, `rdma-source` where the RDMA devices come from, `pci-domains` what the node did about declared PCI domains the host uses, `procfs-hook` whether selected node daemons get `/proc/driver`, and `sys-overlay` whether they get the merged `/sys`. Each sets a component on the agent's `health.Board`, as does `netdev`: `ok: true` while the surface is whole, `ok: false` with a reason while it is degraded, and `ok: true` with a reason starting `off:` on a node without it, such as `off: the profile declares no NIC slots` |
 
 Neither consults the state source. Liveness reflects what staging did, not
 whether new state can be fetched — so an unreachable source leaves the node
@@ -242,10 +479,12 @@ unless set.
 
 Every container on the node then runs under the NVIDIA runtime. A container
 whose `NVIDIA_VISIBLE_DEVICES` names GPUs, as the device plugin sets it, gets
-the mock driver for those GPUs; one without the variable runs as it would under
-`runc`. Pods that name `runtimeClassName: nvidia`, as the GPU Operator's own
-pods do, get the same handler. The revert removes the default with Mokka's
-config file, so the node goes back to its own default handler.
+the mock driver for those GPUs. One without the variable, or with `void`, runs
+as it would under `runc`. One with `none` gets no mock driver either, only the
+empty variable `NVCT_EMPTY_DEVICE` from the `none` device. Pods that name
+`runtimeClassName: nvidia`, as the GPU Operator's own pods do, get the same
+handler. The revert removes the default with Mokka's config file, so the node
+goes back to its own default handler.
 
 The toolkit's classic setup and the EKS accelerated AMI configure a node the
 same way. The GPU Operator with CDI on keeps `runc` as the default instead and

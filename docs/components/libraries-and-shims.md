@@ -75,6 +75,11 @@ Two inputs, merged in a fixed order:
 | The GPU profile | At install or `helm upgrade` | The node's static identity: model, count, memory, topology |
 | Runtime overrides | At any time, without a restart | Health and telemetry: temperature, power, utilisation, clocks, ECC state, failure modes |
 
+One answer reads the process's own `/sys` instead: a `nvidia-smi topo -m` cell
+that involves a NIC comes from the PCI tree that process sees, the same tree
+`nvidia-smi` found the NIC in. See
+[RDMA devices on their NICs](node-daemon.md#rdma-devices-on-their-nics).
+
 Because the library is per-process, an override cannot be pushed to it. It is
 written to a file beside the profile instead, and every loaded copy re-reads
 that file on a short TTL and merges it over the base. Running and newly started
@@ -167,7 +172,10 @@ degrees rather than all at once:
 
 Matching is case-insensitive, and there is no separate disable flag: leaving
 `MOCK_IB` unset is how you turn the shims off. Redirection targets
-`MOCK_IB_ROOT`, which the chart points at `/var/lib/nvml-mock/ib`.
+`MOCK_IB_ROOT`, which the chart points at `/var/lib/nvml-mock/ib`. On a node
+whose RDMA devices come from its NIC slots, the NRI plugin points it at the
+overlay mount instead; see
+[RDMA devices on their NICs](node-daemon.md#rdma-devices-on-their-nics).
 
 The libraries target glibc 2.36 and later. Older `__xstat`-family symbols are
 also intercepted so the shim still behaves on earlier libc versions.

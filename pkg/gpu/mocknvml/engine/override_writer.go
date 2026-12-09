@@ -17,7 +17,9 @@ package engine
 // and mockctl imports this package.
 
 import (
+	"errors"
 	"sync/atomic"
+	"time"
 
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
 )
@@ -50,6 +52,13 @@ type OverrideWriter interface {
 	// selects the `all:` bucket, which is how the node-wide NVML pair writes
 	// a value that is not about one device; otherwise it applies to index.
 	SetNvlinkBwMode(index int, mode uint8, allDevices bool) error
+
+	// SetNvlinkBwModeAsync records a per-device bandwidth mode together with
+	// the time the asynchronous set completes, in one write so a reader never
+	// sees the new mode without its in-flight state. settleAt is called with
+	// the document locked, so waiting on the lock does not eat into the
+	// settle period; the recorded time is returned.
+	SetNvlinkBwModeAsync(index int, mode uint8, settleAt func() time.Time) (time.Time, error)
 
 	// SetNvlinkLowPowerThreshold records an NVLink low-power threshold for one
 	// device. A nil threshold clears the recorded value, which is what the
@@ -94,6 +103,9 @@ type OverrideWriter interface {
 	// profile. The value has already been validated for param.
 	SetPowerSmoothingProfileParam(index int, profileID uint32, param PowerSmoothingParam, value float64) error
 
+	// SetAdaptiveTGPRequest records the in-band Adaptive TGP Mode request.
+	SetAdaptiveTGPRequest(index int, enabled bool) error
+
 	// SetAccountingMode records whether per-process accounting is enabled.
 	// Disabling also empties the terminated records, because turning
 	// accounting off clears every record the driver held.
@@ -113,7 +125,39 @@ type OverrideWriter interface {
 	// SetDramEncryptionPending records the DRAM encryption mode that applies
 	// after the next reboot.
 	SetDramEncryptionPending(index int, enabled bool) error
+
+	// SetCoCoGpusReady records the node-wide Confidential Compute
+	// GPUs ready state in the `all:` bucket. With revokes set, clearing a
+	// ready state, judged under the write's lock as SetCoCoKeyRotationThreshold
+	// judges it, records the GPUs as revoked instead; once they are, it refuses
+	// every write with ErrCoCoGpusRevoked.
+	SetCoCoGpusReady(ready, profileReady, revokes bool) error
+
+	// SetCoCoKeyRotationThreshold records the node-wide key rotation
+	// attacker advantage in the `all:` bucket. The value is already validated.
+	//
+	// It refuses with ErrCoCoGpusReady when the GPUs are ready, judged
+	// under the write's lock from the recorded ready state, or from
+	// profileReady when none is recorded: another process may have made them
+	// ready since this one last read the document.
+	SetCoCoKeyRotationThreshold(advantage uint64, profileReady bool) error
+
+	// SetMemoryLimit records the GPU memory limit of one cgroup on one device.
+	// A nil limit clears it.
+	SetMemoryLimit(index int, namespace string, limit *MemoryLimitConfig) error
 }
+
+// ErrCoCoGpusReady is what a Confidential Compute writer returns when
+// the GPUs turned out to be ready under the write's lock. recordSetterWrite
+// answers it as INVALID_STATE, which is what the driver reports for a change
+// to the key rotation threshold under accepted work.
+var ErrCoCoGpusReady = errors.New("confidential compute GPUs are accepting work")
+
+// ErrCoCoGpusRevoked is what the ready-state writer returns once the GPUs
+// were revoked, found under the write's lock. recordSetterWrite answers it as
+// INVALID_ARGUMENT, which is what the driver reports for any ready-state set
+// until it reloads.
+var ErrCoCoGpusRevoked = errors.New("confidential compute GPUs are revoked until the driver reloads")
 
 // ClockDomain names a clock domain the locked-clock and offset setters write
 // under: the key of its locked_<domain> range and of its offsets.<domain> entry.
@@ -159,6 +203,14 @@ func recordSetterWrite(op string, write func(OverrideWriter) error) nvml.Return 
 		return nvml.ERROR_NO_PERMISSION
 	}
 	if err := write(w); err != nil {
+		if errors.Is(err, ErrCoCoGpusReady) {
+			debugLog("[NVML] %s -> INVALID_STATE: %v\n", op, err)
+			return nvml.ERROR_INVALID_STATE
+		}
+		if errors.Is(err, ErrCoCoGpusRevoked) {
+			debugLog("[NVML] %s -> INVALID_ARGUMENT: %v\n", op, err)
+			return nvml.ERROR_INVALID_ARGUMENT
+		}
 		warnLog("[NVML] %s -> NO_PERMISSION: %v\n", op, err)
 		return nvml.ERROR_NO_PERMISSION
 	}

@@ -79,10 +79,13 @@ jobs:
     - name: Lint
       run: make lint
 
+    - name: Build the KWOK data plane
+      run: make build-mokka-kwok
+
     - name: Run unit tests
       run: make test
 
-    - name: Run privileged unit tests (bind mount, mknod)
+    - name: Run privileged unit tests (bind mount, mknod, network namespaces)
       run: make test-privileged
 
     - name: Run mockfs integration tests

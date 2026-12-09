@@ -27,7 +27,8 @@ An empty value disables them.
 `GET /readyz` returns `503` while the plugin is not registered with the runtime,
 which turns every window in which injection has silently stopped into a NotReady
 pod. Registration is set when containerd calls `Configure` and cleared when the
-runtime closes the connection.
+runtime closes the connection. Ignored `--host-sys-pod-selectors` show as its
+`host-sys-pod-selectors` component, which never fails the probe.
 
 `GET /healthz` returns `503` only when a `CreateContainer` handler has been in
 flight for longer than **twice** the request timeout the runtime reported at
@@ -69,6 +70,10 @@ Every flag also reads an environment variable; the flag wins when both are set.
 | `--cdi-spec-host-path` | `MOKKA_NRI_CDI_SPEC_HOST_PATH` | `/var/run/cdi/nvml-mock-nri.yaml` | Spec checked before a CDI reference is emitted; a missing spec falls back to raw injection |
 | `--infiniband-annotation` | `MOKKA_NRI_INFINIBAND_ANNOTATION` | `nvml-mock.nvidia.com/infiniband` | Pod annotation key; value `true` enables the mock InfiniBand tools and shims, independently of GPU access |
 | `--imex-channel-annotation` | `MOKKA_NRI_IMEX_CHANNEL_ANNOTATION` | `nvml-mock.nvidia.com/imex-channels` | Pod annotation key; value `true` adds `/dev/nvidia-caps-imex-channels/*` nodes |
+| `--host-sys-label` | `MOKKA_NRI_HOST_SYS_LABEL` | `nvml-mock.nvidia.com/host-sys` | Pod label key; value `true` selects a container that mounts the node's `/sys` for the [simulated node](../components/nri-plugin.md#node-daemons-that-read-the-node) |
+| `--stale-ports-path` | `MOKKA_NRI_STALE_PORTS_PATH` | empty | File where the plugin lists, one `namespace/pod/container` per line, the running containers it gave per-port mounts whose ports were re-created since, for the node agent's `SysOverlayStalePorts` Event. Empty lists none. The chart sets it with `--node-sysfs-path` |
+| `--node-sysfs-path` | `MOKKA_NRI_NODE_SYSFS_PATH` | empty | Where the plugin's container mounts the node's `/sys`, to check that a simulated port's interface exists before serving it in the [merged `/sys`](../components/nri-plugin.md#the-merged-sys). Empty serves no ports. The chart sets `/host/sys` where the `NodeNetworkSurfaces` gate is on and the profile declares NIC slots |
+| `--host-sys-pod-selectors` | `MOKKA_NRI_HOST_SYS_POD_SELECTORS` | empty | JSON list of Kubernetes label selectors; a pod matching any of them is selected as if it carried the label, unless it sets the label to `false`. A selector that does not parse, has a field a label selector lacks, or has no `matchLabels` entry and no `In` or `Exists` expression is ignored with a Warn log and named in the `host-sys-pod-selectors` component of `/readyz`; the others and the label still apply |
 | `--imex-channel-host-path` | `MOKKA_NRI_IMEX_CHANNEL_HOST_PATH` | `<overlay-host-path>/driver/dev/nvidia-caps-imex-channels` | Host path containing the mock IMEX channel nodes the node agent stages on multi-node NVLink profiles (`nvlink.multi_node`) |
 
 The three `<overlay-...>` derivations resolve against whatever the overlay flags

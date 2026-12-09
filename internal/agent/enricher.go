@@ -24,7 +24,9 @@ const (
 type Enricher interface {
 	Name() string
 	// Enrich reads the node and writes its result into the State fields it
-	// owns. It must not change the node.
+	// owns. It must not change the node. An enricher may also rewrite fields
+	// a source set, as the PCI domain enricher rewrites addresses, as long as
+	// it runs before every enricher that reads them.
 	Enrich(ctx context.Context, state *State) error
 }
 

@@ -15,6 +15,9 @@ type Peer struct {
 	PodIP    string
 	NodeName string
 	CAName   string
+	// NodeGUID is the node GUID of the port's device, as the peer advertised
+	// it; empty when the peer sent none.
+	NodeGUID string
 	Port     int
 	LID      uint16
 }

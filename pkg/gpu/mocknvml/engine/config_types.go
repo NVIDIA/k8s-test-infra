@@ -22,6 +22,10 @@ type YAMLConfig struct {
 	Devices        []DeviceOverride `json:"devices"`
 	NVLink         *NVLinkConfig    `json:"nvlink,omitempty"`
 
+	// ConfidentialCompute is the node-wide Confidential Computing state. CC is
+	// one switch per node on hardware, so it lives here rather than per device.
+	ConfidentialCompute *ConfidentialComputeConfig `json:"confidential_compute,omitempty"`
+
 	// PCIeTopology describes the root-complex / NUMA layout consumed by the
 	// pcibus simulator and the engine for NVLink topology, pairwise PCIe
 	// levels, and CPU/NUMA affinity. Optional; absent on PCIe-only profiles.
@@ -138,6 +142,9 @@ type DeviceConfig struct {
 	// Remapped rows
 	RemappedRows *RemappedRowsConfig `json:"remapped_rows,omitempty"`
 
+	// Bank remapper (Rubin and later)
+	BankRemapper *BankRemapperConfig `json:"bank_remapper,omitempty"`
+
 	// Display
 	Display *DisplayConfig `json:"display,omitempty"`
 
@@ -184,6 +191,10 @@ type DeviceConfig struct {
 	// GPU Operation Mode
 	GPUOperationMode *GPUOperationModeConfig `json:"gpu_operation_mode,omitempty"`
 
+	// SparseOperationMode is optional: false declares support with the mode
+	// disabled, while nil means the profile does not support the query.
+	SparseOperationMode *bool `json:"sparse_operation_mode,omitempty"`
+
 	// Driver Model
 	DriverModel *DriverModelConfig `json:"driver_model,omitempty"`
 
@@ -207,6 +218,12 @@ type DeviceConfig struct {
 
 	// Processes
 	Processes []ProcessConfig `json:"processes,omitempty"`
+
+	// MemoryLimits holds the GPU memory limits set on this device, keyed by the
+	// cgroup path nvmlDeviceSetMemoryLimits_v1 names. A null entry is a cgroup
+	// whose limits were cleared: the key has to stay so the clear outranks a
+	// limit the profile declares for the same cgroup.
+	MemoryLimits map[string]*MemoryLimitConfig `json:"memory_limits,omitempty"`
 
 	// DynamicMetrics enables time-varying values for temperature, power, and
 	// utilization. When nil (default), static values from the other config
@@ -242,11 +259,29 @@ type DeviceConfig struct {
 	// which falls back to the profile's nvlink.bw_mode.
 	NVLinkBwMode *uint8 `json:"nvlink_bw_mode,omitempty"`
 
+	// NVLinkBwModeSettleAtMs records when the last
+	// nvmlDeviceSetNvlinkBwModeAsync_v1 completes, in Unix milliseconds. Until
+	// then the device's fabric state reads IN_PROGRESS, which is how a caller
+	// of the asynchronous setter polls for completion. Zero means no
+	// asynchronous set is in flight.
+	NVLinkBwModeSettleAtMs int64 `json:"nvlink_bw_mode_settle_at_ms,omitzero"`
+
 	// NVLinkLowPowerThreshold records the threshold
 	// nvmlDeviceSetNvLinkDeviceLowPowerThreshold applied, in the 50us units
 	// the low-power field values report. Nil is the driver default, which is
 	// also what the reset sentinel restores.
 	NVLinkLowPowerThreshold *uint32 `json:"nvlink_low_power_threshold,omitempty"`
+
+	// CoCoGpusReady and CoCoAttackerAdvantage record the
+	// node-wide Confidential Compute writes. Only the `all:` bucket carries
+	// them, because the NVML setters take no device. Pointers so a recorded
+	// false or a value equal to the default still outranks the profile.
+	CoCoGpusReady *bool `json:"coco_gpus_ready,omitempty"`
+	// CoCoGpusRevoked records that the GPUs left the ready state on a
+	// driver that revokes CC work for good: until the driver reloads, which
+	// `nvml-mock-ctl reset` stands in for, no ready state can be set again.
+	CoCoGpusRevoked       *bool   `json:"coco_gpus_revoked,omitempty"`
+	CoCoAttackerAdvantage *uint64 `json:"coco_key_rotation_attacker_advantage,omitempty"`
 
 	// Platform describes where the board physically sits in a rack. When nil
 	// (default) nvmlDeviceGetPlatformInfo and nvmlDeviceGetModuleId report
@@ -413,6 +448,36 @@ type PowerConfig struct {
 	// `nvidia-smi power-smoothing` drives. Absent still models the feature on
 	// Blackwell and newer, disabled and with all-zero presets.
 	Smoothing *PowerSmoothingConfig `json:"smoothing,omitempty"`
+
+	// AdaptiveTGP opts a Rubin or newer device into Adaptive TGP Mode. Absent
+	// means the device declines it, which is what the captured VR NVL72 tray
+	// does.
+	AdaptiveTGP *AdaptiveTGPConfig `json:"adaptive_tgp,omitempty"`
+}
+
+// AdaptiveTGPConfig models Adaptive TGP Mode, which gives the two binned GPUs
+// of one module tailored power budgets. Only the reported and persisted state
+// is simulated; it does not change the enforced power limit.
+type AdaptiveTGPConfig struct {
+	// Supported opts the device in. It has no effect before Rubin.
+	Supported bool `json:"supported,omitzero"`
+
+	// Requested is the in-band request, "enabled" or "disabled"; anything
+	// else is disabled. nvmlDeviceSetAdaptiveTgpMode_v1 writes it.
+	Requested string `json:"requested,omitempty"`
+
+	// AllowedByAdmin is whether the out-of-band administrator allows the
+	// feature. Unset is allowed, so an opted-in device honours the in-band
+	// request.
+	AllowedByAdmin *bool `json:"allowed_by_admin,omitempty"`
+
+	// AdminOverride is whether the out-of-band administrator forces the
+	// feature on regardless of the in-band request.
+	AdminOverride bool `json:"admin_override,omitzero"`
+
+	// AdjustedLimitMW is the base power limit the feature assigns while it is
+	// enabled. Unset, the device's default power limit is reported.
+	AdjustedLimitMW uint32 `json:"adjusted_limit_mw,omitzero"`
 }
 
 // PowerSmoothingConfig models power smoothing, which holds the module's power
@@ -484,7 +549,8 @@ type ThermalConfig struct {
 	ShutdownThreshold_C int `json:"shutdown_threshold_c,omitzero"`
 	SlowdownThreshold_C int `json:"slowdown_threshold_c,omitzero"`
 	MaxOperating_C      int `json:"max_operating_c,omitzero"`
-	TargetTemperature_C int `json:"target_temperature_c,omitzero"`
+	// Nil means unsupported; zero is an explicitly configured target.
+	TargetTemperature_C *int `json:"target_temperature_c,omitempty"`
 
 	// TLimit is the T.Limit view an Ada-or-later board reports through
 	// GetMarginTemperature and the NVML_FI_DEV_TEMPERATURE_*_TLIMIT fields.
@@ -783,6 +849,24 @@ type RowRemapHistogramConfig struct {
 	None    uint32 `json:"none,omitzero"`
 }
 
+// BankRemapperConfig describes the memory bank remapper Rubin and later GPUs
+// repair failing DRAM banks with: how many remappings are in use, whether one
+// waits for the next GPU reset, and how much spare capacity the bank groups
+// have left.
+type BankRemapperConfig struct {
+	ActiveRemappings   uint32                       `json:"active_remappings,omitzero"`
+	InactiveRemappings uint32                       `json:"inactive_remappings,omitzero"`
+	Pending            bool                         `json:"pending,omitzero"`
+	Histogram          *BankRemapperHistogramConfig `json:"histogram,omitempty"`
+}
+
+// BankRemapperHistogramConfig counts the bank groups that still have every
+// spare and those that have none left.
+type BankRemapperHistogramConfig struct {
+	MaxSpareGroups uint32 `json:"max_spare_groups,omitzero"`
+	NoSpareGroups  uint32 `json:"no_spare_groups,omitzero"`
+}
+
 // DisplayConfig defines display output settings
 type DisplayConfig struct {
 	Mode   string `json:"mode,omitempty"`
@@ -1014,6 +1098,19 @@ type ProcessConfig struct {
 	MemUtil       uint32 `json:"mem_util,omitzero"` // memory-bandwidth utilization %
 	EncUtil       uint32 `json:"enc_util,omitzero"` // encoder utilization %
 	DecUtil       uint32 `json:"dec_util,omitzero"` // decoder utilization %
+	// Cgroup is the cgroup path the process runs in. Its memory counts as used
+	// against the memory limits of that cgroup and of every cgroup above it.
+	Cgroup string `json:"cgroup,omitempty"`
+}
+
+// MemoryLimitConfig is the GPU memory limit of one cgroup on one device.
+type MemoryLimitConfig struct {
+	// SoftLimitBytes is the memory guaranteed before allocations may fail.
+	SoftLimitBytes uint64 `json:"soft_limit_bytes,omitzero"`
+	// HardLimitBytes is the most that can be allocated. Nil is no hard limit,
+	// which NVML spells NVML_DEVICE_MEMORY_LIMIT_MAX; that value is not stored
+	// because the override merge carries numbers as float64 and cannot hold it.
+	HardLimitBytes *uint64 `json:"hard_limit_bytes,omitempty"`
 }
 
 // TopologyConfig defines GPU topology settings
@@ -1437,6 +1534,9 @@ type NVLinkLinkConfig struct {
 	// index. When set it takes precedence over RemotePCIBusID for peer
 	// resolution.
 	RemoteIndex *int `json:"remote_index,omitempty"`
+	// RemotePort optionally sets the link/port number on the remote endpoint
+	// (reported by NVML_FI_DEV_NVLINK_REMOTE_NVLINK_ID, field 146).
+	RemotePort *int `json:"remote_port,omitempty"`
 }
 
 // PCIeTopologyConfig describes the root-complex / NUMA layout consumed by the

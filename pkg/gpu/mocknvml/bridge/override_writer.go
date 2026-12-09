@@ -12,6 +12,8 @@
 package main
 
 import (
+	"time"
+
 	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mockctl"
 	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/engine"
 )
@@ -55,6 +57,12 @@ func (overrideWriter) UpdateWorkloadProfiles(
 // nvmlSystemSetNvlinkBwMode applied.
 func (overrideWriter) SetNvlinkBwMode(index int, mode uint8, allDevices bool) error {
 	return mockctl.SetNvlinkBwMode(engine.ConfigOverridePath(), index, mode, allDevices)
+}
+
+// SetNvlinkBwModeAsync records the mode nvmlDeviceSetNvlinkBwModeAsync_v1
+// applied and when the set completes.
+func (overrideWriter) SetNvlinkBwModeAsync(index int, mode uint8, settleAt func() time.Time) (time.Time, error) {
+	return mockctl.SetNvlinkBwModeAsync(engine.ConfigOverridePath(), index, mode, settleAt)
 }
 
 // SetNvlinkLowPowerThreshold records the threshold
@@ -112,6 +120,12 @@ func (overrideWriter) SetPowerSmoothingProfileParam(
 	return mockctl.SetPowerSmoothingProfileParam(engine.ConfigOverridePath(), index, profileID, param, value)
 }
 
+// SetAdaptiveTGPRequest records the request nvmlDeviceSetAdaptiveTgpMode_v1
+// applied.
+func (overrideWriter) SetAdaptiveTGPRequest(index int, enabled bool) error {
+	return mockctl.SetAdaptiveTGPRequest(engine.ConfigOverridePath(), index, enabled)
+}
+
 // SetAccountingMode records the mode nvmlDeviceSetAccountingMode applied.
 func (overrideWriter) SetAccountingMode(index int, enabled bool) error {
 	return mockctl.SetAccountingMode(engine.ConfigOverridePath(), index, enabled)
@@ -133,7 +147,25 @@ func (overrideWriter) SetDramEncryptionPending(index int, enabled bool) error {
 	return mockctl.SetDramEncryptionPending(engine.ConfigOverridePath(), index, enabled)
 }
 
+// SetMemoryLimit records the limit nvmlDeviceSetMemoryLimits_v1 applied or
+// cleared.
+func (overrideWriter) SetMemoryLimit(index int, namespace string, limit *engine.MemoryLimitConfig) error {
+	return mockctl.SetMemoryLimit(engine.ConfigOverridePath(), index, namespace, limit)
+}
+
 // ClearAccountingPids records the clear nvmlDeviceClearAccountingPids applied.
 func (overrideWriter) ClearAccountingPids(index int) error {
 	return mockctl.ClearAccountingPids(engine.ConfigOverridePath(), index)
+}
+
+// SetCoCoGpusReady records the state
+// nvmlSystemSetConfComputeGpusReadyState applied.
+func (overrideWriter) SetCoCoGpusReady(ready, profileReady, revokes bool) error {
+	return mockctl.SetCoCoGpusReady(engine.ConfigOverridePath(), ready, profileReady, revokes)
+}
+
+// SetCoCoKeyRotationThreshold records the threshold
+// nvmlSystemSetConfComputeKeyRotationThresholdInfo applied.
+func (overrideWriter) SetCoCoKeyRotationThreshold(advantage uint64, profileReady bool) error {
+	return mockctl.SetCoCoKeyRotationThreshold(engine.ConfigOverridePath(), advantage, profileReady)
 }

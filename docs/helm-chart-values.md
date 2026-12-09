@@ -59,6 +59,9 @@ Kubernetes: `>= 1.28.0-0`
 | featureGates | object | `{}` |  |
 | global.imagePullSecrets | list | `[]` | Pull secrets added to every pod created by this chart. |
 | global.imageRegistry | string | `""` | Registry host override applied to every image, such as an internal mirror. |
+| gpu.confidentialCompute.cpuCaps | string | `""` | CPU CC capability: "" (the profile's, default none), none, amd_sev, intel_tdx, amd_sev_snp or amd_snp_vtom. |
+| gpu.confidentialCompute.mode | string | `""` | Confidential Computing mode: "" (the profile's), off, on or devtools. |
+| gpu.confidentialCompute.multiGpuMode | string | `""` | Multi-GPU protection: "" (the profile's), none, protected_pcie (Hopper, CC off) or nvle (Blackwell or newer, CC on or devtools). |
 | gpu.count | string | `""` | Number of simulated GPUs; empty derives the count from the selected profile. |
 | gpu.customConfig | string | `""` | Complete YAML configuration that replaces the selected GPU profile. |
 | gpu.dynamicMetrics.enabled | bool | `false` | Enable time-varying synthetic temperature, power, and utilization values. |
@@ -94,14 +97,22 @@ Kubernetes: `>= 1.28.0-0`
 | integrations.fakeGpuOperator.enabled | bool | `false` | Enable fake-gpu-operator profile integration. |
 | integrations.fakeGpuOperator.profileLabels."run.ai/gpu-profile" | string | `"true"` | Additional label applied to generated fake-gpu-operator profiles. |
 | integrations.fakeGpuOperator.targetNamespace | string | `""` | Namespace where fake-gpu-operator reads profile ConfigMaps. |
+| nics.configurations | list | `[]` | The configuration NIC slots run, as an SGPUInventory's `nicConfigurations` select it: each entry names `slots` and one `configuration` of their profile, and a slot appears in one entry at most. A slot no entry names runs its profile's default. For example `[{slots: [nic0, nic1, nic2, nic3], configuration: eth-multiplane}]` runs GB300's ConnectX-8 NICs on Ethernet. |
+| nics.customProfiles | list | `[]` | SNICProfiles for NIC models the chart doesn't ship, in the schema of the files in profiles/nics/, `apiVersion` included. A name must not repeat a shipped profile's. |
+| nics.gpuParents | object | `{}` | Where each GPU sits for `nics.slots`, by GPU index: a root port or a NIC switch port, for example `{0: "0008:05:00.0"}`. A GPU left out has no parent. |
+| nics.rdma | object | `{}` | Changes to the GPU profile's `software.rdma`, merged over it field by field: `umad`, `ipoib`, `umadMode` and `driverVersion`. For example `{ipoib: false}` keeps ib_ipoib unloaded on a profile that loads it. |
+| nics.rootPorts | list | `[]` | PCIe root ports for `nics.slots`, which their devices and switch ports name as parents. Same schema as `nics.rootPorts` in profiles/gb300.yaml. |
+| nics.slots | list | `[]` | NIC slots that replace the GPU profile's, for a platform the profile doesn't describe. Same schema as `nics.slots` in profiles/gb300.yaml. Setting them also drops the profile's `nics.rootPorts` and `nics.gpuParents`, whose addresses belong to its own slots. |
 | nodeAgent.kernelLog.enabled | bool | `false` | Announce injected Xids through the host kernel log. |
 | nodeAgent.livenessProbe | object | `{"httpGet":{"path":"/healthz","port":"health"}}` | Liveness probe; /healthz fails when the last Stage wave failed. Set to null to disable. |
 | nodeAgent.livenessProbe.httpGet.path | string | `"/healthz"` | Liveness probe endpoint path. |
 | nodeAgent.livenessProbe.httpGet.port | string | `"health"` | Liveness probe endpoint port name or number. |
+| nodeAgent.lldp.socketGroup | int | `0` | Numeric group of the node's lldpd socket, for a non-root reader that adds it to its `supplementalGroups`; 0 lets only root use it. |
 | nodeAgent.logging | object | `{"format":"json","level":"info"}` | Node-agent logging settings and lifecycle behavior. |
 | nodeAgent.logging.format | string | `"json"` | Log encoding for the node agent. |
 | nodeAgent.logging.level | string | `"info"` | Log level for the node agent. |
 | nodeAgent.nriStartupTimeoutSeconds | int | `120` |  |
+| nodeAgent.rdmaModules.load | bool | `true` | Load the RDMA kernel modules a node lacks for the simulated RDMA classes. |
 | nodeAgent.readinessProbe | object | `{"httpGet":{"path":"/readyz","port":"health"}}` | Readiness probe; /readyz reports whether every simulator is serving. Set to null to disable. |
 | nodeAgent.readinessProbe.httpGet.path | string | `"/readyz"` | Readiness probe endpoint path. |
 | nodeAgent.readinessProbe.httpGet.port | string | `"health"` | Readiness probe endpoint port name or number. |
@@ -118,6 +129,7 @@ Kubernetes: `>= 1.28.0-0`
 | nri.enabled | bool | `true` | Enable node-wide container injection through the NRI plugin. Inject the mock into containers that hold a GPU allocation or opt in by annotation. Needs containerd NRI enabled on the node: containerd 2.x enables it by default, containerd 1.7 does not. Set false where it is off; otherwise the node pod stays NotReady. |
 | nri.excludedNamespaces | list | `[]` | Namespaces excluded from NRI injection. |
 | nri.healthPort | int | `8080` | NRI plugin health and readiness port. |
+| nri.hostSys.podSelectors | list | `[]` | Kubernetes label selectors (matchLabels, matchExpressions) for pods selected as if they carried `nvml-mock.nvidia.com/host-sys: "true"`, for charts that cannot add it. The label set to "false" still keeps a pod out. Empty selects none. Example: `[{matchLabels: {app.kubernetes.io/name: node-inventory}}]`. |
 | nri.image | object | `{}` | Optional container image overrides for the NRI plugin. |
 | nri.imexChannelAnnotation | string | `"nvml-mock.nvidia.com/imex-channels"` | Pod annotation enabling IMEX channel injection. |
 | nri.infinibandAnnotation | string | `"nvml-mock.nvidia.com/infiniband"` |  |

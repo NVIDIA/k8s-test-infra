@@ -38,21 +38,6 @@ var specializedWorkloads = []specializedWorkload{
 	{name: computeDomainContainerName, matches: computeDomainDaemon, adjust: adjustComputeDomain, ungated: true},
 }
 
-// Gated reports whether adjusting container waits for the node agent's staging
-// gate. The ComputeDomain daemon does not: NRI sees a container only when it is
-// created, and a daemon started behind a closed gate would have the shim but
-// not nvidia-imex.real. The DRA daemon then restarts the shim inside its
-// container, so NRI would not see it again until the driver's startup probe
-// gives up, about 20 minutes later.
-func Gated(container Container) bool {
-	for i := range specializedWorkloads {
-		if specializedWorkloads[i].matches(container) {
-			return !specializedWorkloads[i].ungated
-		}
-	}
-	return true
-}
-
 // computeDomainDaemon identifies the DRA-managed container from metadata NRI
 // actually receives during CreateContainer. containerd resolves the pod's
 // resource-claim CDI devices after this callback, so they cannot be the

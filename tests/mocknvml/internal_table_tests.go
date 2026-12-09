@@ -63,6 +63,11 @@ static unsigned int mockCallSlotScalar(void* table, unsigned int slot, void* a0,
     return mockCallSlot(table, slot, a0, (void*)a1, a2, NULL);
 }
 
+// mockCallSlotIndex makes a call whose first argument is an index by value.
+static unsigned int mockCallSlotIndex(void* table, unsigned int slot, uintptr_t a0, void* a1) {
+    return mockCallSlot(table, slot, (void*)a0, a1, NULL, NULL);
+}
+
 // mockDeviceHandle asks the table for device index's handle, the value every
 // other per-device slot expects as its first argument. The out array is two
 // pointers wide so a handle struct larger than one pointer still fits.
@@ -95,13 +100,20 @@ import (
 // either side has to be deliberate.
 const (
 	slotGpuReset            = 20
+	slotTopoMatrixLevel     = 23
 	slotDeviceHandleByIndex = 81
 	slotGpuResetComplete    = 197
 	slotProcessListFirst    = 213
 	slotProcessListLast     = 215
 	slotHostMaxPcieLinkGen  = 230
+	slotSparseOperationMode = 249
 	slotSetPersistenceMode  = 251
-	exportTableSlots        = 256
+	slotExcludedCount       = 270
+	slotExcludedInfo        = 271
+	// slot580TableEnd is one past the last slot of the 580.65.06 table. Later
+	// slots belong to a newer nvidia-smi and decline what they do not
+	// implement (see the bridge's export table tests).
+	slot580TableEnd = 256
 )
 
 // Process-entry layout written by the internal process-list call, documented on
@@ -119,6 +131,20 @@ const (
 	wantProcessName      = "python"
 	wantProcessMemoryMiB = 6000
 	wantMaxPcieLinkGen   = 4
+)
+
+// Fixture GPUs from util-test-config.yaml's pcie_topology, as NVML spells their
+// bus IDs: the first two of NUMA node 1, and one of NUMA node 0.
+const (
+	topoNode0GPU  = "00000000:07:00.0"
+	topoNode1GPU  = "00000000:87:00.0"
+	topoNode1Peer = "00000000:90:00.0"
+)
+
+// `nvidia-smi topo -m` cells as slot 23 encodes them.
+const (
+	topoMatrixPIX = 0
+	topoMatrixSYS = 4
 )
 
 // guardFill is written across a buffer no call is allowed to touch, so a stray
@@ -147,9 +173,74 @@ func testInternalExportTable() []testResult {
 	results = append(results, testInternalProcessList(table, handle)...)
 	results = append(results, testInternalHostMaxPcieLinkGen(table, handle))
 	results = append(results, testInternalHostMaxPcieLinkGenProfiles()...)
+	results = append(results, testInternalSparseMode(table)...)
 	results = append(results, testInternalGpuReset(table, handle)...)
 	results = append(results, testInternalSetPersistenceMode(table, handle)...)
+	results = append(results, testInternalExcludedDevices(table)...)
+	results = append(results, testInternalTopoMatrixLevel(table)...)
 	results = append(results, testInternalOtherSlotsDoNotWrite(table, handle)...)
+	return results
+}
+
+// testInternalTopoMatrixLevel checks the slot `nvidia-smi topo -m` fills each
+// cell with: two bus IDs as strings and the level as a scalar out. A GPU pair
+// reads the level the profile gives it; a pair the mock cannot place reads SYS
+// and still succeeds, since nvidia-smi drops the whole matrix on any error. No
+// call may write past the scalar.
+func testInternalTopoMatrixLevel(table unsafe.Pointer) []testResult {
+	const name = "internal/topo_matrix_level"
+	if os.Getenv("MOCK_NVML_CONFIG") == "" {
+		return []testResult{skippedResult(name, "needs MOCK_NVML_CONFIG for the fixture's PCIe topology")}
+	}
+	const unanswered = 0xDEADBEEF
+	for _, tc := range []struct {
+		a, b string
+		want uint32
+	}{
+		{topoNode0GPU, topoNode1GPU, topoMatrixSYS},
+		{topoNode1GPU, topoNode1Peer, topoMatrixPIX},
+		{topoNode1GPU, "00ff:01:00.0", topoMatrixSYS}, // no such function on the bus
+	} {
+		ca, cb := C.CString(tc.a), C.CString(tc.b)
+		const sentinel = 0xA5A5A5A5
+		output := C.mockScalarOutput{before: sentinel, value: unanswered, after: sentinel}
+		ret := C.mockCallSlot(table, C.uint(slotTopoMatrixLevel), unsafe.Pointer(ca), unsafe.Pointer(cb), unsafe.Pointer(&output.value), nil)
+		C.free(unsafe.Pointer(ca))
+		C.free(unsafe.Pointer(cb))
+		switch {
+		case ret != 0:
+			return []testResult{{name, false, fmt.Sprintf("slot %d (%s, %s) returned %d, want NVML_SUCCESS", slotTopoMatrixLevel, tc.a, tc.b, ret)}}
+		case output.before != sentinel || output.after != sentinel:
+			return []testResult{{name, false, fmt.Sprintf("slot %d overwrote a sentinel next to the level", slotTopoMatrixLevel)}}
+		case uint32(output.value) != tc.want:
+			return []testResult{{name, false, fmt.Sprintf("slot %d (%s, %s) wrote %#x, want %#x", slotTopoMatrixLevel, tc.a, tc.b, uint32(output.value), tc.want)}}
+		}
+	}
+	return []testResult{{name, true, ""}}
+}
+
+func testInternalSparseMode(table unsafe.Pointer) []testResult {
+	const name = "internal/sparse_mode"
+	if os.Getenv("MOCK_NVML_CONFIG") == "" {
+		return []testResult{skippedResult(name, "needs the fixture config")}
+	}
+	var results []testResult
+	for _, tc := range []struct {
+		index uint
+		value uint32
+		ret   nvml.Return
+	}{
+		{0, 0, nvml.SUCCESS},
+		{3, 1, nvml.SUCCESS},
+		{5, 0, nvml.SUCCESS},
+	} {
+		handle := C.mockDeviceHandle(table, slotDeviceHandleByIndex, C.uint(tc.index))
+		value := C.uint(0xdeadbeef)
+		ret := nvml.Return(C.mockCallSlot(table, slotSparseOperationMode, handle, unsafe.Pointer(&value), nil, nil))
+		results = append(results, testResult{fmt.Sprintf("%s/gpu%d", name, tc.index),
+			handle != nil && ret == tc.ret && uint32(value) == tc.value,
+			fmt.Sprintf("ret=%v value=%d, want ret=%v value=%d", ret, value, tc.ret, tc.value)})
+	}
 	return results
 }
 
@@ -483,7 +574,11 @@ func hasDedicatedTest(slot int) bool {
 		return true
 	case slot == slotGpuReset, slot == slotGpuResetComplete:
 		return true
+	case slot == slotTopoMatrixLevel:
+		return true
 	case slot == slotSetPersistenceMode:
+		return true
+	case slot == slotSparseOperationMode, slot == slotExcludedCount, slot == slotExcludedInfo:
 		return true
 	default:
 		return false
@@ -502,7 +597,7 @@ func testInternalOtherSlotsDoNotWrite(table, handle unsafe.Pointer) []testResult
 	defer C.free(guard)
 	want := bytes.Repeat([]byte{guardFill}, guardSize)
 
-	for slot := 1; slot < exportTableSlots; slot++ {
+	for slot := 1; slot < slot580TableEnd; slot++ {
 		if hasDedicatedTest(slot) {
 			continue
 		}
@@ -552,3 +647,54 @@ func readProcessEntries(buf unsafe.Pointer, count int) []processEntry {
 	}
 	return entries
 }
+
+// testInternalExcludedDevices checks the two slots nvidia-smi 615 asks for the
+// GPUs on the bus that NVML does not list, before `--gpu-reset` reports what it
+// reset. Slot 270 fills {version, count}; slot 271 fills
+// {version, nvmlPciInfo_t} for entry arg0. Leaving the count unwritten had
+// nvidia-smi walk its uninitialised 65535 and print as many "Unlisted GPU ...
+// was successfully reset" lines. The count must agree with the public
+// excluded-device API, and the version must be left as the caller stamped it.
+func testInternalExcludedDevices(table unsafe.Pointer) []testResult {
+	const name = "internal/unlisted_gpus"
+
+	want, ret := nvml.GetExcludedDeviceCount()
+	if ret != nvml.SUCCESS {
+		return []testResult{{name, false, "GetExcludedDeviceCount: " + nvml.ErrorString(ret)}}
+	}
+
+	countStruct := (*[2]C.uint)(C.malloc(8))
+	defer C.free(unsafe.Pointer(countStruct))
+	countStruct[0], countStruct[1] = unlistedCountVersion, 65535
+	if ret := C.mockCallSlot(table, C.uint(slotExcludedCount), unsafe.Pointer(countStruct), nil, nil, nil); ret != 0 {
+		return []testResult{{name, false, fmt.Sprintf("slot %d returned %d, want NVML_SUCCESS", slotExcludedCount, ret)}}
+	}
+	if countStruct[0] != unlistedCountVersion || int(countStruct[1]) != want {
+		return []testResult{{name, false, fmt.Sprintf("slot %d left {version 0x%x, count %d}, want {0x%x, %d}",
+			slotExcludedCount, countStruct[0], countStruct[1], unlistedCountVersion, want)}}
+	}
+
+	countStruct[0] = 0
+	if ret := nvml.Return(C.mockCallSlot(table, C.uint(slotExcludedCount), unsafe.Pointer(countStruct), nil, nil, nil)); ret != nvml.ERROR_ARGUMENT_VERSION_MISMATCH {
+		return []testResult{{name, false, fmt.Sprintf("slot %d with version 0 returned %v, want ERROR_ARGUMENT_VERSION_MISMATCH",
+			slotExcludedCount, nvml.ErrorString(ret))}}
+	}
+
+	info := (*C.uint)(C.malloc(unlistedInfoSize))
+	defer C.free(unsafe.Pointer(info))
+	*info = unlistedInfoVersion
+	ret = nvml.Return(C.mockCallSlotIndex(table, C.uint(slotExcludedInfo), C.uintptr_t(want), unsafe.Pointer(info)))
+	if ret != nvml.ERROR_INVALID_ARGUMENT {
+		return []testResult{{name, false, fmt.Sprintf("slot %d at index %d (one past the end) returned %v, want ERROR_INVALID_ARGUMENT",
+			slotExcludedInfo, want, nvml.ErrorString(ret))}}
+	}
+	return []testResult{{name, true, fmt.Sprintf("%d unlisted", want)}}
+}
+
+// Version tags of the two unlisted-GPU structs, as nvidia-smi 615 stamps them:
+// size in the low bits, version 1 in the top byte.
+const (
+	unlistedCountVersion = 0x1000008
+	unlistedInfoVersion  = 0x1000048
+	unlistedInfoSize     = 0x48
+)

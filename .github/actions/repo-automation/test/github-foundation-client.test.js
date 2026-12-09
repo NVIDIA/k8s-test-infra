@@ -1008,6 +1008,8 @@ test("refetches only a bounded evaluator workflow identity", async () => {
             path: workflowPath,
             event: "pull_request_target",
             status: "completed",
+            conclusion: "success",
+            display_title: "Mokka label scan pull_request_target",
             pull_requests: [{ number: 42 }],
             repository: { full_name: "NVIDIA/k8s-test-infra" },
           } };
@@ -1024,6 +1026,8 @@ test("refetches only a bounded evaluator workflow identity", async () => {
     workflowSourceRef: "refs/heads/main",
     event: "pull_request_target",
     status: "completed",
+    conclusion: "success",
+    displayTitle: "Mokka label scan pull_request_target",
     repository: "nvidia/k8s-test-infra",
     pullRequestNumbers: [42],
   });
@@ -1053,6 +1057,8 @@ test("accepts exact evaluator workflow paths returned by the live REST API", asy
     workflowSourceRef: null,
     event: "pull_request_review",
     status: "completed",
+    conclusion: null,
+    displayTitle: null,
     repository: "nvidia/k8s-test-infra",
     pullRequestNumbers: [42],
   });
@@ -1067,6 +1073,36 @@ test("accepts exact evaluator workflow paths returned by the live REST API", asy
     workflowPath = path;
     assert.equal(await client.getEvaluationWorkflowRun(702), null, path);
   }
+});
+
+// The conclusion and title only narrow which pull requests a completion
+// evaluates; a value of another type reads as absent rather than dropping the run.
+test("reads a completed run's conclusion and title as optional strings", async () => {
+  let data = {};
+  const { octokit } = mockOctokit({ rest: { actions: {
+    getWorkflowRun: async () => ({ data: {
+      id: 703,
+      name: "Commands",
+      path: ".github/workflows/commands.yml",
+      event: "issue_comment",
+      status: "completed",
+      pull_requests: [],
+      repository: { full_name: "NVIDIA/k8s-test-infra" },
+      ...data,
+    } }),
+  } } });
+  const client = createGitHubClient(octokit, "NVIDIA", "k8s-test-infra", { maxAttempts: 1 });
+
+  data = { conclusion: "skipped", display_title: "Commands on #1475" };
+  const run = await client.getEvaluationWorkflowRun(703);
+  assert.equal(run.conclusion, "skipped");
+  assert.equal(run.displayTitle, "Commands on #1475");
+
+  data = { conclusion: 7, display_title: { title: "Commands on #1475" } };
+  const malformed = await client.getEvaluationWorkflowRun(703);
+  assert.equal(malformed.conclusion, null);
+  assert.equal(malformed.displayTitle, null);
+  assert.deepEqual(malformed.pullRequestNumbers, []);
 });
 
 test("exposes the bounded branch operation", async () => {

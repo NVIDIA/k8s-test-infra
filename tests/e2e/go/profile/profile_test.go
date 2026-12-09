@@ -61,10 +61,10 @@ func TestDerivations(t *testing.T) {
 	}{
 		{"a100", "NVIDIA A100-SXM4-40GB", 8, 8, 12, true, false, true, 2, 6, false, false, 92, 87, 83, 4, 1410}, // NVSwitch (FabricMgr) but no ComputeDomain fabric block
 		{"h100", "NVIDIA H100 80GB HBM3", 8, 8, 18, true, true, true, 2, 4, true, false, 92, 87, 83, 5, 1980},
-		{"b200", "NVIDIA B200", 8, 8, 0, false, false, true, 2, 0, true, false, 95, 90, 85, 5, 1965}, // NVLink negative control, IB enabled
-		{"gb200", "NVIDIA GB200", 4, 4, 18, true, true, true, 2, 0, true, true, 95, 90, 85, 6, 2062}, // one NVL72 compute tray: 2 superchips, 4 GPUs
-		{"gb300", "NVIDIA GB300 NVL", 4, 4, 18, true, true, true, 2, 0, true, true, 95, 90, 85, 6, 2070},
-		{"l40s", "NVIDIA L40S", 8, 0, 0, false, false, false, 2, 0, true, false, 96, 93, 89, 4, 2520}, // IB + NVLink negative control
+		{"b200", "NVIDIA B200", 8, 8, 0, false, false, true, 2, 0, true, false, 95, 90, 85, 5, 1965},     // NVLink negative control, IB enabled
+		{"gb200", "NVIDIA GB200", 4, 4, 18, true, true, true, 2, 0, true, true, 95, 90, 85, 6, 2062},     // one NVL72 compute tray: 2 superchips, 4 GPUs
+		{"gb300", "NVIDIA GB300 NVL", 4, 4, 18, true, true, true, 4, 0, true, true, 95, 90, 85, 6, 2070}, // a host bridge per GPU, as captured
+		{"l40s", "NVIDIA L40S", 8, 0, 0, false, false, false, 2, 0, true, false, 96, 93, 89, 4, 2520},    // IB + NVLink negative control
 		{"t4", "NVIDIA T4", 4, 0, 0, false, false, false, 1, 0, false, false, 96, 93, 89, 3, 1590},
 		{"vrnvl72", "NVIDIA Graphics Device", 4, 12, 36, true, true, true, 4, 0, true, true, 93, 88, 90, 6, 2424}, // one Vera Rubin tray: three RoCE NICs per GPU, a host bridge per GPU
 	}
@@ -833,4 +833,19 @@ func TestTLimit(t *testing.T) {
 	require.NoError(t, err, "Load(a100)")
 	_, ok = a100.TLimitReferenceC()
 	require.False(t, ok, "a100 predates the T.Limit view")
+}
+
+// A node on its NIC slots expects what its declaration resolves, whatever
+// the infiniband block says.
+func TestWithNICsReplacesTheInfinibandBlock(t *testing.T) {
+	p, err := Load(profilesDir, "gb300")
+	require.NoError(t, err)
+	n := p.WithNICs(NICs{HCAs: []string{"mlx5_0", "mlx5_1"}, Ports: 2, IBPorts: 1, Netdevs: 2})
+	require.Equal(t, 2, n.ExpectedHCAs())
+	require.Equal(t, 2, n.ExpectedActivePorts())
+	require.Equal(t, 2, n.ExpectedNetdevs())
+	require.True(t, n.IBEnabled())
+	require.Equal(t, []string{"mlx5_0", "mlx5_1"}, n.HCANames())
+	require.Nil(t, p.HCANames(), "the profile itself is unchanged")
+	require.False(t, p.WithNICs(NICs{HCAs: []string{"mlx5_0"}, Ports: 1}).IBEnabled(), "RoCE only")
 }

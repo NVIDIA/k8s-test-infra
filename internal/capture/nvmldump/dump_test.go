@@ -20,9 +20,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
+	"github.com/NVIDIA/go-nvml/pkg/nvml/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -73,8 +75,62 @@ func (fakeDevice) SetPersistenceMode(int) nvml.Return {
 	panic("a setter must never be called")
 }
 
+func allSymbols(string) bool { return true }
+
+// A getter the library does not export is never called, since calling it ends
+// the process; it is recorded under the keys a call would have, as not found.
+func TestCallGettersRecordsAMissingSymbolAsNotFound(t *testing.T) {
+	missing := map[string]bool{
+		"nvmlDeviceGetPanicky":     true,
+		"nvmlDeviceGetClockInfo":   true,
+		"nvmlDeviceGetFieldValues": true,
+	}
+	var asked []string
+	calls, _ := callGetters(fakeDevice{}, func(symbol string) bool {
+		asked = append(asked, symbol)
+		return !missing[symbol]
+	})
+
+	notFound := call{Ret: "ERROR_FUNCTION_NOT_FOUND"}
+	require.Equal(t, notFound, calls["GetPanicky"], "a missing getter must not be called")
+	require.ElementsMatch(t, []string{"GetClockInfo(0)", "GetClockInfo(1)", "GetClockInfo(2)", "GetClockInfo(3)"},
+		filterPrefix(calls, "GetClockInfo("))
+	require.Equal(t, notFound, calls["GetClockInfo(2)"])
+	require.Len(t, filterPrefix(calls, "GetFieldValues(id="), fieldIDLimit)
+	require.Equal(t, notFound, calls["GetFieldValues(id=193)"])
+	require.Equal(t, call{Ret: "SUCCESS", Value: "Board"}, calls["GetName"])
+	require.Contains(t, asked, "nvmlDeviceGetName")
+	require.NotContains(t, asked, "nvmlDeviceSetPersistenceMode")
+}
+
+// Every getter a real driver answered is exported under the name deviceSymbol
+// gives it, so a supported getter is never mistaken for a missing one. The
+// committed capture lists its library's symbols beside its dump.
+func TestDeviceSymbolsAreTheLibrarysNames(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join("..", "..", "..", "tests", "hardware-captures", "vr-nvl72", "node-a")
+	d, err := Load(filepath.Join(dir, "nvml-dump.json.gz"))
+	require.NoError(t, err)
+	raw, err := os.ReadFile(filepath.Join(dir, "nvml-symbols.txt"))
+	require.NoError(t, err)
+	exported := map[string]bool{}
+	for _, s := range strings.Fields(string(raw)) {
+		exported[s] = true
+	}
+	methods := map[string]bool{}
+	for key, c := range d.Devices[0].Calls {
+		if c.Ret != "ERROR_FUNCTION_NOT_FOUND" {
+			methods[strings.SplitN(key, "(", 2)[0]] = true
+		}
+	}
+	require.NotEmpty(t, methods)
+	for m := range methods {
+		require.True(t, exported[deviceSymbol(m)], "%s answered, but the library exports no %s", m, deviceSymbol(m))
+	}
+}
+
 func TestCallGettersRecordsReturnCodesAndValues(t *testing.T) {
-	calls, _ := callGetters(fakeDevice{})
+	calls, _ := callGetters(fakeDevice{}, allSymbols)
 
 	require.Equal(t, call{Ret: "SUCCESS", Value: "Board"}, calls["GetName"])
 	require.Equal(t, "ERROR_NOT_SUPPORTED", calls["GetSerial"].Ret)
@@ -83,7 +139,7 @@ func TestCallGettersRecordsReturnCodesAndValues(t *testing.T) {
 }
 
 func TestCallGettersSkipsArgumentsAndNeverCallsSetters(t *testing.T) {
-	calls, skipped := callGetters(fakeDevice{})
+	calls, skipped := callGetters(fakeDevice{}, allSymbols)
 	_ = calls
 
 	require.ElementsMatch(t, []string{"GetMemoryLimits", "GetNeedsStruct"}, skipped)
@@ -91,7 +147,7 @@ func TestCallGettersSkipsArgumentsAndNeverCallsSetters(t *testing.T) {
 }
 
 func TestCallGettersSurvivesAPanickingGetter(t *testing.T) {
-	calls, _ := callGetters(fakeDevice{})
+	calls, _ := callGetters(fakeDevice{}, allSymbols)
 
 	require.Contains(t, calls["GetPanicky"].Ret, "PANIC")
 	require.Equal(t, "SUCCESS", calls["GetName"].Ret)
@@ -149,7 +205,7 @@ func TestRetNameDoesNotDependOnTheLoadedLibrary(t *testing.T) {
 }
 
 func TestCallGettersEnumeratesIntegerAndEnumArguments(t *testing.T) {
-	calls, _ := callGetters(fakeDevice{})
+	calls, _ := callGetters(fakeDevice{}, allSymbols)
 
 	// A plain int index is tried at 0 and 1.
 	require.Equal(t, call{Ret: "SUCCESS", Value: uint32(0)}, calls["GetTemperature(0)"])
@@ -169,7 +225,7 @@ func TestCallGettersEnumeratesIntegerAndEnumArguments(t *testing.T) {
 }
 
 func TestCallGettersProbesEveryFieldID(t *testing.T) {
-	calls, _ := callGetters(fakeDevice{})
+	calls, _ := callGetters(fakeDevice{}, allSymbols)
 
 	require.Len(t, filterPrefix(calls, "GetFieldValues("), fieldIDLimit)
 	require.Equal(t, "SUCCESS", calls["GetFieldValues(id=3)"].Ret)
@@ -296,4 +352,79 @@ func TestLoadKeepsLargeIntegersExact(t *testing.T) {
 	findings := compare(a, b, regexp.MustCompile(defaultIgnore))
 	require.Len(t, findings, 1)
 	require.Equal(t, valueDiffers, findings[0].verdict)
+}
+
+type fakeP2PDevice struct {
+	index int
+}
+
+func (d fakeP2PDevice) GetP2PStatus(peer fakeP2PDevice, capIdx nvml.GpuP2PCapsIndex) (nvml.GpuP2PStatus, nvml.Return) {
+	if capIdx == nvml.P2P_CAPS_INDEX_PCI {
+		return nvml.P2P_STATUS_NOT_SUPPORTED, nvml.SUCCESS
+	}
+	if d.index == peer.index || capIdx == nvml.P2P_CAPS_INDEX_NVLINK || capIdx == nvml.P2P_CAPS_INDEX_UNKNOWN {
+		return nvml.P2P_STATUS_OK, nvml.SUCCESS
+	}
+	return nvml.P2P_STATUS_NOT_SUPPORTED, nvml.SUCCESS
+}
+
+func TestCallGettersRecordsP2PStatusForEveryPairAndCap(t *testing.T) {
+	t.Parallel()
+	peers := []any{fakeP2PDevice{index: 0}, fakeP2PDevice{index: 1}}
+	calls, skipped := callGetters(peers[0], allSymbols, peers...)
+
+	require.NotContains(t, skipped, "GetP2PStatus")
+	require.Len(t, filterPrefix(calls, "GetP2PStatus("), len(peers)*6)
+	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_OK}, calls["GetP2PStatus(peer=0,cap=0)"])
+	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_NOT_SUPPORTED}, calls["GetP2PStatus(peer=0,cap=4)"])
+	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_NOT_SUPPORTED}, calls["GetP2PStatus(peer=1,cap=0)"])
+	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_OK}, calls["GetP2PStatus(peer=1,cap=2)"])
+	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_OK}, calls["GetP2PStatus(peer=1,cap=5)"])
+}
+
+func TestCallGettersSkipsP2PStatusWithoutPeers(t *testing.T) {
+	t.Parallel()
+	calls, skipped := callGetters(fakeP2PDevice{index: 0}, allSymbols)
+
+	require.Contains(t, skipped, "GetP2PStatus")
+	require.Empty(t, filterPrefix(calls, "GetP2PStatus("))
+}
+
+func TestCallGettersRecordsP2PStatusWithNVMLDevice(t *testing.T) {
+	t.Parallel()
+	var d0, d1 nvml.Device
+	d1 = &mock.Device{}
+	d0 = &mock.Device{
+		GetP2PStatusFunc: func(peer nvml.Device, capIdx nvml.GpuP2PCapsIndex) (nvml.GpuP2PStatus, nvml.Return) {
+			if capIdx == nvml.P2P_CAPS_INDEX_PCI {
+				return nvml.P2P_STATUS_NOT_SUPPORTED, nvml.SUCCESS
+			}
+			if peer == d0 || peer == d1 {
+				return nvml.P2P_STATUS_OK, nvml.SUCCESS
+			}
+			return 0, nvml.ERROR_INVALID_ARGUMENT
+		},
+	}
+
+	calls, skipped := callGetters(d0, func(sym string) bool {
+		return sym == "nvmlDeviceGetP2PStatus"
+	}, d0, d1)
+
+	require.NotContains(t, skipped, "GetP2PStatus")
+	require.Len(t, filterPrefix(calls, "GetP2PStatus("), 2*6)
+	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_OK}, calls["GetP2PStatus(peer=0,cap=0)"])
+	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_NOT_SUPPORTED}, calls["GetP2PStatus(peer=1,cap=4)"])
+	require.Equal(t, call{Ret: "SUCCESS", Value: nvml.P2P_STATUS_OK}, calls["GetP2PStatus(peer=1,cap=5)"])
+}
+
+func TestCallGettersRecordsMissingP2PStatusAsNotFound(t *testing.T) {
+	t.Parallel()
+	peers := []any{fakeP2PDevice{index: 0}, fakeP2PDevice{index: 1}}
+	calls, skipped := callGetters(peers[0], func(symbol string) bool {
+		return symbol != "nvmlDeviceGetP2PStatus"
+	}, peers...)
+
+	require.NotContains(t, skipped, "GetP2PStatus")
+	require.Equal(t, call{Ret: "ERROR_FUNCTION_NOT_FOUND"}, calls["GetP2PStatus(peer=0,cap=0)"])
+	require.Equal(t, call{Ret: "ERROR_FUNCTION_NOT_FOUND"}, calls["GetP2PStatus(peer=1,cap=5)"])
 }

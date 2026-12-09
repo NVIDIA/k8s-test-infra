@@ -218,6 +218,7 @@ and planes.
 |---|---|---|
 | InfiniBand switches, ports and links | Subnet Administration queries; directed-route management queries where supported | Topograph's InfiniBand provider |
 | Fabric topology and state from external topology services | Fabric management APIs (e.g., NVIDIA Minerva for Spectrum-X), cloud-provider topology APIs where available, or topology files | Topograph's fabric and cloud providers |
+| The Ethernet switch and switch port each NIC is cabled to | LLDP neighbours, as the node's `lldpd` lists them | Topograph's GPU-to-NIC mapping on Ethernet fabrics |
 
 Topograph uses fabric information to publish node topology labels and Slurm
 topology. Schedulers and placement systems can then use this information to
@@ -347,6 +348,11 @@ provides the
 corresponding GPU and GPU-to-NIC topology information, including the
 relationships used by `nvidia-smi topo -m`.
 
+> **Superseded in part by [MEP-0017](../0017-gpu-nic-locality/README.md).** In the merged
+> `class/infiniband` and `class/infiniband_verbs`, a simulated RDMA device
+> named like a host one wins; the host device stays reachable through its PCI
+> path, and the node agent reports the clash.
+
 The rendered PCIe tree must preserve the declared root complexes, switches,
 physical and virtual functions, and GPU-to-NIC associations. Consumers such as
 `rdma_topo` must observe a consistent topology, including cases where a NIC's
@@ -388,13 +394,14 @@ whether it performs discovery, allocation, or execution.
 | Interface | Proposed mechanism | What it enables | Where it works |
 |---|---|---|---|
 | **Device nodes** | Create character-device nodes under `/dev/infiniband/` with non-conflicting device numbers | Device-node discovery and allocation through CDI and kubelet | Anywhere |
-| **Linux network interfaces** | Create dummy interfaces with declared MAC addresses and link state | Network-interface discovery through sysfs and rtnetlink | Anywhere |
+| **Linux network interfaces** | Create a veth pair per Ethernet port: the node end carries the declared name and MAC, and the far end sits in a network namespace only the agent holds, where the switch would be | Network-interface discovery through sysfs and rtnetlink | Anywhere |
 | **RDMA userspace and kernel interfaces** | Mock userspace verbs responses through `libibmockverbs.so`; the host's RDMA subsystem where the kernel supports it | Device queries such as `ibv_devinfo`; on suitable hosts, some discovery and allocation workflows | Mock verbs: anywhere. Kernel RDMA subsystem: not on Mac with Docker Desktop |
 
 Mokka creates `/dev/infiniband/*` character-device nodes for consumers that
 inspect or allocate them, but creating these nodes does not register
-functioning RDMA hardware with the kernel. Dummy interfaces, by contrast, are
-genuine kernel network interfaces that respond to sysfs and rtnetlink queries.
+functioning RDMA hardware with the kernel. The veth node ends, by contrast,
+are genuine kernel network interfaces that respond to sysfs and rtnetlink
+queries, and the far ends give a stand-in switch somewhere to send frames from.
 They have no underlying PCI device, so Mokka provides the corresponding PCI
 relationship through its simulated sysfs view when consumers require it.
 
@@ -477,6 +484,12 @@ recovery. This applies to every Mokka simulator, not only networking, so
 restart and uninstall behaviour will be decided for all of Mokka in
 [#1167](https://github.com/NVIDIA/k8s-test-infra/issues/1167).
 
+> **Superseded for the network surfaces by [MEP-0017](../0017-gpu-nic-locality/README.md).**
+> Ports and `lldpd` go away when the agent stops and come back when it starts,
+> but the simulated `/sys` layer is kept and updated in place on the next
+> start, since an overlay over sysfs would otherwise serve stale entries.
+> Selected node daemons need a restart after an agent restart or upgrade.
+
 #### 4.3.5 Alternatives and trade-offs
 
 We considered three approaches to exposing simulated hardware interfaces to
@@ -492,12 +505,23 @@ Docker Desktop.
 
 We propose NRI-mounted filesystem views, combined with complementary
 mechanisms rather than competing alternatives: mock libraries for NVML and
-supported userspace RDMA interfaces; character-device nodes and dummy network
+supported userspace RDMA interfaces; character-device nodes and veth network
 interfaces where consumers require kernel-visible objects; and a generic
 topology interface for cluster-wide consumers such as Topograph. Together they
-preserve
-Mokka's ability to run on ordinary CPU infrastructure, including Docker
-Desktop + Kind, without requiring custom kernel modules.
+preserve Mokka's ability to run on ordinary CPU infrastructure, including
+Docker Desktop + Kind, with no custom kernel modules. The only modules Mokka
+loads are the stock `ib_core` and `ib_uverbs`, which a node's kernel needs
+before the simulated RDMA classes can be merged into its `/sys`.
+
+The Helm value `nodeAgent.rdmaModules.load` defaults to `true`. It applies
+only where NRI is enabled and the node gets the merged `/sys`, that is, with
+the `NodeNetworkSurfaces` gate on (its default) and a profile that declares
+NIC slots. A default install there loads `ib_core` and `ib_uverbs` on each
+node that lacks them, and they stay loaded after Mokka is uninstalled. Set it
+to `false` to leave the node's modules alone; on a node that lacks them,
+selected containers then reach the simulated RDMA devices only through their
+PCI functions. See
+[the merged `/sys`](../../../docs/components/nri-plugin.md#the-merged-sys).
 
 The trade-off is that Mokka does not simulate the kernel's RDMA subsystem per
 device, and the generic topology interface does not exercise live fabric
@@ -755,7 +779,7 @@ assumptions behind them.
 | Dependency | Owner / integration | Needed for |
 |---|---|---|
 | Control-plane integration | Mokka / MEP-0001 | NIC identities, inventory relationships, and delivery of consistent GPU and NVLink domain identities to node agents |
-| Runtime state and delivery generations | Mokka / MEP-0001 and MEP-0015 | Reuse node-local runtime mechanisms, introduce fabric-owned policies, and propagate node-visible changes through `SGPURack` delivery generations |
+| Runtime state and published generations | Mokka / MEP-0001 and MEP-0015 | Reuse node-local runtime mechanisms, introduce fabric-owned policies, and propagate node-visible changes through `SGPURack` published generations |
 | NRI and sysfs integration | Mokka / MEP-0005 | Merged device views, network namespace handling, and coexistence with genuine hardware |
 | Topograph integration | Topograph team | A provider for Mokka's generic topology interface, potentially a reusable generic provider, and topology refresh. Transport and provider details will be determined during implementation. |
 | Kernel RDMA limitations | Mokka and relevant consumer teams | Identifying discovery and allocation workflows that require additional kernel support |
@@ -874,6 +898,11 @@ topology.
 
 **Filesystem and library interfaces** ([4.3.1](#431-filesystem-and-library-interfaces))
 
+> **Superseded by [MEP-0017](../0017-gpu-nic-locality/README.md).** Only containers that mount the
+> node's `/sys` and opt in, by label or by the chart's
+> `nri.hostSys.podSelectors`, see the simulated entries there, NFD included.
+> "Every consumer's view" below means every selected consumer's view.
+
 | Surface | Expected behaviour | Acceptance criterion | Scope |
 |---|---|---|---|
 | **PCI function**: `/sys/bus/pci/devices/<bdf>/` | Each declared NIC slot appears as a PCI function with its declared identity at its resolved local address | At the resolved address, every consumer's view reads the declared `vendor`, `device`, `class` and `numa_node` and the `driver` link; NFD's own PCI scan lists the NIC | Initial (N1) |
@@ -895,7 +924,7 @@ topology.
 | Surface | Expected behaviour | Acceptance criterion | Scope |
 |---|---|---|---|
 | **RDMA device nodes**: `/dev/infiniband/`: `uverbsN`, `umadN`, `issmN`, `rdma_cm` | Character-device nodes exist for each declared RDMA device | Declared device nodes have valid character-device numbers, do not conflict with genuine devices, and are visible to workloads that claim them; a pod that claims a NIC sees only that NIC's nodes. Opening the nodes for RDMA operations is not required | Initial (N3) |
-| **Linux network interfaces**: `ip link`, `/sys/class/net/<if>/` | Each declared RoCE NIC has a network interface with its declared MAC | `ip link show <if>` reports the declared MAC and operational state; a pod in its own network namespace reads its own interfaces, not the node's | Initial (N1) |
+| **Linux network interfaces**: `ip link`, `/sys/class/net/<if>/` | Each Ethernet port, front-end ports included, has a network interface with its declared MAC | `ip link show <if>` reports the declared MAC and operational state; a pod in its own network namespace reads its own interfaces, not the node's | Initial (N1) |
 | **Link events**: netdev events | Port state changes on RoCE interfaces raise netdev events | Taking a RoCE port down changes its interface's `carrier` and emits a link event that netlink listeners receive | Initial (H1) |
 | **RDMA netlink**: `rdma link show`, RDMA events | — | Not provided: it reports only devices the host kernel registers | Out of scope |
 
@@ -907,7 +936,7 @@ topology.
 | **Topograph integration** | Topograph builds node labels and scheduler topology from the generic interface | Topograph consumes the generic topology and publishes the expected node labels and scheduler-visible topology. Changes converge to the latest revision without applying stale results | Initial (T3) |
 | **Live InfiniBand discovery**: `ibnetdiscover`, `iblinkinfo` | An adapter such as `mock-ib` answers management queries for the declared fabric | `ibnetdiscover` walks the same switches and links that the generic interface describes | Later |
 | **Subnet-manager queries and remote counters**: `saquery`, `perfquery` | — | Not provided: diagnostics only; no use case reads them | Out of scope |
-| **Ethernet neighbours**: LLDP | — | Not provided: no use case reads them | Out of scope |
+| **Ethernet neighbours**: LLDP | Provided on scale-out ports by an agent-sent LLDPDU and one supervised `lldpd` per node | `lldpcli show neighbors` lists, on each scale-out port, the switch and switch port the node's NIC state names; front-end ports have none | Initial (N1, D14) |
 | **Fabric-management and cloud topology APIs**: UFM, NetQ, cloud topology APIs such as EC2's | An adapter answers the provider's API from the generated topology | The consumer's production integration reads the same topology that the generic interface describes | Later |
 | **NVLink partition management**: NMX | — | Not provided: dynamic partition management is outside this proposal ([2.3](#23-which-network)) | Out of scope |
 
@@ -1100,6 +1129,7 @@ names the mechanisms each use case needs, linked to [Chapter 4](#4-proposed-desi
 | D12c | Topograph's cloud `*-sim` providers read a topology model that Mokka generates from its inventory, and label nodes by the cloud's placement | **Enables:** testing Topograph's cloud providers<br>**Blocks:** —<br>**Workaround:** hand-written models for `*-sim` providers | Topograph | — | [Cluster declaration](#42-cluster-configuration-and-topology), [topology adapter](#433-fabric-topology-discovery) | Any | Later; needs consumer confirmation |
 | D12d | Topograph's production `aws` provider reads a local stand-in for the EC2 topology API, and labels nodes by the cloud's placement | **Enables:** testing Topograph's real AWS provider<br>**Blocks:** —<br>**Workaround:** the generated model for `aws-sim` (D12c) | Topograph | — | [Topology adapter](#433-fabric-topology-discovery) | Any | Later |
 | D13 | Topograph follows several clique types per GPU as they change, and publishes them for the GPU DRA driver | **Enables:** testing Topograph's clique types<br>**Blocks:** —<br>**Workaround:** none until the NVML API exists | Topograph | [FSD: Multiple Accelerator Clique Support](https://docs.google.com/document/d/1iZUAzVxkx2JMurjpHm4sxvsM-15FJkpRfp1EUeYDRAs) | [Topology generation](#42-cluster-configuration-and-topology) | Any | Later |
+| D14 | Topograph maps each GPU to its scale-out NIC on Ethernet fabrics and names the switch that NIC is cabled to, from the NIC's LLDP neighbour; it drops a NIC that has none | **Enables:** testing Topograph's GPU-to-NIC mapping on Ethernet<br>**Blocks:** —<br>**Workaround:** none | Topograph | [NVIDIA/topograph#676](https://github.com/NVIDIA/topograph/pull/676), open upstream; the Topograph release it lands in is named here once tagged | [Network interfaces](#432-kernel-visible-interfaces), with a root `lldpd` in the host network namespace on nodes with scale-out Ethernet ports and the `lldpd` binary in every agent image | Any | Epic N |
 
 #### PLACE
 

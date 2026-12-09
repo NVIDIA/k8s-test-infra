@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -95,6 +96,84 @@ func TestSetNvlinkBwMode_SurvivesReload(t *testing.T) {
 	require.EqualValues(t, 3, doc.Devices["1"]["nvlink_bw_mode"])
 	require.NotContains(t, doc.All, "nvlink_bw_mode",
 		"a per-device set must not land in the bucket the node-wide getter reads")
+}
+
+// TestSetNvlinkBwModeAsync_RecordsModeAndSettleTime pins that the async set
+// lands the mode and its completion time in the same device bucket, which is
+// what lets a reader in another process derive the in-flight fabric state.
+func TestSetNvlinkBwModeAsync_RecordsModeAndSettleTime(t *testing.T) {
+	t.Parallel()
+	path := overridePath(t)
+	settleAt := time.UnixMilli(1_800_000_002_000)
+
+	got, err := SetNvlinkBwModeAsync(path, 1, 3, func() time.Time { return settleAt })
+	require.NoError(t, err)
+	require.Equal(t, settleAt, got, "the recorded time is returned")
+
+	doc, err := Load(path)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, doc.Devices["1"]["nvlink_bw_mode"])
+	require.EqualValues(t, settleAt.UnixMilli(), doc.Devices["1"]["nvlink_bw_mode_settle_at_ms"])
+}
+
+// TestSetNvlinkBwMode_EndsAsyncTransition pins that a synchronous per-device
+// set drops the settle time an async set left, since the synchronous call
+// returns only once the mode has changed.
+func TestSetNvlinkBwMode_EndsAsyncTransition(t *testing.T) {
+	t.Parallel()
+	path := overridePath(t)
+
+	_, err := SetNvlinkBwModeAsync(path, 1, 3, func() time.Time { return time.UnixMilli(1_800_000_002_000) })
+	require.NoError(t, err)
+	require.NoError(t, SetNvlinkBwMode(path, 1, 0, false))
+
+	doc, err := Load(path)
+	require.NoError(t, err)
+	require.EqualValues(t, 0, doc.Devices["1"]["nvlink_bw_mode"])
+	require.NotContains(t, doc.Devices["1"], "nvlink_bw_mode_settle_at_ms")
+}
+
+// TestSetNvlinkBwMode_NodeWideEndsAsyncTransition is the node-wide form: the
+// write moves every GPU, so it ends every device's transition.
+func TestSetNvlinkBwMode_NodeWideEndsAsyncTransition(t *testing.T) {
+	t.Parallel()
+	path := overridePath(t)
+
+	_, err := SetNvlinkBwModeAsync(path, 1, 3, func() time.Time { return time.UnixMilli(1_800_000_002_000) })
+	require.NoError(t, err)
+	require.NoError(t, SetNvlinkBwMode(path, 0, 0, true))
+
+	doc, err := Load(path)
+	require.NoError(t, err)
+	require.NotContains(t, doc.Devices["1"], "nvlink_bw_mode_settle_at_ms")
+}
+
+// TestSetNvlinkBwModeAsync_DeadlineTakenUnderLock pins that the settle time is
+// computed only once the lock is held. Taken before a long wait on the lock,
+// it could already have passed when written, and no reader would ever see
+// the set in flight.
+func TestSetNvlinkBwModeAsync_DeadlineTakenUnderLock(t *testing.T) {
+	t.Parallel()
+	path := overridePath(t)
+
+	unlock, err := LockOverride(path)
+	require.NoError(t, err)
+	released := make(chan struct{})
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		close(released)
+		unlock()
+	}()
+
+	_, err = SetNvlinkBwModeAsync(path, 0, 3, func() time.Time {
+		select {
+		case <-released:
+		default:
+			t.Error("settle time computed before the lock was acquired")
+		}
+		return time.UnixMilli(1)
+	})
+	require.NoError(t, err)
 }
 
 // TestSetNvlinkBwMode_NodeWideTargetsAllBucket pins where the node-wide NVML
@@ -371,6 +450,29 @@ func TestPowerPolicySetters_FailWithoutADocumentPath(t *testing.T) {
 	require.Error(t, SetPowerSmoothingState("", 0, true))
 	require.Error(t, SetPowerSmoothingActiveProfile("", 0, 1))
 	require.Error(t, SetPowerSmoothingProfileParam("", 0, 1, engine.PowerSmoothingParamPercentTMPFloor, 50))
+	require.Error(t, SetAdaptiveTGPRequest("", 0, true))
+}
+
+// The in-band request lands beside the administrator policy the profile
+// declares, without replacing it.
+func TestSetAdaptiveTGPRequest_KeepsTheProfilePolicy(t *testing.T) {
+	t.Parallel()
+	path := overridePath(t)
+
+	require.NoError(t, SetAdaptiveTGPRequest(path, 0, true))
+
+	doc, err := Load(path)
+	require.NoError(t, err)
+	overrides := &engine.ConfigOverrideDoc{All: doc.All, Devices: doc.Devices}
+	allowed := false
+	profile := &engine.DeviceConfig{Power: &engine.PowerConfig{
+		AdaptiveTGP: &engine.AdaptiveTGPConfig{Supported: true, AllowedByAdmin: &allowed, AdjustedLimitMW: 1_900_000},
+	}}
+	merged, err := engine.MergeDeviceConfig(profile, overrides.DeviceConfigOverride(0))
+	require.NoError(t, err)
+	require.Equal(t, &engine.AdaptiveTGPConfig{
+		Supported: true, Requested: "enabled", AllowedByAdmin: &allowed, AdjustedLimitMW: 1_900_000,
+	}, merged.Power.AdaptiveTGP)
 }
 
 func TestClockSetters_FailWithoutADocumentPath(t *testing.T) {
@@ -426,6 +528,44 @@ func TestAccountingSetters_FailWithoutADocumentPath(t *testing.T) {
 	t.Parallel()
 	require.Error(t, SetAccountingMode("", 0, true))
 	require.Error(t, ClearAccountingPids("", 0))
+}
+
+// TestSetMemoryLimit_ResolvesThroughTheEngine merges the memory limit writes
+// over a profile that already declares one, the way the running mock does. Each
+// write has to replace the cgroup's whole limit and leave the other cgroups
+// alone, and a clear has to outrank the profile.
+func TestSetMemoryLimit_ResolvesThroughTheEngine(t *testing.T) {
+	t.Parallel()
+	const declared, written = "/sys/fs/cgroup/declared", "/sys/fs/cgroup/written"
+	path := overridePath(t)
+	hard := uint64(2 << 30)
+	profile := &engine.DeviceConfig{MemoryLimits: map[string]*engine.MemoryLimitConfig{
+		declared: {SoftLimitBytes: 1 << 30, HardLimitBytes: &hard},
+	}}
+
+	require.NoError(t, SetMemoryLimit(path, 0, written, &engine.MemoryLimitConfig{SoftLimitBytes: 1 << 30, HardLimitBytes: &hard}))
+	require.NoError(t, SetMemoryLimit(path, 0, written, &engine.MemoryLimitConfig{SoftLimitBytes: 3 << 30}))
+	require.NoError(t, SetMemoryLimit(path, 1, declared, nil))
+
+	doc, err := Load(path)
+	require.NoError(t, err)
+	overrides := &engine.ConfigOverrideDoc{All: doc.All, Devices: doc.Devices}
+	resolve := func(index int) map[string]*engine.MemoryLimitConfig {
+		merged, err := engine.MergeDeviceConfig(profile, overrides.DeviceConfigOverride(index))
+		require.NoError(t, err)
+		return merged.MemoryLimits
+	}
+
+	require.Equal(t, map[string]*engine.MemoryLimitConfig{
+		declared: {SoftLimitBytes: 1 << 30, HardLimitBytes: &hard},
+		written:  {SoftLimitBytes: 3 << 30},
+	}, resolve(0), "the later write dropped the earlier hard limit and kept the profile's cgroup")
+	require.Equal(t, map[string]*engine.MemoryLimitConfig{declared: nil}, resolve(1), "the clear outranks the profile")
+}
+
+func TestSetMemoryLimit_FailsWithoutADocumentPath(t *testing.T) {
+	t.Parallel()
+	require.Error(t, SetMemoryLimit("", 0, "/sys/fs/cgroup/written", nil))
 }
 
 // TestEccSetters_ResolveThroughTheEngine merges the ECC writes over a profile
@@ -498,4 +638,115 @@ func TestSetters_DoNotDisturbOtherDevices(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 400_000, doc.Devices["0"]["power"].(map[string]any)["enforced_limit_mw"])
 	require.EqualValues(t, 300_000, doc.Devices["1"]["power"].(map[string]any)["enforced_limit_mw"])
+}
+
+// The two node-wide Confidential Compute setters take no device, so both
+// record in the `all:` bucket the system getters read.
+func TestSetCoCoGpusReady_WritesAllBucket(t *testing.T) {
+	t.Parallel()
+	path := overridePath(t)
+
+	require.NoError(t, SetCoCoGpusReady(path, true, false, true))
+
+	doc, err := Load(path)
+	require.NoError(t, err)
+	require.Equal(t, true, doc.All["coco_gpus_ready"])
+	require.Empty(t, doc.Devices, "the ready state belongs to no single device")
+}
+
+func TestSetCoCoKeyRotationThreshold_WritesAllBucket(t *testing.T) {
+	t.Parallel()
+	path := overridePath(t)
+
+	require.NoError(t, SetCoCoKeyRotationThreshold(path, 55, false))
+
+	doc, err := Load(path)
+	require.NoError(t, err)
+	require.EqualValues(t, 55, doc.All["coco_key_rotation_attacker_advantage"])
+	require.Empty(t, doc.Devices, "the threshold belongs to no single device")
+}
+
+// The guarded Confidential Compute writer judges the ready state from the
+// document they hold the lock on: a recorded state wins, the profile's applies
+// only when nothing is recorded, and a refusal leaves the document untouched.
+func TestCoCoWriters_RefuseWhileReady(t *testing.T) {
+	t.Parallel()
+
+	t.Run("recorded ready", func(t *testing.T) {
+		t.Parallel()
+		path := overridePath(t)
+		require.NoError(t, SetCoCoGpusReady(path, true, false, true))
+
+		require.ErrorIs(t, SetCoCoKeyRotationThreshold(path, 55, false), engine.ErrCoCoGpusReady)
+		doc, err := Load(path)
+		require.NoError(t, err)
+		require.NotContains(t, doc.All, "coco_key_rotation_attacker_advantage")
+		require.Empty(t, doc.Devices)
+	})
+
+	t.Run("profile ready, nothing recorded", func(t *testing.T) {
+		t.Parallel()
+		require.ErrorIs(t, SetCoCoKeyRotationThreshold(overridePath(t), 55, true), engine.ErrCoCoGpusReady)
+	})
+
+	t.Run("recorded not ready outranks a ready profile", func(t *testing.T) {
+		t.Parallel()
+		path := overridePath(t)
+		require.NoError(t, SetCoCoGpusReady(path, false, false, true))
+		require.NoError(t, SetCoCoKeyRotationThreshold(path, 55, true))
+	})
+}
+
+// From driver 550, clearing a ready state revokes the GPUs until the driver
+// reloads: every later ready-state write refuses with ErrCoCoGpusRevoked, and
+// the threshold stays refused. Clearing a state that was never
+// ready revokes nothing, and an older driver toggles freely.
+func TestSetCoCoGpusReady_Revokes(t *testing.T) {
+	t.Parallel()
+
+	t.Run("clearing a recorded ready state", func(t *testing.T) {
+		t.Parallel()
+		path := overridePath(t)
+		require.NoError(t, SetCoCoGpusReady(path, true, false, true))
+		require.NoError(t, SetCoCoGpusReady(path, false, false, true))
+
+		doc, err := Load(path)
+		require.NoError(t, err)
+		require.Equal(t, true, doc.All["coco_gpus_revoked"])
+		require.Equal(t, false, doc.All["coco_gpus_ready"])
+
+		require.ErrorIs(t, SetCoCoGpusReady(path, true, false, true), engine.ErrCoCoGpusRevoked)
+		require.ErrorIs(t, SetCoCoGpusReady(path, false, false, true), engine.ErrCoCoGpusRevoked)
+		require.ErrorIs(t, SetCoCoKeyRotationThreshold(path, 55, false), engine.ErrCoCoGpusReady)
+	})
+
+	t.Run("clearing a profile that boots ready", func(t *testing.T) {
+		t.Parallel()
+		path := overridePath(t)
+		require.NoError(t, SetCoCoGpusReady(path, false, true, true))
+		doc, err := Load(path)
+		require.NoError(t, err)
+		require.Equal(t, true, doc.All["coco_gpus_revoked"])
+	})
+
+	t.Run("clearing a state that was never ready", func(t *testing.T) {
+		t.Parallel()
+		path := overridePath(t)
+		require.NoError(t, SetCoCoGpusReady(path, false, false, true))
+		doc, err := Load(path)
+		require.NoError(t, err)
+		require.NotContains(t, doc.All, "coco_gpus_revoked")
+		require.NoError(t, SetCoCoGpusReady(path, true, false, true))
+	})
+
+	t.Run("an older driver toggles", func(t *testing.T) {
+		t.Parallel()
+		path := overridePath(t)
+		require.NoError(t, SetCoCoGpusReady(path, true, false, false))
+		require.NoError(t, SetCoCoGpusReady(path, false, false, false))
+		require.NoError(t, SetCoCoGpusReady(path, true, false, false))
+		doc, err := Load(path)
+		require.NoError(t, err)
+		require.NotContains(t, doc.All, "coco_gpus_revoked")
+	})
 }

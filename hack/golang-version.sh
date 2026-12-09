@@ -20,7 +20,8 @@ SCRIPTS_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )"/../hack && pwd )"
 DOCKERFILE_ROOT=${SCRIPTS_DIR}/../deployments/devel
 
 # Take the tag verbatim from the only `FROM golang:` line, stopping at the
-# variant suffix (`-bookworm`, `-alpine`) so only the toolchain version remains.
+# variant suffix (`-bookworm`, `-alpine`) or the digest (`@sha256:...`) so only
+# the toolchain version remains.
 #
 # Matching digit runs instead (`grep -oE "[0-9\.]+"`) breaks on prerelease tags:
 # `1.27rc1` matches twice, and the result reaches the caller as "1.27 1".
@@ -41,7 +42,7 @@ if (( ${#golang_from_lines[@]} != 1 )); then
   exit 1
 fi
 
-if [[ "${golang_from_lines[0]}" =~ ^FROM[[:space:]]+golang:([^[:space:]-]+) ]]; then
+if [[ "${golang_from_lines[0]}" =~ ^FROM[[:space:]]+golang:([^[:space:]@-]+) ]]; then
   GOLANG_VERSION="${BASH_REMATCH[1]}"
 else
   echo "error: could not parse the Go version from ${DOCKERFILE}" >&2

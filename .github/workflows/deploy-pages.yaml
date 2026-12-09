@@ -43,10 +43,13 @@ permissions:
   contents: read
 
 # Pages allows one deployment at a time. Do not cancel a running deploy: a
-# half-applied Pages deployment is worse than a queued one.
+# half-applied Pages deployment is worse than a queued one. Pull requests only
+# build the site, so each one gets its own group: in the shared group GitHub
+# cancels every pending run but the newest, and PRs pushed together would
+# cancel each other's builds. A new push to the same PR replaces its old build.
 concurrency:
-  group: "pages"
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('pages-pr-{0}', github.event.pull_request.number) || 'pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -63,7 +66,7 @@ jobs:
       # so no separate Python setup step is needed. `make docs-deps` pins the
       # version via DOCS_PYTHON_VERSION.
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           cache-dependency-glob: requirements-docs.txt

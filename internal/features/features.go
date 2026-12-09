@@ -16,7 +16,7 @@ import (
 )
 
 // Declare each gate as a featuregate.Feature constant here and add its
-// lifecycle to versionedSpecs below. node-agent, nri-plugin and control-plane
+// lifecycle to versionedSpecs below. node-agent, nri-plugin, control-plane and mokka-kwok
 // apply every gate, so the chart can pass one list to all of them. No other
 // process applies gates: nvml-mock-ctl and the mock NVML and CUDA libraries
 // always see the defaults, so code they share with the services must receive
@@ -36,6 +36,22 @@ const (
 	// a node cache when no archive is provided. To be deprecated once Mokka
 	// publishes the IMEX binaries image.
 	IMEXDownload featuregate.Feature = "IMEXDownload"
+
+	// issue: https://github.com/NVIDIA/k8s-test-infra/issues/1313
+	//
+	// Shows the NICs a node's profile declares to the software on the node,
+	// on every node whose profile declares NIC slots: their PCI functions in
+	// the rendered PCI tree, among the other network surfaces. On a node with
+	// NIC slots, every PCI function gets the files the kernel adds to it,
+	// served containers get /sys/bus/pci/drivers, and each Ethernet port gets
+	// a network interface in the node's network namespace; a GPU-only node
+	// renders the same with the gate on or off. Off, the PCI tree holds only
+	// GPUs and NVSwitches, without kernel files or driver links, and the agent
+	// creates no network interface.
+	// On nodes whose profile declares NIC slots it also serves the simulated
+	// GPUs at /proc/driver, and the simulated PCI tree in /sys, to the node
+	// daemons the NRI plugin selects.
+	NodeNetworkSurfaces featuregate.Feature = "NodeNetworkSurfaces"
 )
 
 // versionedSpecs records each gate's stage per Mokka minor release. Entries
@@ -44,6 +60,10 @@ const (
 var versionedSpecs = map[featuregate.Feature]featuregate.VersionedSpecs{
 	IMEXDownload: {
 		{Version: version.MajorMinor(0, 6), Default: true, PreRelease: featuregate.Beta},
+	},
+
+	NodeNetworkSurfaces: {
+		{Version: version.MajorMinor(0, 9), Default: true, PreRelease: featuregate.Beta},
 	},
 }
 

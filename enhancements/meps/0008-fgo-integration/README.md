@@ -31,7 +31,6 @@ Author: [Roman Hlushko](https://github.com/roma-glushko)
 - [Drawbacks](#drawbacks)
 - [Alternatives](#alternatives)
 - [Decisions](#decisions)
-- [Open Questions](#open-questions)
 - [TODO](#todo)
 <!-- /toc -->
 
@@ -342,7 +341,7 @@ Together, the three MEPs change Mokka as below. Teal marks what's new or changed
 ### User Stories
 
 1. **A scheduler load test.** A scheduler team adds a [KWOK rack group](#kwok-integration) of 1,000 `gb300-nvl72` racks with `node.source: Mokka` to an inventory. The [KWOK provisioner](#kwok-provisioner) creates 18,000 Nodes, the control plane [binds each Node to a rack slot](#kwok-nodes), the [KWOK data plane](#kwok-data-plane) publishes its GPUs and labels, and the team runs its load test on a cluster with a few CPU Nodes and no GPUs.
-2. **Run:ai on virtual Nodes.** Run:ai's test harness keeps creating KWOK Nodes for its node pools, as it does for FGO, and adds [Mokka's two labels](#kwok-nodes) to them. A KWOK rack group selects each pool. Run:ai's cluster operator finds the [`mokka-kwok-dcgm-exporter` Service](#dcgm-metrics) with the metrics it checks, and an [`SGPURuntimePolicy`](../0001-mokka-control-plane/README.md#sgpuruntimepolicy) with a `Bursty` pattern moves the GPUs' utilization, as on CPU Nodes.
+2. **Run:ai on virtual Nodes.** Run:ai's test harness keeps creating KWOK Nodes for its node pools, as it does for FGO, and adds [Mokka's two labels](#kwok-nodes) to them. A KWOK rack group selects each pool. Run:ai's cluster operator health-checks the [`mokka-kwok-dcgm-exporter` Service](#dcgm-metrics), Prometheus scrapes the GPUs' metrics, and an [`SGPURuntimePolicy`](../0001-mokka-control-plane/README.md#sgpuruntimepolicy) with a `Bursty` pattern moves the GPUs' utilization, as on CPU Nodes.
 3. **Two kinds of Node in one inventory.** An inventory has a CPU rack group for tests that run `nvidia-smi` in Pods and a KWOK rack group for scale, both with the same profile. GPUs on both [keep stable UUIDs, PCI addresses and NUMA placement](#kwok-integration). A test reads the Node bound to rack 0, Node 0 from the rack's `nodeRef` and pins a Pod to it with `kubernetes.io/hostname`.
 4. **From the device plugin to DRA.** A platform team moving its GPU Nodes from NVIDIA's device plugin to its DRA driver runs its workloads in two clusters, with [`kwok.dataPlane.gpuPublishing`](#publishing-the-gpus) set to `DevicePlugin` in one and `DRA` in the other. In the first, KWOK Nodes carry `nvidia.com/gpu`, and [the data plane picks each Pod's GPUs](#device-plugin-mode), as the kubelet would. In the second, each KWOK Node has [a ResourceSlice with the devices NVIDIA's DRA driver would publish](#dra-and-computedomains), and the scheduler allocates them to claims and, on Kubernetes 1.36 or later, to Pods that still request `nvidia.com/gpu`. In both, each Pod's [`mokka.nvidia.com/gpu-allocation` annotation](#gpu-allocation) names its GPUs, and their DCGM metrics carry the Pod.
 5. **Multi-node NVLink jobs.** A team building a job controller for multi-node NVLink training installs NVIDIA's DRA driver with ComputeDomains and enables [`kwok.dataPlane.computeDomains`](#kwok-installation), which works in either GPU mode. The controller creates a ComputeDomain with `numNodes: 4` and four Pods that claim its channel. Once the scheduler binds them to KWOK Nodes of `gb300-nvl72` racks, the data plane [does what NVIDIA's compute-domain plugin and IMEX daemons would do](#dra-and-computedomains) on those Nodes, and NVIDIA's controller marks the domain Ready, as on GPU Nodes. The team runs the controller's tests on hundreds of racks in a cluster without GPUs.
@@ -357,6 +356,10 @@ Together, the three MEPs change Mokka as below. Teal marks what's new or changed
 ## Design Details
 
 ### KWOK Integration
+
+KWOK integration adds the [KWOK data plane](#kwok-data-plane) and an optional [KWOK provisioner](#kwok-provisioner) next to the control plane, which binds KWOK Nodes to rack slots and assigns their racks to data plane [shards](#sharding):
+
+![KWOK Integration](./img/kwok-big-picture.svg)
 
 A rack group's Nodes are one of two types:
 
@@ -858,7 +861,7 @@ In `DevicePlugin` mode, the data plane stands in for a GPU Node's device plugin 
 
 **Allocatable.** On a GPU Node, the device plugin drops an unhealthy GPU from allocatable. KWOK Nodes keep allocatable at the slot's GPU count, since GPU health is out of scope until fault injection is ([Non-Goals](#non-goals)).
 
-**Not simulated.** The device plugin's `Allocate` call, which gives containers their GPUs; nothing runs in a KWOK Pod to use them. That also leaves KAI's GPU reservation Pods without the GPU annotation they write for themselves ([Q1](#open-questions)).
+**Not simulated.** The device plugin's `Allocate` call, which gives containers their GPUs; nothing runs in a KWOK Pod to use them.
 
 ##### DRA and ComputeDomains
 
@@ -1053,7 +1056,7 @@ Of the runtime settings a SGPURuntimePolicy can make, KWOK Nodes show only GPU u
 
 The data plane takes each input from where it's published:
 
-- **Which racks it owns, and when they change, come from Kubernetes.** It watches only the racks labeled with its shard, for their [delivery generation](../0001-mokka-control-plane/README.md#node-agent) ([Separating CPU and KWOK Racks](#separating-cpu-and-kwok-racks)).
+- **Which racks it owns, and when they change, come from Kubernetes.** It watches only the racks labeled with its shard, for their [published generation](../0001-mokka-control-plane/README.md#node-agent) ([Separating CPU and KWOK Racks](#separating-cpu-and-kwok-racks)).
 - **Everything about a rack's Nodes comes from the control plane API**, for many racks per request: the Node bound to each slot and the compiled state.
 - **Profiles and policies aren't watched.** No KWOK component watches `SGPUInventory`, `SGPURackProfile` or `SGPURuntimePolicy`. The data plane could compile the state with [`internal/sgpu/rackrender`](../../../internal/sgpu/rackrender) and [`internal/sgpu/policy`](../../../internal/sgpu/policy), which make no API calls, but it would then be a second compiler of what a GPU Node looks like. While the two caches disagree, it could publish a profile revision the control plane hasn't delivered, apply a policy the control plane reports as rejected, or one already deleted.
 
@@ -1066,8 +1069,8 @@ POST /v1alpha1/racks/state:batchGet
 ```json
 {
   "racks": [
-    {"name": "dev-ci-0-3f9c2a17b04e", "uid": "<rack UID>", "minRackDeliveryGeneration": 13},
-    {"name": "dev-ci-7-9b1e04c2a6d1", "uid": "<rack UID>", "minRackDeliveryGeneration": 4}
+    {"name": "dev-ci-0-3f9c2a17b04e", "uid": "<rack UID>", "minRackPublishedGeneration": 13},
+    {"name": "dev-ci-7-9b1e04c2a6d1", "uid": "<rack UID>", "minRackPublishedGeneration": 4}
   ]
 }
 ```
@@ -1080,7 +1083,7 @@ The response has one entry per requested rack, in request order. Facts that ever
   "racks": [
     {
       "rack": {"name": "dev-ci-0-3f9c2a17b04e", "uid": "<rack UID>"},
-      "rackDeliveryGeneration": 13,
+      "rackPublishedGeneration": 13,
       "software": {"driverVersion": "570.124.06", "cudaVersion": "12.8"},
       "gpuModel": {"productName": "NVIDIA GB300 NVL", "architecture": "blackwell", "computeCapability": "10.0", "memory": "288Gi"},
       "fabric": {"fabricUUID": "<fabric UUID>", "cliqueID": 0},
@@ -1088,7 +1091,7 @@ The response has one entry per requested rack, in request order. Facts that ever
         {
           "index": 0,
           "node": {"name": "kwok-node-17", "uid": "<Node UID>"},
-          "assignmentRevision": 3,
+          "assignmentGeneration": 3,
           "gpus": [
             {
               "index": 0,
@@ -1112,7 +1115,7 @@ The response has one entry per requested rack, in request order. Facts that ever
         {
           "index": 1,
           "node": {"name": "kwok-node-18", "uid": "<Node UID>"},
-          "assignmentRevision": 2,
+          "assignmentGeneration": 2,
           "releasing": true
         }
       ]
@@ -1127,14 +1130,14 @@ The response has one entry per requested rack, in request order. Facts that ever
 
 It's a `POST` because a request names up to 100 racks (a proposed value, may need to increase it based on experiments), more than fits in a URL, but it only reads. 
 
-A rack's state is compiled from the delivery generation it names. For each rack, 
+A rack's state is compiled from the published generation it names. For each rack, 
 - the data plane passes the generation it last saw on the rack as the minimum. 
 - A rack the replica can't serve at that generation yet, because its cache is behind, comes back `NotReady`, 
 - and a rack it doesn't know under that name and UID comes back `NotFound`, without failing the rest of the batch. 
 
 Only a replica that isn't ready at all answers `503`, and the data plane retries the batch with backoff. 
 
-This is [MEP0001's publication-floor check](../0001-mokka-control-plane/README.md#runtime-view-computation-and-delivery), applied per rack. Each Node entry names the Kubernetes Node bound to the slot and its assignment revision, and the data plane applies [the node daemon's ordering](../0001-mokka-control-plane/README.md#node-agent) to each Node: it accepts a Node's state only if the pair of assignment revision and rack delivery generation doesn't go backwards. The control plane includes a Node only once its projection is published, so the data plane never publishes GPUs for an unsettled binding, and keeps a Node whose binding it's releasing, marked `releasing`, until the data plane has [removed what it published](#publishing-the-gpus). The endpoint is a batch form of the per-Node one the node daemon polls.
+This is [MEP0001's minimum-generation check](../0001-mokka-control-plane/README.md#runtime-view-computation-and-delivery), applied per rack. Each Node entry names the Kubernetes Node bound to the slot and its assignment generation, and the data plane applies [the node daemon's ordering](../0001-mokka-control-plane/README.md#node-agent) to each Node: it accepts a Node's state only if the pair of assignment generation and rack published generation doesn't go backwards. The control plane includes a Node only once its projection is published, so the data plane never publishes GPUs for an unsettled binding, and keeps a Node whose binding it's releasing, marked `releasing`, until the data plane has [removed what it published](#publishing-the-gpus). The endpoint is a batch form of the per-Node one the node daemon polls.
 
 Batching keeps both sides cheap:
 
@@ -1142,7 +1145,7 @@ Batching keeps both sides cheap:
 - **Bursts turn into a few requests.** A replica that starts with 125 racks fetches them in two requests. A policy that selects all 1,000 racks of the example inventory costs each of eight replicas two requests, 16 in total instead of 1,000.
 - **The control plane shares work.** Any ready control plane replica serves batches, as it serves the node daemon's polls, so the load spreads across replicas. A replica looks up what racks share, such as their profile and the policies selecting their inventory or rack group, once per request, and answers `429` with `Retry-After` when it already serves its limit of concurrent batches.
 
-The rack tells the data plane when to fetch. The control plane leader bumps a rack's delivery generation whenever anything feeding its state changes: 
+The rack tells the data plane when to fetch. The control plane leader bumps a rack's published generation whenever anything feeding its state changes: 
 - a slot is bound, or its release starts or completes, 
 - a policy that selects the rack is added, edited or deleted, the set of accepted policies changes, 
 - or the rack's profile changes. 
@@ -1153,19 +1156,19 @@ For each rack UID, the data plane keeps the generation it last applied and queue
 
 Values that change on their own never trigger a fetch. The state carries settings, such as a `Bursty` utilization pattern and its range, and [DCGM Metrics](#dcgm-metrics) describes how the data plane turns them into values.
 
-This puts two requirements on the control plane: a batch endpoint for racks next to the per-Node one, and releases of KWOK Nodes that [wait for the data plane](#publishing-the-gpus). Both endpoints serve the state from the same compilation, so a KWOK Node and a CPU Node bound to slots of the same profile get the same facts. KWOK racks go through allocation like CPU racks, so their delivery generation advances with bindings, policies and profile changes without extra work.
+This puts two requirements on the control plane: a batch endpoint for racks next to the per-Node one, and releases of KWOK Nodes that [wait for the data plane](#publishing-the-gpus). Both endpoints serve the state from the same compilation, so a KWOK Node and a CPU Node bound to slots of the same profile get the same facts. KWOK racks go through allocation like CPU racks, so their published generation advances with bindings, policies and profile changes without extra work.
 
 Everything the data plane publishes for a Node waits for the Node's first state. After that, GPU allocation and NodeResourceTopology availability follow Pods and don't wait for the endpoint.
 
 ##### DCGM Metrics
 
-The data plane serves DCGM metrics for the GPUs of its racks through the `mokka-kwok-dcgm-exporter` Service, as [MEP0009](../0009-workload-aware-dynamic-metrics/README.md#dcgm-metrics) specifies.
+Each data plane replica serves DCGM metrics for the GPUs of its racks behind the `mokka-kwok-dcgm-exporter` Service. The Run:ai cluster operator health-checks that Service, and Prometheus scrapes every replica through the chart's [`ServiceMonitor`](#kwok-installation), as [MEP0009](../0009-workload-aware-dynamic-metrics/README.md#dcgm-metrics) specifies.
 
 #### Sharding
 
 KWOK virtual nodes are cheap. We can have a gigantic number of KWOK nodes to care about, much more than a typical, real Kubernetes CPU cluster can afford. KWOK data plane needs to emit K8s resources and then metrics for every single sGPU node it owns. So we need a way to distibute that ownership load across multiple KWOK Data Plane replicas. We propose to use sharding here.
 
-Each rack has exactly one owning data plane replica, so the data plane needs no leader election even though it writes. The rack is the shard unit because it's also the unit of the [rack state](#rack-state) and the delivery generation, so everything about a rack stays in one replica. With eight replicas, each owns 2,250 Nodes and 9,000 GPUs of [the example inventory](#kwok-integration) and serves 27,000 series.
+Each rack has exactly one owning data plane replica, so the data plane needs no leader election even though it writes. The rack is the shard unit because it's also the unit of the [rack state](#rack-state) and the published generation, so everything about a rack stays in one replica. With eight replicas, each owns 2,250 Nodes and 9,000 GPUs of [the example inventory](#kwok-integration) and serves 27,000 series.
 
 Which replica owns a rack is an assignment, so the control plane makes it, as it [assigns Nodes to slots](#kwok-nodes). It labels each KWOK rack with its owner, `mokka.nvidia.com/kwok-shard: mokka-kwok-data-plane-2`, and each replica watches only the racks labeled with its own name. The control plane learns which replicas exist from their [shard Leases](#shard-leases) rather than from a replica count, so an autoscaler can change the count without telling it. A similar idea is employed by [kubernetes-controller-sharding PoC](https://github.com/timebertt/kubernetes-controller-sharding).
 
@@ -1290,7 +1293,7 @@ The data plane writes GPU ResourceSlices only in `DRA` mode, and ComputeDomain c
 #### KWOK Installation
 
 The KWOK functionality in Mokka should be disabled by default.
-The Mokka Helm chart will get a new flag, `kwok.enabled`, that decides whether to deploy the [KWOK data plane](#kwok-data-plane), lets the control plane watch shard Leases, and makes the control plane's releases of KWOK Nodes wait for the data plane's [cleanup](#publishing-the-gpus). `kwok.dataPlane.replicas` sets its starting number of [shards](#sharding), which an autoscaler can change later, and `kwok.dataPlane.serviceMonitor.enabled` adds a Prometheus Operator `ServiceMonitor` for the [DCGM metrics](#dcgm-metrics).
+The Mokka Helm chart will get a new flag, `kwok.enabled`, that decides whether to deploy the [KWOK data plane](#kwok-data-plane), lets the control plane watch shard Leases, and makes the control plane's releases of KWOK Nodes wait for the data plane's [cleanup](#publishing-the-gpus). `kwok.dataPlane.replicas` sets its starting number of [shards](#sharding), which an autoscaler can change later, and `kwok.dataPlane.serviceMonitor.enabled` adds a Prometheus Operator `ServiceMonitor` that scrapes the [DCGM metrics](#dcgm-metrics) of every replica behind the `mokka-kwok-dcgm-exporter` Service.
 `kwok.provisioner.enabled` also deploys the [KWOK provisioner](#kwok-provisioner), which groups with `node.source: Mokka` need. Without it, such a group gets no Nodes, and its status shows free slots and no requested Nodes.
 The `mokka-crds` chart adds the `SGPURackAllocation` CRD next to Mokka's other CRDs.
 
@@ -1327,9 +1330,8 @@ KWOK also has to run [Mokka's Pod stages](#pod-admission). The docs give them as
 | Consumer                | Required resources or behavior                                                                                                                                                                                                                       | How Mokka Can Help?                                                                                                                                                                                                                                                                                                              |
 |-------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | Run:ai installer        | The `clusterpolicies.nvidia.com` CRD and a `gpu.*operator` Deployment in `gpu-operator`. No `ClusterPolicy` instance is necessary.                                                                                                                   | ✅KAI Test Setup should install GPU Operator CRD                                                                                                                                                                                                                                                                                  |
-| Run:ai cluster operator | Exactly one DCGM exporter Service. Its `/metrics` must contain `DCGM_FI_DEV_GPU_UTIL`, `DCGM_FI_DEV_FB_USED`, and `DCGM_FI_DEV_FB_FREE`. A failed check sets `DependenciesFulfilled=False`. This does not apply when dependency checks are disabled. | In KWOK mode, the KWOK data plane's [DCGM exporter Service](#dcgm-metrics). A mixed CPU and KWOK inventory has two ([MEP0009's Q2](../0009-workload-aware-dynamic-metrics/README.md#open-questions))                                                                                                                             |
-| KAI whole-GPU           | `nvidia.com/gpu` and the node labels `nvidia.com/gpu.count` and `nvidia.com/gpu.memory`                                                                                                                                                              | Mokka + real device plugin and GFD. In KWOK mode, the KWOK data plane sets the labels from the rack state, and the `nvidia.com/gpu` capacity in [`DevicePlugin` mode](#device-plugin-mode). In `DRA` mode, KAI 0.17 or later [serves `nvidia.com/gpu` from the ResourceSlices](#publishing-the-gpus) on Kubernetes 1.36 or later |
-| KAI fractions           | A GPU UUID in `run.ai/reserve_for_gpu_index` on each reservation pod. `NvFractions` mode also requires a ready `GpuFractioningConfig` named `default` (fractional GPU documentation).                                                                | ✅Should work with Mokka out of the box on CPU Nodes with the device plugin. KAI doesn't share GPUs published through DRA, so on KWOK Nodes fractions need [`DevicePlugin` mode](#device-plugin-mode), where nothing writes the annotation ([Q1](#open-questions))                                                                |
+| Run:ai cluster operator | Exactly one DCGM exporter Service. Its `/metrics` must contain `DCGM_FI_DEV_GPU_UTIL`, `DCGM_FI_DEV_FB_USED`, and `DCGM_FI_DEV_FB_FREE`. A failed check sets `DependenciesFulfilled=False`. This does not apply when dependency checks are disabled. | In KWOK mode, the KWOK data plane's [`mokka-kwok-dcgm-exporter` Service](#dcgm-metrics), which sends the check to one replica.                                                                                                                                                                                                   |
+| KAI                     | `nvidia.com/gpu` and the node labels `nvidia.com/gpu.count` and `nvidia.com/gpu.memory`                                                                                                                                                              | Mokka + real device plugin and GFD. In KWOK mode, the KWOK data plane sets the labels from the rack state, and the `nvidia.com/gpu` capacity in [`DevicePlugin` mode](#device-plugin-mode). In `DRA` mode, KAI 0.17 or later [serves `nvidia.com/gpu` from the ResourceSlices](#publishing-the-gpus) on Kubernetes 1.36 or later |
 | KAI NUMA                | A current `NodeResourceTopology` for each node. It contains policy, scope, zones, and per-zone availability. Availability changes with allocation and release.                                                                                       | Mokka node daemon does [NUMA setup](../0010-numa-aware-scheduling/README.md#numa-setup) + real NFD deployment. In KWOK mode, the KWOK data plane creates [NRT resources](#noderesourcetopology)                                                                                                                                  |
 | DRA                     | Claims with the same behavior on KWOK nodes and nodes that use the GPU Operator's DRA driver.                                                                                                                                                        | Mokka + real DRA deployment. In KWOK mode, the KWOK data plane creates `ResourceSlice` resources in [`DRA` mode](#dra-and-computedomains)                                                                                                                                                                                        |
 
@@ -1340,13 +1342,13 @@ The FGO migration comes first and scale second. M2 and M3 each need only M1, so 
 
 ![Milestones](./img/kwok-milestones.svg)
 
-- **M1: GPUs on KWOK Nodes.** The control plane binds KWOK Nodes into KWOK groups by [`node.type`](#kwok-integration), serves [rack state](#rack-state) in batches, and gives every KWOK rack the [shard label](#sharding) of the only data plane replica, whose name the chart passes to it. That replica [publishes `nvidia.com/gpu` and the GFD and NFD labels](#publishing-the-gpus), removes them before the control plane completes a release, and [allocates GPUs to Pods](#gpu-allocation), recording them in `SGPURackAllocations`. The chart gets `kwok.enabled`, with the data plane fixed at one replica, and the docs get the Node template and the `kwokctl` command. Done when [KAI's whole-GPU tests](#kai-use-cases) pass on Nodes from `kwokctl`. Control Plane [MEP0001](../0001-mokka-control-plane/README.md) should be in a sufficient state to incorporate most of the KWOK nodes. It lacks REST API, though, so that part should be implemented first.
-- **M2: DRA, ComputeDomains and NodeResourceTopology.** The data plane adds [`DRA` mode](#dra-and-computedomains), with ResourceSlices and allocations copied from claims, ComputeDomains with NVIDIA's controller, and [NodeResourceTopology](#noderesourcetopology) from the NUMA layout of [MEP0010's M1](../0010-numa-aware-scheduling/README.md#milestones), which delivers MEP0010's M2. Done when [KAI's DRA and NUMA tests](#kai-use-cases) pass on KWOK Nodes and the ComputeDomain of the fifth [user story](#user-stories) turns Ready.
-- **M3: DCGM metrics.** The data plane adds [DCGM metrics](#dcgm-metrics) behind the `mokka-kwok-dcgm-exporter` Service and applies [workload telemetry](../0009-workload-aware-dynamic-metrics/README.md#kwok-nodes-data-plane) from Pods' annotations to them. The chart gets the `ServiceMonitor`, and the docs get an FGO migration guide. The data plane runs the metrics generator and the workload tracker of [MEP0009's M1](../0009-workload-aware-dynamic-metrics/README.md#milestones), so that milestone comes first. Done when Run:ai's harness runs on Mokka instead of FGO, as the second [user story](#user-stories) describes, and [MEP0009's third user story](../0009-workload-aware-dynamic-metrics/README.md#user-stories) runs unchanged on KWOK Nodes.
+- **M1: GPUs on KWOK Nodes.** The control plane binds KWOK Nodes into KWOK groups by [`node.type`](#kwok-integration), serves [rack state](#rack-state) in batches, and gives every KWOK rack the [shard label](#sharding) of the only data plane replica, whose name the chart passes to it. That replica [publishes `nvidia.com/gpu` and the GFD and NFD labels](#publishing-the-gpus), removes them before the control plane completes a release, and [allocates GPUs to Pods](#gpu-allocation), recording them in `SGPURackAllocations`. The chart gets `kwok.enabled`, with the data plane fixed at one replica, and the docs get the Node template and the `kwokctl` command. Done when [KAI's scale suite](https://github.com/kai-scheduler/KAI-Scheduler/tree/17f87cd114655a001631ccabf695b9a0be057ca2/test/e2e/scale) passes with Mokka in place of FGO, on the KWOK Nodes its [kwok-operator](https://github.com/run-ai/kwok-operator) `NodePool`s create. Control Plane [MEP0001](../0001-mokka-control-plane/README.md) should be in a sufficient state to incorporate most of the KWOK nodes. It lacks REST API, though, so that part should be implemented first.
+- **M2: DRA and ComputeDomains.** The data plane adds [`DRA` mode](#dra-and-computedomains), with ResourceSlices and allocations copied from claims, and ComputeDomains with NVIDIA's controller. Done when [KAI's DRA tests](#kai-use-cases) pass on KWOK Nodes and the ComputeDomain of the fifth [user story](#user-stories) turns Ready.
+- **M3: DCGM metrics.** The data plane adds [DCGM metrics](#dcgm-metrics) on every replica, behind the `mokka-kwok-dcgm-exporter` Service, and applies [workload telemetry](../0009-workload-aware-dynamic-metrics/README.md#kwok-nodes-data-plane) from Pods' annotations to them. The chart gets the `ServiceMonitor`, and the docs get an FGO migration guide. The data plane runs the metrics generator and the workload tracker of [MEP0009's M1](../0009-workload-aware-dynamic-metrics/README.md#milestones), so that milestone comes first. Done when Run:ai's harness runs on Mokka instead of FGO, as the second [user story](#user-stories) describes, and [MEP0009's third user story](../0009-workload-aware-dynamic-metrics/README.md#user-stories) runs unchanged on KWOK Nodes.
 - **M4: Scale out.** Several data plane replicas share the racks. The control plane learns them from their [shard Leases](#shard-leases) instead of M1's fixed name, and the milestone adds [rebalancing](#rebalancing) on join and leave, the rack handover, Lease expiry, scale-down and autoscaling. A single replica keeps its racks through the upgrade, since rendezvous hashing over one replica picks it. The [`tests/kwok`](../../../tests/kwok) harness, which already exercises control plane binding with up to 100,000 KWOK Nodes, gets data plane scenarios. Done when 1,000 racks run across replicas and a control plane failover moves no racks.
 - **M5: KWOK provisioner.** `node.source`, `node.template`, the [provisioner](#kwok-provisioner) and `kwok.provisioner.enabled`. It needs only M1's `node` block and binding, so it can run alongside M2 to M4. Done when a `node.source: Mokka` group comes up without `kwokctl`.
 
-[MEP0009](../0009-workload-aware-dynamic-metrics/README.md#milestones) and [MEP0010](../0010-numa-aware-scheduling/README.md#milestones) plan their parts the same way. Together, the three MEPs' milestones fall into four phases, each starting once the milestones it builds on are done. The FGO migration, M2 and M3, comes in the third, M2 after MEP0010's M1 and M3 after MEP0009's M1:
+[MEP0009](../0009-workload-aware-dynamic-metrics/README.md#milestones) and [MEP0010](../0010-numa-aware-scheduling/README.md#milestones) plan their parts the same way, and [NodeResourceTopology](#noderesourcetopology) for KWOK Nodes is MEP0010's M2. Together, the three MEPs' milestones fall into four phases, each starting once the milestones it builds on are done. The FGO migration, M2, M3 and MEP0010's M2, comes in the third, M3 after MEP0009's M1 and MEP0010's M2 after MEP0010's M1:
 
 ![Milestones of MEP0008, MEP0009 and MEP0010](./img/fgo-milestones.svg)
 
@@ -1391,14 +1393,6 @@ The main decisions this MEP makes, numbered for review. Each links to the sectio
 | D10 | Keep NVIDIA's DRA driver and NFD out of Mokka's Helm chart, along with the DeviceClasses and CRDs they bring                                                                                    | including their charts, or just their CRDs, as subcharts                             | Users install them the same way for CPU racks, each CRD has to match the driver or NFD release that uses it, and the data plane's startup check reports any API that's missing                                  | [KWOK Installation](#kwok-installation)                                                                |
 | D11 | Make GPU Pods on KWOK Nodes Running and Ready only once the data plane has allocated their GPUs and zone, with a KWOK Pod stage Mokka's docs ship                                               | a mutating webhook, or KWOK's default stages running them regardless                 | Tests see a GPU Pod Ready only once it holds its GPUs and zone, as on a GPU Node, and a Pod the data plane can't admit ends up Failed, as a kubelet would leave it                                              | [Pod Admission](#pod-admission), [KWOK Installation](#kwok-installation)                               |
 | D12 | Complete the release of a KWOK Node's binding, and with it a rack's deletion, only once the data plane has removed what it published on the Node                                                | a data plane finalizer on each rack, or a sweep of released Nodes on startup         | A Node that outlives its binding never keeps advertising GPUs, even if its replica was down when the release began, and the control plane's existing release gate does the waiting                              | [Publishing the GPUs](#publishing-the-gpus), [Alternatives](#alternatives)                             |
-
-## Open Questions
-
-Questions this MEP leaves open, numbered for review:
-
-- **Q1. KAI fractions on KWOK Nodes.** KAI shares a GPU through a reservation Pod that requests `nvidia.com/gpu` and, once it runs, writes the UUID of the GPU it got to its own `run.ai/reserve_for_gpu_index` annotation, which KAI's binder reads. That works on CPU Nodes, but nothing runs in a Pod on a KWOK Node, so the annotation stays empty ([Device Plugin Mode](#device-plugin-mode)). FGO's status-updater writes it from the GPU it allocated, and KAI's own KWOK scale tests add a KWOK `Stage` that sets it to the Pod's name. The data plane could write the UUID from its [allocation record](#gpu-allocation), but that's KAI-specific behavior the [Non-Goals](#non-goals) keep out of Mokka. Otherwise, tests keep KAI's `Stage`, whose value names no GPU of the Node, or KAI reads `mokka.nvidia.com/gpu-allocation` on KWOK Nodes.
-
-- **Q2. A GPU mode per rack group.** [`gpuPublishing`](#publishing-the-gpus) applies to every KWOK Node, so one install can't run KAI's fraction checks, which need `DevicePlugin`, next to its DRA checks, which need `DRA` ([KAI Use Cases](#kai-use-cases)). Whole-GPU checks run in either mode: from Kubernetes 1.36 and KAI 0.17, KAI serves `nvidia.com/gpu` requests from ResourceSlices on Nodes without `nvidia.com/gpu` capacity. A rack group could override the chart's mode, as node pools on a real cluster run different NVIDIA components.
 
 ## TODO
 

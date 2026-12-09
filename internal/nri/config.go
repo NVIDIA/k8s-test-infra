@@ -26,7 +26,15 @@ type Config struct {
 	// MemoryNodes maps simulated kubelet memory affinity onto kernel-allowed nodes.
 	// Empty preserves ordinary runtime memory binding.
 	MemoryNodes string
-	Inject      inject.Config
+	// StalePortsPath is where the plugin lists the running containers that
+	// need a restart to see their re-created ports, for the node agent; empty
+	// lists none.
+	StalePortsPath string
+	Inject         inject.Config
+	// InvalidHostSysPodSelectors names the configured host /sys pod
+	// selectors that were ignored; nil when there are none. NewPlugin shows
+	// it as a /readyz component that never fails the probe.
+	InvalidHostSysPodSelectors error
 }
 
 // DefaultConfig returns the registration identity used when no flag overrides

@@ -1,0 +1,544 @@
+// Copyright 2026 NVIDIA CORPORATION
+// SPDX-License-Identifier: Apache-2.0
+
+package inject
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/procfshook"
+	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
+)
+
+// hostSysConfig serves the host /sys view on a node whose agent installed the
+// procfs hook under a temporary overlay root.
+func hostSysConfig(t *testing.T, selectors string) Config {
+	t.Helper()
+	cfg := DefaultConfig()
+	cfg.HostOverlayPath = t.TempDir()
+	cfg.NodeNetworkSurfaces = true
+	parsed, err := ParseHostSysPodSelectors(selectors)
+	require.NoError(t, err)
+	cfg.HostSysPodSelectors = parsed
+	binary := procfshook.BinaryPath(cfg.HostOverlayPath)
+	require.NoError(t, os.MkdirAll(filepath.Dir(binary), 0o755))
+	require.NoError(t, os.WriteFile(binary, []byte("hook"), 0o755))
+	serving, err := procfshook.DescribeBinary(binary)
+	require.NoError(t, err)
+	require.NoError(t, procfshook.WriteServing(procfshook.ServingPath(cfg.HostOverlayPath), serving))
+	cfg.BootIDPath = filepath.Join(t.TempDir(), "boot_id")
+	require.NoError(t, os.WriteFile(cfg.BootIDPath, []byte(thisBoot+"\n"), 0o644))
+	cfg.OwnSysfsPath = t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, syslayer.SystemNodeRelPath), 0o755))
+	return cfg
+}
+
+// Synthetic boot IDs: the node's current boot and an earlier one.
+const (
+	thisBoot    = "11111111-2222-3333-4444-555555555555"
+	anotherBoot = "66666666-7777-8888-9999-000000000000"
+)
+
+var hostSys = Mount{Source: "/sys", Destination: "/host/sys", Type: "bind", Options: []string{"rbind", "ro"}}
+
+func TestHostSysSelectionRule(t *testing.T) {
+	t.Parallel()
+
+	const selectors = `[
+		{"matchLabels": {"app.kubernetes.io/name": "node-inventory"}},
+		{"matchLabels": {"app": "nfd", "role": "worker"}},
+		{"matchExpressions": [{"key": "tier", "operator": "In", "values": ["node-daemons"]}]}
+	]`
+	ownSysfs := Mount{Source: "sysfs", Destination: "/sys", Type: "sysfs"}
+	mokkaRoot := Mount{Source: "/var/lib/nvml-mock", Destination: "/var/lib/nvml-mock", Type: "bind"}
+	labeled := map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}
+
+	for _, tc := range []struct {
+		name   string
+		ns     string
+		labels map[string]string
+		mounts []Mount
+		gate   bool
+		want   bool
+	}{
+		{"label and hostPath /sys", "default", labeled, []Mount{ownSysfs, hostSys}, true, true},
+		{"label without hostPath /sys", "default", labeled, []Mount{ownSysfs}, true, false},
+		{"label set to false", "default", map[string]string{"nvml-mock.nvidia.com/host-sys": "false"}, []Mount{hostSys}, true, false},
+		{"label set to TRUE", "default", map[string]string{"nvml-mock.nvidia.com/host-sys": "TRUE"}, []Mount{hostSys}, true, true},
+		{"selector and hostPath /sys", "inventory", map[string]string{"app.kubernetes.io/name": "node-inventory"}, []Mount{hostSys}, true, true},
+		{"selector without hostPath /sys", "inventory", map[string]string{"app.kubernetes.io/name": "node-inventory"}, nil, true, false},
+		{"every key of a selector", "nfd", map[string]string{"app": "nfd", "role": "worker"}, []Mount{hostSys}, true, true},
+		{"part of a selector", "nfd", map[string]string{"app": "nfd", "role": "master"}, []Mount{hostSys}, true, false},
+		{"selector match with the label set to false", "nfd", map[string]string{"app": "nfd", "role": "worker", "nvml-mock.nvidia.com/host-sys": "false"}, []Mount{hostSys}, true, false},
+		{"selector match with the label set to FALSE", "nfd", map[string]string{"app": "nfd", "role": "worker", "nvml-mock.nvidia.com/host-sys": "FALSE"}, []Mount{hostSys}, true, false},
+		{"selector match with another label value", "nfd", map[string]string{"app": "nfd", "role": "worker", "nvml-mock.nvidia.com/host-sys": "maybe"}, []Mount{hostSys}, true, true},
+		{"a selector's key with another value", "inventory", map[string]string{"app.kubernetes.io/name": "node-exporter"}, []Mount{hostSys}, true, false},
+		{"selector expression", "monitoring", map[string]string{"tier": "node-daemons"}, []Mount{hostSys}, true, true},
+		{"hostPath /sys alone", "monitoring", map[string]string{"app": "node-exporter"}, []Mount{hostSys}, true, false},
+		{"hostPath /sys at /sys", "default", labeled, []Mount{{Source: "/sys", Destination: "/sys", Type: "bind"}}, true, true},
+		{"a subdirectory of /sys", "default", labeled, []Mount{{Source: "/sys/class/net", Destination: "/host/net", Type: "bind"}}, true, false},
+		{"a sysfs mount whose source reads /sys", "default", labeled, []Mount{{Source: "/sys", Destination: "/host/sys", Type: "sysfs"}}, true, false},
+		{"Mokka's own pod", "default", labeled, []Mount{hostSys, mokkaRoot}, true, false},
+		{"kube-system", "kube-system", labeled, []Mount{hostSys}, true, false},
+		{"gate off", "default", labeled, []Mount{hostSys}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := hostSysConfig(t, selectors)
+			cfg.HostOverlayPath = "/var/lib/nvml-mock"
+			cfg.NodeNetworkSurfaces = tc.gate
+			sel, _, skipped := decide(withDefaults(cfg), Container{Namespace: tc.ns, PodLabels: tc.labels, Mounts: tc.mounts})
+			require.Equal(t, tc.want, !skipped && sel.hostSys)
+		})
+	}
+}
+
+func TestHostSysGetsTheProcfsHookAndNothingElse(t *testing.T) {
+	t.Parallel()
+	cfg := hostSysConfig(t, "")
+	container := Container{Name: "broker", Namespace: "default", Mounts: []Mount{hostSys},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+
+	adjustment, ok := Adjust(cfg, container)
+	require.True(t, ok)
+	require.Empty(t, adjustment.Mounts, "no driver overlay, and no merged /sys until the agent marks the layer ready")
+	require.Empty(t, adjustment.Env)
+	require.Empty(t, adjustment.Devices)
+	binary := procfshook.BinaryPath(cfg.HostOverlayPath)
+	require.Equal(t, []Hook{{
+		Path: binary,
+		Args: []string{
+			binary,
+			"--source=" + filepath.Join(cfg.HostOverlayPath, "driver/proc/driver"),
+			"--reports=" + filepath.Join(cfg.HostOverlayPath, "procfs-hook/runs"),
+			"--deadline=2s",
+			"--wait=1.5s",
+		},
+		Timeout: procfshook.Timeout,
+	}}, adjustment.Hooks)
+	require.Less(t, procfshook.Wait, procfshook.Deadline)
+	require.Less(t, procfshook.Deadline, procfshook.Timeout, "the hook gives up before the runtime kills it")
+}
+
+// A node that serves no /proc/driver says no by the agent's marker: a node
+// without NIC slots has none, and one that just stopped serving withdrew it
+// while the binary stays for hooks already handed to the runtime. A hook the
+// runtime cannot run would fail the container, so a missing or truncated
+// binary, or a marker that does not say what was installed, says no too.
+func TestNoHookWhereTheNodeServesNone(t *testing.T) {
+	t.Parallel()
+	container := Container{Namespace: "default", Mounts: []Mount{hostSys},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+
+	for name, breakIt := range map[string]func(t *testing.T, root string){
+		"no marker": func(t *testing.T, root string) { require.NoError(t, os.Remove(procfshook.ServingPath(root))) },
+		"no binary": func(t *testing.T, root string) { require.NoError(t, os.Remove(procfshook.BinaryPath(root))) },
+		"truncated binary": func(t *testing.T, root string) {
+			require.NoError(t, os.Truncate(procfshook.BinaryPath(root), 2))
+		},
+		"marker from before it recorded the binary": func(t *testing.T, root string) {
+			require.NoError(t, os.WriteFile(procfshook.ServingPath(root), nil, 0o644))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg := hostSysConfig(t, "")
+			breakIt(t, cfg.HostOverlayPath)
+
+			adjustment, ok := Adjust(cfg, container)
+			require.True(t, ok)
+			require.Empty(t, adjustment.Hooks)
+		})
+	}
+}
+
+// A container selected for the host /sys view alone is decided without the
+// staging gate, so a node daemon created while the agent restages its GPUs
+// is still served. One that also asks for the overlay waits as before.
+func TestHostSysAloneIsNotGated(t *testing.T) {
+	t.Parallel()
+	cfg := hostSysConfig(t, "")
+	daemon := Container{Namespace: "default", Mounts: []Mount{hostSys},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+	require.False(t, Gated(cfg, daemon))
+
+	daemon.PodAnnotations = map[string]string{"nvml-mock.nvidia.com/devices": "true"}
+	require.True(t, Gated(cfg, daemon))
+}
+
+// mergedSysConfig is a node whose agent has made the sysfs layer ready, with
+// one live port, enp3s0f0np0, and one, enp3s0f1np1, whose interface is gone.
+func mergedSysConfig(t *testing.T) Config {
+	t.Helper()
+	cfg := hostSysConfig(t, "")
+	cfg.NodeSysfsPath = t.TempDir()
+	require.NoError(t, os.MkdirAll(syslayer.Dir(cfg.HostOverlayPath), 0o755))
+	require.NoError(t, os.WriteFile(syslayer.ReadyPath(cfg.HostOverlayPath), syslayer.ReadyMarker(thisBoot), 0o644))
+	for _, port := range []string{"enp3s0f0np0", "enp3s0f1np1"} {
+		dir := syslayer.PortDir(cfg.HostOverlayPath, port)
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.Symlink("../../../pci0003:00/0003:03:00.0", filepath.Join(dir, syslayer.DeviceLinkName)))
+	}
+	nodePort(t, cfg, "enp3s0f0np0")
+	return cfg
+}
+
+func TestHostSysGetsTheMergedSys(t *testing.T) {
+	t.Parallel()
+	cfg := mergedSysConfig(t)
+	layer := syslayer.Dir(cfg.HostOverlayPath)
+	container := Container{Namespace: "topograph", Mounts: []Mount{hostSys},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+
+	adjustment, ok := Adjust(cfg, container)
+	require.True(t, ok)
+	ro := []string{"ro", "nosuid", "nodev", "noexec"}
+	overlay := func(rel, node, dest string) Mount {
+		return Mount{Source: "overlay", Destination: dest, Type: "overlay",
+			Options: append(append([]string(nil), ro...), "lowerdir="+filepath.Join(layer, rel)+":"+node)}
+	}
+	require.Equal(t, []Mount{
+		overlay("devices", "/sys/devices", "/host/sys/devices"),
+		{Source: "/sys/devices/virtual", Destination: "/host/sys/devices/virtual", Type: "bind",
+			Options: []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"}},
+		{Source: "/sys/devices/system/node", Destination: "/host/sys/devices/system/node", Type: "bind",
+			Options: []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"}},
+		overlay("devices/virtual/net/enp3s0f0np0", "/sys/devices/virtual/net/enp3s0f0np0", "/host/sys/devices/virtual/net/enp3s0f0np0"),
+		overlay("bus/pci/devices", "/sys/bus/pci/devices", "/host/sys/bus/pci/devices"),
+		overlay("bus/pci/drivers", "/sys/bus/pci/drivers", "/host/sys/bus/pci/drivers"),
+	}, adjustment.Mounts, "a port whose interface is gone has no mount point, so it is not served")
+	require.Len(t, adjustment.Hooks, 1, "and /proc/driver, under the same rule")
+}
+
+// Each hostPath /sys of the container gets the view.
+func TestEveryHostSysMountGetsTheMergedSys(t *testing.T) {
+	t.Parallel()
+	cfg := mergedSysConfig(t)
+	second := Mount{Source: "/sys", Destination: "/sys", Type: "bind", Options: []string{"rbind", "ro"}}
+	container := Container{Namespace: "default", Mounts: []Mount{hostSys, second},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+
+	adjustment, ok := Adjust(cfg, container)
+	require.True(t, ok)
+	destinations := make([]string, 0, len(adjustment.Mounts))
+	for _, m := range adjustment.Mounts {
+		destinations = append(destinations, m.Destination)
+	}
+	require.Contains(t, destinations, "/host/sys/bus/pci/devices")
+	require.Contains(t, destinations, "/sys/bus/pci/devices")
+	require.Contains(t, destinations, "/sys/bus/pci/drivers")
+	require.Len(t, destinations, 12)
+}
+
+// The node agent's NUMA simulator mounts its tree over the node's
+// devices/system/node, and the devices overlay does not show that mount, so
+// each hostPath /sys gets the node's tree bound back; bus/node/devices, which
+// links into it, sits outside the overlays. A kernel without NUMA has no tree
+// to bind, and a bind of a missing source would fail the container.
+func TestEveryHostSysMountGetsTheNodesNUMATree(t *testing.T) {
+	t.Parallel()
+	second := Mount{Source: "/sys", Destination: "/sys", Type: "bind", Options: []string{"rbind", "ro"}}
+	container := Container{Namespace: "default", Mounts: []Mount{hostSys, second},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+	numaBinds := func(mounts []Mount) []string {
+		var dests []string
+		for _, m := range mounts {
+			if m.Source == "/sys/devices/system/node" {
+				require.Equal(t, "bind", m.Type)
+				dests = append(dests, m.Destination)
+			}
+		}
+		return dests
+	}
+
+	cfg := mergedSysConfig(t)
+	adjustment, ok := Adjust(cfg, container)
+	require.True(t, ok)
+	require.Equal(t, []string{"/host/sys/devices/system/node", "/sys/devices/system/node"}, numaBinds(adjustment.Mounts))
+
+	cfg = mergedSysConfig(t)
+	require.NoError(t, os.RemoveAll(filepath.Join(cfg.OwnSysfsPath, syslayer.SystemNodeRelPath)))
+	adjustment, ok = Adjust(cfg, container)
+	require.True(t, ok)
+	require.Empty(t, numaBinds(adjustment.Mounts), "a kernel without NUMA")
+	require.Len(t, adjustment.Mounts, 10, "the rest of the merged /sys still")
+}
+
+// A mount made under a /sys shared with the node (mountPropagation
+// Bidirectional) would cover the node's own /sys, so that one keeps the
+// node's; /proc/driver is a hook in the container's namespace, and stays.
+func TestNoMergedSysUnderAMountSharedWithTheNode(t *testing.T) {
+	t.Parallel()
+	cfg := mergedSysConfig(t)
+	shared := Mount{Source: "/sys", Destination: "/sys", Type: "bind", Options: []string{"rbind", "rshared", "rw"}}
+	container := Container{Namespace: "default", Mounts: []Mount{hostSys, shared},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+
+	adjustment, ok := Adjust(cfg, container)
+	require.True(t, ok)
+	require.Len(t, adjustment.Mounts, 6, "only the private mount at /host/sys")
+	for _, m := range adjustment.Mounts {
+		require.Contains(t, m.Destination, "/host/sys/")
+	}
+	require.Len(t, adjustment.Hooks, 1)
+}
+
+// The agent writes the marker only once the kernel has accepted sysfs as an
+// overlay lower layer: a mount the runtime rejects fails the container.
+// Without the node's /sys the plugin cannot check a port's interface, so it
+// serves no port.
+func TestMergedSysNeedsTheMarkerAndPortsTheNodesSys(t *testing.T) {
+	t.Parallel()
+	container := Container{Namespace: "default", Mounts: []Mount{hostSys},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+
+	cfg := mergedSysConfig(t)
+	require.NoError(t, os.Remove(syslayer.ReadyPath(cfg.HostOverlayPath)))
+	adjustment, ok := Adjust(cfg, container)
+	require.True(t, ok)
+	require.Empty(t, adjustment.Mounts)
+
+	cfg = mergedSysConfig(t)
+	cfg.NodeSysfsPath = ""
+	adjustment, ok = Adjust(cfg, container)
+	require.True(t, ok)
+	require.Len(t, adjustment.Mounts, 5, "devices, devices/virtual, devices/system/node, bus/pci/devices and bus/pci/drivers; no port")
+}
+
+// A marker left from another boot, or by an agent that wrote no boot ID,
+// says nothing about the running kernel, which may refuse sysfs as an
+// overlay lower layer; neither does a boot ID the plugin cannot read.
+func TestMergedSysNeedsAMarkerFromThisBoot(t *testing.T) {
+	t.Parallel()
+	container := Container{Namespace: "default", Mounts: []Mount{hostSys},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+
+	for _, tc := range []struct {
+		name   string
+		marker []byte
+	}{
+		{"a marker from another boot", syslayer.ReadyMarker(anotherBoot)},
+		{"an empty marker", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := mergedSysConfig(t)
+			require.NoError(t, os.WriteFile(syslayer.ReadyPath(cfg.HostOverlayPath), tc.marker, 0o644))
+			adjustment, ok := Adjust(cfg, container)
+			require.True(t, ok)
+			require.Empty(t, adjustment.Mounts)
+			require.Len(t, adjustment.Hooks, 1, "/proc/driver does not depend on the layer")
+		})
+	}
+
+	cfg := mergedSysConfig(t)
+	require.NoError(t, os.Remove(cfg.BootIDPath))
+	adjustment, ok := Adjust(cfg, container)
+	require.True(t, ok)
+	require.Empty(t, adjustment.Mounts, "no boot ID to compare")
+}
+
+// A port directory without its device link, such as one the agent is still
+// filling, is not served: the overlay would hide the kernel's entry and show
+// no device in its place.
+func TestNoPortWithoutItsDeviceLink(t *testing.T) {
+	t.Parallel()
+	cfg := mergedSysConfig(t)
+	require.NoError(t, os.Remove(filepath.Join(syslayer.PortDir(cfg.HostOverlayPath, "enp3s0f0np0"), syslayer.DeviceLinkName)))
+	container := Container{Namespace: "default", Mounts: []Mount{hostSys},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+
+	adjustment, ok := Adjust(cfg, container)
+	require.True(t, ok)
+	require.Len(t, adjustment.Mounts, 5, "devices, devices/virtual, devices/system/node, bus/pci/devices and bus/pci/drivers; no port")
+}
+
+// A port name goes into an overlay's lowerdir= option, where a comma would
+// start the next option, so a port named so is not served even when its
+// directory, device link and kernel entry are all there.
+func TestNoPortWhoseNameSplitsTheMountOptions(t *testing.T) {
+	t.Parallel()
+	cfg := mergedSysConfig(t)
+	require.NoError(t, os.Remove(filepath.Join(syslayer.PortDir(cfg.HostOverlayPath, "enp3s0f0np0"), syslayer.DeviceLinkName)))
+	dir := syslayer.PortDir(cfg.HostOverlayPath, "a,b")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.Symlink("../../../pci0003:00/0003:03:00.0", filepath.Join(dir, syslayer.DeviceLinkName)))
+	nodePort(t, cfg, "a,b")
+	container := Container{Namespace: "default", Mounts: []Mount{hostSys},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+
+	adjustment, ok := Adjust(cfg, container)
+	require.True(t, ok)
+	require.Len(t, adjustment.Mounts, 5, "no port")
+	for _, m := range adjustment.Mounts {
+		require.NotContains(t, m.Destination, "a,b")
+	}
+}
+
+// nodePort makes the node's interface for a simulated port, with the alias
+// netdev gives it.
+func nodePort(t *testing.T, cfg Config, name string) {
+	t.Helper()
+	dir := filepath.Join(cfg.NodeSysfsPath, syslayer.NetRelPath, name)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, syslayer.AliasName), []byte(syslayer.PortAlias+"\n"), 0o644))
+}
+
+// While the agent is down, another link can take a port's name. Its kernel
+// entry is not the port's, so the plugin mounts nothing over it.
+func TestNoPortOverAnotherLinkWithItsName(t *testing.T) {
+	t.Parallel()
+	cfg := mergedSysConfig(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(cfg.NodeSysfsPath, syslayer.NetRelPath, "enp3s0f1np1"), 0o755))
+	require.Equal(t, []string{"enp3s0f0np0"}, livePorts(cfg))
+	nodePort(t, cfg, "enp3s0f1np1")
+	require.Equal(t, []string{"enp3s0f0np0", "enp3s0f1np1"}, livePorts(cfg), "the same name with netdev's alias is the port")
+}
+
+// The RDMA class overlay mounts over the node's /sys/class/infiniband, which
+// exists only once the kernel has loaded ib_core, and a missing mount point
+// would fail the container. It is stacked only where the plugin's own /sys
+// has the class and the layer has simulated devices in it.
+func TestTheRDMAClassOnlyWhereTheNodeHasIt(t *testing.T) {
+	t.Parallel()
+	container := Container{Namespace: "default", Mounts: []Mount{hostSys},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+	classMounts := func(cfg Config) []Mount {
+		adjustment, ok := Adjust(cfg, container)
+		require.True(t, ok)
+		var mounts []Mount
+		for _, m := range adjustment.Mounts {
+			if strings.HasPrefix(m.Destination, "/host/sys/class/") {
+				mounts = append(mounts, m)
+			}
+		}
+		return mounts
+	}
+	nodeClass := func(cfg Config) {
+		require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, syslayer.ClassInfinibandRelPath), 0o755))
+	}
+	simulated := func(cfg Config) {
+		dir := filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.ClassInfinibandRelPath)
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.Symlink("../../devices/pci0003:00/0003:03:00.0/infiniband/mlx5_0", filepath.Join(dir, "mlx5_0")))
+	}
+
+	cfg := mergedSysConfig(t)
+	simulated(cfg)
+	require.Empty(t, classMounts(cfg), "a node without ib_core has no mount point")
+
+	cfg = mergedSysConfig(t)
+	nodeClass(cfg)
+	require.NoError(t, os.MkdirAll(filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.ClassInfinibandRelPath), 0o755))
+	require.Empty(t, classMounts(cfg), "no simulated RDMA devices to add")
+
+	cfg = mergedSysConfig(t)
+	nodeClass(cfg)
+	simulated(cfg)
+	require.Equal(t, []Mount{{Source: "overlay", Destination: "/host/sys/class/infiniband", Type: "overlay",
+		Options: []string{"ro", "nosuid", "nodev", "noexec",
+			"lowerdir=" + filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.ClassInfinibandRelPath) + ":/sys/class/infiniband"}}},
+		classMounts(cfg), "the simulated devices on top, so one named like the node's wins")
+
+	// The verbs class needs ib_uverbs on the node as well.
+	verbs := filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.ClassInfinibandVerbsRelPath)
+	require.NoError(t, os.MkdirAll(verbs, 0o755))
+	require.NoError(t, os.Symlink("../../devices/pci0003:00/0003:03:00.0/infiniband_verbs/uverbs0", filepath.Join(verbs, "uverbs0")))
+	require.Len(t, classMounts(cfg), 1, "a node without ib_uverbs has no mount point for the verbs class")
+	require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, syslayer.ClassInfinibandVerbsRelPath), 0o755))
+	mounts := classMounts(cfg)
+	require.Len(t, mounts, 2)
+	require.Equal(t, "/host/sys/class/infiniband_verbs", mounts[1].Destination)
+	require.Contains(t, mounts[1].Options, "lowerdir="+verbs+":/sys/class/infiniband_verbs")
+}
+
+// A container given per-port mounts records each port's interface index, so
+// the plugin can tell once netdev re-creates the port under it.
+func TestStampsTheServedPortsInterfaceIndexes(t *testing.T) {
+	t.Parallel()
+	cfg := mergedSysConfig(t)
+	nodePort(t, cfg, "enp3s0f1np1")
+	ifindex := func(port, index string) {
+		require.NoError(t, os.WriteFile(filepath.Join(cfg.NodeSysfsPath, syslayer.NetRelPath, port, "ifindex"), []byte(index+"\n"), 0o644))
+	}
+	ifindex("enp3s0f0np0", "38")
+	ifindex("enp3s0f1np1", "39")
+	container := Container{Namespace: "topograph", Mounts: []Mount{hostSys},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+
+	adjustment, ok := Adjust(cfg, container)
+	require.True(t, ok)
+	value := adjustment.Annotations[HostSysPortsAnnotation]
+	require.Equal(t, "enp3s0f0np0=38,enp3s0f1np1=39", value)
+	require.Equal(t, map[string]string{"enp3s0f0np0": "38", "enp3s0f1np1": "39"}, ParsePorts(value))
+}
+
+// A container that gets no per-port mount carries no record.
+func TestNoPortRecordWithoutPorts(t *testing.T) {
+	t.Parallel()
+	cfg := mergedSysConfig(t)
+	cfg.NodeSysfsPath = t.TempDir()
+	container := Container{Namespace: "topograph", Mounts: []Mount{hostSys},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+
+	adjustment, ok := Adjust(cfg, container)
+	require.True(t, ok)
+	require.NotContains(t, adjustment.Annotations, HostSysPortsAnnotation)
+}
+
+// A selector that does not parse, that would select nearly every pod, or
+// that carries a field the selector type doesn't have is ignored and named;
+// the others still apply.
+func TestParseHostSysPodSelectorsIgnoresWhatDoesNotParse(t *testing.T) {
+	t.Parallel()
+	const good = `{"matchLabels": {"app": "nfd"}}`
+	for _, bad := range []string{
+		`{}`,
+		`{"matchLabels": {}}`,
+		`{"matchExpressions": [{"key": "a", "operator": "Bogus"}]}`,
+		`{"matchExpressions": [{"key": "nobody", "operator": "DoesNotExist"}]}`,
+		`{"matchExpressions": [{"key": "app", "operator": "NotIn", "values": ["x"]}]}`,
+		`{"matchLabels": {"app": "nfd"}, "matchExpresions": [{"key": "role", "operator": "In", "values": ["worker"]}]}`,
+		`{"matchLabels": {"app": "nfd"}, "matchExpressions": "x"}`,
+		`{"matchLabels": {"bad key!": "x"}}`,
+		`"not a selector"`,
+	} {
+		selectors, err := ParseHostSysPodSelectors(`[` + bad + `, ` + good + `]`)
+		require.ErrorContains(t, err, "host /sys pod selector 0 "+bad, bad)
+		require.Len(t, selectors, 1, bad)
+		require.Equal(t, "app=nfd", selectors[0].String())
+	}
+	selectors, err := ParseHostSysPodSelectors(`[{"matchExpressions": [{"key": "tier", "operator": "Exists"}, {"key": "app", "operator": "NotIn", "values": ["x"]}]}]`)
+	require.NoError(t, err, "a negative term beside a positive one is bounded")
+	require.Len(t, selectors, 1)
+	selectors, err = ParseHostSysPodSelectors(`{"matchLabels": {"app": "nfd"}}`)
+	require.Error(t, err, "a single object is not a list")
+	require.Empty(t, selectors)
+	selectors, err = ParseHostSysPodSelectors("  ")
+	require.NoError(t, err)
+	require.Empty(t, selectors)
+}
+
+// An ignored selector takes nothing else with it: a labelled pod is still
+// selected, and so is one the remaining selector matches.
+func TestIgnoredPodSelectorKeepsTheOtherOptIns(t *testing.T) {
+	t.Parallel()
+	selectors, err := ParseHostSysPodSelectors(`[{"matchLabels": {}}, {"matchLabels": {"app": "nfd"}}]`)
+	require.Error(t, err)
+	cfg := DefaultConfig()
+	cfg.HostOverlayPath = "/var/lib/nvml-mock"
+	cfg.NodeNetworkSurfaces = true
+	cfg.HostSysPodSelectors = selectors
+	for name, labels := range map[string]map[string]string{
+		"labelled": {"nvml-mock.nvidia.com/host-sys": "true"},
+		"matched":  {"app": "nfd"},
+	} {
+		sel, _, skipped := decide(withDefaults(cfg), Container{Namespace: "default", PodLabels: labels, Mounts: []Mount{hostSys}})
+		require.True(t, !skipped && sel.hostSys, name)
+	}
+}

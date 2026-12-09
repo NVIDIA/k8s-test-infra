@@ -275,17 +275,46 @@ tests:
               fieldRef:
                 fieldPath: spec.nodeName
 
-  - it: should point MOCK_NVML_CONFIG at the mounted ConfigMap
+  # The node agent records Events on its own pod: it needs the pod's identity
+  # and, alone in the pod, an API token.
+  - it: should give the node agent its pod and a token of its own
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: POD_UID
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.uid
+      - contains:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          content:
+            name: node-agent-token
+            mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+            readOnly: true
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: node-agent-token
+            mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+            readOnly: true
+          any: true
+
+  - it: should point MOCK_NVML_CONFIG at the profile the agent stages
     # Without this env var, nvidia-smi run inside the daemonset pod (e.g.
     # `kubectl exec ds/nvml-mock -- nvidia-smi`) cannot locate the GPU
     # profile YAML and falls back to no-YAML defaults, surfacing as
-    # `[N/A]` for temperature / power.
+    # `[N/A]` for temperature / power. The staged profile, not the
+    # ConfigMap, so it shows the addresses workloads see.
     asserts:
       - contains:
           path: spec.template.spec.initContainers[0].env
           content:
             name: MOCK_NVML_CONFIG
-            value: /etc/nvml-mock/config.yaml
+            value: /var/lib/nvml-mock/driver/config/config.yaml
 
   - it: should override GPU_COUNT
     set:
@@ -1267,6 +1296,8 @@ tests:
         resyncInterval: null
         # Added after the resync interval, so absent too.
         containerRuntime: null
+        lldp: null
+        rdmaModules: null
       imex:
         binaries:
           download: null
@@ -1277,9 +1308,21 @@ tests:
       - notContains:
           path: spec.template.spec.initContainers[0].command
           content: --imex-download-timeout=
+      # The default gb300 has NIC slots: its two lldpd flags render from
+      # their defaults, never empty.
+      - contains:
+          path: spec.template.spec.initContainers[0].command
+          content: --lldpd-socket-group=0
+      # An absent rdmaModules loads the modules, as a fresh install does.
+      - contains:
+          path: spec.template.spec.initContainers[0].command
+          content: --load-rdma-modules
+      - contains:
+          path: spec.template.spec.initContainers[0].command
+          content: --stale-ports-path=/run/nvml-mock-stale/containers
       - lengthEqual:
           path: spec.template.spec.initContainers[0].command
-          count: 9
+          count: 13
 
   - it: should pass the IMEX download timeout to the node agent
     set:
@@ -1489,3 +1532,138 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: "values don't meet the specifications of the schema(s) in the following chart(s):\nnvml-mock:\n- at '/nodeAgent/kernelLog': additional properties 'enable' not allowed\n"
+
+  - it: keeps all alternative placement terms off labeled KWOK nodes
+    set:
+      kwok.enabled: true
+      controlPlane.enabled: true
+      affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms:
+        - matchExpressions: [{key: pool, operator: In, values: [blue]}]
+        - matchFields: [{key: metadata.name, operator: In, values: [worker]}]
+        - {}
+    asserts:
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms
+          value:
+            - matchExpressions:
+                - {key: pool, operator: In, values: [blue]}
+                - {key: mokka.nvidia.com/node-type, operator: NotIn, values: [KWOK]}
+            - matchFields: [{key: metadata.name, operator: In, values: [worker]}]
+              matchExpressions: [{key: mokka.nvidia.com/node-type, operator: NotIn, values: [KWOK]}]
+            - {}
+
+  # Helm reads numbers as floats; a large group must still render as an
+  # integer the flag parses.
+  - it: should render a large lldpd socket group as an integer
+    set:
+      gpu:
+        profile: gb300
+      nodeAgent:
+        lldp:
+          socketGroup: 1000650000
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers[0].command
+          content: --lldpd-socket-group=1000650000
+
+  # 4294967295 is -1 as a 32-bit group, which chown reads as "unchanged".
+  - it: should refuse an lldpd socket group past the largest group ID
+    set:
+      gpu:
+        profile: gb300
+      nodeAgent:
+        lldp:
+          socketGroup: 4294967295
+    asserts:
+      - failedTemplate: {}
+
+  - it: should mount the lldpd socket directory on a profile with NIC slots
+    set:
+      gpu:
+        profile: gb300
+      nodeAgent:
+        lldp:
+          socketGroup: 2001
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers[0].command
+          content: --lldpd-socket=/run/nvml-mock/lldpd/lldpd.socket
+      - contains:
+          path: spec.template.spec.initContainers[0].command
+          content: --lldpd-socket-group=2001
+      - contains:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          content:
+            name: lldpd-socket
+            mountPath: /run/nvml-mock/lldpd
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: lldpd-socket
+            hostPath:
+              path: /run/nvml-mock/lldpd
+              type: DirectoryOrCreate
+
+  - it: should not mount the lldpd socket directory on a profile without NIC slots
+    set:
+      gpu:
+        profile: h100
+    asserts:
+      - notContains:
+          path: spec.template.spec.initContainers[0].command
+          content: --lldpd-socket=/run/nvml-mock/lldpd/lldpd.socket
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: lldpd-socket
+            hostPath:
+              path: /run/nvml-mock/lldpd
+              type: DirectoryOrCreate
+
+  # With the gate off the agent runs no lldpd: nodes get no socket directory.
+  - it: should not mount the lldpd socket directory with NodeNetworkSurfaces off
+    set:
+      gpu:
+        profile: gb300
+      featureGates:
+        NodeNetworkSurfaces: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.initContainers[0].command
+          content: --lldpd-socket=/run/nvml-mock/lldpd/lldpd.socket
+      - notContains:
+          path: spec.template.spec.initContainers[0].command
+          content: --lldpd-socket-group=0
+      - notContains:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          content:
+            name: lldpd-socket
+            mountPath: /run/nvml-mock/lldpd
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: lldpd-socket
+            hostPath:
+              path: /run/nvml-mock/lldpd
+              type: DirectoryOrCreate
+
+  - it: should mount the lldpd socket directory with NRI off
+    set:
+      gpu:
+        profile: gb300
+      nri:
+        enabled: false
+    asserts:
+      # Without NRI the node agent is a regular container.
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: lldpd-socket
+            mountPath: /run/nvml-mock/lldpd
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: lldpd-socket
+            hostPath:
+              path: /run/nvml-mock/lldpd
+              type: DirectoryOrCreate

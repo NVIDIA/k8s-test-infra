@@ -25,6 +25,7 @@ explains why.
 | DCGM | 3.3.9 | `nvcr.io/nvidia/cloud-native/dcgm:3.3.9-1-ubuntu22.04` | Last version a manual container spike resolved; not run |
 | DCGM Exporter (standalone) | 3.3.9-3.6.1 | `nvcr.io/nvidia/k8s/dcgm-exporter:3.3.9-3.6.1-ubuntu22.04` | Last version a manual container spike resolved; not run |
 | DCGM Exporter (GPU Operator operand) | 4.7.0-4.9.0-distroless | from the `gpu-operator` v26.7.3 chart | Pinned by the chart; runs in CI |
+| rdma-core `rdma_topo` | v66.0 | `kernel-boot/rdma_topo` at its commit, checked by SHA-256 and run with the test host's `python3` | **Pinned** in `tests/e2e/rdma-topo.lock.json` + runs in CI (`e2e (gb300)`, `e2e (vrnvl72)`) |
 
 GPU Feature Discovery (GFD) is tested only as the GPU Operator's operand. A
 standalone GFD scenario duplicated that coverage without running in CI, and
@@ -36,6 +37,7 @@ was removed after
 ### Tested in CI
 - **Device Plugin** (standalone DaemonSet, `device-plugin-mock.yaml`): the pinned upstream `k8s-device-plugin:v0.18.2` discovers mock GPUs via NVML and registers the `nvidia.com/gpu` resource. Applied by `deployDevicePlugin`, which has two callers: `scenario_nri_test.go` (`e2e-nri`, 6 profiles) and `scenario_multi_node_test.go` (`e2e-multi-node`, in `BeforeAll`). Both run on every pipeline. The `e2e-nri` legs additionally assert MEP-0002 composition: a requesting pod sees exactly its allocated GPU, two pods on one node stay isolated, and the suppression rule is mutation-checked.
 - **DRA Driver** (Helm chart): discovers mock GPUs via NVML, publishes ResourceSlices, and schedules a pod with a ResourceClaim (`e2e-dra`, 6 profiles)
+- **rdma_topo** (`scenario_rdma_topo_test.go`): rdma-core's script lists each GB300 NIC with its Data Direct function and GPU from the node's rendered PCI tree (`e2e (gb300)`), and each vrnvl72 NUMA node with its GPUs and ConnectX-9 NICs (`e2e (vrnvl72)`)
 - **Node Feature Discovery** (Helm chart): derives the PCI vendor label from the feature file nvml-mock writes, not nvml-mock itself (`e2e-nfd`)
 - **GPU Operator** (Helm chart + values overlay): its own device plugin, GFD, dcgm-exporter and validator operands (`e2e-gpu-operator`, 6 profiles) — see the overlay section below
 - **vGPU** (`scenario_vgpu_test.go`): the stock `nvidia-smi` reads a vGPU host's types and running instances, and a licensed vGPU guest (`e2e-vgpu`, a100). The job installs the GPU Operator, whose GFD operand labels the guest node `nvidia.com/vgpu.*` from the PCI capability.

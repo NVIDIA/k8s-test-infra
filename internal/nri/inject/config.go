@@ -7,7 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/labels"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
 	"github.com/NVIDIA/k8s-test-infra/internal/imex"
+	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
 )
 
 const (
@@ -23,10 +27,6 @@ const (
 	// resolves against the host overlay path for the existence check and against
 	// the container overlay path for the injected MOCK_TOPOLOGY_CONFIG.
 	topologyRelPath = "topology/topology.yaml"
-	// ibRelPath is the node agent's rendered IB sysfs tree. It resolves against
-	// the host overlay path to check for staged HCAs and against the container
-	// overlay path for the injected MOCK_IB_ROOT.
-	ibRelPath = "ib"
 	// configRelPath holds the mock NVML config and, beside it, the overrides
 	// file runtime state is injected into. It is named once because the mount
 	// and the injected MOCK_NVML_CONFIG have to agree: the overrides the
@@ -77,6 +77,33 @@ type Config struct {
 	// brings the fabric along.
 	InfiniBandAnnotation string
 
+	// Host /sys — node daemons that read the node through a hostPath /sys
+	// and opt in get the simulated node there (MEP-0014). NodeNetworkSurfaces
+	// is the feature gate's value; the label and the pod selectors are the
+	// two ways a pod opts in.
+	NodeNetworkSurfaces bool
+	HostSysLabel        string
+	// HostSysPodSelectors select a pod as if it carried HostSysLabel, for
+	// daemons whose charts can't add it. HostSysLabel set to "false" still
+	// keeps a pod out.
+	HostSysPodSelectors []labels.Selector
+	// NodeSysfsPath is the node's /sys as this plugin sees it, through a
+	// hostPath volume of only its devices/virtual/net: its own /sys shows its
+	// pod's network namespace. The plugin checks there that a simulated
+	// port's interface exists before it mounts over the kernel's entry for
+	// it. Empty serves no port.
+	NodeSysfsPath string
+	// BootIDPath is the node's boot ID, which the kernel does not namespace.
+	// The plugin serves the merged /sys only from a layer the node agent
+	// marked ready in the current boot.
+	BootIDPath string
+	// OwnSysfsPath is the plugin's own /sys. Its devices/system is not
+	// namespaced, so it says whether the node's kernel has a NUMA tree to
+	// bind back over the merged /sys; a kernel built without NUMA has none.
+	// Its class/infiniband and class/infiniband_verbs exist whenever the
+	// node's do, which says whether each RDMA class can be stacked.
+	OwnSysfsPath string
+
 	// ComputeDomain topology — NodeName gives the mock NVML engine's per-node
 	// overlay its lookup key, so every mock GPU reports the node's clique and
 	// cluster UUID. Empty disables topology injection.
@@ -117,6 +144,10 @@ func DefaultConfig() Config {
 		ImexChannelHostPath:   filepath.Join(hostOverlay, imexChannelRelPath),
 
 		InfiniBandAnnotation: "nvml-mock.nvidia.com/infiniband",
+
+		HostSysLabel: "nvml-mock.nvidia.com/host-sys",
+		BootIDPath:   filepath.Join("/proc", syslayer.BootIDRelPath),
+		OwnSysfsPath: "/sys",
 	}
 }
 
@@ -133,6 +164,10 @@ func withDefaults(cfg Config) Config {
 	cfg.CDISpecHostPath = orDefault(cfg.CDISpecHostPath, defaults.CDISpecHostPath)
 	cfg.ImexChannelAnnotation = orDefault(cfg.ImexChannelAnnotation, defaults.ImexChannelAnnotation)
 	cfg.InfiniBandAnnotation = orDefault(cfg.InfiniBandAnnotation, defaults.InfiniBandAnnotation)
+	cfg.HostSysLabel = orDefault(cfg.HostSysLabel, defaults.HostSysLabel)
+	cfg.BootIDPath = orDefault(cfg.BootIDPath, defaults.BootIDPath)
+	cfg.OwnSysfsPath = orDefault(cfg.OwnSysfsPath, defaults.OwnSysfsPath)
+	cfg.HostOverlayPath = filepath.Clean(cfg.HostOverlayPath)
 
 	// Derived from the overlay roots, so they resolve against whatever those
 	// ended up being rather than against the packaged defaults.
@@ -172,3 +207,9 @@ func compact(items []string) []string {
 	}
 	return result
 }
+
+// ibRelPath is the node agent's rendered IB sysfs tree, which the node
+// records by its RDMA source. It resolves against the host overlay path to
+// check for staged HCAs and against the container overlay path for the
+// injected MOCK_IB_ROOT.
+func ibRelPath(cfg Config) string { return ibroot.RelPath(ibroot.Read(cfg.HostOverlayPath)) }

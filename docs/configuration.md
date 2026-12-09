@@ -132,6 +132,50 @@ device_defaults:
     used_bytes: 0
 ```
 
+#### Memory limits
+
+A GPU memory limit caps what the processes of one cgroup may allocate on one
+GPU. The NVIDIA Container Toolkit sets one from its container-creation hook when
+a container is given a share of a GPU's memory, by calling
+`nvmlDeviceSetMemoryLimits_v1` with the container's cgroup path, a soft limit
+and a hard limit. The mock records the limit in the
+[runtime override document](nvml-mock-ctl.md), like a power cap, so
+`nvmlDeviceGetMemoryLimits_v1` reads it back from any process on the node.
+
+The mock records limits and does not enforce them: no simulated allocation
+fails because of one, and `memory.used_bytes` is unaffected.
+
+| Call | Result |
+|------|--------|
+| Set, soft limit 0 and hard limit `NVML_DEVICE_MEMORY_LIMIT_MAX` | Clears the cgroup's limits |
+| Set, soft limit above the hard limit, or either above `memory.total_bytes` | `NVML_ERROR_INVALID_ARGUMENT`. A hard limit of `NVML_DEVICE_MEMORY_LIMIT_MAX` means no hard limit and is accepted |
+| Set, no config or an overrides file the mock cannot write | `NVML_SUCCESS` with a warning in the mock's log, and the limit is not recorded. The container toolkit's hook treats a failed set as fatal, and an unrecorded limit only loses the read-back |
+| Get, no limit recorded for that GPU and cgroup, or after a clear | `NVML_ERROR_NOT_FOUND` |
+| Either call on a MIG device handle | `NVML_ERROR_NOT_SUPPORTED` |
+
+`currentUsed` is the `used_memory_mib` of the device's
+[processes](#processes) whose `cgroup` is the queried cgroup or one nested
+below it. A process with no `cgroup` counts against no limit.
+
+The cgroup path is a key, not a file the mock opens, so a limit outlives its
+cgroup. Limits stay recorded until they are cleared through NVML or the GPU's
+overrides are dropped by a reset (`nvidia-smi -r`, or `nvml-mock-ctl reset`).
+
+A profile can also declare limits, for a reader that needs one without a
+toolkit to set it:
+
+```yaml
+device_defaults:
+  memory_limits:
+    /sys/fs/cgroup/kubepods.slice/pod-a/ctr-1:
+      soft_limit_bytes: 10737418240   # 10 GiB
+      hard_limit_bytes: 21474836480   # 20 GiB; omit for no hard limit
+```
+
+Limits declared under a [per-device override](#per-device-overrides) are added
+to the defaults cgroup by cgroup; a `null` entry removes a default one from that
+device.
+
 ### PCI/PCIe
 
 ```yaml
@@ -313,6 +357,9 @@ as on real hardware. Ada and later expose them as signed T.Limit offsets
 field IDs), which `nvidia-smi -q` renders as the "T.Limit" rows. Pre-Ada
 architectures report `NVML_ERROR_NOT_SUPPORTED` for both, so `nvidia-smi -q`
 falls back to the absolute `GPU Shutdown / Slowdown / Max Operating Temp` rows.
+The target follows the [optional feature support](#features-a-profile-leaves-out)
+rules. In `not_supported` profiles, threshold kinds without a modeled value return
+`NVML_ERROR_NOT_SUPPORTED`; legacy profiles retain the max-operating temperature.
 
 By default the T.Limit view is derived from the absolute thresholds, measured
 from the slowdown threshold. A real driver reports the two views separately and
@@ -497,7 +544,7 @@ supported.
 #### Tuning clocks at runtime
 
 The tuning commands write to the runtime override document, the same way
-[`nvidia-smi -pl`](#static-held-until-the-config-changes) does. Every process
+[`nvidia-smi -pl`](#static--held-until-the-config-changes) does. Every process
 on the node sees the result, and it holds until the matching reset command,
 `nvidia-smi -r`, or `nvml-mock-ctl reset`.
 
@@ -732,6 +779,36 @@ device_defaults:
       none: 0                           # banks with no capacity left
 ```
 
+### Bank remapper
+
+Rubin and later GPUs repair a failing DRAM bank by remapping it to a spare.
+`bank_remapper` is what `nvmlDeviceGetBankRemapperStatus_v1` reports, and what
+`nvidia-smi -q` renders under `Remapped Banks`. The same values are field IDs
+303–307 (`NVML_FI_DEV_ACTIVE_BANK_REMAPPINGS` through
+`NVML_FI_DEV_PENDING_BANK_REMAPPING`).
+
+```yaml
+device_defaults:
+  bank_remapper:
+    active_remappings: 0
+    inactive_remappings: 0
+    pending: false                      # a bank remap waits for the next reset
+    histogram:
+      max_spare_groups: 252             # bank groups with every spare left
+      no_spare_groups: 0                # bank groups with no spare left
+```
+
+- Architectures before Rubin report the bank remapper as unsupported, with or
+  without the block.
+- The call and its field IDs first appear in the `615` driver. On an older
+  profile the call answers `FUNCTION_NOT_FOUND`, and the fields `NOT_SUPPORTED`.
+- Leaving the block out reports nothing remapped, nothing pending and no
+  exhausted group, unless the profile sets
+  [`absent_features: not_supported`](#features-a-profile-leaves-out).
+- An injected `ecc_uncorrectable` failure queues a row remap, which
+  [`remapped_rows`](#remapped-rows) reports. It does not change the bank
+  remapper.
+
 ### Display
 
 ```yaml
@@ -785,9 +862,21 @@ captured tray reported. A `devices[]` entry can turn it on for one GPU.
 | `gpu_operation_mode` | `nvmlDeviceGetGpuOperationMode` |
 | `retired_pages` | `nvmlDeviceGetRetiredPages`, `nvmlDeviceGetRetiredPages_v2`, `nvmlDeviceGetRetiredPagesPendingStatus` |
 | `ecc.dram_encryption` | `nvmlDeviceGetDramEncryptionMode`, `nvmlDeviceSetDramEncryptionMode` |
+| `bank_remapper` | `nvmlDeviceGetBankRemapperStatus_v1` and field IDs 303–307, on Rubin and later |
 | `thermal.temperature_memory_c` | `nvmlDeviceGetTemperatureThreshold` for the memory maximum |
 | `thermal.target_temperature_c` | `nvmlDeviceGetTemperatureThreshold` for the acoustic thresholds (the target temperature and its range) |
+| `sparse_operation_mode` | Sparse operation mode through the internal export table |
 | none | `nvmlDeviceGetTemperatureThreshold` for the GPS threshold |
+
+An explicit `target_temperature_c: 0` declares the acoustic target, just as a
+nonzero value does. The current acoustic threshold returns the configured
+target for `not_supported` profiles. Legacy profiles retain the max-operating
+temperature even when a target is configured.
+`sparse_operation_mode: false` declares a supported, disabled mode; `true`
+enables it. A missing sparse mode returns `NOT_SUPPORTED` in strict profiles
+and the previous disabled response in legacy profiles. Per-device values
+override defaults, including explicit zero and false; a per-device thermal
+block replaces the default thermal block in full.
 
 With `accounting` disabled, `nvmlDeviceGetAccountingPids` lists no processes
 and `nvmlDeviceGetAccountingStats` answers `NOT_FOUND`, instead of
@@ -990,8 +1079,9 @@ PCI-derived ID.
 ### Processes
 
 `processes` drive the running-process queries, `nvmlDeviceGetProcessUtilization`,
-`nvmlDeviceGetProcessesUtilizationInfo` and the running records in
-[accounting](#accounting). The utilization fields
+`nvmlDeviceGetProcessesUtilizationInfo`, the running records in
+[accounting](#accounting) and the memory used against a cgroup's
+[memory limit](#memory-limits). The utilization fields
 (`sm_util`/`mem_util`/`enc_util`/`dec_util`, all percent) are reported for every
 process, whatever its type.
 
@@ -1026,6 +1116,7 @@ device_defaults:
       used_memory_mib: 1024
       sm_util: 75                     # SM (compute) utilization %
       mem_util: 40                    # memory-bandwidth utilization %
+      cgroup: /sys/fs/cgroup/kubepods.slice/pod-a/ctr-1   # charged to this cgroup's memory limit
     - pid: 5678
       type: "G"
       name: "ffmpeg"
@@ -1107,12 +1198,15 @@ is not read.
 `multi_node` marks a board whose NVLink domain spans nodes, as in a rack-scale
 NVLink system, as opposed to an NVLink fabric that stays on one baseboard, such
 as HGX H100 or B200. Of the shipped profiles, `gb200`, `gb300` and `vrnvl72`
-set it. On such a node the
-node agent stages the IMEX capability surface the DRA driver's ComputeDomain
-plugin reads: a substitute `/proc/devices` entry, the `fabric-imex-mgmt`
-capability file and the `channel0` device node, the only channel the driver of
-a real node creates on its own. The chart's `imex.deviceNumbers` values set
-their device majors; a major the node's kernel already gives to another driver
+set it.
+
+On every profile the node agent stages the IMEX capability surface a loaded
+NVIDIA kernel module registers on any node, which the DRA driver's ComputeDomain
+kubelet plugin reads at startup: a substitute `/proc/devices` entry and the
+`fabric-imex-mgmt` capability file. On a `multi_node` board it also stages the
+`channel0` device node, as a driver loaded with `NVreg_CreateImexChannel0=1`
+creates it, and the IMEX node software. The chart's `imex.deviceNumbers` values
+set the device majors; a major the node's kernel already gives to another driver
 is replaced by a free one from 384 to 511. A node whose surface cannot be
 staged stays ready without IMEX, and the node agent logs why.
 
@@ -1183,6 +1277,30 @@ by every other process on the node and outlives the writer. A node-wide write
 also clears the per-device records, which would otherwise outrank it. Inspect
 either with [`nvml-mock-ctl status`](nvml-mock-ctl.md#status--inspect-active-overrides).
 
+On `architecture: rubin`, a `scope: device` profile that also sets `fabric`
+answers `nvmlDeviceSetNvlinkBwModeAsync_v1` as well. It accepts the same modes
+as `nvmlDeviceSetNvlinkBwMode` and records the new mode at once. For the next
+two seconds, `nvmlDeviceGetGpuFabricInfo`, `nvmlDeviceGetGpuFabricInfoV` and
+`nvmlDeviceGetGpuFabricInfo_v4` report `NVML_GPU_FABRIC_STATE_IN_PROGRESS`
+instead of `COMPLETED`, so a caller that polls for completion sees the
+transition. A synchronous `nvmlDeviceSetNvlinkBwMode` in that window ends the
+transition at once, since that call returns only after the mode has changed.
+The call reports an
+`asyncPollTimeoutMs` of 5000. Earlier architectures answer
+`NVML_ERROR_NOT_SUPPORTED`.
+
+Rubin boards with NVLink also answer `nvmlDeviceGetNvLinkTelemetrySamples_v1`.
+Each requested link returns up to 32 raw TX or RX throughput samples, oldest
+first and 100 ms apart, ending at the moment of the call. The newest sample
+therefore equals the `NVML_FI_DEV_NVLINK_THROUGHPUT_RAW_TX` or `_RX` field
+value read at the same time. A `sampleCount` of
+0 asks for the supported depth (32). A link that is not up returns
+`NVML_ERROR_NOT_SUPPORTED` in its own slot. Earlier architectures answer
+`NVML_ERROR_NOT_SUPPORTED`.
+
+Both calls need a configured driver of `600` or newer. Of the shipped profiles,
+`vrnvl72` answers both.
+
 `firmware` fills the `Firmware Version:` rows that `nvlink --info` prints under
 `NVLE:`. Each value is `major:minor:subMinor` — the form `nvidia-smi` prints —
 so a line read off real hardware transfers to a profile unchanged:
@@ -1239,8 +1357,13 @@ whether the node can see the switch over PCIe at all:
 
 | `device_id` | Meaning | Profiles |
 |---|---|---|
-| set | Baseboard switch on the node's PCIe bus. Rendered into the PCI tree as a bridge, so `lspci` lists it beside the GPUs — see [NVSwitches on the PCI bus](helm-chart.md#nvswitches-on-the-pci-bus). | `a100`, `h100` |
-| unset | NVLink endpoint only. The node never enumerates it, which is how a rack-scale switch tray presents. | `gb200`, `gb300` |
+| set | Baseboard switch on the node's PCIe bus. Rendered into the PCI tree as a bridge, so `lspci` lists it beside the GPUs — see [NVSwitches on the PCI bus](helm-chart.md#nvswitches-on-the-pci-bus). `nvmlDeviceGetNvLinkRemotePciInfo` reports the switch's BDF, and auto-expanded switch links assign a distinct `remote_port` (NVML field 146) per link. | `a100`, `h100` |
+| unset | NVLink endpoint only. The node never enumerates it, which is how a rack-scale switch tray presents. `nvmlDeviceGetNvLinkRemotePciInfo` reports `FFFFFFFF:FF:FF.0` and the remote link id is `0`. | `gb200`, `gb300` |
+
+When authoring explicit per-device `links:` or `device_links[].links` entries
+instead of auto-expansion, an optional `remote_port` integer sets the far-end
+link id reported by NVML field 146 (`nvidia-smi nvlink -R`); omitting it
+reports port `0` on every link.
 
 ### NVLink error injection (per device)
 
@@ -1412,6 +1535,99 @@ clique is the one `clique_id` sets for every struct version.
 
 `nvidia-smi -q` from a 615 driver renders the list under `Fabric` → `Cliques`;
 the 580 binary does not know the block.
+
+## Confidential Computing
+
+Confidential Computing (CC, called CoCo in the mock's code and runtime keys)
+keeps a tenant's data unreadable to the host: GPU memory sits behind hardware
+firewalls, and data crossing PCIe is encrypted. It is one setting per host (a
+server, or a compute tray in a rack-scale system such as GB200 NVL72), covering
+every GPU in it, so a profile describes it once, in a top-level
+`confidential_compute` block, rather than per device:
+
+```yaml
+confidential_compute:
+  mode: "on"                          # off (default), on, devtools
+  multi_gpu_mode: none                # none (default), protected_pcie, nvle
+  cpu_caps: none                      # none (default), amd_sev, intel_tdx, amd_sev_snp, amd_snp_vtom
+  key_rotation_attacker_advantage: 60 # 50..65
+  unprotected_mem_kib: 0              # unprotected size every GPU reports with CC on
+```
+
+With the chart, non-empty `gpu.confidentialCompute` fields (`mode`,
+`multiGpuMode` and `cpuCaps`) overlay the profile's block.
+Omitted fields retain the profile's values; the node agent refuses the config
+when a GPU cannot honour it.
+
+A node is CC capable when every GPU is Hopper or newer. The loader refuses
+`mode` other than `off` or a `multi_gpu_mode` other than `none` on a node that
+is not. Protected PCIe requires Hopper and `mode: off`; it cannot run with
+CC `on` or `devtools`. NVLE requires Blackwell or newer and CC `on` or
+`devtools`: on Blackwell it is part of the CC feature, set with the CC mode,
+where Protected PCIe is a separate setting that switches CC off. The loader also refuses an attacker advantage outside 50..65 and an
+unprotected size larger than a GPU's framebuffer.
+
+`nvidia-smi conf-compute` is in the 615 `nvidia-smi` the image bundles, not in
+the 580.65.06 one the shipped profiles run. To drive it, put the node on a 615
+driver with the chart's `driverVersion: "615.71.09"` (or the profile's
+`system.driver_version`); the NVML calls answer on 580 as well.
+
+| `nvidia-smi conf-compute` | Not capable (A100, L40S, T4) | Capable, CC off | Capable, CC on |
+|---|---|---|---|
+| `-gg` GPU capabilities | none | `CC Capable` | `CC Capable` |
+| `-f` CC status, `-e`, `-d`, `-mgm` | `OFF` | `OFF`, environment unavailable | configured values; environment production, or simulation with `devtools` |
+| `-grs` / `-srs` ready state | not supported | `not-ready` / refused, unless Protected PCIe | read and write |
+| `-gkr` / `-skr` key rotation threshold | not supported | not supported | read and write |
+| `-gm` / `-sm` memory split | `0` / refused | `0` / refused | the profile's split, the whole framebuffer protected by default / accepted, changes nothing |
+
+nvidia-smi prints "No CC capable devices found" on a node whose GPUs predate
+Ampere, such as T4.
+
+**Protected PCIe.** `mode: off` with `multi_gpu_mode: protected_pcie` on
+Hopper models a node that protects traffic between GPUs without the CC feature: `-f` reads `OFF`,
+`-mgm` reports the mode, and the ready state starts `not-ready` and is read and
+written as with CC on. Key rotation and the memory split require the CC feature.
+
+**Ready state at boot.** The driver decides it, not the profile: `devtools`
+accepts work from boot, except with `multi_gpu_mode: nvle`, whose multi-GPU
+setup has to finish first. CC `on` starts not ready, so a tenant cannot skip
+attestation, and so does a node protecting multi-GPU traffic with CC off.
+`-srs` (`nvmlSystemSetConfComputeGpusReadyState`) moves it from there. The CC
+environment follows the mode the same way: unavailable while the CC feature is
+off, production with CC `on`, and simulation with `devtools`.
+
+**Revocation.** From driver 550, leaving the ready state is one-way: `-srs 0`
+on ready GPUs revokes CC work until the driver reloads. The ready state then
+reads `not-ready`, every later `-srs` fails with "Invalid Argument", and the
+threshold stays refused. `-srs 0` on GPUs that are not ready
+changes nothing. `nvml-mock-ctl reset --gpu all` stands in for the driver
+reload. Older drivers move the ready state both ways.
+
+The setters persist in the node's runtime override document, so a value one
+process writes is the one the next process reads: the ready state and the key
+rotation threshold, both for the whole node. While the GPUs are ready, the
+threshold refuses to move ("Resource not in correct state").
+`nvml-mock-ctl reset --gpu all` returns both to their boot values.
+
+**Memory split.** `-sm` (`nvmlDeviceSetConfComputeUnprotectedMemSize`)
+succeeds and changes nothing, as on the driver, whose handler only checks its
+locks at every branch from 535 to 615. `-gm` keeps reporting what the memory
+allocator holds, which the mock takes from the profile's `unprotected_mem_kib`:
+the whole framebuffer is protected by default.
+
+`nvmlDeviceGetConfComputeGpuAttestationReport` and
+`nvmlDeviceGetConfComputeGpuCertificate` answer while CC or Protected PCIe is
+on. Both return
+deterministic placeholder bytes derived from the GPU's UUID. The report opens
+with the SPDM 1.1 `GET_MEASUREMENTS` request it answers, as a real one does:
+the header `11 E0 01 FF`, the caller's nonce at byte offset 4, and slot 0, so a
+consumer can check that the report answers its request. The signed
+`MEASUREMENTS` response after it is placeholder bytes, and the chains are not
+real X.509, so attestation tooling that verifies signatures, such as NVIDIA's
+local GPU verifier, rejects them.
+
+The CC entry points need `system.driver_version` 535 or later; settings and
+key rotation need 550.
 
 ## Available GPU Profiles
 
@@ -1666,6 +1882,41 @@ not show this mode, so only an NVML consumer observes it.
 
 `nvmlDeviceGetPowerSource` reports AC power on every device.
 
+### Adaptive TGP Mode
+
+Adaptive TGP (total graphics power) Mode gives the two binned GPUs in one module
+tailored base power budgets. NVML documents it for Rubin and newer, but the
+captured VR NVL72 tray declines it, so a device has it only when it is Rubin or
+newer and its profile sets `power.adaptive_tgp.supported`. Without both,
+`nvmlDeviceGetAdaptiveTgpModeInfo_v1` and `nvmlDeviceSetAdaptiveTgpMode_v1`
+answer `NVML_ERROR_NOT_SUPPORTED`. Both also need `system.driver_version` 615 or
+later; an older driver does not export them.
+
+```yaml
+power:
+  default_limit_mw: 2100000
+  adaptive_tgp:
+    supported: true
+    requested: "disabled"        # in-band request; the setter writes it
+    allowed_by_admin: true       # out-of-band policy; default true
+    admin_override: false        # out-of-band override; default false
+    adjusted_limit_mw: 1900000   # default: power.default_limit_mw
+```
+
+| Field | Reported as | Source |
+| --- | --- | --- |
+| `requested` | `inBandEnableRequest` | profile, then `nvmlDeviceSetAdaptiveTgpMode_v1` |
+| `allowed_by_admin` | `featureAllowedByAdmin` | profile only |
+| `admin_override` | `adminOverrideEnabled` | profile only |
+| — | `enablementStatus` | enabled when allowed, and either requested or overridden |
+| `adjusted_limit_mw` | `adjustedLimitMw` | profile; 0 unless `enablementStatus` is enabled |
+
+The setter accepts `NVML_FEATURE_ENABLED` or `NVML_FEATURE_DISABLED` and refuses
+any other value with `NVML_ERROR_INVALID_ARGUMENT`. Like the power limit, it
+writes the request to the runtime override document, so other processes read it
+back. Only the reported state is simulated: the feature does not change the
+enforced power limit.
+
 ### Deliberately fixed
 
 **Profiling metrics (`DCGM_FI_PROF_*`).** DCGM reads these on Hopper+ through the
@@ -1700,16 +1951,14 @@ percentages, while PCIe and NVLink throughput are its slice share of the
 board's: a `1g` instance on a seven-slice board reports one seventh of the
 board's PCIe rate.
 
-**Conf Compute protected memory.** The `Conf Compute Protected Memory Usage`
-block of `nvidia-smi -q` reports `0 MiB` for Total, Used and Free on every
-profile, and there is no key to change it. Nothing partitions protected memory
-until Confidential Compute mode is switched on, which the mock does not model
-(see issue #377), and NVML reports `0 MiB` rather than an unsupported query
-whether or not the part could do CC: every board in
-`tests/e2e/go/assertions/nvidiasmi/testdata/hardware` reports it that way,
-including A100, L40S and T4. A profile pinned to a driver older than `525` is the
-one exception — the CC APIs did not exist yet, so the rows read `N/A`, as they do
-on real hardware of that vintage.
+**CC protected memory.** With Confidential Computing off — every
+shipped profile — the `Conf Compute Protected Memory Usage` block of
+`nvidia-smi -q` reports `0 MiB` for Total, Used and Free. NVML reports `0 MiB`
+rather than an unsupported query whether or not the part could do CC: every
+board in `tests/e2e/go/assertions/nvidiasmi/testdata/hardware` reports it that
+way, including A100, L40S and T4. A profile pinned to a driver older than `525`
+reads `N/A`, as real hardware of that vintage does. Switching CC on splits the
+framebuffer instead; see [Confidential Computing](#confidential-computing).
 
 **Board diagnostics.** No key changes these answers. Wherever `nvidia-smi -q`
 renders one, it matches the hardware captures of a freshly loaded driver:
@@ -1727,7 +1976,7 @@ apart, and every one of them carries the current reading of the matching
 getter: power draw, GPU and memory utilization, the graphics and memory clocks,
 and encoder, decoder, JPEG and OFA utilization. The mock keeps no history, so
 the minimum, maximum and average over the window all equal the current value,
-even under [dynamic metrics](#simulated-changes-between-calls). Timestamps
+even under [dynamic metrics](#simulated--changes-between-calls). Timestamps
 sit on a fixed one-second grid, so a poller that passes back the last
 timestamp it saw gets only the samples taken since, and `NVML_ERROR_NOT_FOUND`
 when there are none. On a GPU with MIG enabled, the GPU, memory, encoder and

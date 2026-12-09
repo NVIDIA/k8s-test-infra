@@ -129,6 +129,46 @@ func TestDiffComparesBoardFieldValues(t *testing.T) {
 	require.Equal(t, retDiffers, got[field(nvml.FI_DEV_MEMORY_TEMP)], "a reading's support is still compared")
 }
 
+// A bank remapped so far is a reading, as a remapped row is; the spare capacity
+// the histogram reports describes the board, as GetRowRemapperHistogram does.
+func TestDiffSplitsTheBankRemapper(t *testing.T) {
+	t.Parallel()
+	status := func(active, inactive, pending, maxSpare, noSpare int) call {
+		return ok(map[string]any{
+			"ActiveRemappings": active, "InactiveRemappings": inactive, "BPending": pending,
+			"Histogram": map[string]any{"MaxSpareGroupCount": maxSpare, "NoSpareGroupCount": noSpare},
+		})
+	}
+	field := func(id int) string { return fmt.Sprintf("GetFieldValues(id=%d)", id) }
+	value := func(v string) call { return ok(map[string]any{"valueType": 1, "value": v}) }
+	live := []int{nvml.FI_DEV_ACTIVE_BANK_REMAPPINGS, nvml.FI_DEV_INACTIVE_BANK_REMAPPINGS, nvml.FI_DEV_PENDING_BANK_REMAPPING}
+	board := []int{nvml.FI_DEV_BANK_REMAPPER_HISTOGRAM_MAX, nvml.FI_DEV_BANK_REMAPPER_HISTOGRAM_NONE}
+
+	hw := map[string]call{"GetBankRemapperStatus_v1": status(3, 1, 1, 250, 2)}
+	mock := map[string]call{"GetBankRemapperStatus_v1": status(0, 0, 0, 250, 2)}
+	for _, id := range append(live, board...) {
+		hw[field(id)] = value("0300000000000000")
+		mock[field(id)] = value("0000000000000000")
+	}
+
+	got := verdicts(t, hw, mock)
+	require.Equal(t, match, got["GetBankRemapperStatus_v1"], "only the remap counts and the pending flag differ")
+	for _, id := range live {
+		require.Equal(t, ignoredValue, got[field(id)], "field %d is a reading", id)
+	}
+	for _, id := range board {
+		require.Equal(t, valueDiffers, got[field(id)], "field %d describes the board", id)
+	}
+
+	var out bytes.Buffer
+	report(&out, compare(dumpOf(hw), dumpOf(mock), regexp.MustCompile(defaultIgnore)), 10)
+	require.Contains(t, out.String(), "GetBankRemapperStatus_v1.ActiveRemappings real=3 mock=0",
+		"the report names each count left out")
+
+	mock["GetBankRemapperStatus_v1"] = status(3, 1, 1, 252, 0)
+	require.Equal(t, valueDiffers, verdicts(t, hw, mock)["GetBankRemapperStatus_v1"], "the histogram is compared")
+}
+
 // The ranges are written with go-nvml's names, so a header that renumbers a
 // field moves the range with it; a range that no longer runs upwards, or that
 // overlaps the next, means the header changed shape under it.
@@ -149,13 +189,13 @@ func TestReportNamesEveryValueLeftOut(t *testing.T) {
 		"GetCpuAffinity(8)": ok([]any{uint64(1<<64 - 1)}),
 		"GetMemoryInfo_v2":  ok(map[string]any{"Free": 7, "Used": 1, "Reserved": 2, "Total": 10, "Version": 33554472}),
 		"GetBrand":          ok(14),
-		"GetTemperature(0)": call{Ret: "ERROR_NOT_SUPPORTED"},
+		"GetTemperature(0)": {Ret: "ERROR_NOT_SUPPORTED"},
 	})
 	mock := dumpOf(map[string]call{
 		"GetCpuAffinity(8)": ok([]any{uint64(1023)}),
 		"GetMemoryInfo_v2":  ok(map[string]any{"Free": 8, "Used": 0, "Reserved": 2, "Total": 10, "Version": 33554472}),
 		"GetBrand":          ok(14),
-		"GetTemperature(0)": call{Ret: "ERROR_NOT_SUPPORTED"},
+		"GetTemperature(0)": {Ret: "ERROR_NOT_SUPPORTED"},
 	})
 
 	var out bytes.Buffer

@@ -48,6 +48,7 @@ func newCLI() *cli.Command {
 			gpuFlags(defaults),
 			infiniBandFlags(defaults),
 			imexChannelFlags(defaults),
+			hostSysFlags(defaults),
 		),
 		Action: run,
 	}
@@ -248,6 +249,34 @@ func imexChannelFlags(defaults nri.Config) []cli.Flag {
 	}
 }
 
+// hostSysFlags decide which node daemons that mount the node's /sys get the
+// simulated node there (MEP-0014). The NodeNetworkSurfaces gate turns it off.
+func hostSysFlags(defaults nri.Config) []cli.Flag {
+	return []cli.Flag{
+		&cli.StringFlag{
+			Name:    "host-sys-label",
+			Value:   defaults.Inject.HostSysLabel,
+			Sources: cli.EnvVars("MOKKA_NRI_HOST_SYS_LABEL"),
+			Usage:   "pod label key; value true selects a container that mounts the node's /sys for the simulated node",
+		},
+		&cli.StringFlag{
+			Name:    "node-sysfs-path",
+			Sources: cli.EnvVars("MOKKA_NRI_NODE_SYSFS_PATH"),
+			Usage:   "the node's /sys, mounted into this container through a hostPath, where the plugin checks that a simulated port's interface exists before serving it; empty serves no port",
+		},
+		&cli.StringFlag{
+			Name:    "stale-ports-path",
+			Sources: cli.EnvVars("MOKKA_NRI_STALE_PORTS_PATH"),
+			Usage:   "file where the plugin lists, for the node agent's Warning Event, the running containers that need a restart to see their re-created ports; empty lists none",
+		},
+		&cli.StringFlag{
+			Name:    "host-sys-pod-selectors",
+			Sources: cli.EnvVars("MOKKA_NRI_HOST_SYS_POD_SELECTORS"),
+			Usage:   "JSON list of Kubernetes label selectors; a pod matching any of them is selected as if it carried the host-sys label",
+		},
+	}
+}
+
 // configFrom reads the parsed flags. Paths left empty here are derived from the
 // overlay roots by inject.Config's own defaulting, so the CLI does not have to
 // repeat that arithmetic.
@@ -260,6 +289,10 @@ func configFrom(cmd *cli.Command) (nri.Config, error) {
 		return nri.Config{}, err
 	}
 
+	// Fail open: a selector that does not parse is ignored and reported,
+	// rather than stopping GPU injection on the node.
+	selectors, invalidSelectors := inject.ParseHostSysPodSelectors(cmd.String("host-sys-pod-selectors"))
+
 	memoryNodes := ""
 	if cmd.Bool("numa-memory-simulation") {
 		memoryNodes, err = nri.KernelMemoryNodes()
@@ -268,12 +301,14 @@ func configFrom(cmd *cli.Command) (nri.Config, error) {
 		}
 	}
 	return nri.Config{
-		MemoryNodes:     memoryNodes,
-		SocketPath:      cmd.String("socket-path"),
-		PluginName:      cmd.String("plugin-name"),
-		PluginIndex:     cmd.String("plugin-index"),
-		AgentStagedURL:  cmd.String("agent-staged-url"),
-		StagingLockPath: cmd.String("staging-lock-path"),
+		MemoryNodes:                memoryNodes,
+		SocketPath:                 cmd.String("socket-path"),
+		PluginName:                 cmd.String("plugin-name"),
+		PluginIndex:                cmd.String("plugin-index"),
+		AgentStagedURL:             cmd.String("agent-staged-url"),
+		StagingLockPath:            cmd.String("staging-lock-path"),
+		StalePortsPath:             cmd.String("stale-ports-path"),
+		InvalidHostSysPodSelectors: invalidSelectors,
 		Inject: inject.Config{
 			HostOverlayPath:       cmd.String("overlay-host-path"),
 			ContainerOverlayPath:  cmd.String("overlay-mount-path"),
@@ -291,6 +326,10 @@ func configFrom(cmd *cli.Command) (nri.Config, error) {
 			InfiniBandAnnotation:  cmd.String("infiniband-annotation"),
 			ExcludedNamespaces:    cmd.StringSlice("excluded-namespaces"),
 			Shims:                 cmd.StringSlice("ld-preload-shims"),
+			NodeNetworkSurfaces:   features.Enabled(features.NodeNetworkSurfaces),
+			HostSysLabel:          cmd.String("host-sys-label"),
+			NodeSysfsPath:         cmd.String("node-sysfs-path"),
+			HostSysPodSelectors:   selectors,
 		},
 	}, nil
 }
@@ -318,6 +357,9 @@ func run(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	if err := cfg.InvalidHostSysPodSelectors; err != nil {
+		logger.Warn("ignoring invalid host /sys pod selectors", zap.Error(err))
+	}
 
 	logger.Info("starting nri plugin",
 		zap.String("overlay_host_path", cfg.Inject.HostOverlayPath),
@@ -325,7 +367,15 @@ func run(ctx context.Context, cmd *cli.Command) error {
 		zap.String("device_injection_mode", string(cfg.Inject.DeviceInjectionMode)),
 		zap.String("cdi_spec_host_path", cfg.Inject.CDISpecHostPath),
 		zap.Strings("excluded_namespaces", cfg.Inject.ExcludedNamespaces),
+		zap.Bool("node_network_surfaces", cfg.Inject.NodeNetworkSurfaces),
+		zap.String("host_sys_label", cfg.Inject.HostSysLabel),
+		zap.String("node_sysfs_path", cfg.Inject.NodeSysfsPath),
+		zap.Stringers("host_sys_pod_selectors", cfg.Inject.HostSysPodSelectors),
 	)
+	if cfg.Inject.NodeNetworkSurfaces && cfg.Inject.NodeSysfsPath == "" {
+		// The chart leaves it unset on GPU-only nodes, which have no ports.
+		logger.Info("--node-sysfs-path is empty, so selected containers get no simulated port; the chart sets it on nodes whose profile declares NIC slots")
+	}
 
 	signalCtx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()

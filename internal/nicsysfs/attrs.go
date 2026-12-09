@@ -1,0 +1,164 @@
+// Copyright 2026 NVIDIA CORPORATION
+// SPDX-License-Identifier: Apache-2.0
+
+package nicsysfs
+
+import (
+	"fmt"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strconv"
+
+	"github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
+	"github.com/NVIDIA/k8s-test-infra/internal/nic/declaration"
+	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+)
+
+// file is one attribute of an entry and its boot value, relative to the
+// entry's directory. Whether it is a runtime file is RuntimeOwned's call.
+type file struct {
+	rel   string
+	value string
+}
+
+// gidTableLen is how many GID table entries each port shows. A kernel shows
+// the whole table, unused entries as zeros, so a run-time writer adds a GID by
+// writing an entry that already exists. The device's real gid_tbl_len comes
+// from the NIC catalog with #1435.
+const gidTableLen = 8
+
+const zeroGID = "0000:0000:0000:0000:0000:0000:0000:0000"
+
+// portGbps is a port's rate in Gb/s: its width times its lane rate, as the
+// kernel reports it. A lane speed the declaration doesn't know rates 0.
+func portGbps(width int, speed v1alpha1.LaneSpeed) float64 {
+	lane, _ := declaration.LaneGbps(speed)
+	return float64(width) * lane
+}
+
+// The counters a NIC monitor reads; all start at zero.
+var (
+	portCounters = []string{
+		"port_xmit_data", "port_rcv_data", "port_xmit_packets", "port_rcv_packets",
+		"port_xmit_discards", "port_rcv_errors", "symbol_error", "link_error_recovery",
+		"link_downed", "port_rcv_remote_physical_errors", "port_rcv_switch_relay_errors",
+		"local_link_integrity_errors", "excessive_buffer_overrun_errors",
+		"VL15_dropped", "port_xmit_constraint_errors", "port_rcv_constraint_errors",
+		"port_xmit_wait",
+	}
+	hwCounters = []string{
+		"implied_nak_seq_err", "local_ack_timeout_err", "out_of_sequence",
+		"packet_seq_err", "rnr_nak_retry_err", "roce_slow_restart",
+	}
+)
+
+// verbsFiles are the attributes of verbs device n, which serves d: its RDMA
+// device, the uverbs ABI, and the character device's number, which
+// libibverbs opens by.
+func verbsFiles(n int, d *nicstate.RDMADevice) []file {
+	return []file{
+		{rel: "ibdev", value: d.Name},
+		{rel: "abi_version", value: "1"},
+		{rel: "dev", value: fmt.Sprintf("231:%d", 192+n)},
+	}
+}
+
+// rdmaFiles are an RDMA device's attributes at boot: identity from the
+// state, each port as the driver brings it up, before a subnet manager or an
+// address assignment changes anything.
+func rdmaFiles(d *nicstate.RDMADevice, host string) []file {
+	desc := ""
+	if host != "" {
+		desc = host + " " + d.Name
+	}
+	files := []file{
+		{rel: "node_desc", value: desc},
+		{rel: "node_type", value: d.NodeType},
+		{rel: "node_guid", value: d.NodeGUID},
+		{rel: "sys_image_guid", value: d.SystemImageGUID},
+	}
+	for _, k := range slices.Sorted(maps.Keys(d.Attributes)) {
+		files = append(files, file{rel: k, value: d.Attributes[k]})
+	}
+	for _, p := range d.Ports {
+		port := filepath.Join("ports", strconv.Itoa(p.Number))
+		at := func(rel string) string { return filepath.Join(port, rel) }
+		layer := nicstate.LinkLayerEthernet
+		if p.Technology == v1alpha1.NICTechnologyIB {
+			layer = nicstate.LinkLayerInfiniBand
+		}
+		files = append(files,
+			file{rel: at("link_layer"), value: layer},
+			file{rel: at("rate"), value: fmt.Sprintf("%s Gb/sec (%dX %s)", strconv.FormatFloat(portGbps(int(p.Width), p.LaneSpeed), 'f', -1, 64), p.Width, p.LaneSpeed)},
+			file{rel: at("cap_mask"), value: p.CapMask},
+			// Initial port state; M4 (#1457) makes these run-time values.
+			file{rel: at("state"), value: "4: ACTIVE"},
+			file{rel: at("phys_state"), value: "5: LinkUp"},
+			file{rel: at("pkeys/0"), value: "0xffff"},
+			// Subnet manager values: a port boots without them.
+			file{rel: at("lid"), value: "0x0"},
+			file{rel: at("sm_lid"), value: "0x0"},
+			file{rel: at("sm_sl"), value: "0"},
+			file{rel: at("lid_mask_count"), value: strconv.Itoa(int(p.LMC))},
+		)
+		gids := map[int]nicstate.GID{}
+		for _, g := range p.GIDs {
+			gids[g.Index] = g
+		}
+		for i := range gidTableLen {
+			g, ok := gids[i]
+			addr := zeroGID
+			if ok {
+				addr = g.Address
+			}
+			files = append(files,
+				file{rel: at(fmt.Sprintf("gids/%d", i)), value: addr},
+				file{rel: at(fmt.Sprintf("gid_attrs/types/%d", i)), value: g.Type},
+				file{rel: at(fmt.Sprintf("gid_attrs/ndevs/%d", i)), value: g.Netdev},
+			)
+		}
+		for _, c := range portCounters {
+			files = append(files, file{rel: at("counters/" + c), value: "0"})
+		}
+		for _, c := range hwCounters {
+			files = append(files, file{rel: at("hw_counters/" + c), value: "0"})
+		}
+	}
+	return files
+}
+
+// netdevFiles are a netdev's attributes at boot.
+func netdevFiles(n *nicstate.Netdev) []file {
+	// The driver's default MTUs: Ethernet's, and IPoIB's datagram mode on a
+	// 2048-byte IB MTU.
+	typ, mtu := "1", "1500"
+	if n.LinkLayer == nicstate.LinkLayerInfiniBand {
+		typ, mtu = "32", "2044"
+	}
+	files := []file{
+		{rel: "address", value: n.Address},
+		{rel: "type", value: typ},
+		{rel: "mtu", value: mtu},
+		{rel: "duplex", value: "full"},
+		{rel: "dev_id", value: "0x0"},
+		{rel: "dev_port", value: strconv.Itoa(int(n.DevPort))},
+		{rel: "speed", value: strconv.Itoa(int(portGbps(int(n.Width), n.LaneSpeed) * 1000))},
+		{rel: "operstate", value: "up"},
+		{rel: "carrier", value: "1"},
+		{rel: "carrier_changes", value: "0"},
+	}
+	if n.PhysPortName != "" {
+		files = append(files, file{rel: "phys_port_name", value: n.PhysPortName})
+	}
+	if n.SwitchID != "" {
+		files = append(files, file{rel: "phys_switch_id", value: n.SwitchID})
+	}
+	for _, c := range []string{
+		"rx_bytes", "rx_packets", "rx_errors", "rx_dropped", "rx_crc_errors", "rx_missed_errors",
+		"tx_bytes", "tx_packets", "tx_errors", "tx_dropped", "tx_carrier_errors",
+	} {
+		files = append(files, file{rel: "statistics/" + c, value: "0"})
+	}
+	return files
+}

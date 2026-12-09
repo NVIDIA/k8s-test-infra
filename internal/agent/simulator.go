@@ -3,9 +3,7 @@
 
 package agent
 
-import (
-	"context"
-)
+import "context"
 
 // Simulator owns one simulated component's reconciliation lifecycle.
 // Stage and Discard are exact inverses.
@@ -20,6 +18,13 @@ type Simulator interface {
 	Ready() bool
 }
 
+// Reasoner is an optional Simulator that serves less than its state asks for
+// without failing: Readiness keeps the component's OK and shows the reason.
+// Empty means nothing to report.
+type Reasoner interface {
+	Reason() string
+}
+
 // StagePreparer is an optional host transition that must finish before any
 // simulator stages files. Calls run in order under the staging lock.
 // State enrichment remains read-only; this step may restore previous host state.
@@ -29,7 +34,7 @@ type StagePreparer interface {
 
 // Applier is implemented by simulators whose staged artifacts something outside
 // the node acts on (containerd, NFD, the GPU Operator validator).
-// Only gpudriver, pcibus, and cri implement this interface.
+// gpudriver, pcibus, cri, numa and sysoverlay implement this interface.
 type Applier interface {
 	// Apply publishes artifacts after all Stage calls have completed (barrier).
 	Apply(ctx context.Context, state *State) error
@@ -48,6 +53,15 @@ type Daemon interface {
 	// Reload delivers later States to the running daemon, so a profile edit
 	// applies without a pod restart. No-op for daemons holding no staged state.
 	Reload(ctx context.Context, state *State) error
+}
+
+// DaemonStarter is an optional part of a Daemon: Start runs once, on the Stage
+// barrier of the first successful reconcile, before Run is launched and before
+// the Apply wave, as Reload does on later reconciles. A daemon does there what
+// appliers must see on the first reconcile too, which Run, on its own
+// goroutine, can't promise. Start must not block.
+type DaemonStarter interface {
+	Start(ctx context.Context, state *State) error
 }
 
 // Requeuer is implemented by simulators whose Stage publishes work they finish

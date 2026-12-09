@@ -6,14 +6,15 @@ package numa
 
 import (
 	"fmt"
-	"github.com/NVIDIA/k8s-test-infra/internal/agent"
-	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
-	"github.com/NVIDIA/k8s-test-infra/internal/cpulist"
-	"github.com/NVIDIA/k8s-test-infra/internal/fsutil"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/agent"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
+	"github.com/NVIDIA/k8s-test-infra/internal/cpulist"
+	"github.com/NVIDIA/k8s-test-infra/internal/fsutil"
 )
 
 // Render owns a separate tree, outside the PCI renderer's pruning scope.

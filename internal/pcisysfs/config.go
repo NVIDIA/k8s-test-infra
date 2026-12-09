@@ -23,6 +23,36 @@ type PCI struct {
 	// Feature Discovery detects a vGPU. It comes from the virtualization
 	// block, not the PCI identity, so it is never read from YAML.
 	VGPUHostDriver *VGPUHostDriver `json:"-" yaml:"-"`
+
+	// The fields below place and describe functions in a PCIe hierarchy.
+	// Parent applies to any function, GPUs included; Bridge and VPD describe
+	// root ports, NIC switch ports and NIC functions. None is read from YAML.
+
+	// Parent is the address of the bridge the function sits below, in the
+	// same root complex; empty puts it on the root complex's root bus.
+	Parent string `json:"-" yaml:"-"`
+	// Bridge gives the function a type 1 (PCI-to-PCI bridge) config header,
+	// whose bus numbers the renderer derives from the functions below it.
+	Bridge bool `json:"-" yaml:"-"`
+	// VPD is the function's vital product data in PCI VPD format, served in
+	// a vpd file only root can read, as the kernel does; nil for none. See
+	// EncodeVPD.
+	VPD []byte `json:"-" yaml:"-"`
+
+	// Revision is the PCI revision ID.
+	Revision uint8 `json:"-" yaml:"-"`
+	// Driver is the kernel driver bound to the function. Empty binds a GPU
+	// (class 0 or PCIClass3DController) to nvidia and anything else to none.
+	Driver string `json:"-" yaml:"-"`
+	// NUMANode, when set, replaces the root complex's NUMA node: a NIC
+	// declared without proximity information (-1) shows -1 even in a root
+	// complex whose GPU knows its node.
+	NUMANode *int `json:"-" yaml:"-"`
+	// Declared renders the IDs and class as given, zeros included. Without
+	// it a zero takes a GPU's default (NVIDIA, the vendor as subsystem
+	// vendor, a 3D controller); a NIC function declares all of them, and an
+	// undeclared subsystem is 0000:0000 on real hardware too.
+	Declared bool `json:"-" yaml:"-"`
 }
 
 // VGPUHostDriver is the host driver a vGPU guest's config space advertises.

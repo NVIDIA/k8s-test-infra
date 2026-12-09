@@ -27,6 +27,7 @@ package mockctl
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/engine"
 )
@@ -113,6 +114,18 @@ func powerSmoothingPatch(fields map[string]any) map[string]any {
 	return map[string]any{"power": map[string]any{"smoothing": fields}}
 }
 
+// SetAdaptiveTGPRequest persists the in-band Adaptive TGP Mode request
+// nvmlDeviceSetAdaptiveTgpMode_v1 applied. The administrator policy stays the
+// profile's.
+func SetAdaptiveTGPRequest(path string, index int, enabled bool) error {
+	return mutateDevice(path, func(d *Doc) error {
+		d.SetFields(Target{Index: index}, map[string]any{
+			"power": map[string]any{"adaptive_tgp": map[string]any{"requested": enableState(enabled)}},
+		})
+		return nil
+	})
+}
+
 // SetAccountingMode persists whether per-process accounting is enabled on one
 // device. Disabling also records an empty terminated list, because turning
 // accounting off clears every record the driver held.
@@ -152,10 +165,46 @@ func SetEccModePending(path string, index int, enabled bool) error {
 	})
 }
 
+// SetCoCoGpusReady persists the Confidential Compute GPUs ready state
+// nvmlSystemSetConfComputeGpusReadyState applied. It is node-wide, so it lands
+// in the `all:` bucket the system getter reads.
+//
+// With revokes set, clearing a ready state revokes the GPUs instead, and once
+// revoked every write refuses with engine.ErrCoCoGpusRevoked. Both are judged
+// under the write's lock, as cocoGpusReady judges the ready state.
+func SetCoCoGpusReady(path string, ready, profileReady, revokes bool) error {
+	return mutateDevice(path, func(d *Doc) error {
+		if cocoGpusRevoked(d) {
+			return engine.ErrCoCoGpusRevoked
+		}
+		fields := map[string]any{cocoGpusReadyKey: ready}
+		if !ready && revokes && cocoGpusReady(d, profileReady) {
+			fields[cocoGpusRevokedKey] = true
+		}
+		d.SetFields(Target{All: true}, fields)
+		return nil
+	})
+}
+
 // ClearEccErrorCounts persists the zeroing of one scope of ECC counters.
 func ClearEccErrorCounts(path string, index int, scope engine.EccCounterScope) error {
 	return mutateDevice(path, func(d *Doc) error {
 		d.SetFields(Target{Index: index}, engine.EccClearPatch(scope))
+		return nil
+	})
+}
+
+// SetCoCoKeyRotationThreshold persists the key rotation attacker
+// advantage nvmlSystemSetConfComputeKeyRotationThresholdInfo applied, in the
+// `all:` bucket for the same reason as the ready state. It refuses with
+// engine.ErrCoCoGpusReady while the GPUs are ready; see
+// cocoGpusReady.
+func SetCoCoKeyRotationThreshold(path string, advantage uint64, profileReady bool) error {
+	return mutateDevice(path, func(d *Doc) error {
+		if cocoGpusReady(d, profileReady) || cocoGpusRevoked(d) {
+			return engine.ErrCoCoGpusReady
+		}
+		d.SetFields(Target{All: true}, map[string]any{cocoKeyRotationKey: advantage})
 		return nil
 	})
 }
@@ -167,6 +216,41 @@ func SetDramEncryptionPending(path string, index int, enabled bool) error {
 		d.SetFields(Target{Index: index}, map[string]any{
 			"ecc": map[string]any{"dram_encryption": map[string]any{"mode_pending": enableState(enabled)}},
 		})
+		return nil
+	})
+}
+
+// Override keys of the node-wide Confidential Compute state.
+const (
+	cocoGpusReadyKey   = "coco_gpus_ready"
+	cocoGpusRevokedKey = "coco_gpus_revoked"
+	cocoKeyRotationKey = "coco_key_rotation_attacker_advantage"
+)
+
+// cocoGpusReady reports whether the GPUs are accepting work, read from
+// the document under the caller's lock: the recorded ready state, or the
+// profile's when none is recorded. The engine has already checked a cached
+// snapshot, but another process may have made the GPUs ready since, and only
+// a decision made under the lock that commits the write is current.
+func cocoGpusReady(d *Doc, profileReady bool) bool {
+	if v, ok := d.All[cocoGpusReadyKey].(bool); ok {
+		return v
+	}
+	return profileReady
+}
+
+// cocoGpusRevoked reports whether the GPUs were revoked, read from the
+// document under the caller's lock.
+func cocoGpusRevoked(d *Doc) bool {
+	v, _ := d.All[cocoGpusRevokedKey].(bool)
+	return v
+}
+
+// SetMemoryLimit persists the GPU memory limit nvmlDeviceSetMemoryLimits_v1
+// applied to one cgroup on one device. A nil limit is the clear.
+func SetMemoryLimit(path string, index int, namespace string, limit *engine.MemoryLimitConfig) error {
+	return mutateDevice(path, func(d *Doc) error {
+		d.SetFields(Target{Index: index}, engine.MemoryLimitPatch(namespace, limit))
 		return nil
 	})
 }
@@ -219,12 +303,39 @@ func UpdateWorkloadProfiles(
 // state has nothing to do with this API.
 func SetNvlinkBwMode(path string, index int, mode uint8, allDevices bool) error {
 	return mutateDevice(path, func(d *Doc) error {
+		// A synchronous set returns once the mode has changed, so it
+		// supersedes an async set still settling rather than leaving the
+		// fabric announcing that set's transition.
 		if allDevices {
 			d.ClearDeviceField(nvlinkBwModeKey)
+			d.ClearDeviceField(nvlinkBwModeSettleAtKey)
+		} else {
+			d.ClearField(Target{Index: index}, nvlinkBwModeSettleAtKey)
 		}
 		d.SetFields(nvlinkTarget(index, allDevices), NvlinkBwModePatch(mode))
 		return nil
 	})
+}
+
+// SetNvlinkBwModeAsync persists a per-device bandwidth mode set by
+// nvmlDeviceSetNvlinkBwModeAsync_v1, together with when it completes, and
+// returns that time. Both go in one write so a reader in another process
+// never sees the new mode without the in-flight fabric state that announces
+// it.
+//
+// settleAt is called once the document lock is held rather than before: a
+// deadline taken before a long wait on the lock could already have passed by
+// the time it is written, and no reader would ever see the set in flight.
+func SetNvlinkBwModeAsync(path string, index int, mode uint8, settleAt func() time.Time) (time.Time, error) {
+	var at time.Time
+	err := mutateDevice(path, func(d *Doc) error {
+		at = settleAt()
+		patch := NvlinkBwModePatch(mode)
+		patch[nvlinkBwModeSettleAtKey] = at.UnixMilli()
+		d.SetFields(Target{Index: index}, patch)
+		return nil
+	})
+	return at, err
 }
 
 // UpdateFanControl persists new per-fan control state for one device, computed
@@ -390,6 +501,10 @@ const nvlinkLowPowerThresholdKey = "nvlink_low_power_threshold"
 // named once because a node-wide write deletes from the per-device buckets the
 // same key a per-device write records.
 const nvlinkBwModeKey = "nvlink_bw_mode"
+
+// nvlinkBwModeSettleAtKey records when an asynchronous bandwidth-mode set
+// completes, in Unix milliseconds.
+const nvlinkBwModeSettleAtKey = "nvlink_bw_mode_settle_at_ms"
 
 // NvlinkBwModePatch builds an override patch recording the bandwidth mode
 // nvmlDeviceSetNvlinkBwMode or nvmlSystemSetNvlinkBwMode applied.

@@ -283,8 +283,68 @@ tests:
           path: spec.updateStrategy.rollingUpdate.maxSurge
           value: 0%
 
+  # Two agents on a node would replace each other's simulated network ports.
+  - it: should refuse a surging rollout on a profile with NIC slots
+    set:
+      nodeAgent:
+        containerRuntime:
+          enabled: false
+      updateStrategy:
+        rollingUpdate:
+          maxSurge: 1
+    asserts:
+      - failedTemplate:
+          errorMessage: "updateStrategy.rollingUpdate.maxSurge cannot be used with NIC slots and the NodeNetworkSurfaces feature gate: two node pods would replace each other's network ports"
+
+  - it: should allow a surging rollout with NIC slots and the gate off
+    set:
+      featureGates:
+        NodeNetworkSurfaces: false
+      nodeAgent:
+        containerRuntime:
+          enabled: false
+      updateStrategy:
+        rollingUpdate:
+          maxSurge: 1
+    asserts:
+      - equal:
+          path: spec.updateStrategy.rollingUpdate.maxSurge
+          value: 1
+
+  - it: should allow a surging rollout with NIC slots and every beta gate off
+    set:
+      featureGates:
+        AllBeta: false
+      nodeAgent:
+        containerRuntime:
+          enabled: false
+      updateStrategy:
+        rollingUpdate:
+          maxSurge: 1
+    asserts:
+      - equal:
+          path: spec.updateStrategy.rollingUpdate.maxSurge
+          value: 1
+
+  - it: should refuse a surging rollout with NIC slots and the gate on over AllBeta
+    set:
+      featureGates:
+        AllBeta: false
+        NodeNetworkSurfaces: true
+      nodeAgent:
+        containerRuntime:
+          enabled: false
+      updateStrategy:
+        rollingUpdate:
+          maxSurge: 1
+    asserts:
+      - failedTemplate:
+          errorMessage: "updateStrategy.rollingUpdate.maxSurge cannot be used with NIC slots and the NodeNetworkSurfaces feature gate: two node pods would replace each other's network ports"
+
   - it: should allow a surging rollout without the setup
     set:
+      gpu:
+        profile: a100
       nodeAgent:
         containerRuntime:
           enabled: false

@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
 	"github.com/stretchr/testify/require"
@@ -181,16 +182,78 @@ func TestWaitForDeliveryOrAbort_PendingEventBeatsAbort(t *testing.T) {
 	require.Zero(t, abortCalls.Load(), "abort must not run when deliver already succeeded")
 }
 
+// eventSetWaits lists every version of the wait, so a check that holds for all
+// of them is written once. setup readies what a version needs before it can
+// be called at all.
+var eventSetWaits = []struct {
+	version string
+	setup   func(t *testing.T)
+	wait    func(args eventSetWaitTestArgs, timeoutms uint32) uint32
+}{
+	{"v1", func(*testing.T) {}, eventSetWaitV1ForTest},
+	{"v2", func(*testing.T) {}, eventSetWaitV2ForTest},
+	// _v3 exists from driver 615 only, so it needs an engine declaring one.
+	{"v3", func(t *testing.T) { newBridgeEngine(t, profile(driverWithStructuredEvents, 1, "")) }, eventSetWaitV3WithArgs},
+}
+
+// eventSetWaitV3WithArgs gives the _v3 wait the call shape of the older ones,
+// whose timeout is an argument rather than a field of the payload.
+func eventSetWaitV3WithArgs(args eventSetWaitTestArgs, timeoutms uint32) uint32 {
+	var set unsafe.Pointer
+	if !args.nilSet {
+		created, status := eventSetCreateForTest()
+		if status != uint32(nvml.SUCCESS) {
+			return status
+		}
+		defer eventSetFreeForTest(created)
+		set = created
+	}
+	params := &nvml.EventSetWaitData_v3{TimeoutMs: timeoutms}
+	if args.nilData {
+		params = nil
+	}
+	return eventSetWaitV3ForTest(set, params)
+}
+
+// eventSetWaitV3WithPendingXid is eventSetWaitWithPendingXidForTest for the
+// _v3 wait. The stubbed claim names no device, so the Xid arrives in the
+// event-bit format, where the payload fields mean what they do in _v2.
+func eventSetWaitV3WithPendingXid(xid uint64, timeoutms uint32, availableAfter time.Duration) xidDelivery {
+	var out xidDelivery
+	available := time.Now().Add(availableAfter)
+	claimed := false
+
+	restore := pendingXidClaim
+	pendingXidClaim = func() (unsafe.Pointer, uint64, bool) {
+		out.claimCount++
+		if claimed || time.Now().Before(available) {
+			return nil, 0, false
+		}
+		claimed = true
+		return nil, xid, true
+	}
+	defer func() { pendingXidClaim = restore }()
+
+	set, status := eventSetCreateForTest()
+	if status != uint32(nvml.SUCCESS) {
+		out.status = status
+		return out
+	}
+	defer eventSetFreeForTest(set)
+
+	params := nvml.EventSetWaitData_v3{TimeoutMs: timeoutms}
+	out.status = eventSetWaitV3ForTest(set, &params)
+	out.eventType = params.EventType
+	out.eventData = params.EventData
+	out.gpuInstanceID = params.GpuInstanceId
+	out.computeInstanceID = params.ComputeInstanceId
+	return out
+}
+
 // A NULL set or payload must fail fast with INVALID_ARGUMENT, as real NVML
 // does, not wait out the timeout and report TIMEOUT.
 func TestEventSetWait_RejectsNilArguments(t *testing.T) {
-	for _, version := range []struct {
-		name string
-		wait func(eventSetWaitTestArgs, uint32) uint32
-	}{
-		{"v1", eventSetWaitV1ForTest},
-		{"v2", eventSetWaitV2ForTest},
-	} {
+	for _, version := range eventSetWaits {
 		for _, tc := range []struct {
 			name string
 			args eventSetWaitTestArgs
@@ -199,7 +262,8 @@ func TestEventSetWait_RejectsNilArguments(t *testing.T) {
 			{"nil event set", eventSetWaitTestArgs{nilSet: true}},
 			{"both nil", eventSetWaitTestArgs{nilSet: true, nilData: true}},
 		} {
-			t.Run(version.name+"/"+tc.name, func(t *testing.T) {
+			t.Run(version.version+"/"+tc.name, func(t *testing.T) {
+				version.setup(t)
 				start := time.Now()
 				ret := version.wait(tc.args, 10_000)
 				elapsed := time.Since(start)
@@ -236,15 +300,27 @@ func TestEventSetWait_DeliversPendingXid(t *testing.T) {
 func TestEventSetWait_DeliversXidInjectedMidWait(t *testing.T) {
 	const xid = 64
 
-	start := time.Now()
-	got := eventSetWaitWithPendingXidForTest(xid, 30_000, 250*time.Millisecond)
-	elapsed := time.Since(start)
+	for _, tc := range []struct {
+		version string
+		setup   func(t *testing.T)
+		wait    func(xid uint64, timeoutms uint32, availableAfter time.Duration) xidDelivery
+	}{
+		{"v2", func(*testing.T) {}, eventSetWaitWithPendingXidForTest},
+		{"v3", func(t *testing.T) { newBridgeEngine(t, profile(driverWithStructuredEvents, 1, "")) }, eventSetWaitV3WithPendingXid},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			tc.setup(t)
+			start := time.Now()
+			got := tc.wait(xid, 30_000, 250*time.Millisecond)
+			elapsed := time.Since(start)
 
-	require.Equal(t, uint32(nvml.SUCCESS), got.status, "an Xid injected mid-wait must be delivered")
-	require.Equal(t, uint64(xid), got.eventData)
-	require.Greater(t, got.claimCount, 1, "delivery must come from the poll loop, not the fast path")
-	require.Less(t, elapsed, 250*time.Millisecond+waitPollInterval+schedulerSlack,
-		"delivery took %s; must land within one poll interval of the injection", elapsed)
+			require.Equal(t, uint32(nvml.SUCCESS), got.status, "an Xid injected mid-wait must be delivered")
+			require.Equal(t, uint64(xid), got.eventData)
+			require.Greater(t, got.claimCount, 1, "delivery must come from the poll loop, not the fast path")
+			require.Less(t, elapsed, 250*time.Millisecond+waitPollInterval+schedulerSlack,
+				"delivery took %s; must land within one poll interval of the injection", elapsed)
+		})
+	}
 }
 
 // Exercises the exported entry points, pinning the millisecond conversion and
@@ -252,14 +328,9 @@ func TestEventSetWait_DeliversXidInjectedMidWait(t *testing.T) {
 func TestEventSetWait_BlocksForRequestedMilliseconds(t *testing.T) {
 	const timeout = 150 * time.Millisecond
 
-	for _, tc := range []struct {
-		version string
-		wait    func(args eventSetWaitTestArgs, timeoutms uint32) uint32
-	}{
-		{"v1", eventSetWaitV1ForTest},
-		{"v2", eventSetWaitV2ForTest},
-	} {
+	for _, tc := range eventSetWaits {
 		t.Run(tc.version, func(t *testing.T) {
+			tc.setup(t)
 			start := time.Now()
 			ret := tc.wait(eventSetWaitTestArgs{}, uint32(timeout.Milliseconds()))
 			elapsed := time.Since(start)
@@ -279,14 +350,9 @@ func TestEventSetWait_BlocksForRequestedMilliseconds(t *testing.T) {
 func TestEventSetWait_ReturnsGPUIsLostWhenDeviceLost(t *testing.T) {
 	const timeoutms = 10_000
 
-	for _, tc := range []struct {
-		version string
-		wait    func(eventSetWaitTestArgs, uint32) uint32
-	}{
-		{"v1", eventSetWaitV1ForTest},
-		{"v2", eventSetWaitV2ForTest},
-	} {
+	for _, tc := range eventSetWaits {
 		t.Run(tc.version, func(t *testing.T) {
+			tc.setup(t)
 			start := time.Now()
 			ret := eventSetWaitWhenLostForTest(tc.wait, timeoutms, 0)
 			elapsed := time.Since(start)
@@ -328,14 +394,19 @@ func TestEventSetWait_GPUIsLostMidWait(t *testing.T) {
 		lostAfter = 250 * time.Millisecond
 	)
 
-	start := time.Now()
-	ret := eventSetWaitWhenLostForTest(eventSetWaitV2ForTest, timeoutms, lostAfter)
-	elapsed := time.Since(start)
+	for _, tc := range eventSetWaits {
+		t.Run(tc.version, func(t *testing.T) {
+			tc.setup(t)
+			start := time.Now()
+			ret := eventSetWaitWhenLostForTest(tc.wait, timeoutms, lostAfter)
+			elapsed := time.Since(start)
 
-	require.Equal(t, uint32(nvml.ERROR_GPU_IS_LOST), ret,
-		"a device lost mid-wait must fail with GPU_IS_LOST")
-	require.GreaterOrEqual(t, elapsed, lostAfter,
-		"the wait must not return before the device is lost")
-	require.Less(t, elapsed, lostAfter+waitPollInterval+schedulerSlack,
-		"GPU_IS_LOST took %s; must land within one poll interval of the trip", elapsed)
+			require.Equal(t, uint32(nvml.ERROR_GPU_IS_LOST), ret,
+				"a device lost mid-wait must fail with GPU_IS_LOST")
+			require.GreaterOrEqual(t, elapsed, lostAfter,
+				"the wait must not return before the device is lost")
+			require.Less(t, elapsed, lostAfter+waitPollInterval+schedulerSlack,
+				"GPU_IS_LOST took %s; must land within one poll interval of the trip", elapsed)
+		})
+	}
 }

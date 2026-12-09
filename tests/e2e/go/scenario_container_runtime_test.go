@@ -27,6 +27,8 @@ const (
 	runtimeWorkloadNS = "default"
 	// mokkaConfigFile is Mokka's config file in containerd's config dir.
 	mokkaConfigFile = "/etc/containerd/conf.d/50-mokka.toml"
+	// noneSpecFile is the CDI spec that names the empty nvidia.com/gpu=none device.
+	noneSpecFile = "/var/run/cdi/nvidia-none.yaml"
 )
 
 // runtimeClass is the RuntimeClass the GPU Operator creates for the handler
@@ -88,10 +90,10 @@ var _ = Describe("nvml-mock container runtime", Label("container-runtime"), Orde
 		}
 	})
 
-	It("gives a pod that sets NVIDIA_VISIBLE_DEVICES the node's mock GPUs", func(ctx SpecContext) {
+	It("gives a pod that sets NVIDIA_VISIBLE_DEVICES=all the node's mock GPUs", func(ctx SpecContext) {
 		n := nodes[0]
 
-		ref := runWorkload(ctx, h, "default-runtime-class", n, "")
+		ref := runWorkload(ctx, h, "default-runtime-class", n, "", visibleDevices("all"))
 		res, err := h.Kube.ExecSh(ctx, ref, "nvidia-smi -L")
 		Expect(err).NotTo(HaveOccurred(), "nvidia-smi -L through the default handler: %s", res.Combined())
 		Expect(gpuLines(res.Stdout)).To(Equal(nodeGPUs(ctx, h, n)), "the pod sees the node's mock GPUs")
@@ -104,10 +106,62 @@ var _ = Describe("nvml-mock container runtime", Label("container-runtime"), Orde
 		ensureRuntimeClass(ctx, h)
 		n := nodes[0]
 
-		ref := runWorkload(ctx, h, "nvidia-runtime-class", n, "nvidia")
+		ref := runWorkload(ctx, h, "nvidia-runtime-class", n, "nvidia", visibleDevices("all"))
 		res, err := h.Kube.ExecSh(ctx, ref, "nvidia-smi -L")
 		Expect(err).NotTo(HaveOccurred(), "nvidia-smi -L through RuntimeClass nvidia: %s", res.Combined())
 		Expect(gpuLines(res.Stdout)).To(Equal(nodeGPUs(ctx, h, n)))
+	})
+
+	// A pod that asks for no GPU runs under the same handler. In CDI mode the
+	// NVIDIA runtime resolves none to the empty device in nvidia-none.yaml; void
+	// and an unset variable never reach the CDI lookup.
+	DescribeTable("runs a pod that asks for no GPU without the mock driver, beside a pod that sees every GPU",
+		func(ctx SpecContext, name, runtimeClassName string, env map[string]string) {
+			n := nodes[0]
+			if runtimeClassName != "" {
+				ensureRuntimeClass(ctx, h)
+			}
+
+			ref := runWorkload(ctx, h, "visible-devices-"+name, n, runtimeClassName, env)
+			all := runWorkload(ctx, h, "visible-devices-all-beside-"+name, n, "", visibleDevices("all"))
+
+			res, err := h.Kube.ExecSh(ctx, all, "nvidia-smi -L")
+			Expect(err).NotTo(HaveOccurred(), "nvidia-smi -L in %s: %s", all.Pod, res.Combined())
+			Expect(gpuLines(res.Stdout)).To(Equal(nodeGPUs(ctx, h, n)), "%s sees the node's mock GPUs", all.Pod)
+
+			res, err = h.Kube.ExecSh(ctx, all, "ldconfig -p")
+			Expect(err).NotTo(HaveOccurred(), "ldconfig -p in %s: %s", all.Pod, res.Combined())
+			libraries := linkerCachePaths(res.Stdout, "libnvidia-ml.so.1")
+			Expect(libraries).NotTo(BeEmpty(), "%s finds libnvidia-ml.so.1 through the linker cache", all.Pod)
+
+			res, err = h.Kube.ExecSh(ctx, ref, "ls -d /dev/nvidia* 2>/dev/null || true")
+			Expect(err).NotTo(HaveOccurred(), "list /dev/nvidia* in %s: %s", ref.Pod, res.Combined())
+			Expect(res.Stdout).To(BeEmpty(), "%s has NVIDIA device nodes", ref.Pod)
+
+			res, err = h.Kube.ExecSh(ctx, ref, "command -v nvidia-smi || true")
+			Expect(err).NotTo(HaveOccurred(), "look up nvidia-smi in %s: %s", ref.Pod, res.Combined())
+			Expect(res.Stdout).To(BeEmpty(), "%s has nvidia-smi", ref.Pod)
+
+			res, err = h.Kube.ExecSh(ctx, ref, "ldconfig -p")
+			Expect(err).NotTo(HaveOccurred(), "ldconfig -p in %s: %s", ref.Pod, res.Combined())
+			Expect(res.Stdout).NotTo(ContainSubstring("libnvidia-ml.so.1"),
+				"%s finds libnvidia-ml.so.1 through the linker cache", ref.Pod)
+			for _, path := range libraries {
+				res, err = h.Kube.Exec(ctx, ref, "test", "!", "-e", path)
+				Expect(err).NotTo(HaveOccurred(), "%s has %s, which %s gets from the mock driver: %s",
+					ref.Pod, path, all.Pod, res.Combined())
+			}
+		},
+		Entry("NVIDIA_VISIBLE_DEVICES=none", "none", "", visibleDevices("none")),
+		Entry("NVIDIA_VISIBLE_DEVICES=none under RuntimeClass nvidia", "none-nvidia-runtime-class", "nvidia", visibleDevices("none")),
+		Entry("NVIDIA_VISIBLE_DEVICES=void", "void", "", visibleDevices("void")),
+		Entry("NVIDIA_VISIBLE_DEVICES unset", "unset", "", nil),
+	)
+
+	It("publishes the CDI spec of the none device on every node", func(ctx SpecContext) {
+		for _, n := range nodes {
+			nodeOutput(ctx, n, "test", "-f", noneSpecFile)
+		}
 	})
 
 	// A container with a Bidirectional volume has an rshared root, and the spec's
@@ -163,6 +217,7 @@ var _ = Describe("nvml-mock container runtime", Label("container-runtime"), Orde
 
 			waitNvidiaHandler(ctx, n)
 			assertions.WaitDaemonSetReady(ctx, h.Kube, nvmlMockNamespace, "nvml-mock", config.ReadyTimeout(), config.PollInterval())
+			nodeOutput(ctx, n, "test", "-f", noneSpecFile)
 		})
 
 		_, err := h.Kube.KubectlCombined(ctx, "label", "node", n.Name, sgpuNodeLabel+"-")
@@ -175,6 +230,7 @@ var _ = Describe("nvml-mock container runtime", Label("container-runtime"), Orde
 		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
 			ShouldNot(HaveKey(assertions.NvidiaHandler), "the stopping node pod reverts the setup on %s", n.Name)
 		nodeOutput(ctx, n, "test", "!", "-e", mokkaConfigFile)
+		nodeOutput(ctx, n, "test", "!", "-e", noneSpecFile)
 	})
 })
 
@@ -263,9 +319,13 @@ func ensureRuntimeClass(ctx context.Context, h *harness.Harness) {
 	DeferCleanup(func(ctx SpecContext) { _ = h.Kube.Delete(ctx, runtimeClass) }) //nolint:contextcheck // Ginkgo cleanup ctx is intentionally distinct from the outer spec ctx
 }
 
-// runWorkload starts a pod on n that sets NVIDIA_VISIBLE_DEVICES=all, under
-// runtimeClassName when it is set, and returns a reference to exec into it.
-func runWorkload(ctx context.Context, h *harness.Harness, name string, n cluster.Node, runtimeClassName string) kube.PodRef {
+func visibleDevices(devices string) map[string]string {
+	return map[string]string{"NVIDIA_VISIBLE_DEVICES": devices}
+}
+
+// runWorkload starts a pod on n with env, under runtimeClassName when it is
+// set, and returns a reference to exec into it.
+func runWorkload(ctx context.Context, h *harness.Harness, name string, n cluster.Node, runtimeClassName string, env map[string]string) kube.PodRef {
 	GinkgoHelper()
 	manifest := pod.Spec{
 		Name:             name,
@@ -273,7 +333,7 @@ func runWorkload(ctx context.Context, h *harness.Harness, name string, n cluster
 		Image:            nriWorkloadImage,
 		Node:             n.Name,
 		RuntimeClassName: runtimeClassName,
-		Env:              map[string]string{"NVIDIA_VISIBLE_DEVICES": "all"},
+		Env:              env,
 		// Kept alive for exec, and quick to stop: see nriWorkloadSpec.
 		Command: []string{"/bin/sh", "-c"},
 		Args:    []string{"trap 'exit 0' TERM; sleep 3600 & wait"},
@@ -299,6 +359,18 @@ func nodeGPUs(ctx context.Context, h *harness.Harness, n cluster.Node) int {
 	Expect(count).To(BeNumerically(">", 0), "the node pod on %s lists no GPUs", n.Name)
 
 	return count
+}
+
+func linkerCachePaths(out, library string) []string {
+	var paths []string
+	for _, line := range strings.Split(out, "\n") {
+		entry, path, ok := strings.Cut(line, " => ")
+		if ok && strings.HasPrefix(strings.TrimSpace(entry), library+" ") {
+			paths = append(paths, strings.TrimSpace(path))
+		}
+	}
+
+	return paths
 }
 
 func gpuLines(out string) int {

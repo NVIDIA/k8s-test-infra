@@ -743,10 +743,15 @@ for (const [name, eventName, event] of [
   });
 }
 
-async function httpClient(options = {}) {
+async function httpClient(fixtures = {}) {
   const { getOctokit } = await import("@actions/github");
   const requests = [];
-  const labels = new Set(options.labels ?? ["needs-rebase"]);
+  const labels = new Set(fixtures.labels ?? ["needs-rebase"]);
+  // Each read takes the next snapshot; the last one repeats so later reads see the final state.
+  const graphSnapshots = fixtures.graphSnapshots ?? [{}];
+  const branchSnapshots = fixtures.branchSnapshots ?? [BASE];
+  let graphReads = 0;
+  let branchReads = 0;
   const octokit = getOctokit("contract-test-token", {
     baseUrl: "https://github-api.example.test",
     request: {
@@ -756,11 +761,14 @@ async function httpClient(options = {}) {
         requests.push({ method: options.method, pathname, body });
         let data;
         if (pathname === "/graphql") {
+          const snapshot = graphSnapshots[Math.min(graphReads, graphSnapshots.length - 1)];
+          graphReads += 1;
           data = { data: { repository: { pullRequest: {
             number: 42, id: "PR_node_42", state: "OPEN", isDraft: false,
             headRefOid: HEAD, baseRefName: "main", baseRefOid: NEXT,
             baseRef: { name: "main", target: { oid: BASE } },
             mergeable: "CONFLICTING", autoMergeRequest: null,
+            ...snapshot,
           } } } };
         } else if (pathname === "/repos/NVIDIA/k8s-test-infra/pulls/42") {
           data = {
@@ -770,7 +778,9 @@ async function httpClient(options = {}) {
             base: { ref: "main", repo: { owner: { login: "NVIDIA" }, name: "k8s-test-infra" } },
           };
         } else if (pathname === "/repos/NVIDIA/k8s-test-infra/branches/main") {
-          data = { name: "main", commit: { sha: BASE } };
+          const sha = branchSnapshots[Math.min(branchReads, branchSnapshots.length - 1)];
+          branchReads += 1;
+          data = { name: "main", commit: { sha } };
         } else {
           assert.ok(pathname.startsWith("/repos/NVIDIA/k8s-test-infra/issues/42/labels"), pathname);
           if (options.method === "POST") body.labels.forEach((label) => labels.add(label));
@@ -813,6 +823,55 @@ test("real Octokit HTTP transport maps the live GraphQL base tip and REST PR ide
   assert.match(graphRequest.body.query, /baseRef\s*\{\s*name\s+target\s*\{\s*oid\s*\}\s*\}/);
   assert.doesNotMatch(graphRequest.body.query, /\bbaseRefOid\b/);
   assert.deepEqual(graphRequest.body.variables, { owner: "NVIDIA", repo: "k8s-test-infra", number: 42 });
+});
+
+function labelWrites(requests) {
+  return requests.filter((request) => ["POST", "DELETE"].includes(request.method)
+    && request.pathname.includes("/issues/"));
+}
+
+for (const [name, baseRef] of [
+  ["missing base ref", null],
+  ["missing target", { name: "main", target: null }],
+  ["mismatched ref name", { name: "release-1.2", target: { oid: BASE } }],
+]) {
+  test(`real action and Octokit with a ${name} never fall back to the PR-associated base OID`, async () => {
+    // The associated base OID equals the REST tip, so a fallback to it would pass the fence and write.
+    const { octokit, requests, labels } = await httpClient({
+      labels: ["maintainer/custom"], graphSnapshots: [{ baseRefOid: BASE, baseRef }],
+    });
+    const summary = await invoke(undefined, { octokit, captureFailure: true });
+    assert.deepEqual([...labels], ["maintainer/custom"]);
+    assert.deepEqual(labelWrites(requests), []);
+    assert.ok(reportsOperation(summary, 42, /failed|deferred/i));
+  });
+}
+
+test("real action and Octokit defer a malformed live base OID even when REST reports the same value", async () => {
+  // REST echoes the malformed value, so only the base OID format check can stop the write.
+  const { octokit, requests, labels } = await httpClient({
+    labels: ["maintainer/custom"],
+    graphSnapshots: [{ baseRef: { name: "main", target: { oid: "not-an-oid" } } }],
+    branchSnapshots: ["not-an-oid"],
+  });
+  const summary = await invoke(undefined, { octokit });
+  assert.deepEqual([...labels], ["maintainer/custom"]);
+  assert.deepEqual(labelWrites(requests), []);
+  assert.ok(reportsOperation(summary, 42, /deferred/i));
+});
+
+test("real action and Octokit defer when the live GraphQL and REST base tips both move before the write", async () => {
+  const { octokit, requests, labels } = await httpClient({
+    labels: ["maintainer/custom"],
+    graphSnapshots: [{}, { baseRef: { name: "main", target: { oid: NEXT } } }],
+    branchSnapshots: [BASE, NEXT],
+  });
+  const summary = await invoke(undefined, { octokit });
+  assert.deepEqual([...labels], ["maintainer/custom"]);
+  assert.deepEqual(labelWrites(requests), []);
+  assert.ok(reportsOperation(summary, 42, /deferred.*changed|changed.*fresh/i));
+  assert.equal(requests.filter((request) => request.pathname === "/graphql").length, 2);
+  assert.equal(requests.filter((request) => request.pathname.endsWith("/branches/main")).length, 2);
 });
 
 test("real Octokit HTTP transport admits only the exact conflict label", async () => {

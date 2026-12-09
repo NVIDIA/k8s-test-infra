@@ -150,6 +150,15 @@ jobs:
         if: always()
         run: rm -f "${RUNNER_TEMP}/dgxc-goauth"
 
+  e2e-kwok:
+    needs: [build-nvmlmock-image]
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/kwok-e2e.yaml
+    with:
+      use_image_artifact: true
+
   # Download the IMEX archive pinned in imex.lock.json into the Actions cache,
   # keyed on the lock, so NVIDIA is contacted once per IMEX version rather than
   # once per run, and only by this job. The cache is the only way the archive
@@ -206,12 +215,19 @@ jobs:
   # holds up, the four other jobs (dra, gpu-operator, multi-node, nri) will
   # follow in a subsequent PR.
   e2e:
+    name: e2e (${{ matrix.gpu-profile }}${{ matrix.network-surfaces == 'off' && ', NodeNetworkSurfaces off' || '' }})
     needs: [build-nvmlmock-image]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         gpu-profile: ${{ fromJson(inputs.gpu_profiles) }}
+        network-surfaces: ["on"]
+        # The legacy RDMA path: gb300 declares NIC slots, and with the
+        # NodeNetworkSurfaces gate off its node renders the infiniband block as
+        # before. The value differs from the matrix's, so this adds a leg, when
+        # the run tests gb300 at all.
+        include: ${{ fromJson(contains(fromJson(inputs.gpu_profiles), 'gb300') && '[{"gpu-profile":"gb300","network-surfaces":"off"}]' || '[]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
@@ -243,7 +259,11 @@ jobs:
         # everything" overlay hook (nvml_mock.tiltfile:68). Copying our CI
         # tuning file there is how CI participates in the same values stack a
         # local dev's personal overrides use.
-        run: cp tests/e2e/ci/nvml-mock.values.yaml local/nvml-mock.values.local.yaml
+        run: |
+          cp tests/e2e/ci/nvml-mock.values.yaml local/nvml-mock.values.local.yaml
+          if [ "${{ matrix.network-surfaces }}" = "off" ]; then
+            yq -i '.featureGates.NodeNetworkSurfaces = false' local/nvml-mock.values.local.yaml
+          fi
 
       - name: Roll out nvml-mock via Tilt (${{ matrix.gpu-profile }})
         # `tilt ci` runs the Tiltfile headless: waits for every resource to
@@ -272,6 +292,7 @@ jobs:
           E2E_PROFILES: ${{ matrix.gpu-profile }}
           E2E_KUBE_CONTEXT: kind-mokka
           E2E_CLUSTER_NAME: mokka
+          E2E_NODE_NETWORK_SURFACES: ${{ matrix.network-surfaces }}
         run: make e2e
 
       - name: Print diagnostics on failure
@@ -770,7 +791,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
 
       - name: Install Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6
         with:
           go-version: ${{ env.GO_VERSION }}
 
@@ -978,6 +999,81 @@ jobs:
         if: failure()
         run: |
           echo "=== e2e-vgpu diagnostics (${{ matrix.gpu-profile }}) ==="
+          if [ -d "$E2E_ARTIFACTS" ]; then
+            find "$E2E_ARTIFACTS" -type f | while read -r f; do
+              echo "----- $f -----"; cat "$f"; echo;
+            done
+          else
+            echo "no diagnostics written"
+          fi
+
+      - name: Remove the proxy credential
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/dgxc-goauth"
+
+  e2e-cc:
+    # Runs after the standalone matrix rather than beside it, so the PR does
+    # not hold one more Kind cluster at the same time as every other e2e job.
+    needs: [build-nvmlmock-image, e2e]
+    if: ${{ !cancelled() && needs.build-nvmlmock-image.result == 'success' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Confidential Computing needs Hopper or newer, and the scenario
+        # asserts the node-wide state, which a second board would not change.
+        gpu-profile: [h100]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Download pre-built nvml-mock image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: nvml-mock-image
+          path: ${{ runner.temp }}
+
+      - name: Install binaries and create Kind cluster
+        run: ./hack/e2e-ci-cluster.sh
+
+      - name: Load pre-built nvml-mock image
+        run: make image-load TARBALL=${{ runner.temp }}/${{ env.NVMLMOCK_TARBALL }} IMAGE=${{ env.E2E_IMAGE }}
+
+      - name: Load nvml-mock image into Kind
+        run: kind load docker-image "$E2E_IMAGE" --name mokka
+
+      - name: Stage CI Helm values for Tilt
+        run: cp tests/e2e/ci/nvml-mock.values.yaml local/nvml-mock.values.local.yaml
+
+      - name: Roll out nvml-mock via Tilt (${{ matrix.gpu-profile }})
+        # The scenario reinstalls the release itself with
+        # gpu.confidentialCompute set.
+        run: tilt ci -- --gpu-profile="${{ matrix.gpu-profile }}" --nvmlmock-image="$E2E_IMAGE"
+
+      - name: Configure the DGXC Go proxy
+        uses: ./.github/actions/setup-dgxc-goproxy
+        with:
+          mode: routed
+
+      - name: Assert the proxy is actually in front
+        run: ./hack/check-goproxy.sh
+
+      - name: Run Confidential Computing E2E (${{ matrix.gpu-profile }})
+        env:
+          E2E_PROFILES: ${{ matrix.gpu-profile }}
+          E2E_KUBE_CONTEXT: kind-mokka
+          E2E_CLUSTER_NAME: mokka
+        run: make e2e-cc
+
+      - name: Print diagnostics on failure
+        if: failure()
+        run: |
+          echo "=== e2e-cc diagnostics (${{ matrix.gpu-profile }}) ==="
           if [ -d "$E2E_ARTIFACTS" ]; then
             find "$E2E_ARTIFACTS" -type f | while read -r f; do
               echo "----- $f -----"; cat "$f"; echo;

@@ -4,6 +4,7 @@
 package assignment
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -19,12 +20,63 @@ func TestEncodeAssignmentPreservesWireFormat(t *testing.T) {
 	rack := testRack()
 	encoded, err := EncodeAssignment(rack, &rack.Spec.Nodes[0])
 	require.NoError(t, err)
-	require.Equal(t, `{"v":1,"inventory":{"name":"inventory","uid":"inventory-uid"},"rack":{"name":"rack","uid":"rack-uid"},"profile":{"name":"profile","uid":"profile-uid","revision":"revision"},"rackGroup":"group","rackIndex":2,"nodeIndex":3,"nodeUID":"node-uid"}`, encoded) //nolint:testifylint // The wire encoding is a byte-for-byte contract.
+	require.Equal(t, `{"v":1,"nodeUID":"node-uid","assigned":true,"rack":{"name":"rack","uid":"rack-uid"},"rackGroup":"group","rackIndex":2,"nodeIndex":3,"inventory":{"name":"inventory","uid":"inventory-uid"},"profile":{"name":"profile","uid":"profile-uid","revision":"revision"}}`, encoded) //nolint:testifylint // The wire encoding is a byte-for-byte contract.
 
 	decoded, err := DecodeAssignment(encoded)
 	require.NoError(t, err)
 	require.Equal(t, AssignmentVersion, decoded.Version)
+	require.True(t, decoded.Assigned)
 	require.Equal(t, 1, AssignmentVersion)
+}
+
+func TestAssignmentRoundTripsGenerationAndMinRackPublishedGeneration(t *testing.T) {
+	t.Parallel()
+
+	assignment := Assignment{
+		Version:                    AssignmentVersion,
+		NodeUID:                    "node-uid",
+		Generation:                 7,
+		Assigned:                   true,
+		Rack:                       ObjectReference{Name: "rack", UID: "rack-uid"},
+		RackGroup:                  "group",
+		MinRackPublishedGeneration: 12,
+	}
+	const wire = `{"v":1,"nodeUID":"node-uid","assignmentGeneration":7,"assigned":true,"rack":{"name":"rack","uid":"rack-uid"},"rackGroup":"group","rackIndex":0,"nodeIndex":0,"minRackPublishedGeneration":12}`
+
+	encoded, err := json.Marshal(assignment)
+	require.NoError(t, err)
+	require.Equal(t, wire, string(encoded)) //nolint:testifylint // The wire encoding is a byte-for-byte contract.
+
+	decoded, err := DecodeAssignment(wire)
+	require.NoError(t, err)
+	require.Equal(t, assignment, decoded)
+}
+
+func TestTombstoneRoundTrips(t *testing.T) {
+	t.Parallel()
+
+	encoded, err := EncodeTombstone("node-uid", 8)
+	require.NoError(t, err)
+	require.Equal(t, `{"v":1,"nodeUID":"node-uid","assignmentGeneration":8,"assigned":false}`, encoded) //nolint:testifylint // The wire encoding is a byte-for-byte contract.
+
+	decoded, err := DecodeAssignment(encoded)
+	require.NoError(t, err)
+	require.Equal(t, Assignment{Version: AssignmentVersion, NodeUID: "node-uid", Generation: 8}, decoded)
+}
+
+func TestEncodeTombstoneRequiresExactNodeAndGeneration(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range map[string]struct {
+		nodeUID    types.UID
+		generation int64
+	}{
+		"Node UID":   {generation: 8},
+		"generation": {nodeUID: "node-uid"},
+	} {
+		_, err := EncodeTombstone(test.nodeUID, test.generation)
+		require.EqualError(t, err, "tombstone requires an exact Node UID and an assignment generation of at least 1", name)
+	}
 }
 
 func TestDecodeAssignmentRejectsUnsupportedVersion(t *testing.T) {

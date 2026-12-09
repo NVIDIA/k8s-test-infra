@@ -23,7 +23,7 @@ package main
 */
 import "C"
 
-// 109 stub functions for unimplemented NVML functions.
+// 87 stub functions for unimplemented NVML functions.
 // These return NVML_ERROR_NOT_SUPPORTED (3).
 
 //export nvmlComputeInstanceGetInfo_v1
@@ -41,34 +41,14 @@ func nvmlDeviceGetAPIRestriction(device C.nvmlDevice_t, apiType C.nvmlRestricted
 	return stubReturn("nvmlDeviceGetAPIRestriction")
 }
 
-//export nvmlDeviceGetAdaptiveTgpModeInfo_v1
-func nvmlDeviceGetAdaptiveTgpModeInfo_v1(device C.nvmlDevice_t, info *C.nvmlAdaptiveTgpModeInfo_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetAdaptiveTgpModeInfo_v1")
-}
-
 //export nvmlDeviceGetAttributes_v1
 func nvmlDeviceGetAttributes_v1(device C.nvmlDevice_t, attributes *C.nvmlDeviceAttributes_t) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceGetAttributes_v1")
 }
 
-//export nvmlDeviceGetBankRemapperStatus_v1
-func nvmlDeviceGetBankRemapperStatus_v1(device C.nvmlDevice_t, pBankRemapperStatus *C.nvmlEccBankRemapperStatus_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetBankRemapperStatus_v1")
-}
-
 //export nvmlDeviceGetComputeRunningProcesses_v1
 func nvmlDeviceGetComputeRunningProcesses_v1(device C.nvmlDevice_t, infoCount *C.uint, infos *C.nvmlProcessInfo_v1_t) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceGetComputeRunningProcesses_v1")
-}
-
-//export nvmlDeviceGetConfComputeGpuAttestationReport
-func nvmlDeviceGetConfComputeGpuAttestationReport(device C.nvmlDevice_t, gpuAtstReport *C.nvmlConfComputeGpuAttestationReport_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetConfComputeGpuAttestationReport")
-}
-
-//export nvmlDeviceGetConfComputeGpuCertificate
-func nvmlDeviceGetConfComputeGpuCertificate(device C.nvmlDevice_t, gpuCert *C.nvmlConfComputeGpuCertificate_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetConfComputeGpuCertificate")
 }
 
 //export nvmlDeviceGetDriverModel_v1
@@ -109,16 +89,6 @@ func nvmlDeviceGetGridLicensableFeatures_v3(device C.nvmlDevice_t, pGridLicensab
 //export nvmlDeviceGetMPSComputeRunningProcesses_v1
 func nvmlDeviceGetMPSComputeRunningProcesses_v1(device C.nvmlDevice_t, infoCount *C.uint, infos *C.nvmlProcessInfo_v1_t) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceGetMPSComputeRunningProcesses_v1")
-}
-
-//export nvmlDeviceGetMemoryLimits_v1
-func nvmlDeviceGetMemoryLimits_v1(device C.nvmlDevice_t, limits *C.nvmlGetMemoryLimits_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetMemoryLimits_v1")
-}
-
-//export nvmlDeviceGetNvLinkTelemetrySamples_v1
-func nvmlDeviceGetNvLinkTelemetrySamples_v1(device C.nvmlDevice_t, samples *C.nvmlNvlinkTelemetrySamples_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetNvLinkTelemetrySamples_v1")
 }
 
 //export nvmlDeviceGetNvLinkUtilizationControl
@@ -216,19 +186,9 @@ func nvmlDeviceSetAPIRestriction(device C.nvmlDevice_t, apiType C.nvmlRestricted
 	return stubReturn("nvmlDeviceSetAPIRestriction")
 }
 
-//export nvmlDeviceSetAdaptiveTgpMode_v1
-func nvmlDeviceSetAdaptiveTgpMode_v1(device C.nvmlDevice_t, mode C.nvmlEnableState_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceSetAdaptiveTgpMode_v1")
-}
-
 //export nvmlDeviceSetComputeMode
 func nvmlDeviceSetComputeMode(device C.nvmlDevice_t, mode C.nvmlComputeMode_t) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceSetComputeMode")
-}
-
-//export nvmlDeviceSetConfComputeUnprotectedMemSize
-func nvmlDeviceSetConfComputeUnprotectedMemSize(device C.nvmlDevice_t, sizeKiB C.ulonglong) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceSetConfComputeUnprotectedMemSize")
 }
 
 //export nvmlDeviceSetCpuAffinity
@@ -249,11 +209,6 @@ func nvmlDeviceSetGpuOperationMode(device C.nvmlDevice_t, mode C.nvmlGpuOperatio
 //export nvmlDeviceSetNvLinkUtilizationControl
 func nvmlDeviceSetNvLinkUtilizationControl(device C.nvmlDevice_t, link C.uint, counter C.uint, control *C.nvmlNvLinkUtilizationControl_t, reset C.uint) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceSetNvLinkUtilizationControl")
-}
-
-//export nvmlDeviceSetNvlinkBwModeAsync_v1
-func nvmlDeviceSetNvlinkBwModeAsync_v1(device C.nvmlDevice_t, setBwModeAsync *C.nvmlNvlinkSetBwModeAsync_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceSetNvlinkBwModeAsync_v1")
 }
 
 //export nvmlDeviceSetRusdSettings_v1
@@ -294,36 +249,6 @@ func nvmlDeviceSetVirtualizationMode(device C.nvmlDevice_t, virtualMode C.nvmlGp
 //export nvmlDeviceVgpuForceGspUnload
 func nvmlDeviceVgpuForceGspUnload(device C.nvmlDevice_t) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceVgpuForceGspUnload")
-}
-
-//export nvmlEventSetGetContextCount_v1
-func nvmlEventSetGetContextCount_v1(set C.nvmlEventSet_t, params *C.nvmlEventSetGetContextCount_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlEventSetGetContextCount_v1")
-}
-
-//export nvmlEventSetGetContextData_v1
-func nvmlEventSetGetContextData_v1(set C.nvmlEventSet_t, params *C.nvmlEventSetGetContextData_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlEventSetGetContextData_v1")
-}
-
-//export nvmlEventSetGetContextInfo_v1
-func nvmlEventSetGetContextInfo_v1(set C.nvmlEventSet_t, params *C.nvmlEventSetGetContextInfo_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlEventSetGetContextInfo_v1")
-}
-
-//export nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1
-func nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1(set C.nvmlEventSet_t, params *C.nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1")
-}
-
-//export nvmlEventSetRegisterGpuOperationalEvents_v1
-func nvmlEventSetRegisterGpuOperationalEvents_v1(eventSet C.nvmlEventSet_t, config *C.nvmlGpuOperationalEventConfig_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlEventSetRegisterGpuOperationalEvents_v1")
-}
-
-//export nvmlEventSetWait_v3
-func nvmlEventSetWait_v3(set C.nvmlEventSet_t, params *C.nvmlEventSetWait_v3_t) C.nvmlReturn_t {
-	return stubReturn("nvmlEventSetWait_v3")
 }
 
 //export nvmlGetVgpuCompatibility
@@ -409,41 +334,6 @@ func nvmlGpuInstanceSetVgpuSchedulerState_v2(gpuInstance C.nvmlGpuInstance_t, pS
 //export nvmlSetVgpuVersion
 func nvmlSetVgpuVersion(vgpuVersion *C.nvmlVgpuVersion_t) C.nvmlReturn_t {
 	return stubReturn("nvmlSetVgpuVersion")
-}
-
-//export nvmlSystemGetConfComputeCapabilities
-func nvmlSystemGetConfComputeCapabilities(capabilities *C.nvmlConfComputeSystemCaps_t) C.nvmlReturn_t {
-	return stubReturn("nvmlSystemGetConfComputeCapabilities")
-}
-
-//export nvmlSystemGetConfComputeGpusReadyState
-func nvmlSystemGetConfComputeGpusReadyState(isAcceptingWork *C.uint) C.nvmlReturn_t {
-	return stubReturn("nvmlSystemGetConfComputeGpusReadyState")
-}
-
-//export nvmlSystemGetConfComputeKeyRotationThresholdInfo
-func nvmlSystemGetConfComputeKeyRotationThresholdInfo(pKeyRotationThrInfo *C.nvmlConfComputeGetKeyRotationThresholdInfo_t) C.nvmlReturn_t {
-	return stubReturn("nvmlSystemGetConfComputeKeyRotationThresholdInfo")
-}
-
-//export nvmlSystemGetConfComputeSettings
-func nvmlSystemGetConfComputeSettings(settings *C.nvmlSystemConfComputeSettings_t) C.nvmlReturn_t {
-	return stubReturn("nvmlSystemGetConfComputeSettings")
-}
-
-//export nvmlSystemGetConfComputeState
-func nvmlSystemGetConfComputeState(state *C.nvmlConfComputeSystemState_t) C.nvmlReturn_t {
-	return stubReturn("nvmlSystemGetConfComputeState")
-}
-
-//export nvmlSystemSetConfComputeGpusReadyState
-func nvmlSystemSetConfComputeGpusReadyState(isAcceptingWork C.uint) C.nvmlReturn_t {
-	return stubReturn("nvmlSystemSetConfComputeGpusReadyState")
-}
-
-//export nvmlSystemSetConfComputeKeyRotationThresholdInfo
-func nvmlSystemSetConfComputeKeyRotationThresholdInfo(pKeyRotationThrInfo *C.nvmlConfComputeSetKeyRotationThresholdInfo_t) C.nvmlReturn_t {
-	return stubReturn("nvmlSystemSetConfComputeKeyRotationThresholdInfo")
 }
 
 //export nvmlUnitGetDevices

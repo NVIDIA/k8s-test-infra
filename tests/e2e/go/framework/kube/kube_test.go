@@ -389,6 +389,25 @@ func TestDRASliceUUIDsResolveTheDeviceInItsPool(t *testing.T) {
 	require.ErrorContains(t, err, "no uuid attribute", "device in an unpublished pool")
 }
 
+// A driver can split a node's devices across slices, and other drivers publish
+// on the same node, so devices are grouped by node for one driver only.
+func TestDRASliceDevicesByNodeGroupsOneDriver(t *testing.T) {
+	t.Parallel()
+	var slices draSliceList
+	require.NoError(t, json.Unmarshal([]byte(`{"items":[
+	  {"spec":{"driver":"compute-domain.nvidia.com","nodeName":"worker-0","devices":[{"name":"daemon-0"}]}},
+	  {"spec":{"driver":"compute-domain.nvidia.com","nodeName":"worker-0","devices":[{"name":"channel-0"}]}},
+	  {"spec":{"driver":"compute-domain.nvidia.com","nodeName":"worker-1","devices":[]}},
+	  {"spec":{"driver":"gpu.nvidia.com","nodeName":"worker-0","devices":[{"name":"gpu-0"}]}},
+	  {"spec":{"driver":"gpu.nvidia.com","nodeName":"worker-2","devices":[{"name":"gpu-0"}]}}]}`), &slices),
+		"unmarshal slices")
+
+	require.Equal(t, map[string][]string{
+		"worker-0": {"channel-0", "daemon-0"},
+		"worker-1": nil,
+	}, slices.devicesByNode("compute-domain.nvidia.com"))
+}
+
 // The v1 API moved device attributes out of basic and onto the device.
 func TestDRASliceUUIDsReadTheV1DeviceShape(t *testing.T) {
 	t.Parallel()
@@ -402,4 +421,32 @@ func TestDRASliceUUIDsReadTheV1DeviceShape(t *testing.T) {
 	uuids, err := slices.uuidsOf([]draDeviceRef{{"gpu.nvidia.com", "n", "gpu-1"}})
 	require.NoError(t, err)
 	require.Equal(t, []string{"GPU-1"}, uuids)
+}
+
+// The DRA driver publishes pcieRoot as a string and numaNode as an int, under
+// basic on v1beta1 and on the device on v1. A device the driver could not
+// resolve carries neither (#1373), and other drivers' devices are not read.
+func TestDRASliceTopologyReadsPCIeRootAndNUMANode(t *testing.T) {
+	t.Parallel()
+	var slices draSliceList
+	require.NoError(t, json.Unmarshal([]byte(`{"items":[
+	  {"spec":{"driver":"gpu.nvidia.com","nodeName":"worker-0","devices":[
+	    {"name":"gpu-0","attributes":{
+	      "resource.kubernetes.io/pcieRoot":{"string":"pci0000:00"},
+	      "resource.kubernetes.io/numaNode":{"int":0}}},
+	    {"name":"gpu-2","basic":{"attributes":{
+	      "resource.kubernetes.io/pcieRoot":{"string":"pci0000:40"},
+	      "resource.kubernetes.io/numaNode":{"int":1}}}}]}},
+	  {"spec":{"driver":"gpu.nvidia.com","nodeName":"worker-1","devices":[
+	    {"name":"gpu-0","attributes":{"uuid":{"string":"GPU-0"}}}]}},
+	  {"spec":{"driver":"compute-domain.nvidia.com","nodeName":"worker-0","devices":[
+	    {"name":"daemon-0","attributes":{"resource.kubernetes.io/pcieRoot":{"string":"pci0000:99"}}}]}}]}`), &slices),
+		"unmarshal slices")
+
+	zero, one := int64(0), int64(1)
+	require.ElementsMatch(t, []DRADeviceTopology{
+		{Node: "worker-0", Device: "gpu-0", PCIeRoot: "pci0000:00", NUMANode: &zero},
+		{Node: "worker-0", Device: "gpu-2", PCIeRoot: "pci0000:40", NUMANode: &one},
+		{Node: "worker-1", Device: "gpu-0"},
+	}, slices.topologyOf("gpu.nvidia.com"))
 }

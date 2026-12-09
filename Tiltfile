@@ -24,6 +24,7 @@ load('./local/compute-domain/compute_domain.tiltfile',
      compute_domain_install='install')
 load('./local/gpu-operator/gpu_operator.tiltfile', gpu_operator_install='install')
 load('./local/dra/dra.tiltfile', dra_install='install')
+load('./local/kwok/kwok.tiltfile', kwok_install='install')
 load('./local/fgo/fgo.tiltfile', fgo_install='install')
 load('./local/topograph/topograph.tiltfile', topograph_install='install')
 load('./local/observability/observability.tiltfile',
@@ -69,6 +70,8 @@ config.define_bool('slinky', args=False,
     usage='Also deploy Slinky (cert-manager, slurm-operator, a Slurm cluster) with one slurmd per mock-GPU worker. Implies --gpu-operator (slurmd requests nvidia.com/gpu). Fits any cluster shape; with --compute-domain it gives a 4-node GB200 Slurm cluster.')
 config.define_bool('hami', args=False,
     usage='Also deploy HAMi (scheduler, admission webhook and device plugin) on top of nvml-mock, so pods can share a mock GPU through nvidia.com/gpumem and nvidia.com/gpucores. The manual hami-smoke trigger schedules two pods onto one GPU and asserts each sees only its own memory cap.')
+config.define_bool('kwok', args=False,
+    usage='Deploy Mokka with a virtual KWOK rack on kind.')
 config.define_bool('control-plane', args=False,
     usage='Also deploy the Mokka Control Plane (MEP-0001) alongside nvml-mock. Composes with --multi-gpu-profile (the first profile release owns the single control plane), --compute-domain and --nvmlmock-image.')
 # CI passes the image its build job produced instead of having Tilt rebuild it.
@@ -76,6 +79,14 @@ config.define_string('nvmlmock-image', args=False,
     usage='Pre-built nvml-mock image ref (repo:tag, repo@sha256:<hex> or repo:tag@sha256:<hex>). Skips docker_build and pins the chart image.repository, image.tag and image.digest via --set.')
 
 cfg = config.parse()
+
+if cfg.get('kwok', False):
+    supported = ['kwok', 'nvmlmock-image']
+    unsupported = [key for key in cfg if key not in supported]
+    if unsupported:
+        fail('Unsupported KWOK options: ' + ', '.join(unsupported))
+    kwok_install(cfg.get('nvmlmock-image', ''))
+    exit()
 
 nvmlmock_image      = cfg.get('nvmlmock-image', '')
 
@@ -244,13 +255,7 @@ if with_gpu_operator:
     )
 
 if with_dra:
-    # --compute-domain layers ComputeDomains and the node agent's /proc/devices
-    # substitute on top; the driver keeps its upstream images.
-    dra_extra_values = []
-    if with_compute_domain:
-        dra_extra_values.append('local/compute-domain/dra-driver.values.yaml')
-
-    dra_install(nvml_mock_releases, extra_values=dra_extra_values)
+    dra_install(nvml_mock_releases)
 
 if with_fgo:
     fgo_install(nvml_mock_releases)

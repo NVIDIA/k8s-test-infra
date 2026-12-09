@@ -198,6 +198,10 @@ lifetime — matching real NVML semantics. Real consumers see it via:
   blocks for the full timeout (1000 ms above) and then returns
   `NVML_ERROR_TIMEOUT`.
 
+  On a driver 615 or newer, `nvmlEventSetWait_v3` delivers the same Xid,
+  as a structured GPU Operational Event when the set subscribed the GPU;
+  see [Failure Injection](../../helm-chart.md#failure-injection).
+
   The `GetTemperature` loop above is load-bearing: the wait re-checks
   every 100 ms but only claims an Xid that is *already* pending, and a
   device trips its injector on guarded **device** calls, never on the

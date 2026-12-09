@@ -24,6 +24,9 @@ pkg/network/*/libibmock*
 # binaries must never be committed.
 /.imex-archives/
 
+# The verified rdma_topo script the rdma_topo e2e keeps between runs.
+/.rdma-topo/
+
 # Agentic working artifacts
 .agents/
 .superpowers/

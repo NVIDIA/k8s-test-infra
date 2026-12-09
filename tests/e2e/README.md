@@ -87,6 +87,25 @@ fabric means no fabric-health checks, no InfiniBand means no `ibping`, fewer
 than two GPUs means no isolation check. A consolidated list of skipped specs is
 printed at the end of every run, so a skip is never silent.
 
+## KWOK rack binding
+
+This test uses one real kind worker and one virtual KWOK node. Both match the
+same placement selector. It checks the node reference in each rack and the node-daemon Pod on the worker.
+
+From the repository root:
+
+```bash
+make cluster-create KIND_CLUSTER_NAME=mokka-kwok-e2e KIND_CLUSTER_CONFIG=tests/e2e/kwok/kind.yaml
+make e2e-kwok-setup
+make e2e-kwok
+```
+
+Setup runs `tilt ci -- --kwok` on the selected kind cluster. Tilt builds the
+Mokka images and installs KWOK v0.8.0, its fast Stages, and the rack fixture.
+For interactive use, run `tilt up --context kind-mokka-kwok-e2e -- --kwok`.
+Repeat `make e2e-kwok` to check the running cluster. Remove the test cluster
+with `make cluster-delete KIND_CLUSTER_NAME=mokka-kwok-e2e`.
+
 ## Getting started
 
 ### Prerequisites
@@ -156,9 +175,11 @@ tests that must not be scoped by `E2E_PROFILES`.
 | Node-wide NRI injection | `make e2e-nri` | `nri`, `nri-*`, `compute-domain`, `imex-channels` | Node Resource Interface (NRI) injection follows the allocation rules: a pod with no Mokka-specific spec sees exactly its device-plugin allocation, a `devices`-annotated pod with no GPU request sees every GPU, and a pod that asks for neither is left untouched |
 | NFD label provenance | `make e2e-nfd` | `nfd`, `nfd-provenance` | Node Feature Discovery (NFD) derives `feature.node.kubernetes.io/pci-10de.present` from the feature file the mock writes — and that the mock does not write the label itself. Pinned to `a100`, because the label is vendor-only and identical across profiles |
 | NUMA topology, allocation, and recovery | `make e2e-numa` | `numa` | Real NFD reports CPU, memory, and GPUs. Checks allocation, release, cross-zone rejection, live layout updates, Mokka pod replacement, NUMA disable, and Kind worker restart. Uses the A100 fixture |
-| Container runtime setup | `make e2e` | `container-runtime` | The node daemon registers the `nvidia` handler with containerd on stock `kindest/node` as the default: a pod with `NVIDIA_VISIBLE_DEVICES` sees the node's mock GPUs, with or without `runtimeClassName: nvidia`, replacing the node pod sets the runtime up again, and a node that loses its node pod loses the handler |
+| Container runtime setup | `make e2e` | `container-runtime` | The node daemon registers the `nvidia` handler with containerd on stock `kindest/node` as the default: a pod with `NVIDIA_VISIBLE_DEVICES=all` sees the node's mock GPUs, with or without `runtimeClassName: nvidia`; a pod with `none`, `void` or no variable runs without the mock driver beside one that sees every GPU; every node has the `none` device's CDI spec; replacing the node pod sets the runtime up again, and a node that loses its node pod loses the handler and that spec |
 | MIG | `make e2e-mig` | `mig`, `mig-nvml`, `mig-caps`, `mig-device-plugin`, `mig-allocation`, `mig-runtime` | A MIG-capable board partitioned through `gpu.mig` enumerates its partitions through `nvidia-smi`, stages a capability node for each, and the upstream device plugin in `migStrategy=single` publishes and allocates one `nvidia.com/gpu` per partition; runtime repartitioning through `nvidia-smi mig` is followed. Profiles that cannot partition skip |
 | vGPU host and guest | `make e2e-vgpu` | `vgpu`, `vgpu-host`, `vgpu-guest` | Pinned to `a100`, and needs the GPU Operator rolled out (`tilt up -- --gpu-operator`). A vGPU host lists its configured instances under `nvidia-smi vgpu`; a guest reports a licensed vGPU in `nvidia-smi -q`, and the operator's GFD labels the node `nvidia.com/vgpu.*` from the PCI capability the node agent writes |
+| `rdma_topo` topology | `make e2e` (gb300, vrnvl72), `make e2e-rdma-topo` | `rdma-topo` | rdma-core's `rdma_topo topology`, pinned in `tests/e2e/rdma-topo.lock.json`, runs with the test host's `python3` on a copy of each node's rendered PCI tree. On gb300 it lists one pair per scale-out NIC with its Data Direct function and GPU, and none for any other NIC; it runs in either NIC configuration. On vrnvl72, which has no Data Direct function and whose GPUs sit directly on root ports, it reads the tree as NUMA-based and lists one complex per NUMA node with that node's GPUs and ConnectX-9 functions. It groups only ConnectX NIC functions, and v66.0 doesn't classify the BlueField-4 (`15b3:a2df`), so no complex holds a BlueField-4 function; a release that counts it as a ConnectX NIC fails the spec. Its output is joined by PCI address, after the domain moves the node agent records, to tables taken from each tray's capture (`tests/e2e/go/gb300`, `tests/e2e/go/vrnvl72`), not to Mokka's NIC declaration, so a NIC declared at another slot's address or on another NUMA node fails it. It waits on the `pcibus`, `pci-domains` and `rdma-source` components of `/readyz`, and skips on other profiles and with `NodeNetworkSurfaces` off. It keeps the verified script under `.rdma-topo/` |
+| `nvidia-smi topo -m` NIC cells | `make e2e` (gb300, vrnvl72) | `topo-nics` | `nvidia-smi topo -m` in the node agent pod matches the committed `smi-topo-m.txt` of `gb300-ib` and `vr-nvl72`: every GPU and NIC cell, the NIC legend, the legend and NUMA Affinity, with NICs matched by RDMA name. Skips on other profiles and with `NodeNetworkSurfaces` off |
 
 ### DRA and multi-node setup
 
@@ -203,7 +224,7 @@ labels select individual behaviours — device-plugin interaction
 `nri-dp-scheduling`), Container Device Interface handling (`nri-cdi`,
 `nri-cdi-inject`, `nri-cdi-suppression`), failure propagation (`nri-failure`,
 `nri-failure-detect`, `nri-failure-inject`, `nri-failure-recover`), and
-`nri-imex`, `nri-ib-minimal`, `nri-ib-only`, `nri-alloc-memory`,
+`nri-imex`, `nri-ib-minimal`, `nri-ib-verbs`, `nri-ib-only`, `nri-alloc-memory`,
 `nri-device-plugin`, `nri-inject`.
 
 ### GPU Operator and DCGM
@@ -240,6 +261,7 @@ Read by the suite:
 | `E2E_ARTIFACTS` | `artifacts/e2e/go` | Where failure diagnostics are written |
 | `E2E_EXPECT_NRI` | `false` | Fail, instead of skip, NRI-only specs when the nvml-mock NRI plugin is not running. CI sets it on the DRA and GPU Operator jobs. Truthy: `1`, `true`, `yes`, `on` |
 | `E2E_IMEX_DOWNLOAD` | `true` | `false` turns the `IMEXDownload` feature gate off in every nvml-mock install the suite makes, so no node agent downloads IMEX. CI sets it |
+| `E2E_NODE_NETWORK_SURFACES` | `true` | `false` turns the `NodeNetworkSurfaces` feature gate off in every nvml-mock install the suite makes. The PCI specs then expect no NIC functions, kernel files or driver links |
 | `E2E_IMEX_BINARIES_IMAGE` | empty | IMEX binaries image (`repo:tag`), already loaded into the cluster, that the ComputeDomain scenario installs the chart with. With it set the node agent never downloads IMEX; empty leaves that to the `IMEXDownload` feature gate. CI builds one from the cached archive and sets it |
 | `E2E_REPO_ROOT` | walks up for `go.mod` | Overrides repo-root discovery for chart and profile paths |
 | `E2E_HELM_TIMEOUT` | `5m` | `helm upgrade --install --wait` |

@@ -1,0 +1,231 @@
+=== rdma_topo topology
+NUMA Node=0
+	NVIDIA Dual ConnectX-9 SuperNIC C9280V for Vera Rubin NVL 144 systems, Crypto Enabled, Secure Boot Enabled, Liquid Cooled.
+	RDMA NIC Board=BOARD-SN-1
+		RDMA NIC Parent=0004:02:00.0
+			NIC PCI device: 0004:03:00.0
+			NIC ATS: no
+			RDMA device: mlx5_2
+		RDMA NIC Parent=0006:00:00.0
+			NIC PCI device: 0006:01:00.0
+			NIC ATS: no
+			RDMA device: mlx5_5
+	RDMA NIC Board=BOARD-SN-2
+		RDMA NIC Parent=0001:02:00.0
+			NIC PCI device: 0001:03:00.0
+			NIC ATS: no
+			RDMA device: mlx5_0
+		RDMA NIC Parent=0003:00:00.0
+			NIC PCI device: 0003:01:00.0
+			NIC ATS: no
+			RDMA device: mlx5_1
+	GPU PCI devices: 0002:81:00.0, 0002:c1:00.0
+NUMA Node=1
+	NVIDIA Dual ConnectX-9 SuperNIC C9280V for Vera Rubin NVL 144 systems, Crypto Enabled, Secure Boot Enabled, Liquid Cooled.
+	RDMA NIC Board=BOARD-SN-3
+		RDMA NIC Parent=0009:02:00.0
+			NIC PCI device: 0009:03:00.0
+			NIC ATS: no
+			RDMA device: mlx5_6
+		RDMA NIC Parent=000b:00:00.0
+			NIC PCI device: 000b:01:00.0
+			NIC ATS: no
+			RDMA device: mlx5_7
+	RDMA NIC Board=BOARD-SN-4
+		RDMA NIC Parent=000c:02:00.0
+			NIC PCI device: 000c:03:00.0
+			NIC ATS: no
+			RDMA device: mlx5_8
+		RDMA NIC Parent=000e:00:00.0
+			NIC PCI device: 000e:01:00.0
+			NIC ATS: no
+			RDMA device: mlx5_11
+	GPU PCI devices: 000a:81:00.0, 000a:e1:00.0
+exit=0
+=== rdma_topo topology -j
+[
+    {
+        "numa_node": 0,
+        "gpu_bdfs": [
+            "0002:81:00.0",
+            "0002:c1:00.0"
+        ],
+        "subsystems": {
+            "0001:03:00.0": {
+                "infiniband": [
+                    "mlx5_0"
+                ],
+                "net": []
+            },
+            "0003:01:00.0": {
+                "infiniband": [
+                    "mlx5_1"
+                ],
+                "net": []
+            },
+            "0004:03:00.0": {
+                "infiniband": [
+                    "mlx5_2"
+                ],
+                "net": []
+            },
+            "0006:01:00.0": {
+                "infiniband": [
+                    "mlx5_5"
+                ],
+                "net": []
+            }
+        },
+        "rdma_nic_boards": [
+            {
+                "board_sn": "BOARD-SN-1",
+                "nics": [
+                    {
+                        "parent_bdf": "0004:02:00.0",
+                        "ats": false,
+                        "pf_bdfs": [
+                            "0004:03:00.0"
+                        ]
+                    },
+                    {
+                        "parent_bdf": "0006:00:00.0",
+                        "ats": false,
+                        "pf_bdfs": [
+                            "0006:01:00.0"
+                        ]
+                    }
+                ]
+            },
+            {
+                "board_sn": "BOARD-SN-2",
+                "nics": [
+                    {
+                        "parent_bdf": "0001:02:00.0",
+                        "ats": false,
+                        "pf_bdfs": [
+                            "0001:03:00.0"
+                        ]
+                    },
+                    {
+                        "parent_bdf": "0003:00:00.0",
+                        "ats": false,
+                        "pf_bdfs": [
+                            "0003:01:00.0"
+                        ]
+                    }
+                ]
+            }
+        ],
+        "rdma_nic_vpd_name": "NVIDIA Dual ConnectX-9 SuperNIC C9280V for Vera Rubin NVL 144 systems, Crypto Enabled, Secure Boot Enabled, Liquid Cooled."
+    },
+    {
+        "numa_node": 1,
+        "gpu_bdfs": [
+            "000a:81:00.0",
+            "000a:e1:00.0"
+        ],
+        "subsystems": {
+            "0009:03:00.0": {
+                "infiniband": [
+                    "mlx5_6"
+                ],
+                "net": []
+            },
+            "000b:01:00.0": {
+                "infiniband": [
+                    "mlx5_7"
+                ],
+                "net": []
+            },
+            "000c:03:00.0": {
+                "infiniband": [
+                    "mlx5_8"
+                ],
+                "net": []
+            },
+            "000e:01:00.0": {
+                "infiniband": [
+                    "mlx5_11"
+                ],
+                "net": []
+            }
+        },
+        "rdma_nic_boards": [
+            {
+                "board_sn": "BOARD-SN-3",
+                "nics": [
+                    {
+                        "parent_bdf": "0009:02:00.0",
+                        "ats": false,
+                        "pf_bdfs": [
+                            "0009:03:00.0"
+                        ]
+                    },
+                    {
+                        "parent_bdf": "000b:00:00.0",
+                        "ats": false,
+                        "pf_bdfs": [
+                            "000b:01:00.0"
+                        ]
+                    }
+                ]
+            },
+            {
+                "board_sn": "BOARD-SN-4",
+                "nics": [
+                    {
+                        "parent_bdf": "000c:02:00.0",
+                        "ats": false,
+                        "pf_bdfs": [
+                            "000c:03:00.0"
+                        ]
+                    },
+                    {
+                        "parent_bdf": "000e:00:00.0",
+                        "ats": false,
+                        "pf_bdfs": [
+                            "000e:01:00.0"
+                        ]
+                    }
+                ]
+            }
+        ],
+        "rdma_nic_vpd_name": "NVIDIA Dual ConnectX-9 SuperNIC C9280V for Vera Rubin NVL 144 systems, Crypto Enabled, Secure Boot Enabled, Liquid Cooled."
+    }
+]
+exit=0
+=== rdma_topo check
+OK	All NUMA-based complexes have correct PCI topology
+FAIL	ACS for vera_rp 0001:00:00.0 has incorrect values 0011101 != xx101x1, (0x1d != 0x15)
+OK	ACS for cx_switch 0001:02:00.0 has correct values 0011101 = xx111x1
+OK	ACS for cx_switch 0001:02:01.0 has correct values 0011101 = xx111x1
+OK	ACS for cx_switch 0001:05:04.0 has correct values 0011101 = xx111x1
+FAIL	ACS for vera_rp 0003:00:00.0 has incorrect values 0011101 != xx101x1, (0x1d != 0x15)
+FAIL	ACS for vera_rp 0004:00:00.0 has incorrect values 0011101 != xx101x1, (0x1d != 0x15)
+OK	ACS for cx_switch 0004:02:00.0 has correct values 0011101 = xx111x1
+OK	ACS for cx_switch 0004:02:01.0 has correct values 0011101 = xx111x1
+OK	ACS for cx_switch 0004:05:04.0 has correct values 0011101 = xx111x1
+FAIL	ACS for vera_rp 0005:40:00.0 has incorrect values 0011101 != xx101x1, (0x1d != 0x15)
+FAIL	ACS for vera_rp 0006:00:00.0 has incorrect values 0011101 != xx101x1, (0x1d != 0x15)
+FAIL	ACS for vera_rp 0009:00:00.0 has incorrect values 0011101 != xx101x1, (0x1d != 0x15)
+OK	ACS for cx_switch 0009:02:00.0 has correct values 0011101 = xx111x1
+OK	ACS for cx_switch 0009:02:01.0 has correct values 0011101 = xx111x1
+OK	ACS for cx_switch 0009:05:04.0 has correct values 0011101 = xx111x1
+FAIL	ACS for vera_rp 000b:00:00.0 has incorrect values 0011101 != xx101x1, (0x1d != 0x15)
+FAIL	ACS for vera_rp 000c:00:00.0 has incorrect values 0011101 != xx101x1, (0x1d != 0x15)
+OK	ACS for cx_switch 000c:02:00.0 has correct values 0011101 = xx111x1
+OK	ACS for cx_switch 000c:02:01.0 has correct values 0011101 = xx111x1
+OK	ACS for cx_switch 000c:05:04.0 has correct values 0011101 = xx111x1
+FAIL	ACS for vera_rp 000d:40:00.0 has incorrect values 0011101 != xx101x1, (0x1d != 0x15)
+FAIL	ACS for vera_rp 000e:00:00.0 has incorrect values 0011101 != xx101x1, (0x1d != 0x15)
+OK	ATS capability for cx_nic 0001:03:00.0 is not available
+OK	ATS capability for cx_nic 0003:01:00.0 is not available
+OK	ATS capability for cx_nic 0004:03:00.0 is not available
+OK	ATS capability for cx_nic 0006:01:00.0 is not available
+OK	All kernel iommu_groups for NUMA node 0 are unique
+OK	ATS capability for cx_nic 0009:03:00.0 is not available
+OK	ATS capability for cx_nic 000b:01:00.0 is not available
+OK	ATS capability for cx_nic 000c:03:00.0 is not available
+OK	ATS capability for cx_nic 000e:01:00.0 is not available
+OK	All kernel iommu_groups for NUMA node 1 are unique
+exit=100

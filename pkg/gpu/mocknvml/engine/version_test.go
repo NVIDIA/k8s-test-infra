@@ -31,6 +31,16 @@ func TestFieldAvailable_PowerSmoothingNeedsDriver570(t *testing.T) {
 		"a field outside the power smoothing range keeps its availability")
 }
 
+func TestFieldAvailable_BankRemapperNeedsDriver615(t *testing.T) {
+	t.Parallel()
+	for id := uint32(fiActiveBankRemappings); id <= fiPendingBankRemapping; id++ {
+		require.False(t, FieldAvailable(id, "580.95.05"), "field %d on 580", id)
+		require.True(t, FieldAvailable(id, "615.71.09"), "field %d on 615", id)
+	}
+	require.True(t, FieldAvailable(fiActiveBankRemappings-1, "580.95.05"),
+		"a field outside the bank remapper range keeps its availability")
+}
+
 func TestCompareDriverVersions(t *testing.T) {
 	tests := []struct {
 		name string
@@ -122,6 +132,47 @@ func TestFunctionAvailable(t *testing.T) {
 		// on one must fall back to nvmlDeviceGetGpuFabricInfoV.
 		{"fabric info v4 not available on 580", "580.65.06", "nvmlDeviceGetGpuFabricInfo_v4", false},
 		{"fabric info v4 available on 615", "615.71.09", "nvmlDeviceGetGpuFabricInfo_v4", true},
+
+		// The rest of the CC surface arrived with the NVML 12.2 header (driver
+		// 535); settings and key rotation with 12.4 (driver 550).
+		{"nvmlSystemGetConfComputeCapabilities not available on 530", "530.30.02", "nvmlSystemGetConfComputeCapabilities", false},
+		{"nvmlSystemGetConfComputeCapabilities available on 535", "535.0", "nvmlSystemGetConfComputeCapabilities", true},
+		{"nvmlSystemGetConfComputeState not available on 530", "530.30.02", "nvmlSystemGetConfComputeState", false},
+		{"nvmlSystemGetConfComputeState available on 535", "535.0", "nvmlSystemGetConfComputeState", true},
+		{"nvmlSystemGetConfComputeGpusReadyState not available on 530", "530.30.02", "nvmlSystemGetConfComputeGpusReadyState", false},
+		{"nvmlSystemGetConfComputeGpusReadyState available on 535", "535.0", "nvmlSystemGetConfComputeGpusReadyState", true},
+		{"nvmlSystemSetConfComputeGpusReadyState not available on 530", "530.30.02", "nvmlSystemSetConfComputeGpusReadyState", false},
+		{"nvmlSystemSetConfComputeGpusReadyState available on 535", "535.0", "nvmlSystemSetConfComputeGpusReadyState", true},
+		{"nvmlDeviceGetConfComputeGpuCertificate not available on 530", "530.30.02", "nvmlDeviceGetConfComputeGpuCertificate", false},
+		{"nvmlDeviceGetConfComputeGpuCertificate available on 535", "535.0", "nvmlDeviceGetConfComputeGpuCertificate", true},
+		{"nvmlDeviceGetConfComputeGpuAttestationReport not available on 530", "530.30.02", "nvmlDeviceGetConfComputeGpuAttestationReport", false},
+		{"nvmlDeviceGetConfComputeGpuAttestationReport available on 535", "535.0", "nvmlDeviceGetConfComputeGpuAttestationReport", true},
+		{"nvmlDeviceSetConfComputeUnprotectedMemSize not available on 530", "530.30.02", "nvmlDeviceSetConfComputeUnprotectedMemSize", false},
+		{"nvmlDeviceSetConfComputeUnprotectedMemSize available on 535", "535.0", "nvmlDeviceSetConfComputeUnprotectedMemSize", true},
+		{"nvmlSystemGetConfComputeSettings not available on 545", "545.29.06", "nvmlSystemGetConfComputeSettings", false},
+		{"nvmlSystemGetConfComputeSettings available on 550", "550.0", "nvmlSystemGetConfComputeSettings", true},
+		{"nvmlSystemGetConfComputeKeyRotationThresholdInfo not available on 545", "545.29.06", "nvmlSystemGetConfComputeKeyRotationThresholdInfo", false},
+		{"nvmlSystemGetConfComputeKeyRotationThresholdInfo available on 550", "550.0", "nvmlSystemGetConfComputeKeyRotationThresholdInfo", true},
+		{"nvmlSystemSetConfComputeKeyRotationThresholdInfo not available on 545", "545.29.06", "nvmlSystemSetConfComputeKeyRotationThresholdInfo", false},
+		{"nvmlSystemSetConfComputeKeyRotationThresholdInfo available on 550", "550.0", "nvmlSystemSetConfComputeKeyRotationThresholdInfo", true},
+		{"bank remapper not available on 580", "580.95.05", "nvmlDeviceGetBankRemapperStatus_v1", false},
+		{"bank remapper available on 615", "615.71.09", "nvmlDeviceGetBankRemapperStatus_v1", true},
+
+		{"adaptive tgp not available on 580", "580.95.05", "nvmlDeviceGetAdaptiveTgpModeInfo_v1", false},
+		{"adaptive tgp setter not available on 580", "580.95.05", "nvmlDeviceSetAdaptiveTgpMode_v1", false},
+		{"adaptive tgp available on 615", "615.71.09", "nvmlDeviceGetAdaptiveTgpModeInfo_v1", true},
+		{"adaptive tgp setter available on 615", "615.71.09", "nvmlDeviceSetAdaptiveTgpMode_v1", true},
+
+		// 610 is the last branch whose library lacks the symbol, so the gate
+		// must sit above it rather than at the r600 header boundary.
+		{"perf metric samples not available on 610", "610.57.04", "nvmlDevicePerfMetricsGetSamples_v1", false},
+		{"perf metric samples available on 615", "615.71.09", "nvmlDevicePerfMetricsGetSamples_v1", true},
+
+		// A consumer on a 580 driver must stay on nvmlEventSetWait_v2.
+		{"event wait v3 not available on 580", "580.95.05", "nvmlEventSetWait_v3", false},
+		{"event wait v3 available on 615", "615.71.09", "nvmlEventSetWait_v3", true},
+		{"operational event registration not available on 580", "580.95.05", "nvmlEventSetRegisterGpuOperationalEvents_v1", false},
+		{"operational event registration available on 615", "615.71.09", "nvmlEventSetRegisterGpuOperationalEvents_v1", true},
 	}
 
 	for _, tt := range tests {
@@ -190,6 +241,10 @@ func TestFunctionAvailable_NvlinkBwMode(t *testing.T) {
 		{"nvmlDeviceSetNvLinkDeviceLowPowerThreshold", "510.0", false},
 		{"nvmlDeviceGetNvLinkInfo", "580.0", true},
 		{"nvmlDeviceGetNvLinkInfo", "570.0", false},
+		{"nvmlDeviceGetNvLinkTelemetrySamples_v1", "600.0", true},
+		{"nvmlDeviceGetNvLinkTelemetrySamples_v1", "580.65.06", false},
+		{"nvmlDeviceSetNvlinkBwModeAsync_v1", "600.0", true},
+		{"nvmlDeviceSetNvlinkBwModeAsync_v1", "580.65.06", false},
 	}
 	for _, tt := range cases {
 		t.Run(tt.funcName+"@"+tt.driverVersion, func(t *testing.T) {

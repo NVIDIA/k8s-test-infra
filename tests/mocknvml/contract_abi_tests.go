@@ -48,6 +48,16 @@ typedef struct {
     unsigned long long hardLimit;
 } contractMemoryLimits_v1_t;
 
+// The read-back struct as nvml.h declares it, for the same reason.
+typedef struct {
+    const char* nameSpace;
+    unsigned long long softLimit;
+    unsigned long long hardLimit;
+    unsigned long long currentUsed;
+} contractGetMemoryLimits_v1_t;
+
+static const char* contractMemoryLimitsCgroup = "/sys/fs/cgroup/mokka-test";
+
 static unsigned int contractSetMemoryLimits(unsigned long long softLimit,
                                             unsigned long long hardLimit) {
     unsigned int (*getDevice)(unsigned int, contractDevice_t*) =
@@ -62,8 +72,29 @@ static unsigned int contractSetMemoryLimits(unsigned long long softLimit,
     if (ret != NVML_SUCCESS) {
         return ret;
     }
-    contractMemoryLimits_v1_t limits = {"/sys/fs/cgroup/mokka-test", softLimit, hardLimit};
+    contractMemoryLimits_v1_t limits = {contractMemoryLimitsCgroup, softLimit, hardLimit};
     return setLimits(device, &limits);
+}
+
+static unsigned int contractGetMemoryLimits(unsigned long long* softLimit,
+                                            unsigned long long* hardLimit) {
+    unsigned int (*getDevice)(unsigned int, contractDevice_t*) =
+        (unsigned int (*)(unsigned int, contractDevice_t*))contractSym("nvmlDeviceGetHandleByIndex_v2");
+    unsigned int (*getLimits)(contractDevice_t, contractGetMemoryLimits_v1_t*) =
+        (unsigned int (*)(contractDevice_t, contractGetMemoryLimits_v1_t*))contractSym("nvmlDeviceGetMemoryLimits_v1");
+    if (getDevice == NULL || getLimits == NULL) {
+        return CONTRACT_SYMBOL_MISSING;
+    }
+    contractDevice_t device;
+    unsigned int ret = getDevice(0, &device);
+    if (ret != NVML_SUCCESS) {
+        return ret;
+    }
+    contractGetMemoryLimits_v1_t limits = {contractMemoryLimitsCgroup, 0, 0, 0};
+    ret = getLimits(device, &limits);
+    *softLimit = limits.softLimit;
+    *hardLimit = limits.hardLimit;
+    return ret;
 }
 
 static unsigned int contractDeviceHandleByIndex(unsigned int index, contractDevice_t* device) {
@@ -137,24 +168,42 @@ import (
 	"unsafe"
 )
 
-func testMemoryLimitsStubFromC() []testResult {
+// testMemoryLimitsFromC sets a cgroup's GPU memory limits the way the toolkit's
+// hook does and reads them back through the C struct. A cleared limit reads
+// back as NOT_FOUND, which is why the clear case expects no values.
+func testMemoryLimitsFromC() []testResult {
+	if os.Getenv("MOCK_NVML_CONFIG") == "" {
+		return []testResult{skippedResult("memory-limits/abi",
+			"needs MOCK_NVML_CONFIG: the limits are recorded in the override document beside it")}
+	}
 	cases := []struct {
-		name string
-		soft uint64
-		hard uint64
+		name    string
+		soft    uint64
+		hard    uint64
+		wantGet C.uint
 	}{
-		{"equal", 20 << 30, 20 << 30},
-		{"soft-below-hard", 10 << 30, 20 << 30},
-		{"clear", 0, ^uint64(0)},
+		{"equal", 20 << 30, 20 << 30, C.NVML_SUCCESS},
+		{"soft-below-hard", 10 << 30, 20 << 30, C.NVML_SUCCESS},
+		{"clear", 0, ^uint64(0), C.NVML_ERROR_NOT_FOUND},
 	}
 	var results []testResult
 	for _, tc := range cases {
-		ret := C.contractSetMemoryLimits(C.ulonglong(tc.soft), C.ulonglong(tc.hard))
-		detail := ""
-		if ret != C.NVML_SUCCESS {
-			detail = fmt.Sprintf("nvmlDeviceSetMemoryLimits_v1 returned %d; want SUCCESS", ret)
+		name := "memory-limits/abi/" + tc.name
+		if ret := C.contractSetMemoryLimits(C.ulonglong(tc.soft), C.ulonglong(tc.hard)); ret != C.NVML_SUCCESS {
+			results = append(results, testResult{name, false,
+				fmt.Sprintf("nvmlDeviceSetMemoryLimits_v1 returned %d; want SUCCESS", ret)})
+			continue
 		}
-		results = append(results, testResult{"memory-limits/abi/" + tc.name, ret == C.NVML_SUCCESS, detail})
+		var soft, hard C.ulonglong
+		ret := C.contractGetMemoryLimits(&soft, &hard)
+		detail := ""
+		switch {
+		case ret != tc.wantGet:
+			detail = fmt.Sprintf("nvmlDeviceGetMemoryLimits_v1 returned %d; want %d", ret, tc.wantGet)
+		case ret == C.NVML_SUCCESS && (uint64(soft) != tc.soft || uint64(hard) != tc.hard):
+			detail = fmt.Sprintf("read back soft=%d hard=%d; want soft=%d hard=%d", soft, hard, tc.soft, tc.hard)
+		}
+		results = append(results, testResult{name, detail == "", detail})
 	}
 	return results
 }

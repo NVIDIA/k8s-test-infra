@@ -15,7 +15,7 @@ import (
 // InfiniBand gets an empty IB tree from the node agent, and the pod should
 // still start, with IB tools that find no HCA.
 func warnUnlessHCAsStaged(cfg Config) {
-	dir := filepath.Join(cfg.HostOverlayPath, ibRelPath, "sys/class/infiniband")
+	dir := filepath.Join(cfg.HostOverlayPath, ibRelPath(cfg), "sys/class/infiniband")
 	entries, err := os.ReadDir(dir)
 	if err == nil && len(entries) > 0 {
 		return

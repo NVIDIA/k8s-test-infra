@@ -32,8 +32,9 @@ The plugin injects only containers that were given GPUs or explicitly asked for
 a mock surface. Everything else on the node is left exactly as authored, just as
 a real GPU node gives nothing to a pod that requested no GPU.
 
-It makes three independent selections — GPU, InfiniBand and IMEX — and adds only
-the surfaces that were selected. None of them brings another along.
+It makes four independent selections — GPU, InfiniBand, IMEX and
+[node daemons](#node-daemons-that-read-the-node) — and adds only the surfaces
+that were selected. None of them brings another along.
 
 | Container | Receives |
 |---|---|
@@ -41,6 +42,7 @@ the surfaces that were selected. None of them brings another along.
 | Pod annotated `nvml-mock.nvidia.com/devices: "true"`, no allocation | The overlay with mock NVML active, and every mock GPU on the node |
 | Pod annotated `nvml-mock.nvidia.com/infiniband: "true"` | The overlay with the mock InfiniBand tools active |
 | Pod annotated `nvml-mock.nvidia.com/imex-channels: "true"` | The mock IMEX channel nodes, and nothing else |
+| Mounts the node's `/sys` through a `hostPath` and is labeled `nvml-mock.nvidia.com/host-sys: "true"` or matches `nri.hostSys.podSelectors`, on a node whose profile declares NIC slots | The simulated PCI tree merged into that `/sys`, and the simulated GPUs under `/proc/driver/nvidia`, and nothing else. See [Node daemons that read the node](#node-daemons-that-read-the-node) |
 | The DRA driver's `compute-domain-daemon` container, in a pod labeled `resource.nvidia.com/computeDomain` | `nvidia-imex.real`, only while staged, and nothing else |
 | Anything else | Nothing |
 
@@ -102,10 +104,12 @@ flowchart TB
     cd -->|no| gpu{GPU?}
     cd -->|no| ib{infiniband<br/>annotation?}
     cd -->|no| imex{imex-channels<br/>annotation?}
+    cd -->|no| hostsys{hostPath /sys and<br/>host-sys label or selector?}
     gpu -->|allocation| keep[Overlay, mock NVML;<br/>keep the allocated GPUs]
     gpu -->|devices annotation,<br/>no allocation| all[Overlay, mock NVML +<br/>every mock GPU, raw or CDI]
     ib -->|yes| fabric[Overlay, mock InfiniBand]
     imex -->|yes| channels[IMEX channel nodes]
+    hostsys -->|yes, on a node<br/>with NIC slots| procfs[Merged /sys +<br/>procfs hook: /proc/driver]
 ```
 
 When no branch selects anything, the container is left exactly as authored.
@@ -116,8 +120,9 @@ Any of these leaves the container exactly as authored:
 
 - the pod carries `nvml-mock.nvidia.com/inject: "false"`;
 - its namespace is in the excluded list;
-- it holds no GPU allocation and carries none of the `devices`, `infiniband`
-  and `imex-channels` annotations;
+- it holds no GPU allocation, carries none of the `devices`, `infiniband`
+  and `imex-channels` annotations, and is not
+  [selected as a node daemon](#node-daemons-that-read-the-node);
 - it already mounts the overlay at the destination path.
 
 That last check is what makes re-adjustment safe. A container that already has
@@ -181,6 +186,214 @@ the InfiniBand tools at the mock sysfs tree the node agent renders. On a profile
 without InfiniBand that tree holds no HCA: the pod still starts, its tools find
 nothing, and the plugin logs a warning.
 
+## Node daemons that read the node
+
+Node daemons such as Topograph, NFD and node_exporter read the node itself:
+the node's `/sys` through a `hostPath` volume, and `/proc` from their own
+container. The overlay never reaches them, so the selections above cannot
+either. On a node whose profile declares NIC slots, the plugin serves them the
+simulated node instead, under one rule:
+
+- the container mounts the node's `/sys` through a `hostPath`, at any path;
+- and its pod carries the label `nvml-mock.nvidia.com/host-sys: "true"`, or
+  matches one of the label selectors in `nri.hostSys.podSelectors`.
+
+A pod labelled `nvml-mock.nvidia.com/host-sys: "false"` is never selected,
+even when a selector matches it, so one DaemonSet can stay out of a broad
+selector and keep everything else.
+
+A pod that mounts only part of `/sys`, such as `/sys/class/net`, is not
+selected. Pods in `kube-system`, in the other excluded namespaces, and
+Mokka's own pods are never selected: Mokka's pods read the node's real `/sys`
+on purpose.
+
+The selectors are for charts that cannot add a label to their pods. Each is a
+Kubernetes label selector; a pod is selected when it matches any of them:
+
+```yaml
+nri:
+  hostSys:
+    podSelectors:
+      - matchLabels:
+          app.kubernetes.io/name: node-inventory
+```
+
+The list is empty by default. Each selector needs a `matchLabels` entry or an
+`In` or `Exists` expression: one that is empty, or made only of `NotIn` and
+`DoesNotExist` terms, would select nearly every pod that mounts the node's
+`/sys`, so the chart refuses it, as it does keys and values that break
+Kubernetes' label rules. A selector the plugin can't use is ignored, and named
+in the `host-sys-pod-selectors` component of its `/readyz`, which never fails
+the probe. GPU-only users opt nothing in, so they see no change.
+
+A selected container gets the simulated GPUs at `/proc/driver/nvidia`, beside
+the node's own `/proc/driver` entries, so a static Go binary that reads
+`/proc/driver/nvidia/gpus/*/information` finds them. runc refuses a spec mount
+inside `/proc`, so the plugin adds an OCI `createContainer` hook,
+[`mokka-procfs-hook`](mokka-procfs-hook.md), and the hook makes the mount in
+the container before it starts. The mount is read-only.
+
+The node agent installs the hook only on a node whose profile declares NIC
+slots, with the `NodeNetworkSurfaces` [feature gate](../feature-gates.md) on.
+Elsewhere the plugin finds no hook and adds nothing, so a GPU-only profile
+behaves as before.
+
+A container selected only as a node daemon is decided without waiting for the
+[staging lock](#failing-open), so a daemon created while the agent restages
+the GPUs is still served: the hook waits for them itself. The hook never fails
+a container; see [what it does](mokka-procfs-hook.md#what-it-does) for its
+limits.
+
+The node agent reports the hook as the `procfs-hook` component of its
+`/readyz`, which never fails the probe:
+
+| Component | Means |
+|---|---|
+| `ok: true`, no reason | The node serves `/proc/driver` to selected containers |
+| `ok: true`, reason `off: …` | The node serves none, because its profile declares no NIC slots or the gate is off |
+| `ok: false`, reason `hook not installed: …` | The agent could not install the hook, so selected containers get nothing. A Warning Event `ProcfsHookUnavailable` on the agent's pod says why |
+| `ok: false`, reason `timed out on container …` | The newest hook run gave up on a container, which started with the node's own `/proc/driver`. Every run that gave up has its own Warning Event `ProcfsHookTimedOut` naming the container |
+| `ok: false`, reason `skipped container …` | The newest hook run skipped a container, for example on a kernel without `openat2` or the mount API of Linux 5.12, and it started with the node's own `/proc/driver`. Every run that skipped has its own Warning Event `ProcfsHookSkipped` saying why |
+
+Limitations:
+
+- Only runc is tested. crun and CRI-O run OCI hooks too, but are untested.
+- If containerd's NRI `default_validator` sets
+  `reject_oci_hook_adjustment = true`, selected containers fail to create; do
+  not select node daemons on such nodes. NRI then rejects the whole
+  adjustment, in `validateOCIHooks` of
+  [`plugins/default-validator/default-validator.go`](https://github.com/containerd/nri/blob/v0.12.5/plugins/default-validator/default-validator.go)
+  in the `github.com/containerd/nri` module, v0.12.5.
+- The hook needs Linux 5.12 or later; see
+  [what it does](mokka-procfs-hook.md#what-it-does).
+- A pod created while the NRI plugin is down stays unserved until it is
+  restarted, as with every NRI adjustment. With
+  `nodeAgent.containerRuntime.enabled=true`, the default, the node agent
+  restarts containerd when its pod starts and again when it stops, so a
+  rollout restarts containerd twice on each node and the NRI plugin with it;
+  see [when containerd restarts](node-daemon.md#container-runtime-setup).
+- An uninstall leaves the hook binary under `/var/lib/nvml-mock/procfs-hook`,
+  like the agent's other files there: a container the NRI plugin adjusted
+  just before it stopped may still run it; see
+  [Command](mokka-procfs-hook.md#command). The agent removes the `serving`
+  marker beside it only after the plugin stops. With `nri.nativeSidecar=false`
+  the two stop in no fixed order, so an uninstall can leave the marker too. A
+  reinstall can then inject the old binary from the old marker until the new
+  agent's first Stage replaces both. To clean up, if the agent logged "NRI
+  plugin still running; keeping the procfs hook served" during the uninstall,
+  remove `/var/lib/nvml-mock/procfs-hook/` on that node.
+
+### The merged `/sys`
+
+A selected container also finds the simulated PCI tree in the `/sys` it
+mounts: the simulated root complexes and their functions beside the host's own
+devices under `devices`, their lookup links under `bus/pci/devices`, and the
+driver directories their `driver` links point to under `bus/pci/drivers`, and
+the simulated RDMA devices under `class/infiniband` and `class/infiniband_verbs`. The
+host's own entries are still the kernel's; see the limitations below for the
+ones the overlay can leave stale.
+
+The plugin adds these read-only mounts at each path where the container mounts
+the node's `/sys`, unless that mount is shared with the node
+(`mountPropagation: Bidirectional`), because a mount made under it would cover
+the node's own `/sys`. Such a container keeps the node's `/sys` and still gets
+`/proc/driver`.
+
+| Mount | At | Shows |
+|---|---|---|
+| Overlay | `devices` | The simulated root complexes beside the node's own |
+| Bind | `devices/virtual` | The node's own, so its network and other virtual devices stay live |
+| Bind, where the node's kernel has one | `devices/system/node` | The node's NUMA tree, including the simulated one the node agent mounts there with `nodeAgent.numa.enabled`, which the `devices` overlay would hide, so the links under `bus/node/devices` resolve |
+| Overlay | `bus/pci/devices` | The simulated PCI functions beside the node's own |
+| Overlay | `bus/pci/drivers` | Each driver's directory with the simulated functions bound to it beside the node's own |
+| Overlay, one per simulated port | `devices/virtual/net/<port>` | The kernel's entry for the port plus a `device` link to its NIC function |
+| Overlay, where the node's kernel has one | `class/infiniband` | The simulated RDMA devices beside the node's own. A simulated device named like one of the node's, such as `mlx5_0` on a node with its own ConnectX, takes its place |
+| Overlay, where the node's kernel has one | `class/infiniband_verbs` | The simulated verbs devices (`uverbsN`) beside the node's own, the same way; `abi_version` stays the kernel's |
+
+Each class overlay needs the node's class directory as its mount point, which
+exists only once the kernel has loaded `ib_core` (`ib_uverbs` for
+`infiniband_verbs`), and sysfs takes no new directories. A Linux node without
+RDMA hardware, such as a cloud VM, has neither, so the node agent loads both
+modules before it reports ready, from the node's `/lib/modules`, which the
+chart mounts read-only into its container. It never unloads them: they stay
+loaded after Mokka is uninstalled. Set `nodeAgent.rdmaModules.load=false` to
+leave the node's modules alone. A container created before the modules were
+loaded, such as one started before that value was turned back on, gets the
+class overlays only once it restarts.
+
+Where the modules cannot be loaded, such as on Docker Desktop, or with that
+value off, the plugin leaves the class overlay out, and selected containers
+reach the simulated devices through their PCI functions, under
+`bus/pci/devices/<address>/infiniband` and `infiniband_verbs`.
+`class/infiniband_mad` stays the node's.
+
+The per-port mounts follow the live ports the node agent lists. The plugin
+adds a port's mount only while the port's interface exists on the node,
+because the runtime fails a container whose mount point is missing, and still
+carries the alias `nvml-mock: simulated Ethernet port` that the agent gives
+it, so a link that took the port's name while the agent was down keeps its own
+kernel entry. That is why the chart mounts the node's
+`/sys/devices/virtual/net` read-only into the plugin's container on nodes that
+serve the merged `/sys`: the `NodeNetworkSurfaces` gate is on and the profile,
+or `nics.slots`, declares NIC slots. A GPU-only node gets neither that mount
+nor `--node-sysfs-path`.
+
+Until the agent has checked, in the node's current boot, that the kernel
+accepts sysfs as an overlay lower layer, and has written the simulated tree
+whole, the plugin adds none of these mounts and the container reads the
+node's own `/sys`. The agent's ready marker names the boot, so after a reboot
+selected containers read the node's own `/sys` until the agent checks again. The agent keeps the
+simulated entries in `/var/lib/nvml-mock/sys-layer` and changes them only in
+place, because a running container's overlay keeps the old content of an
+entry that was replaced.
+
+The node agent reports the merged `/sys` as the `sys-overlay` component of its
+`/readyz`, which never fails the probe:
+
+| Component | Means |
+|---|---|
+| `ok: true`, no reason | The node serves the merged `/sys` to selected containers |
+| `ok: true`, reason `off: …` | The node serves none, because its profile declares no NIC slots or the gate is off |
+| `ok: true`, reason `off: the node has no /sys/bus/pci/devices` (or `drivers`) | The node serves none, because its `/sys` has no PCI bus, as in some microVMs, so the `bus/pci` overlays would have no mount point |
+| `ok: true`, reason `the node's kernel has no /sys/class/infiniband … (…)` | The node serves the merged `/sys` without the named class overlays, which would have no mount point. The parentheses say why the agent did not load the module: `loading RDMA modules is off`, or modprobe's error. The agent tries each module once per start |
+| `ok: true`, reason `selected containers see simulated RDMA devices in place of the node's own …` | The node has RDMA devices with the same names as simulated ones, such as a cloud VM whose own NIC is `mlx5_0`. Selected containers see the simulated ones there, which is what they are selected for, and the node's own through their PCI functions. A Warning Event `SysOverlayRDMANameClash` names them when they change |
+| `ok: false`, reason `no device link for …` | The named ports are listed as live but have no `device` link, each with why: its interface is not on the node yet, the interface with its name is not Mokka's, or the rendered tree lacks its NIC function. A Warning Event `SysOverlayPortUnlinked` names them, and the agent tries again at growing intervals; a port netdev re-creates is linked once its interface is back |
+| `ok: false`, reason `incomplete: …` | The node serves the merged `/sys` without some entries, such as a lookup link it failed to write. A Warning Event `SysOverlayIncomplete` says which, and the agent tries again at growing intervals |
+| `ok: false`, any other reason | The node cannot serve the merged `/sys`, for example because the kernel does not accept sysfs as an overlay lower layer or the simulated tree could not be copied, so selected containers get the node's own `/sys`. A Warning Event `SysOverlayUnavailable` on the agent's pod says why, and the agent tries again at growing intervals |
+
+Limitations:
+
+- A port created after a container started is not in that container's
+  `/sys` until the container restarts. Re-creating a port has the same
+  effect: the container keeps the old interface, without its `device` link.
+  Every node agent restart or chart upgrade re-creates all the ports, so
+  restart the selected node daemons afterwards. The plugin notices: it
+  records each port's interface index on the containers it serves, and a
+  Warning Event `SysOverlayStalePorts` on the node agent's pod names, as
+  `namespace/pod/container`, those that need a restart. Find it with
+  `kubectl get events -n <release namespace>`. `/readyz` stays as it is.
+- The host's own PCI devices, drivers and RDMA devices sit under the
+  `devices`, `bus/pci/devices`, `bus/pci/drivers` and RDMA class
+  overlays. A file that stays in place
+  reads its live value, but an entry deleted and created again while the
+  container runs, such as an SR-IOV VF re-created through `sriov_numvfs` or a
+  device a CNI moves into a pod and back, or an RDMA device whose driver is
+  reloaded, can read `stale file handle` or old
+  content until the container restarts.
+- The node agent moves a simulated PCI domain the host also uses to a free
+  one; see
+  [PCI domains the host already uses](node-daemon.md#pci-domains-the-host-already-uses).
+  Where it could not, `pci-domains` on `/readyz` reports it, and a simulated
+  device at an address a host device also uses shows once in the merged view,
+  with both sets of entries: the simulated file or link where both have one,
+  such as its `driver` link and `config`, and the host's for the rest.
+- The merged entries are read-only even where the container mounts `/sys`
+  read-write, so writes under `devices`, `bus/pci/devices` and
+  `bus/pci/drivers`, such as to `sriov_numvfs`, `power/control` or a driver's
+  `bind`, fail with `EROFS`. Keep daemons that write there unselected.
+- `helm uninstall` leaves the layer in `/var/lib/nvml-mock/sys-layer`, like
+  the agent's other files there.
+
 ## Device injection modes
 
 When the plugin delivers GPUs to a `devices`-annotated pod with no allocation,
@@ -204,6 +417,12 @@ only visible in the OCI spec of an already-running pod.
 | `nvml-mock.nvidia.com/devices: "true"` | Without an allocation: receive the overlay and every mock GPU. With an allocation: no effect |
 | `nvml-mock.nvidia.com/infiniband: "true"` | Receive the overlay with the mock InfiniBand tools active. Adds no GPUs |
 | `nvml-mock.nvidia.com/imex-channels: "true"` | Receive the mock IMEX channels. Adds no overlay and no GPUs |
+
+One pod label, or a match on `nri.hostSys.podSelectors`, selects a node daemon:
+
+| Label | Effect |
+|---|---|
+| `nvml-mock.nvidia.com/host-sys: "true"`, or labels that match `nri.hostSys.podSelectors` | With a `hostPath` mount of the node's `/sys`, on a node whose profile declares NIC slots: receive the simulated PCI tree in that `/sys` and the simulated GPUs at `/proc/driver/nvidia`. See [Node daemons that read the node](#node-daemons-that-read-the-node) |
 
 ## Failing open
 

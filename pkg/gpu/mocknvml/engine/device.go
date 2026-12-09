@@ -49,6 +49,7 @@ const DefaultBAR1SizeMB = 256
 type ConfigurableDevice struct {
 	*dgxa100.Device
 	fabric      *NodeFabric
+	coco        CoCoSpec
 	index       int
 	nvmlIndex   atomic.Int64
 	minorNumber int
@@ -901,6 +902,9 @@ func (d *ConfigurableDevice) GetTemperature(sensor nvml.TemperatureSensors) (uin
 
 // GetTemperatureThreshold returns temperature thresholds
 func (d *ConfigurableDevice) GetTemperatureThreshold(thresholdType nvml.TemperatureThresholds) (uint32, nvml.Return) {
+	if ret := d.tickFailure(); ret != nvml.SUCCESS {
+		return 0, ret
+	}
 	c := d.cfg()
 	if c.Thermal == nil {
 		return 0, nvml.ERROR_NOT_SUPPORTED
@@ -914,13 +918,26 @@ func (d *ConfigurableDevice) GetTemperatureThreshold(thresholdType nvml.Temperat
 	case nvml.TEMPERATURE_THRESHOLD_GPU_MAX:
 		temp = uint32(c.Thermal.MaxOperating_C)
 	default:
-		if ret := d.unsupportedWhenAbsent("nvmlDeviceGetTemperatureThreshold", declaresThreshold(c.Thermal, thresholdType)); ret != nvml.SUCCESS {
+		value, ret := d.optionalTemperatureThreshold(c.Thermal, thresholdType)
+		if ret != nvml.SUCCESS {
 			return 0, ret
 		}
-		temp = uint32(c.Thermal.MaxOperating_C)
+		temp = value
 	}
 	debugLog("[NVML] nvmlDeviceGetTemperatureThreshold(type=%d) -> %d\n", thresholdType, temp)
 	return temp, nvml.SUCCESS
+}
+
+// optionalTemperatureThreshold preserves the legacy max-operating fallback and
+// returns an explicitly configured target for strict profiles.
+func (d *ConfigurableDevice) optionalTemperatureThreshold(thermal *ThermalConfig, thresholdType nvml.TemperatureThresholds) (uint32, nvml.Return) {
+	if ret := d.unsupportedWhenAbsent("nvmlDeviceGetTemperatureThreshold", declaresThreshold(thermal, thresholdType)); ret != nvml.SUCCESS {
+		return 0, ret
+	}
+	if thresholdType == nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_CURR && d.absentNotSupported && thermal.TargetTemperature_C != nil {
+		return uint32(*thermal.TargetTemperature_C), nvml.SUCCESS
+	}
+	return uint32(thermal.MaxOperating_C), nvml.SUCCESS
 }
 
 // reportsTLimit is the architecture gate shared by every T.Limit surface: the
@@ -1798,6 +1815,9 @@ const (
 // mode. A missing pending value follows current, as on a GPU with no mode
 // change queued.
 func (d *ConfigurableDevice) GetGpuOperationMode() (nvml.GpuOperationMode, nvml.GpuOperationMode, nvml.Return) {
+	if ret := d.tickFailure(); ret != nvml.SUCCESS {
+		return 0, 0, ret
+	}
 	gom := d.cfg().GPUOperationMode
 	if ret := d.unsupportedWhenAbsent("nvmlDeviceGetGpuOperationMode", gom != nil); ret != nvml.SUCCESS {
 		return 0, 0, ret
@@ -1823,6 +1843,23 @@ func parseGpuOperationMode(mode string) nvml.GpuOperationMode {
 	default:
 		return nvml.GOM_ALL_ON
 	}
+}
+
+// GetSparseOperationMode serves nvidia-smi's internal sparse-mode query.
+func (d *ConfigurableDevice) GetSparseOperationMode() (nvml.EnableState, nvml.Return) {
+	if ret := d.tickFailure(); ret != nvml.SUCCESS {
+		return 0, ret
+	}
+	mode := d.cfg().SparseOperationMode
+	if ret := d.unsupportedWhenAbsent("sparse operation mode", mode != nil); ret != nvml.SUCCESS {
+		return 0, ret
+	}
+	state := nvml.FEATURE_DISABLED
+	if mode != nil && *mode {
+		state = nvml.FEATURE_ENABLED
+	}
+	debugLog("[NVML] sparse operation mode -> %d\n", state)
+	return state, nvml.SUCCESS
 }
 
 // nvlinkLinkInRange reports whether a link index is within the valid
@@ -1861,8 +1898,32 @@ func (d *ConfigurableDevice) GetNvLinkVersion(link int) (uint32, nvml.Return) {
 			version = d.fabric.version
 		}
 	}
-	debugLog("[NVML] nvmlDeviceGetNvLinkVersion(link=%d) -> %d\n", link, version)
-	return version, nvml.SUCCESS
+	enum := nvlinkVersionEnum(version)
+	debugLog("[NVML] nvmlDeviceGetNvLinkVersion(link=%d) -> generation %d, nvmlNvlinkVersion_t %d\n", link, version, enum)
+	return enum, nvml.SUCCESS
+}
+
+// nvlinkVersionEnum converts the NVLink generation a profile declares into the
+// nvmlNvlinkVersion_t value nvmlDeviceGetNvLinkVersion returns. The enum counts
+// the 2.2 and 3.1 point releases too, so it is not the generation: a
+// generation-4 H100 link is NVML_NVLINK_VERSION_4_0, which is 6. A generation
+// the enum has no value for answers NVML_NVLINK_VERSION_INVALID.
+func nvlinkVersionEnum(generation uint32) uint32 {
+	switch generation {
+	case 1:
+		return uint32(nvml.NVLINK_VERSION_1_0)
+	case 2:
+		return uint32(nvml.NVLINK_VERSION_2_0)
+	case 3:
+		return uint32(nvml.NVLINK_VERSION_3_0)
+	case 4:
+		return uint32(nvml.NVLINK_VERSION_4_0)
+	case 5:
+		return uint32(nvml.NVLINK_VERSION_5_0)
+	case 6:
+		return uint32(nvml.NVLINK_VERSION_6_0)
+	}
+	return uint32(nvml.NVLINK_VERSION_INVALID)
 }
 
 // GetNvLinkCapability returns whether a capability bit is set for a link.
@@ -2074,14 +2135,11 @@ func (d *ConfigurableDevice) GetNvLinkRemotePciInfo(link int) (nvml.PciInfo, nvm
 		debugLog("[NVML] nvmlDeviceGetNvLinkRemotePciInfo(link=%d) -> empty\n", link)
 		return pci, nvml.SUCCESS
 	}
-	// NVSwitch-attached links: a real GB200/HGX reports the "invalid"
-	// PCI sentinel (FFFFFFFF:FF:FF.0) for switch endpoints — switches
-	// are not PCI-enumerable from the GPU, so NVML fills 0xFF fields.
-	// Matching this makes `nvlink -p` and `-R` render exactly as on
-	// hardware ("Remote Device FFFFFFFF:FF:FF.0: Link 0"); a real-looking
-	// BDF instead makes `-R` attempt a device lookup that yields
-	// "Not Supported". Direct GPU<->GPU links still return the peer BDF.
-	if l.RemoteKind == RemoteSwitch {
+	// NVSwitch-attached links: when the switch is not on the node's PCI bus
+	// (no device_id, e.g. GB200/GB300 NVL), NVML fills the "invalid" PCI
+	// sentinel (FFFFFFFF:FF:FF.0). On HGX A100/H100 the switches are PCIe
+	// endpoints (device_id set), so NVML returns the switch's real BDF.
+	if l.RemoteKind == RemoteSwitch && !l.RemoteOnPCI {
 		setInvalidRemotePci(&pci)
 		debugLog("[NVML] nvmlDeviceGetNvLinkRemotePciInfo(link=%d) -> switch sentinel\n", link)
 		return pci, nvml.SUCCESS
@@ -2098,8 +2156,8 @@ func (d *ConfigurableDevice) GetNvLinkRemotePciInfo(link int) (nvml.PciInfo, nvm
 }
 
 // invalidRemotePciBusID is the sentinel BDF NVML returns for an NVLink remote
-// endpoint that is not PCI-enumerable (e.g. an NVSwitch). Real GB200/HGX GPUs
-// report this for every switch-attached link.
+// endpoint that is not PCI-enumerable (e.g. an NVSwitch on GB200/GB300 NVL).
+// HGX A100/H100 switches are on the node's PCI bus and report their real BDF.
 const invalidRemotePciBusID = "FFFFFFFF:FF:FF.0"
 
 // invalidRemotePciBusIDLegacy is the 4-digit-domain form of the sentinel for
@@ -2517,6 +2575,9 @@ func (d *ConfigurableDevice) sramLocationErrors(errorType nvml.MemoryErrorType, 
 
 // GetRetiredPages returns retired pages
 func (d *ConfigurableDevice) GetRetiredPages(_ nvml.PageRetirementCause) ([]uint64, nvml.Return) {
+	if ret := d.tickFailure(); ret != nvml.SUCCESS {
+		return nil, ret
+	}
 	if ret := d.unsupportedWhenAbsent("nvmlDeviceGetRetiredPages", d.cfg().RetiredPages != nil); ret != nvml.SUCCESS {
 		return nil, ret
 	}
@@ -2526,6 +2587,9 @@ func (d *ConfigurableDevice) GetRetiredPages(_ nvml.PageRetirementCause) ([]uint
 
 // GetRetiredPages_v2 returns retired pages with timestamps
 func (d *ConfigurableDevice) GetRetiredPages_v2(_ nvml.PageRetirementCause) ([]uint64, []uint64, nvml.Return) {
+	if ret := d.tickFailure(); ret != nvml.SUCCESS {
+		return nil, nil, ret
+	}
 	if ret := d.unsupportedWhenAbsent("nvmlDeviceGetRetiredPages_v2", d.cfg().RetiredPages != nil); ret != nvml.SUCCESS {
 		return nil, nil, ret
 	}
@@ -2535,6 +2599,9 @@ func (d *ConfigurableDevice) GetRetiredPages_v2(_ nvml.PageRetirementCause) ([]u
 
 // GetRetiredPagesPendingStatus returns whether there are pending retired pages
 func (d *ConfigurableDevice) GetRetiredPagesPendingStatus() (nvml.EnableState, nvml.Return) {
+	if ret := d.tickFailure(); ret != nvml.SUCCESS {
+		return 0, ret
+	}
 	if ret := d.unsupportedWhenAbsent("nvmlDeviceGetRetiredPagesPendingStatus", d.cfg().RetiredPages != nil); ret != nvml.SUCCESS {
 		return nvml.FEATURE_DISABLED, ret
 	}
