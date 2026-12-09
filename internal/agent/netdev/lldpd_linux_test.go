@@ -21,8 +21,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// testLLDPD runs a stand-in for lldpd that creates the socket and lock files
-// and runs until it is signalled.
+// testLLDPD runs a stand-in for lldpd that creates the lock file, then the
+// socket, and runs until it is signalled. The socket comes last, as with
+// lldpd: Start returns once it appears, and the tests expect both files.
 func testLLDPD(t *testing.T) *execLLDPD {
 	t.Helper()
 	socket := filepath.Join(t.TempDir(), "lldpd", "lldpd.socket")
@@ -33,7 +34,7 @@ func testLLDPD(t *testing.T) *execLLDPD {
 		l.owner = os.Getuid()
 	}
 	l.command = func(string, []string) *exec.Cmd {
-		return exec.Command("sh", "-c", `: > "$0"; : > "$0.lock"; exec sleep 60`, socket)
+		return exec.Command("sh", "-c", `: > "$0.lock"; : > "$0"; exec sleep 60`, socket)
 	}
 	l.answers = func(context.Context) error { return nil }
 	return l
