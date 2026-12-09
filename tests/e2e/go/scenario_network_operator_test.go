@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -40,6 +41,10 @@ const (
 	// operator's components select nodes by.
 	nicVendorLabel   = nfdLabelNamespace + nicVendorFeature
 	nicVendorFeature = "pci-15b3.present"
+
+	// nfdLabelSettle is how long the node's labels must stay as they are once
+	// NFD has scanned the merged /sys.
+	nfdLabelSettle = 30 * time.Second
 )
 
 // networkOperatorNFDWorkerLabels are labels the Network Operator chart already
@@ -158,12 +163,7 @@ var _ = Describe("Network Operator NFD on simulated NICs", Label("network-operat
 	It("finds Mokka's NIC functions in its PCI scan", Label("network-operator-nfd"), func(ctx SpecContext) {
 		// NFD records no PCI address, so the functions are matched by class
 		// and device: the scan must hold the node's own and Mokka's.
-		want := addCounts(hostFeature.nicFunctions(), rendered)
-		Eventually(func() (map[pciFunction]int, error) {
-			nf, err := readNodeFeature(ctx, h, node)
-			return nf.nicFunctions(), err
-		}).WithContext(ctx).WithTimeout(nfdLabelTimeout).WithPolling(nfdLabelPoll).
-			Should(Equal(want), "vendor %s functions of classes %v in the pci.device feature of %s", nicVendor, nicClasses, node)
+		waitMergedScan(ctx, h, node, addCounts(hostFeature.nicFunctions(), rendered))
 	})
 
 	It("does not take pci-15b3.present from a feature file", Label("network-operator-nfd"), func(ctx SpecContext) {
@@ -174,10 +174,13 @@ var _ = Describe("Network Operator NFD on simulated NICs", Label("network-operat
 
 	It("keeps every label NFD gave the node from its own /sys", Label("network-operator-nfd"), func(ctx SpecContext) {
 		Expect(nfdLabels(hostLabels)).NotTo(BeEmpty(), "NFD gave %s no labels to compare", node)
-		Eventually(func() ([]string, error) {
+		// Compare only once NFD has scanned the merged /sys, and for long
+		// enough for its master to apply the scan to the node.
+		waitMergedScan(ctx, h, node, addCounts(hostFeature.nicFunctions(), rendered))
+		Consistently(func() ([]string, error) {
 			labels, err := readNodeLabels(ctx, h, node)
 			return lostLabels(hostLabels, labels), err
-		}).WithContext(ctx).WithTimeout(nfdLabelTimeout).WithPolling(nfdLabelPoll).
+		}).WithContext(ctx).WithTimeout(nfdLabelSettle).WithPolling(nfdLabelPoll).
 			Should(BeEmpty(), "NFD labels %s lost or changed once NFD read the merged /sys", node)
 	})
 })
@@ -289,6 +292,17 @@ func networkOperatorNodeFeature(ctx context.Context, h *harness.Harness, node st
 	}).WithContext(ctx).WithTimeout(nfdLabelTimeout).WithPolling(nfdLabelPoll).
 		Should(Succeed(), "read the NodeFeature of %s", node)
 	return nf
+}
+
+// waitMergedScan waits until NFD's PCI scan of node holds want: the node's own
+// NIC functions and the ones Mokka renders.
+func waitMergedScan(ctx context.Context, h *harness.Harness, node string, want map[pciFunction]int) {
+	GinkgoHelper()
+	Eventually(func() (map[pciFunction]int, error) {
+		nf, err := readNodeFeature(ctx, h, node)
+		return nf.nicFunctions(), err
+	}).WithContext(ctx).WithTimeout(nfdLabelTimeout).WithPolling(nfdLabelPoll).
+		Should(Equal(want), "vendor %s functions of classes %v in the pci.device feature of %s", nicVendor, nicClasses, node)
 }
 
 func readNodeFeature(ctx context.Context, h *harness.Harness, node string) (nodeFeature, error) {
