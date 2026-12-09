@@ -8,6 +8,9 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -17,6 +20,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/config"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/harness"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/kube"
+	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/runner"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/vrnvl72"
 )
 
@@ -88,4 +92,137 @@ func renderedNICSurfaces(ctx context.Context, h *harness.Harness, agent kube.Pod
 	}
 	got.Neighbors, err = vrnvl72.NICParseNeighbors([]byte(lldp.Stdout))
 	return got, err
+}
+
+// lldpMoveNetNS is the network namespace on the Kind node that a scale-out
+// port is moved into, as a DRA driver moves one into a pod.
+const lldpMoveNetNS = "mokka-e2e-lldp-move"
+
+// lldpAwayMark is the file the LLDP sampler creates in the node agent's
+// container once it has seen the moved port leave. /dev/shm is writable there
+// although the root file system isn't.
+const lldpAwayMark = "/dev/shm/mokka-e2e-lldp-away"
+
+// lldpcliPortGone is what lldpcli prints when a port it listed leaves before
+// it asks lldpd about that port. lldpcli then skips every port after it in
+// that run, so such a read says nothing about the other ports.
+const lldpcliPortGone = "incorrect received message type"
+
+// lldpSamplerScript reads lldpd's neighbors in the node agent's container
+// every 50 ms. It prints a "gap:" line for every read that misses a switch on
+// one of the ports in $3, and exits once the port in $2 has left lldpd's list
+// and come back, or after two minutes. It creates the file $4 once it has seen
+// the port leave, so the spec moves the port back only after that: a read
+// between two of the sampler's could otherwise see a short absence the
+// sampler missed. A read that hit lldpcliPortGone ($1) is read again.
+const lldpSamplerScript = `sock=$0 gone=$1 moved=$2 others=$3 mark=$4 away=0 end=$(( $(date +%s) + 120 ))
+rm -f "$mark"
+while [ "$(date +%s)" -lt "$end" ]; do
+  out=$(lldpcli -u "$sock" -f keyvalue show neighbors 2>&1)
+  case "$out" in *"$gone"*) sleep 0.05; continue ;; esac
+  for o in $others; do
+    case "$out" in *"lldp.$o.chassis.name="*) ;; *) echo "gap: $o at $(date +%s.%N): $out" | head -c 300; echo;; esac
+  done
+  case "$out" in
+    *"lldp.$moved.chassis.name="*) if [ "$away" = 1 ]; then echo back; exit 0; fi ;;
+    *) [ "$away" = 1 ] || : > "$mark"; away=1 ;;
+  esac
+  sleep 0.05
+done
+echo timeout; exit 1`
+
+// requireLLDPKeptWhileAPortMoves moves one scale-out port of a node into
+// another network namespace and back, as a DRA driver does for a pod, and
+// checks that lldpd lists the other ports' switches on every read meanwhile:
+// the node agent changes lldpd's interfaces rather than restarting it.
+func requireLLDPKeptWhileAPortMoves(ctx context.Context, h *harness.Harness, profileName string) {
+	GinkgoHelper()
+	if profileName != "vrnvl72" {
+		Skip("the NIC surface table is vrnvl72's")
+	}
+	if !config.NodeNetworkSurfaces() {
+		Skip("the NodeNetworkSurfaces gate is off, so the node runs no lldpd")
+	}
+	n := sgpuNodes(ctx, h)[0]
+	agent := nvmlPodOnNode(ctx, h, n.Name)
+	agent.Container = nodeAgentContainer
+
+	var scaleOut []string
+	for _, f := range vrnvl72.NewNICNode(domainMoves(ctx, rdmaTopoNode{name: n.Name, container: n.Container})) {
+		if vrnvl72.NICHearsSwitch(f.Kind) {
+			scaleOut = append(scaleOut, f.Netdev)
+		}
+	}
+	slices.Sort(scaleOut)
+	Expect(len(scaleOut)).To(BeNumerically(">=", 2), "the table needs a second scale-out port to watch")
+	Eventually(func() ([]string, error) { return lldpNeighbors(ctx, h, agent) }).
+		WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
+		Should(Equal(scaleOut), "lldpd on %s hears every scale-out port's switch", n.Name)
+	moved, others := scaleOut[0], scaleOut[1:]
+
+	type sample struct {
+		res runner.Result
+		err error
+	}
+	sampled := make(chan sample, 1)
+	go func() {
+		defer GinkgoRecover()
+		res, err := h.Kube.ExecQuiet(ctx, agent, "sh", "-c", lldpSamplerScript,
+			netdev.DefaultLLDPSocket, lldpcliPortGone, moved, strings.Join(others, " "), lldpAwayMark)
+		sampled <- sample{res, err}
+	}()
+	time.Sleep(2 * time.Second) // the sampler's first reads see every port
+
+	DeferCleanup(func(ctx SpecContext) { //nolint:contextcheck // Ginkgo cleanup ctx is intentionally distinct from the outer spec ctx
+		_, _ = runner.RunQuiet(ctx, "docker", "exec", n.Container, "sh", "-c", // best effort: the port may be back already
+			"ip netns exec "+lldpMoveNetNS+" ip link set "+moved+" netns 1; ip netns del "+lldpMoveNetNS+"; ip link set "+moved+" up")
+		_, _ = h.Kube.ExecQuiet(ctx, agent, "rm", "-f", lldpAwayMark) // best effort: the agent may have restarted
+	})
+	res, err := runner.Run(ctx, "docker", "exec", n.Container, "sh", "-c",
+		"ip netns add "+lldpMoveNetNS+" && ip link set "+moved+" netns "+lldpMoveNetNS)
+	Expect(err).NotTo(HaveOccurred(), "move %s out of %s's network namespace: %s", moved, n.Name, res.Combined())
+	Eventually(func() error {
+		res, err := h.Kube.ExecQuiet(ctx, agent, "sh", "-c", "test -e "+lldpAwayMark)
+		if err != nil {
+			return fmt.Errorf("%w: %s", err, res.Combined())
+		}
+		return nil
+	}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
+		Should(Succeed(), "lldpd drops %s once it leaves the node", moved)
+	// A link arrives down in a new network namespace; the DRA driver that
+	// hands a port back sets it up again.
+	res, err = runner.Run(ctx, "docker", "exec", n.Container, "sh", "-c",
+		"ip netns exec "+lldpMoveNetNS+" ip link set "+moved+" netns 1 && ip netns del "+lldpMoveNetNS+
+			" && ip link set "+moved+" up")
+	Expect(err).NotTo(HaveOccurred(), "move %s back: %s", moved, res.Combined())
+
+	var got sample
+	Eventually(sampled).WithTimeout(3 * time.Minute).Should(Receive(&got))
+	Expect(got.err).NotTo(HaveOccurred(), "%s never came back to lldpd's list:\n%s", moved, got.res.Combined())
+	Expect(got.res.Stdout).NotTo(ContainSubstring("gap:"),
+		"while %s moved, lldpd must keep listing the switches of %v", moved, others)
+}
+
+// lldpNeighbors lists, sorted, the ports on which the node's lldpd hears a
+// switch.
+func lldpNeighbors(ctx context.Context, h *harness.Harness, agent kube.PodRef) ([]string, error) {
+	res, err := h.Kube.ExecQuiet(ctx, agent, "lldpcli", "-u", netdev.DefaultLLDPSocket, "-f", "json0", "show", "neighbors")
+	if err != nil {
+		return nil, fmt.Errorf("lldpcli on %s: %w: %s", agent.Pod, err, res.Combined())
+	}
+	if strings.Contains(res.Combined(), lldpcliPortGone) {
+		return nil, fmt.Errorf("lldpcli on %s read a partial list: %s", agent.Pod, res.Stderr)
+	}
+	heard, err := vrnvl72.NICParseNeighbors([]byte(res.Stdout))
+	if err != nil {
+		return nil, err
+	}
+	var ports []string
+	for port, switches := range heard {
+		if slices.ContainsFunc(switches, func(s string) bool { return s != "" }) {
+			ports = append(ports, port)
+		}
+	}
+	slices.Sort(ports)
+	return ports, nil
 }

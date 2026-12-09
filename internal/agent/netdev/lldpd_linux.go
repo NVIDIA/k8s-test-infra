@@ -7,6 +7,7 @@ package netdev
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -46,10 +47,10 @@ const (
 var lldpdEnv = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
 
 func newLLDPD(opts lldpdOptions) lldpdRunner {
-	l := &execLLDPD{opts: opts, confDir: os.TempDir(), owner: 0}
+	l := &execLLDPD{opts: opts, confDir: os.TempDir(), owner: 0, cli: lldpcliPath}
 	l.command = func(conf string, ifaces []string) *exec.Cmd {
 		cmd := exec.Command("nsenter", "--net="+opts.NodeNetNS, "--",
-			lldpdPath, "-d", "-u", opts.Socket, "-O", conf, "-I", strings.Join(ifaces, ","))
+			lldpdPath, "-d", "-u", opts.Socket, "-O", conf, "-I", interfacePattern(ifaces))
 		cmd.Env = lldpdEnv
 		return cmd
 	}
@@ -75,7 +76,9 @@ type execLLDPD struct {
 	// its socket; tests replace both.
 	command func(conf string, ifaces []string) *exec.Cmd
 	answers func(ctx context.Context) error
-	cmd     *exec.Cmd
+	// cli is lldpcli's path; tests replace it.
+	cli string
+	cmd *exec.Cmd
 	// exited is closed once the running lldpd has exited, whoever took its
 	// exit status.
 	exited chan struct{}
@@ -266,6 +269,23 @@ func (l *execLLDPD) Stop() {
 	zap.L().Info("lldpd stopped")
 }
 
+// interfacePattern is the interfaces lldpd listens on, each written out: a
+// wildcard would send LLDP to a real node's switches and take in their frames.
+func interfacePattern(ifaces []string) string { return strings.Join(ifaces, ",") }
+
+// SetInterfaces sets the running lldpd's interface pattern to the same
+// written-out list -I gives at start.
+func (l *execLLDPD) SetInterfaces(ctx context.Context, ifaces []string) error {
+	if l.cmd == nil {
+		return errors.New("lldpd isn't running")
+	}
+	if _, err := l.lldpcli(ctx, "configure", "system", "interface", "pattern", interfacePattern(ifaces)); err != nil {
+		return err
+	}
+	zap.L().Info("lldpd interface pattern set", zap.Strings("interfaces", ifaces))
+	return nil
+}
+
 func (l *execLLDPD) Neighbors(ctx context.Context) (map[string][]neighbor, error) {
 	out, err := l.lldpcli(ctx, "-f", "json0", "show", "neighbors")
 	if err != nil {
@@ -277,9 +297,12 @@ func (l *execLLDPD) Neighbors(ctx context.Context) (map[string][]neighbor, error
 func (l *execLLDPD) lldpcli(ctx context.Context, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, lldpcliTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, lldpcliPath, append([]string{"-u", l.opts.Socket}, args...)...)
+	cmd := exec.CommandContext(ctx, l.cli, append([]string{"-u", l.opts.Socket}, args...)...)
 	cmd.Env = lldpdEnv
 	out, err := cmd.Output()
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && len(bytes.TrimSpace(exit.Stderr)) > 0 {
+		return nil, fmt.Errorf("lldpcli: %w: %s", err, bytes.TrimSpace(exit.Stderr))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("lldpcli: %w", err)
 	}
