@@ -64,12 +64,14 @@ agent runs privileged to use bidirectional mount propagation; the other chart
 containers are not privileged. The node pod shares the host's PID namespace to
 restart containerd, and through it the node agent enters the host's network
 namespace (`/proc/1/ns/net`): on a profile whose NICs have Ethernet ports,
-such as the default `gb300`, it creates one veth per declared port there. It
-marks each one with the alias `nvml-mock: simulated Ethernet port` and never
+such as the default `gb300`, it creates one tap per declared port there,
+through the host's `/dev/net/tun`. It reads and discards every frame a port
+transmits, also while a DRA driver has moved the port into a pod. It marks
+each one with the alias `nvml-mock: simulated Ethernet port` and never
 changes or deletes a link without it, and the kernel removes every one when
-the agent process exits. When a port has a stand-in switch, the agent also
-writes that switch's LLDP frames on the port's far end through a raw
-`AF_PACKET` socket in its own namespace, and runs `lldpd` 1.0.18 as root in
+the agent process exits and closes the taps' file descriptors. When a port
+has a stand-in switch, the agent also writes that switch's LLDP frames to the
+port's tap through its file descriptor, and runs `lldpd` 1.0.18 as root in
 the host's network namespace, limited to those ports. `lldpd` stops with the
 agent. Its control socket, `/run/nvml-mock/lldpd/lldpd.socket` on the host,
 and the socket's lock file belong to root with mode 0660, whatever user

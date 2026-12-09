@@ -76,23 +76,28 @@ cluster.
 
 On a node whose profile declares NIC slots, `netdev` turns each Ethernet port
 in the node's resolved NIC state into a real network interface, so `ip link`
-and netlink consumers find it with its declared name and MAC. Each port is one
-end of a veth pair in the node's network namespace, with the alias
-`nvml-mock: simulated Ethernet port`. The other end sits where the switch
-would be, in a network namespace only the daemon holds. `netdev` never touches
-a link without the alias: a real link with a port's name stays as it is, and
-that port is reported as not created.
+and netlink consumers find it with its declared name and MAC. Each port is a
+tap in the node's network namespace, with the alias
+`nvml-mock: simulated Ethernet port` and operstate `up`, whose file descriptor
+the daemon holds where the switch would be. A tap rather than a veth, because
+dranet's default filter drops every veth, to hide pods' interfaces; it keeps
+taps, which netlink reports as type `tuntap` and `ip -d link` as
+`tun type tap`. `netdev` never touches a link without the alias: a real link
+with a port's name stays as it is, and that port is reported as not created.
+A veth with the alias, left by a daemon from before taps, is replaced.
 
 The ports live as long as the daemon's process. A crash, a `SIGKILL` or an
-uninstall leaves no links on the node, and the daemon creates the ports again
+uninstall leaves no links on the node, because the kernel deletes a tap when
+the daemon's descriptor closes, and the daemon creates the ports again
 when it starts, with new interface indexes. A port that something else deletes
 comes back at once, and one that couldn't be created is tried again every 30
 seconds. A port moved into a pod's network namespace, as dranet does, stays
 there and is not created again; one that comes back is down, as the kernel
 leaves a moved link, until something sets it up. A daemon restart, such as an
 upgrade, a crash or a rollout restart, takes a moved port out of its pod for
-good: its far end goes with the old daemon's namespace, which deletes the pair,
-and the new daemon creates the port again in the node's namespace
+good: the tap goes with the old daemon's descriptor, and the new daemon
+creates the port again in the node's namespace. So does deleting the pod's
+namespace, as the kernel deletes the tap with it
 ([#1167](https://github.com/NVIDIA/k8s-test-infra/issues/1167) tracks restart
 behavior). Two daemons on a node would replace each other's ports, so the chart refuses a rollout with `maxSurge` on a profile
 with NIC slots while the feature gate is on.
@@ -115,7 +120,9 @@ place among the node's NIC slots. Front-end NICs, which serve no GPU, get no
 switch. The file never lists a port whose interface doesn't exist; Go readers
 use `internal/liveports`, whose package documentation says how to read it.
 
-A port that can't be created never fails the daemon: the `netdev` component of
+The daemon makes the taps through the host's `/dev/net/tun`; on a node
+without it, every port is reported as not created. A port that can't be
+created never fails the daemon: the `netdev` component of
 `/readyz` turns `ok: false` and names it, and a `NetworkPortNotCreated`
 Warning Event on the daemon's pod says why. While the file can't be written,
 no port is deleted and the file stays as it was, and the component says so
@@ -125,11 +132,13 @@ too. The
 ### LLDP neighbors
 
 Each port with a switch, a scale-out port, hears that switch over LLDP, as a
-cabled port would: the daemon sends the switch's frames on the port's far end
-every 30 seconds, and a shutdown frame when it stops cleanly, so listeners drop
+cabled port would: the daemon writes the switch's frames to the port's tap
+every 30 seconds and when the port comes up in the node's namespace, and a shutdown frame when it stops cleanly, so listeners drop
 the neighbor at once. A frame names the switch as system name and the switch
 port as port ID and description, with the system description
-`Mokka stand-in switch`. A port moved into a pod keeps hearing its switch.
+`Mokka stand-in switch`. A port moved into a pod keeps hearing its switch,
+from the next frame after the pod sets it up. The daemon reads and drops what
+the port transmits, such as the node's `lldpd` frames.
 Front-end ports get no frames.
 
 On a node with a scale-out port, `netdev` also runs one `lldpd` in the node's

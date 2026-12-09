@@ -15,8 +15,12 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
+	"github.com/NVIDIA/k8s-test-infra/internal/liveports"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 )
 
@@ -358,7 +362,7 @@ func TestAnAwayPortThatIsRecabledDropsItsOldSwitch(t *testing.T) {
 	t.Parallel()
 	s, fake, _ := newSim(t, true)
 	require.NoError(t, s.Stage(t.Context(), ethernetState()))
-	fake.set("enp3s0f0np0", &link{Paired: true, Away: true})
+	fake.set("enp3s0f0np0", &link{Held: true, Away: true})
 	require.NoError(t, s.Stage(t.Context(), ethernetState()))
 	s.announceAll(lldpTTL)
 	require.Equal(t, []neighbor{{Switch: "leaf-plane0", Port: "swp1"}}, fake.heardAll("enp3s0f0np0"))
@@ -367,6 +371,54 @@ func TestAnAwayPortThatIsRecabledDropsItsOldSwitch(t *testing.T) {
 	st.NICs.Netdevs[0].Peer = nicstate.Peer{Switch: "leaf-plane1", Port: "swp2"}
 	require.NoError(t, s.Stage(t.Context(), st))
 	require.Equal(t, []neighbor{{Switch: "leaf-plane1", Port: "swp2"}}, fake.heardAll("enp3s0f0np0"))
+}
+
+// A port handed back from another namespace arrives down: it rejoins the
+// file at once and hears its switch as soon as it is set up.
+func TestAPortBackFromAPodHearsItsSwitchOnceUp(t *testing.T) {
+	t.Parallel()
+	s, fake, _ := newSim(t, true)
+	s.check = time.Hour
+	s.timing.checkPending, s.timing.checkReady = time.Hour, time.Hour
+	require.NoError(t, s.Stage(t.Context(), ethernetState()))
+	fake.set("enp3s0f0np0", &link{Held: true, Away: true})
+	fake.setDown("enp3s0f0np0", true)
+	require.NoError(t, s.Stage(t.Context(), ethernetState()))
+	stop := startRun(t, s)
+	defer stop()
+
+	fake.set("enp3s0f0np0", &link{MAC: "02:00:00:00:00:01", Held: true})
+	s.linkEvents <- linkEvent{Name: "enp3s0f0np0"}
+	require.Eventually(t, func() bool { return len(readPorts(t, s)) == 2 }, time.Second, time.Millisecond)
+	_, heard := fake.heardOn("enp3s0f0np0")
+	require.False(t, heard, "a port that is down hears nothing")
+
+	fake.setDown("enp3s0f0np0", false)
+	s.linkEvents <- linkEvent{Name: "enp3s0f0np0", Up: true}
+	require.Eventually(t, func() bool { _, ok := fake.heardOn("enp3s0f0np0"); return ok }, time.Second, time.Millisecond)
+}
+
+// An announcement that misses a port that is down, as one just moved is, or
+// whose tap went, is logged without a warning: it is the port's state, not a
+// fault. Not parallel: it replaces the global logger.
+func TestAnAnnouncementToADownOrGonePortDoesNotWarn(t *testing.T) {
+	core, logs := observer.New(zapcore.WarnLevel)
+	t.Cleanup(zap.ReplaceGlobals(zap.New(core)))
+	s, fake, _ := newSim(t, true)
+	require.NoError(t, s.Stage(t.Context(), ethernetState()))
+	port := liveports.Port{Name: "enp3s0f0np0", Switch: "leaf-plane0", SwitchPort: "swp1"}
+	send := func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.sendLLDP(port, lldpTTL)
+	}
+
+	fake.setDown(port.Name, true)
+	require.False(t, send(), "a port that is down")
+	fake.setDown(port.Name, false)
+	fake.set(port.Name, nil)
+	require.False(t, send(), "a port whose tap went")
+	require.Zero(t, logs.FilterMessage("LLDP announcement not sent").Len())
 }
 
 // A port that gains a switch under the same name, as when a profile turns a
@@ -389,8 +441,9 @@ func TestLLDPDStartsWhenAPortGainsASwitch(t *testing.T) {
 	require.Equal(t, []string{"enP22p1s0f0np0"}, fakeD.startList()[0])
 }
 
-// A far end that comes up gets its switch's announcement at once.
-func TestAFarEndThatComesUpAnnounces(t *testing.T) {
+// A port that comes up in the node's namespace gets its switch's
+// announcement at once; any other change to its link doesn't.
+func TestAPortThatComesUpAnnounces(t *testing.T) {
 	t.Parallel()
 	s, fake, _ := newSim(t, true)
 	s.timing.checkPending, s.timing.checkReady = time.Hour, time.Hour
@@ -399,10 +452,10 @@ func TestAFarEndThatComesUpAnnounces(t *testing.T) {
 	defer stop()
 	require.Eventually(t, func() bool { return fake.sentCount() == 1 }, time.Second, time.Millisecond)
 
-	s.linkEvents <- linkEvent{Name: "enp3s0f0np0", Far: true, Running: true}
+	s.linkEvents <- linkEvent{Name: "enp3s0f0np0", Up: true}
 	require.Eventually(t, func() bool { return fake.sentCount() == 2 }, time.Second, time.Millisecond)
-	s.linkEvents <- linkEvent{Name: "enP22p1s0f0np0", Far: true, Running: true}
-	s.linkEvents <- linkEvent{Name: "enp3s0f0np0", Running: true}
+	s.linkEvents <- linkEvent{Name: "enP22p1s0f0np0", Up: true}
+	s.linkEvents <- linkEvent{Name: "enp3s0f0np0"}
 	require.Never(t, func() bool { return fake.sentCount() > 2 }, 30*time.Millisecond, time.Millisecond)
 }
 
@@ -670,7 +723,7 @@ func TestAnAwayPortStillHearsItsSwitch(t *testing.T) {
 	t.Parallel()
 	s, fake, _ := newSim(t, true)
 	require.NoError(t, s.Stage(t.Context(), ethernetState()))
-	fake.set("enp3s0f0np0", &link{Paired: true, Away: true})
+	fake.set("enp3s0f0np0", &link{Held: true, Away: true})
 	require.NoError(t, s.Stage(t.Context(), ethernetState()))
 	sent := fake.sentCount()
 
@@ -714,4 +767,13 @@ func secondScaleOutPort() nicstate.Netdev {
 	return nicstate.Netdev{Name: "enp3s0f1np1", Function: "0000:03:00.1",
 		Slot: "nic0", LinkLayer: nicstate.LinkLayerEthernet, Address: "02:00:00:00:00:02",
 		Peer: nicstate.Peer{Switch: "leaf-plane1", Port: "swp1"}}
+}
+
+// The stand-in switch port's MAC is a locally administered unicast address,
+// fixed per node port. The second name's hash has the multicast bit set, which
+// the MAC must clear.
+func TestSwitchPortMAC(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "22:4c:92:e7:92:59", switchPortMAC("enp3s0f0np0").String())
+	require.Equal(t, "5e:fa:8b:a1:87:d1", switchPortMAC("enP22p1s0f0np0").String())
 }

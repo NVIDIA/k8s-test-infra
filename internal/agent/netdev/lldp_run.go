@@ -5,6 +5,7 @@ package netdev
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -288,6 +289,13 @@ func (s *Simulator) sendLLDP(p liveports.Port, ttl uint16) bool {
 		return false
 	}
 	if err := s.links.SendLLDP(p.Name, pdu); err != nil {
+		if errors.Is(err, errPortDown) || errors.Is(err, errPortGone) {
+			// A port moved into another namespace is down until it is
+			// set up there, and one whose tap went is created again; the
+			// next announcement after that reaches it.
+			zap.L().Debug("LLDP announcement not sent", zap.String("port", p.Name), zap.Error(err))
+			return false
+		}
 		zap.L().Warn("LLDP announcement not sent", zap.String("port", p.Name), zap.Error(err))
 		return false
 	}

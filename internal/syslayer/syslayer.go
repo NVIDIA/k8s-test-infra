@@ -11,7 +11,7 @@
 //
 //	devices/                     the simulated PCI root complexes, over /sys/devices
 //	devices/virtual/net/<port>/  one directory per live simulated port, holding
-//	                             only its device link, over the kernel's veth entry
+//	                             only its device link, over the kernel's tap entry
 //	bus/pci/devices/             the simulated functions' lookup links, over /sys/bus/pci/devices
 //	bus/pci/drivers/<driver>/    the simulated functions bound to each driver, where
 //	                             their driver links point, over /sys/bus/pci/drivers
@@ -69,7 +69,7 @@ const (
 	// BootIDRelPath is the node's boot ID below /proc. The kernel does not
 	// namespace it, so every container reads the node's.
 	BootIDRelPath = "sys/kernel/random/boot_id"
-	// PortAlias is the interface alias of each simulated port's node end.
+	// PortAlias is the interface alias of each simulated port's tap.
 	// netdev sets it and touches no link without it, so a link that took a
 	// port's name while the agent was down is not taken for the port.
 	PortAlias = "nvml-mock: simulated Ethernet port"

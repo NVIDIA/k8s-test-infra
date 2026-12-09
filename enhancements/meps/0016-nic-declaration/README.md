@@ -662,7 +662,7 @@ type NICs struct {
 > NIC slots and the `NodeNetworkSurfaces` gate on. One renderer, `pcibus`
 > through `nicsysfs`, draws the RDMA devices with `class/infiniband` and
 > `class/infiniband_verbs`; `ib` keeps `infiniband_mad`, the runtime values
-> and its daemon. Ethernet netdevs are veths that the `netdev` simulator owns.
+> and its daemon. Ethernet netdevs are taps that the `netdev` simulator owns.
 
 Today an HCA's PCI function exists only in `ib`'s own tree. A Data Direct function has to sit under its GPU's root complex, so all PCI functions move to one tree. How the `libmockfs` and `libibmocksys` path redirections share that tree is part of the implementation.
 
