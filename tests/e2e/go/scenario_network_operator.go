@@ -25,14 +25,6 @@ const (
 	hostSysPodSelectorsArg = "--host-sys-pod-selectors="
 )
 
-// networkOperatorNFDWorkerLabels are labels the Network Operator chart already
-// gives its NFD worker pods. Mokka selects the worker by them, so the chart
-// runs at its defaults.
-var networkOperatorNFDWorkerLabels = map[string]string{
-	"app.kubernetes.io/name": "node-feature-discovery",
-	"role":                   "worker",
-}
-
 // labelSelector is the matchLabels part of a Kubernetes label selector, the
 // part the scenario sets in nri.hostSys.podSelectors.
 type labelSelector struct {

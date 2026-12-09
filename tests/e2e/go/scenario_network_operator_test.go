@@ -42,6 +42,16 @@ const (
 	nicVendorFeature = "pci-15b3.present"
 )
 
+// networkOperatorNFDWorkerLabels are labels the Network Operator chart already
+// gives its NFD worker pods. Mokka selects the worker by them, so the chart
+// runs at its defaults. The instance label keeps another NFD on the cluster,
+// such as the GPU Operator's, out.
+var networkOperatorNFDWorkerLabels = map[string]string{
+	"app.kubernetes.io/instance": networkOperatorRelease,
+	"app.kubernetes.io/name":     "node-feature-discovery",
+	"role":                       "worker",
+}
+
 // nicClassFunctionsByProfile pins the functions nvidia-nics-rules matches in
 // each slotted profile's default NIC configuration, so a resolver bug can't
 // move the expectation with it.

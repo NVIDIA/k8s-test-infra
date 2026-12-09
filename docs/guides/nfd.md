@@ -163,6 +163,7 @@ nri:
   hostSys:
     podSelectors:
       - matchLabels:
+          app.kubernetes.io/instance: network-operator
           app.kubernetes.io/name: node-feature-discovery
           role: worker
 ```

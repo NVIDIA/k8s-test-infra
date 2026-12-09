@@ -94,7 +94,7 @@ func TestHostSysValuesSelectPodsByLabels(t *testing.T) {
 	got, err := hostSysValues(networkOperatorNFDWorkerLabels)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"nri":{"hostSys":{"podSelectors":[
-		{"matchLabels":{"app.kubernetes.io/name":"node-feature-discovery","role":"worker"}}
+		{"matchLabels":{"app.kubernetes.io/instance":"network-operator","app.kubernetes.io/name":"node-feature-discovery","role":"worker"}}
 	]}}}`, string(got))
 
 	// No selector must still set the list, so --reuse-values drops one an
@@ -106,16 +106,16 @@ func TestHostSysValuesSelectPodsByLabels(t *testing.T) {
 
 func TestHostSysArgsSelectMatchesTheRenderedFlag(t *testing.T) {
 	t.Parallel()
-	nfd := `--host-sys-pod-selectors=[{"matchLabels":{"app.kubernetes.io/name":"node-feature-discovery","role":"worker"}}]`
+	nfd := `--host-sys-pod-selectors=[{"matchLabels":{"app.kubernetes.io/instance":"network-operator","app.kubernetes.io/name":"node-feature-discovery","role":"worker"}}]`
 	other := `--host-sys-pod-selectors=[{"matchLabels":{"app.kubernetes.io/name":"node-inventory"}}]`
 	for name, tc := range map[string]struct {
 		args []string
 		want bool
 	}{
-		"selected among others": {[]string{"--node-name=worker", `--host-sys-pod-selectors=[{"matchLabels":{"app":"x"}},{"matchLabels":{"app.kubernetes.io/name":"node-feature-discovery","role":"worker"}}]`}, true},
+		"selected among others": {[]string{"--node-name=worker", `--host-sys-pod-selectors=[{"matchLabels":{"app":"x"}},{"matchLabels":{"app.kubernetes.io/instance":"network-operator","app.kubernetes.io/name":"node-feature-discovery","role":"worker"}}]`}, true},
 		"selected alone":        {[]string{nfd}, true},
 		"another pod selected":  {[]string{other}, false},
-		"labels a subset":       {[]string{`--host-sys-pod-selectors=[{"matchLabels":{"role":"worker"}}]`}, false},
+		"another NFD":           {[]string{`--host-sys-pod-selectors=[{"matchLabels":{"app.kubernetes.io/name":"node-feature-discovery","role":"worker"}}]`}, false},
 		"no flag":               {[]string{"--node-name=worker"}, false},
 		"malformed flag":        {[]string{"--host-sys-pod-selectors=[{"}, false},
 	} {
