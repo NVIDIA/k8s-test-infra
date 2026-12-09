@@ -151,12 +151,21 @@ from a feature file: the operator chart's NodeFeatureRule `nvidia-nics-rules`
 sets it when NFD's PCI scan of the node's `/sys` finds a vendor `15b3`
 function of the Ethernet (`0200`) or InfiniBand (`0207`) class.
 
+This section needs Mokka 0.9.0 or later, or a build from main. It starts from
+Step 1's cluster without Step 2's NFD, because the operator deploys its own. If
+you installed it, remove it first:
+
+```console
+$ helm uninstall nfd --namespace node-feature-discovery
+```
+
 On a profile with NIC slots, such as `gb300`, Mokka serves the simulated PCI
 tree to a selected node daemon in the `/sys` it mounts; see
 [the merged `/sys`](../components/nri-plugin.md#the-merged-sys). Select the
 operator's NFD worker by the labels its chart already gives the pod. This is
 the one Mokka value it takes, and the operator chart stays at its defaults.
-Save it as `network-operator-nfd.values.yaml`:
+The list replaces any `nri.hostSys.podSelectors` you already set, so add those
+to it. Save it as `network-operator-nfd.values.yaml`:
 
 ```yaml
 nri:
