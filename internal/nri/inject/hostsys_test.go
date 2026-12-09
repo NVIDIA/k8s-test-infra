@@ -288,6 +288,13 @@ func TestEveryHostEntryOfDevicesIsBoundBack(t *testing.T) {
 	adjustment, ok = Adjust(cfg, container)
 	require.True(t, ok)
 	require.Equal(t, []string{"/host/sys/devices/virtual"}, binds(adjustment.Mounts), "the layer's entries cannot be listed")
+
+	cfg = mergedSysConfig(t)
+	require.NoError(t, os.RemoveAll(filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.VirtualRelPath)))
+	adjustment, ok = Adjust(cfg, container)
+	require.True(t, ok)
+	require.Equal(t, []string{"/host/sys/devices/system", "/host/sys/devices/virtual"}, binds(adjustment.Mounts),
+		"virtual is bound back once where the layer has no virtual of its own")
 }
 
 // The node agent's NUMA simulator mounts its tree at the node's
@@ -300,12 +307,17 @@ func TestTheNUMATreeComesWithTheSystemBind(t *testing.T) {
 		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
 	adjustment, ok := Adjust(cfg, container)
 	require.True(t, ok)
+	var system []Mount
 	for _, m := range adjustment.Mounts {
 		require.NotEqual(t, "/host/sys/devices/system/node", m.Destination)
 		if m.Destination == "/host/sys/devices/system" {
-			require.Contains(t, m.Options, "rbind")
+			system = append(system, m)
 		}
 	}
+	require.Len(t, system, 1, "system is bound back once")
+	require.Equal(t, "/sys/devices/system", system[0].Source)
+	require.Equal(t, "bind", system[0].Type)
+	require.Contains(t, system[0].Options, "rbind")
 }
 
 // A mount made under a /sys shared with the node (mountPropagation
@@ -346,7 +358,7 @@ func TestMergedSysNeedsTheMarkerAndPortsTheNodesSys(t *testing.T) {
 	cfg.NodeSysfsPath = ""
 	adjustment, ok = Adjust(cfg, container)
 	require.True(t, ok)
-	require.Len(t, adjustment.Mounts, 5, "devices, devices/virtual, devices/system/node, bus/pci/devices and bus/pci/drivers; no port")
+	require.Len(t, adjustment.Mounts, 5, "devices, the system and virtual binds, bus/pci/devices and bus/pci/drivers; no port")
 }
 
 // A marker left from another boot, or by an agent that wrote no boot ID,
@@ -394,7 +406,7 @@ func TestNoPortWithoutItsDeviceLink(t *testing.T) {
 
 	adjustment, ok := Adjust(cfg, container)
 	require.True(t, ok)
-	require.Len(t, adjustment.Mounts, 5, "devices, devices/virtual, devices/system/node, bus/pci/devices and bus/pci/drivers; no port")
+	require.Len(t, adjustment.Mounts, 5, "devices, the system and virtual binds, bus/pci/devices and bus/pci/drivers; no port")
 }
 
 // A port name goes into an overlay's lowerdir= option, where a comma would

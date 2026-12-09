@@ -285,8 +285,11 @@ func ParsePorts(value string) map[string]string {
 // per-port directories mounted over it. A bind is recursive, so it also
 // carries what is mounted under an entry, such as the NUMA tree the node
 // agent mounts at system/node. The plugin's own /sys lists the node's
-// entries: sysfs namespaces network links, not /sys/devices. A simulated
-// root complex named like one of the node's keeps the node's merged under it.
+// entries: sysfs namespaces the network class directories under them, not
+// the top-level entries. A simulated root complex named like one of the
+// node's keeps the node's merged under it. An entry the kernel removes
+// between this listing and the runtime's bind fails the container create,
+// which the kubelet retries.
 func nodeDevices(cfg Config, layer string) []string {
 	virtual := filepath.Base(syslayer.VirtualRelPath)
 	names := []string{virtual}

@@ -387,10 +387,11 @@ grep -q '^[^ ]* [^ ]* [^ ]* [^ ]* /sys/bus/pci/devices ro,.* - overlay ' /proc/s
 					}
 					// #1532: each of the node's own entries is bound back
 					// live, so none goes stale behind the overlay.
-					res, err = h.Kube.ExecSh(ctx, selectedPod,
-						"for e in "+strings.Join(hostDevices, " ")+"; do grep -q \" /sys/devices/$e \" /proc/self/mountinfo || { echo no bind for $e; exit 1; }; done")
+					res, err = h.Kube.ExecSh(ctx, selectedPod, "m=; for e in "+strings.Join(hostDevices, " ")+
+						"; do grep -q \"^[^ ]* [^ ]* [^ ]* [^ ]* /sys/devices/$e ro,.* - sysfs \" /proc/self/mountinfo || m=\"$m $e\"; done"+
+						"; [ -z \"$m\" ] || { echo \"no read-only sysfs bind for:$m\"; exit 1; }")
 					Expect(err).NotTo(HaveOccurred(),
-						"a %s pod must get each of the node's /sys/devices entries as its own bind:\n%s", optIn.name, res.Combined())
+						"a %s pod must get each of the node's /sys/devices entries as its own read-only bind:\n%s", optIn.name, res.Combined())
 					requireRecreatedLinkReadable(ctx, h, node.Container, selectedPod)
 				}
 			})
