@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -39,17 +40,6 @@ const (
 	// operator's components select nodes by.
 	nicVendorLabel   = nfdLabelNamespace + nicVendorFeature
 	nicVendorFeature = "pci-15b3.present"
-
-	// networkOperatorNFDSelection selects the operator's NFD worker for the
-	// merged /sys by the labels its chart already gives the pod, so the
-	// chart runs at its defaults.
-	networkOperatorNFDSelection = `nri:
-  hostSys:
-    podSelectors:
-      - matchLabels:
-          app.kubernetes.io/name: node-feature-discovery
-          role: worker
-`
 )
 
 // nicClassFunctionsByProfile pins the functions nvidia-nics-rules matches in
@@ -68,7 +58,8 @@ var nicClassFunctionsByProfile = map[string]map[pciFunction]int{
 // /sys, through one Mokka value and no change to the operator.
 //
 // BeforeAll records what NFD gives the node while it reads only the node's own
-// /sys, then selects the operator's NFD worker and restarts it, because a
+// /sys (putting its worker back there first if an earlier run on the cluster
+// left it selected), then selects the operator's NFD worker and restarts it, because a
 // container gets the merged /sys only when it is created. The specs then
 // assert on that state, so later placement specs (#1560) can be added here.
 //
@@ -110,6 +101,10 @@ var _ = Describe("Network Operator NFD on simulated NICs", Label("network-operat
 		Expect(container).NotTo(BeEmpty(), "no Kind container for node %s", node)
 
 		installNetworkOperator(ctx, h)
+		if nvmlMockSelectsNFDWorker(ctx, h) {
+			By("putting the operator's NFD worker back on the node's own /sys, where an earlier run left it")
+			resetNetworkOperatorNFD(ctx, h, node)
+		}
 
 		By("recording what NFD gives " + node + " from the node's own /sys")
 		// Mokka's feature file gives this label through NFD's local source on
@@ -122,7 +117,7 @@ var _ = Describe("Network Operator NFD on simulated NICs", Label("network-operat
 		AddReportEntry("NFD labels from the node's own /sys", len(nfdLabels(hostLabels)))
 
 		By("selecting the Network Operator's NFD worker for the merged /sys")
-		selectNetworkOperatorNFD(ctx, h)
+		setHostSysPodSelectors(ctx, h, networkOperatorNFDWorkerLabels)
 		waitOnNode(ctx, container, nriSysLayerReady, "the node agent never served the merged /sys")
 		rolloutRestart(ctx, h, networkOperatorNamespace, networkOperatorNFDWorker)
 	})
@@ -191,13 +186,15 @@ func installNetworkOperator(ctx context.Context, h *harness.Harness) {
 		config.ReadyTimeout(), config.PollInterval())
 }
 
-// selectNetworkOperatorNFD adds the operator's NFD worker to the node daemons
-// Mokka serves the merged /sys, keeping the values the job installed Mokka
+// setHostSysPodSelectors sets the pods Mokka serves the merged /sys to those
+// carrying each of selectors, keeping the other values the job installed Mokka
 // with.
-func selectNetworkOperatorNFD(ctx context.Context, h *harness.Harness) {
+func setHostSysPodSelectors(ctx context.Context, h *harness.Harness, selectors ...map[string]string) {
 	GinkgoHelper()
-	values := filepath.Join(GinkgoT().TempDir(), "network-operator-nfd.values.yaml")
-	Expect(os.WriteFile(values, []byte(networkOperatorNFDSelection), 0o600)).To(Succeed())
+	data, err := hostSysValues(selectors...)
+	Expect(err).NotTo(HaveOccurred(), "encode nri.hostSys values")
+	values := filepath.Join(GinkgoT().TempDir(), "host-sys.values.json")
+	Expect(os.WriteFile(values, data, 0o600)).To(Succeed())
 	Expect(h.Helm.UpgradeInstall(ctx, helm.Release{
 		Name:        "nvml-mock",
 		Chart:       chartDir(),
@@ -207,8 +204,63 @@ func selectNetworkOperatorNFD(ctx context.Context, h *harness.Harness) {
 		ValuesFiles: []string{values},
 		Wait:        true,
 		Timeout:     config.HelmTimeout(),
-	})).To(Succeed(), "select the Network Operator's NFD worker")
+	})).To(Succeed(), "set nri.hostSys.podSelectors to %v", selectors)
 	assertions.WaitDaemonSetReady(ctx, h.Kube, nvmlMockNamespace, "nvml-mock", config.ReadyTimeout(), config.PollInterval())
+}
+
+// nvmlMockSelectsNFDWorker reports whether Mokka already serves the operator's
+// NFD worker the merged /sys, as an earlier run on the same cluster leaves it.
+func nvmlMockSelectsNFDWorker(ctx context.Context, h *harness.Harness) bool {
+	GinkgoHelper()
+	type container struct {
+		Args []string `json:"args"`
+	}
+	var ds struct {
+		Spec struct {
+			Template struct {
+				Spec struct {
+					InitContainers []container `json:"initContainers"`
+					Containers     []container `json:"containers"`
+				} `json:"spec"`
+			} `json:"template"`
+		} `json:"spec"`
+	}
+	Expect(h.Kube.GetJSON(ctx, &ds, "daemonset", "-n", nvmlMockNamespace, "nvml-mock")).To(Succeed(), "read the nvml-mock DaemonSet")
+	pod := ds.Spec.Template.Spec
+	return slices.ContainsFunc(slices.Concat(pod.InitContainers, pod.Containers), func(c container) bool {
+		return hostSysArgsSelect(c.Args, networkOperatorNFDWorkerLabels)
+	})
+}
+
+// resetNetworkOperatorNFD puts the operator's NFD worker back on the node's
+// own /sys and waits until NFD has scanned and labelled the node from it.
+// Otherwise the baseline would already hold Mokka's NICs and the PCI-scan spec
+// would count them twice.
+func resetNetworkOperatorNFD(ctx context.Context, h *harness.Harness, node string) {
+	GinkgoHelper()
+	merged := networkOperatorNodeFeature(ctx, h, node).nicFunctions()
+	setHostSysPodSelectors(ctx, h)
+	// A container gets or loses the merged /sys only when it is created.
+	rolloutRestart(ctx, h, networkOperatorNamespace, networkOperatorNFDWorker)
+
+	// Mokka renders NICs on this node, so the restarted worker's scan differs
+	// from the one that read the merged /sys.
+	var own map[pciFunction]int
+	Eventually(func() (map[pciFunction]int, error) {
+		nf, err := readNodeFeature(ctx, h, node)
+		own = nf.nicFunctions()
+		return own, err
+	}).WithContext(ctx).WithTimeout(nfdLabelTimeout).WithPolling(nfdLabelPoll).
+		ShouldNot(Equal(merged), "NFD's PCI scan of %s still holds Mokka's NICs after its worker restarted", node)
+	if len(own) > 0 {
+		return
+	}
+	// NFD's master drops the rule's label once the scan has no NVIDIA NIC.
+	Eventually(func() (bool, error) {
+		_, ok, err := h.Kube.NodeLabel(ctx, node, nicVendorLabel)
+		return ok, err
+	}).WithContext(ctx).WithTimeout(nfdLabelTimeout).WithPolling(nfdLabelPoll).
+		Should(BeFalse(), "%s kept %s after NFD's scan lost Mokka's NICs", node, nicVendorLabel)
 }
 
 // networkOperatorNodeFeature reads the NodeFeature the operator's NFD worker

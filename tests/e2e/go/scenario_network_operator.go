@@ -6,6 +6,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -19,7 +20,57 @@ const (
 	nicVendor = "15b3"
 	// nfdLabelNamespace is the prefix NFD gives the labels it owns by default.
 	nfdLabelNamespace = "feature.node.kubernetes.io/"
+	// hostSysPodSelectorsArg is the node agent flag the Mokka chart renders
+	// nri.hostSys.podSelectors into.
+	hostSysPodSelectorsArg = "--host-sys-pod-selectors="
 )
+
+// networkOperatorNFDWorkerLabels are labels the Network Operator chart already
+// gives its NFD worker pods. Mokka selects the worker by them, so the chart
+// runs at its defaults.
+var networkOperatorNFDWorkerLabels = map[string]string{
+	"app.kubernetes.io/name": "node-feature-discovery",
+	"role":                   "worker",
+}
+
+// labelSelector is the matchLabels part of a Kubernetes label selector, the
+// part the scenario sets in nri.hostSys.podSelectors.
+type labelSelector struct {
+	MatchLabels map[string]string `json:"matchLabels,omitempty"`
+}
+
+// hostSysValues returns Mokka chart values whose nri.hostSys.podSelectors
+// select the pods carrying each of selectors. With none it selects no pod. The
+// values are JSON, which Helm reads as YAML.
+func hostSysValues(selectors ...map[string]string) ([]byte, error) {
+	sels := make([]labelSelector, 0, len(selectors))
+	for _, s := range selectors {
+		sels = append(sels, labelSelector{MatchLabels: s})
+	}
+	return json.Marshal(map[string]any{
+		"nri": map[string]any{"hostSys": map[string]any{"podSelectors": sels}},
+	})
+}
+
+// hostSysArgsSelect reports whether the node agent's args select the pods
+// carrying labels for the merged /sys. The args are what the running node
+// agent was started with, so they show a selection an earlier run left.
+func hostSysArgsSelect(args []string, labels map[string]string) bool {
+	for _, a := range args {
+		v, ok := strings.CutPrefix(a, hostSysPodSelectorsArg)
+		if !ok {
+			continue
+		}
+		var sels []labelSelector
+		if json.Unmarshal([]byte(v), &sels) != nil {
+			return false
+		}
+		if slices.ContainsFunc(sels, func(s labelSelector) bool { return maps.Equal(s.MatchLabels, labels) }) {
+			return true
+		}
+	}
+	return false
+}
 
 // nicClasses are the PCI classes nvidia-nics-rules matches: Ethernet and
 // InfiniBand controllers.
