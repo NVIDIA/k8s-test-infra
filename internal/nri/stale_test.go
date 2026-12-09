@@ -44,8 +44,8 @@ func servedContainerNRI(id, ports string) *api.Container {
 }
 
 // A container lists as stale once a port it was given has another
-// interface, or none, as after a node agent restart; a container the plugin
-// gave no port record never does.
+// interface, as after a node agent restart; a container the plugin gave no
+// port record never does.
 func TestListsContainersWhosePortsWereRecreated(t *testing.T) {
 	t.Parallel()
 	sysfs := staleNode(t, "38")
@@ -59,11 +59,31 @@ func TestListsContainersWhosePortsWereRecreated(t *testing.T) {
 	setIfindex(t, sysfs, "57")
 	require.Equal(t, []string{"topograph/topograph-abcde/topograph"}, served.stale(sysfs))
 
-	require.NoError(t, os.RemoveAll(filepath.Join(sysfs, syslayer.NetRelPath, "enp3s0f0np0")))
-	require.Equal(t, []string{"topograph/topograph-abcde/topograph"}, served.stale(sysfs), "the port is gone")
-
 	served.forget("c1")
 	require.Empty(t, served.stale(sysfs))
+}
+
+// A port that leaves the node's network namespace, as when a DRA driver
+// moves it into a pod, doesn't make the container stale, nor does its return
+// with the same interface; deleting it and creating it again, as the agent
+// does on a restart, does once the new interface is there.
+func TestAPortMovedAwayAndBackIsNotStale(t *testing.T) {
+	t.Parallel()
+	sysfs := staleNode(t, "38")
+	var served servedPorts
+	c := servedContainerNRI("c1", "enp3s0f0np0=38")
+	served.remember(topograph, c, c.Annotations)
+
+	port := filepath.Join(sysfs, syslayer.NetRelPath, "enp3s0f0np0")
+	require.NoError(t, os.RemoveAll(port))
+	require.Empty(t, served.stale(sysfs), "the port is in a pod")
+
+	setIfindex(t, sysfs, "38")
+	require.Empty(t, served.stale(sysfs), "the port is back with the same interface")
+
+	require.NoError(t, os.RemoveAll(port))
+	setIfindex(t, sysfs, "61")
+	require.Equal(t, []string{"topograph/topograph-abcde/topograph"}, served.stale(sysfs), "the port was re-created")
 }
 
 // Every stale container is listed, sorted, not only the first one found.

@@ -389,7 +389,10 @@ Limitations:
   records each port's interface index on the containers it serves, and a
   Warning Event `SysOverlayStalePorts` on the node agent's pod names, as
   `namespace/pod/container`, those that need a restart. Find it with
-  `kubectl get events -n <release namespace>`. `/readyz` stays as it is.
+  `kubectl get events -n <release namespace>`. `/readyz` stays as it is. A
+  port that only leaves the node's network namespace, as when a DRA driver
+  moves it into a pod, raises nothing: it keeps its interface index, and the
+  container resolves it again once it is back.
 - The host's lookup links and drivers sit under the `bus/pci/devices`,
   `bus/pci/drivers` and RDMA class overlays. A file that stays in place reads
   its live value, but an entry deleted and created again while the container

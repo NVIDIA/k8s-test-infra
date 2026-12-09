@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  nvml-mock: a DRA driver that moves a simulated port into a pod no longer triggers a `SysOverlayStalePorts` Warning Event telling the user to restart it; only a port the node re-creates does.
+time: 2026-12-09T09:00:00Z
+custom:
+  Issue: "1570"

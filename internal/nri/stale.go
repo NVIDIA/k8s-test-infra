@@ -77,7 +77,11 @@ func (s *servedPorts) reset(pods []*api.PodSandbox, containers []*api.Container)
 }
 
 // stale lists the containers that have a port whose interface the node
-// re-created or removed since they were created, sorted.
+// re-created since they were created, sorted. A port that is only absent
+// from the node's network namespace doesn't count: a DRA driver moves ports
+// into pods by design, and one it hands back keeps its interface index, so
+// the container still resolves it. A port the agent deletes and creates
+// again gets a new index, and counts once it is back.
 func (s *servedPorts) stale(nodeSysfs string) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -85,7 +89,7 @@ func (s *servedPorts) stale(nodeSysfs string) []string {
 	for _, c := range s.containers {
 		now := inject.PortIndexes(nodeSysfs, slices.Collect(maps.Keys(c.ports)))
 		for port, index := range c.ports {
-			if now[port] != index {
+			if got, present := now[port]; present && got != index {
 				names = append(names, c.name)
 				break
 			}
