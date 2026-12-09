@@ -193,6 +193,112 @@ kubectl exec gpu-test-pod -- nvidia-smi -L
 GPU on the node: the NRI plugin keeps a container to exactly the devices it
 was allocated.
 
+## Optional: a GPU and its nearest NIC in one claim
+
+On the `gb300` and `vrnvl72` profiles Mokka also simulates the tray's NICs,
+and [dranet](https://github.com/kubernetes-sigs/dranet) can allocate them. One
+claim can then ask for a GPU and a NIC on the same NUMA node. It needs the
+PCIe roots and NUMA nodes override above, Mokka 0.10.0 or later (or a build
+from main), and Kubernetes 1.34 or later, which serves `resource.k8s.io/v1`.
+
+dranet reads NICs from its own `/sys`. Install its released chart unchanged,
+in a namespace of its own (Mokka never serves the merged `/sys` in
+`kube-system`), with a label that asks Mokka's NRI plugin for the merged
+`/sys` and a hostPath `/sys` for the plugin to put it on. The chart ships no
+DeviceClass, so create one:
+
+```bash
+cat > dranet.values.yaml <<'EOF'
+podLabels:
+  nvml-mock.nvidia.com/host-sys: "true"
+extraVolumes:
+  - name: host-sys
+    hostPath: {path: /sys}
+extraVolumeMounts:
+  - name: host-sys
+    mountPath: /sys
+EOF
+helm install dranet oci://registry.k8s.io/networking/charts/dranet --version v1.5.0 \
+  --namespace dranet --create-namespace -f dranet.values.yaml --wait
+
+kubectl apply -f - <<'EOF'
+apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata:
+  name: dranet
+spec:
+  selectors:
+    - cel:
+        expression: device.driver == "dra.net"
+EOF
+```
+
+Then claim one GPU and one RDMA-capable NIC, constrained to one NUMA node:
+
+```bash
+kubectl apply -f - <<'EOF'
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaimTemplate
+metadata:
+  name: gpu-nic
+spec:
+  spec:
+    devices:
+      requests:
+        - name: gpu
+          exactly: {deviceClassName: gpu.nvidia.com, count: 1}
+        - name: nic
+          exactly:
+            deviceClassName: dranet
+            count: 1
+            selectors:
+              - cel: {expression: 'device.attributes["dra.net"].rdma'}
+      constraints:
+        - matchAttribute: resource.kubernetes.io/numaNode
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: gpu-nic
+spec:
+  containers:
+    - name: app
+      image: debian:bookworm-slim
+      command: ["sleep", "infinity"]
+      resources:
+        claims: [{name: devices}]
+  resourceClaims:
+    - name: devices
+      resourceClaimTemplateName: gpu-nic
+EOF
+
+kubectl wait --for=condition=ready pod/gpu-nic --timeout=120s
+claim=$(kubectl get pod gpu-nic -o jsonpath='{.status.resourceClaimStatuses[0].resourceClaimName}')
+kubectl get resourceclaim "$claim" -o jsonpath='{range .status.allocation.devices.results[*]}{.request} {.device}{"\n"}{end}'
+# gpu gpu-0
+# nic pci-0000-03-00-0
+kubectl exec gpu-nic -- ls /dev/infiniband
+# issm0  rdma_cm  umad0  uverbs0
+```
+
+That is `gb300` on InfiniBand: `gpu-0` and the HCA `mlx5_0` at `0000:03:00.0`
+are both on NUMA node 0. Where Mokka moved a PCI domain the host uses, the
+NIC's name carries the new domain.
+
+On InfiniBand, `gb300`'s default, the pod gets the HCA's device files under
+`/dev/infiniband`. With the NICs on Ethernet (`nics.configurations`, see
+[NIC slots](../helm-chart.md#nic-slots)) dranet also moves the port into the
+pod, and gives it back to the node when the pod goes. A claim that matches
+`resource.kubernetes.io/pcieRoot` instead stays `Pending`: on the captured
+GB300 and VR trays no GPU shares a PCIe root with a NIC.
+
+On a node with an NVIDIA NIC of its own, such as some cloud VMs, dranet
+publishes that NIC too. Limit the `nic` request to Mokka's NICs, for example
+with `device.attributes["dra.net"].pciAddress in [...]` listing the addresses
+Mokka renders on the node. They can differ from the profile's: Mokka moves a
+PCI domain the host already uses (see
+[PCI domains the host already uses](../components/node-daemon.md#pci-domains-the-host-already-uses)).
+
 ## Troubleshooting
 
 **No ResourceSlices appear.** The driver's kubelet plugin is not scheduled, most

@@ -64,7 +64,7 @@ CI uses scenario labels to split the suite into parallel jobs.
 entirely as exclusions:
 
 ```make
-E2E_DEFAULT_LABEL_FILTER ?= !dra && !gpu-operator && !multi-node && !nri && !nfd && !network-operator && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok
+E2E_DEFAULT_LABEL_FILTER ?= !dra && !gpu-operator && !multi-node && !nri && !nfd && !network-operator && !gpu-nic && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok
 ```
 
 The filter is phrased that way because the standalone scenario has no scenario
@@ -153,7 +153,7 @@ make e2e E2E_PROFILES=a100
 make e2e E2E_PROFILES="a100 h100"
 
 # A subset of standalone checks.
-make e2e E2E_GINKGO_FLAGS='--label-filter="(nvidia-smi || nvlink) && !dra && !gpu-operator && !multi-node && !nri && !nfd && !network-operator && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok"'
+make e2e E2E_GINKGO_FLAGS='--label-filter="(nvidia-smi || nvlink) && !dra && !gpu-operator && !multi-node && !nri && !nfd && !network-operator && !gpu-nic && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok"'
 
 # Against an image Tilt deployed under a different ref.
 make e2e E2E_IMAGE=ghcr.io/nvidia/nvml-mock:tilt-<digest>
@@ -175,6 +175,7 @@ tests that must not be scoped by `E2E_PROFILES`.
 | Node-wide NRI injection | `make e2e-nri` | `nri`, `nri-*`, `compute-domain`, `imex-channels` | Node Resource Interface (NRI) injection follows the allocation rules: a pod with no Mokka-specific spec sees exactly its device-plugin allocation, a `devices`-annotated pod with no GPU request sees every GPU, and a pod that asks for neither is left untouched |
 | NFD label provenance | `make e2e-nfd` | `nfd`, `nfd-provenance` | Node Feature Discovery (NFD) derives `feature.node.kubernetes.io/pci-10de.present` from the feature file the mock writes — and that the mock does not write the label itself. Pinned to `a100`, because the label is vendor-only and identical across profiles |
 | Network Operator on simulated NICs | `make e2e-network-operator` | `network-operator`, `network-operator-nfd`, `network-operator-placement` | The NVIDIA Network Operator, installed from its pinned chart at its defaults, gets its NFD worker selected for the merged `/sys` by the Mokka value `nri.hostSys.podSelectors` alone, and its NodeFeatureRule `nvidia-nics-rules` labels the NIC node `feature.node.kubernetes.io/pci-15b3.present` (skipped where the node's own NIC already gives it, as on some of GitHub's hosted runners). NFD's `pci.device` feature holds the node's own vendor `15b3` NIC functions plus the ones Mokka renders, matched by class and device; no feature file sets the label; NFD owns it; and every `feature.node.kubernetes.io/*` label NFD gave the node from its own `/sys` is kept. Needs two workers: the scenario keeps the profile under test on one and gives the other an `a100` release, the node without NICs. With a NicClusterPolicy that deploys the SR-IOV device plugin and no driver container, the operator labels only the NIC node `mofed.wait=false` and runs the plugin there only; switching the NIC node to a profile without NIC slots removes the labels and the plugin at NFD's next scan, with no NFD restart. The plugin advertises no device, so this proves [placement only](../../docs/guides/nfd.md#place-the-operators-components-on-nic-nodes); skipped where the node's own NIC gives every worker the label. Runs on gb300 and vrnvl72 |
+| GPU and nearest NIC in one DRA claim | `make e2e-gpu-nic` | `gpu-nic`, `gpu-nic-ib`, `gpu-nic-eth`, `gpu-nic-numa`, `gpu-nic-pcieroot`, `gpu-nic-release` | One ResourceClaim takes a GPU from the GPU DRA driver and a NIC from dranet, installed by the scenario from its pinned released chart in its own namespace with the merged `/sys`, under `matchAttribute: resource.kubernetes.io/numaNode`. The pod runs with one GPU device node and the claimed NIC's RDMA device files and `rdma_cm` only; on Ethernet, dranet moves the port into the pod with its MAC, the node loses it and the node agent's `netdev` reports it away. The GPU request is pinned to a NUMA node other than the first NIC's, so a claim without the constraint would get a NIC elsewhere. The same claim on `resource.kubernetes.io/pcieRoot` stays pending (`cannot allocate all claims`), because no GPU shares a PCIe root with a NIC on the captured trays. When the pod goes, its claim is deleted and on Ethernet the port comes back with the same MAC. The NIC request is limited to the addresses Mokka renders, after its PCI domain moves, so a runner's own NIC is never claimed. Each profile runs its NICs on InfiniBand and then on Ethernet; vrnvl72's ConnectX-9 declares no InfiniBand configuration, so that leg skips. Needs `tilt ci -- --dra`. Runs on gb300 and vrnvl72 |
 | NUMA topology, allocation, and recovery | `make e2e-numa` | `numa` | Real NFD reports CPU, memory, and GPUs. Checks allocation, release, cross-zone rejection, live layout updates, Mokka pod replacement, NUMA disable, and Kind worker restart. Uses the A100 fixture |
 | Container runtime setup | `make e2e` | `container-runtime` | The node daemon registers the `nvidia` handler with containerd on stock `kindest/node` as the default: a pod with `NVIDIA_VISIBLE_DEVICES=all` sees the node's mock GPUs, with or without `runtimeClassName: nvidia`; a pod with `none`, `void` or no variable runs without the mock driver beside one that sees every GPU; every node has the `none` device's CDI spec; replacing the node pod sets the runtime up again, and a node that loses its node pod loses the handler and that spec |
 | MIG | `make e2e-mig` | `mig`, `mig-nvml`, `mig-caps`, `mig-device-plugin`, `mig-allocation`, `mig-runtime` | A MIG-capable board partitioned through `gpu.mig` enumerates its partitions through `nvidia-smi`, stages a capability node for each, and the upstream device plugin in `migStrategy=single` publishes and allocates one `nvidia.com/gpu` per partition; runtime repartitioning through `nvidia-smi mig` is followed. Profiles that cannot partition skip |
@@ -293,7 +294,7 @@ runtime-override TTL waits (30s).
 
 ```bash
 make e2e E2E_PROFILES=h100 E2E_GINKGO_FLAGS='--label-filter="failure-injection"'
-make e2e E2E_GINKGO_FLAGS='--label-filter="(nvidia-smi || nvlink) && !dra && !gpu-operator && !multi-node && !nri && !nfd && !network-operator && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok"'
+make e2e E2E_GINKGO_FLAGS='--label-filter="(nvidia-smi || nvlink) && !dra && !gpu-operator && !multi-node && !nri && !nfd && !network-operator && !gpu-nic && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok"'
 make e2e E2E_GINKGO_FLAGS='--label-filter="gb200 && ibping"'
 make e2e E2E_GINKGO_FLAGS='--label-filter="nri && nri-cdi-suppression"'
 ```
@@ -324,11 +325,11 @@ registry keeps this working on fork pull requests with no credentials.
 
 The scenario jobs run in parallel: `e2e`, `e2e-kwok`, `e2e-dra`,
 `e2e-compute-domain`, `e2e-gpu-operator`, `e2e-multi-node`, `e2e-nri`,
-`e2e-nfd`, `e2e-network-operator`, `e2e-numa`, `e2e-mig`, `e2e-vgpu` and
+`e2e-nfd`, `e2e-network-operator`, `e2e-gpu-nic`, `e2e-numa`, `e2e-mig`, `e2e-vgpu` and
 `e2e-cc`. Each runs one GPU profile per
 matrix entry, with `fail-fast: false` so one profile's failure does not cancel
 the others. `e2e-nfd` and `e2e-vgpu` are pinned to `a100`,
-`e2e-network-operator` runs `gb300` and `vrnvl72`, and `e2e-mig` runs `h100` and `b200`; `e2e-multi-node` has
+`e2e-network-operator` and `e2e-gpu-nic` run `gb300` and `vrnvl72`, and `e2e-mig` runs `h100` and `b200`; `e2e-multi-node` has
 no matrix and uses its own fixed A100/T4 topology; `e2e-compute-domain` runs
 `gb200` on the two-rack cluster.
 
