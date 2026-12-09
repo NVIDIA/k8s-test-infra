@@ -296,10 +296,13 @@ func nodeDevices(cfg Config, layer string) []string {
 		return names
 	}
 	simulated := map[string]bool{}
-	if layered, err := os.ReadDir(filepath.Join(layer, syslayer.DevicesRelPath)); err == nil {
-		for _, e := range layered {
-			simulated[e.Name()] = true
-		}
+	layered, err := os.ReadDir(filepath.Join(layer, syslayer.DevicesRelPath))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		zap.L().Warn("cannot list the layer's /sys/devices; binding back only the node's virtual devices", zap.Error(err))
+		return names
+	}
+	for _, e := range layered {
+		simulated[e.Name()] = true
 	}
 	for _, e := range entries {
 		if name := e.Name(); name != virtual && !simulated[name] {

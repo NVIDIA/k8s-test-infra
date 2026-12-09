@@ -242,7 +242,8 @@ func TestEveryHostSysMountGetsTheMergedSys(t *testing.T) {
 // through a bind, not a cached overlay lookup; only the simulated root
 // complexes stay behind the overlay. A node entry named like a simulated root
 // complex stays merged. virtual is bound back even where the layer has it for
-// its ports, and even if the node's /sys/devices cannot be listed.
+// its ports, and is the only one bound back if either /sys/devices cannot be
+// listed.
 func TestEveryHostEntryOfDevicesIsBoundBack(t *testing.T) {
 	t.Parallel()
 	container := Container{Namespace: "default", Mounts: []Mount{hostSys},
@@ -278,6 +279,15 @@ func TestEveryHostEntryOfDevicesIsBoundBack(t *testing.T) {
 	adjustment, ok = Adjust(cfg, container)
 	require.True(t, ok)
 	require.Equal(t, []string{"/host/sys/devices/virtual"}, binds(adjustment.Mounts), "the node's entries cannot be listed")
+
+	cfg = mergedSysConfig(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, "devices", "pci0000:00"), 0o755))
+	layerDevices := filepath.Join(syslayer.Dir(cfg.HostOverlayPath), "devices")
+	require.NoError(t, os.RemoveAll(layerDevices))
+	require.NoError(t, os.WriteFile(layerDevices, nil, 0o644))
+	adjustment, ok = Adjust(cfg, container)
+	require.True(t, ok)
+	require.Equal(t, []string{"/host/sys/devices/virtual"}, binds(adjustment.Mounts), "the layer's entries cannot be listed")
 }
 
 // The node agent's NUMA simulator mounts its tree at the node's
