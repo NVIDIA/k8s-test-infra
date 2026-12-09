@@ -39,9 +39,19 @@ restart to see their re-created ports; the node agent records it as an Event. */
 {{- fail (printf "nri.deviceInjectionMode must be \"raw\" or \"cdi\", got %q" .Values.nri.deviceInjectionMode) }}
 {{- end }}
 {{- $nriHealthPort := int .Values.nri.healthPort }}
+{{- /* The node agent's RDMA placeholder listener, on the pod's loopback, for
+the NRI plugin alone. */}}
+{{- $rdmaPlaceholders := $stalePorts }}
+{{- $rdmaPlaceholdersPort := 9094 }}
 {{- $nriPortConflict := or (eq $nriHealthPort 9091) (and $ibEnabled (eq $nriHealthPort (int .Values.infiniband.ping.port))) }}
 {{- if and .Values.nri.enabled $nriPortConflict }}
 {{- fail (printf "nri.healthPort (%v) conflicts with another listener in the shared pod; use a port other than node-agent health port 9091 or the enabled InfiniBand ping port %v" .Values.nri.healthPort .Values.infiniband.ping.port) }}
+{{- end }}
+{{- if and $rdmaPlaceholders (eq $nriHealthPort $rdmaPlaceholdersPort) }}
+{{- fail (printf "nri.healthPort (%v) conflicts with the node agent's RDMA placeholder port in the shared pod; use another port" .Values.nri.healthPort) }}
+{{- end }}
+{{- if and $rdmaPlaceholders $ibEnabled (eq (int .Values.infiniband.ping.port) $rdmaPlaceholdersPort) }}
+{{- fail (printf "infiniband.ping.port (%v) conflicts with the node agent's RDMA placeholder port in the shared pod; use another port" .Values.infiniband.ping.port) }}
 {{- end }}
 {{- $migProfiles := include "nvml-mock.migProfiles" . }}
 {{- /* dig: an upgrade with --reuse-values from a chart that predates
@@ -229,6 +239,9 @@ spec:
             {{- end }}
             {{- if $stalePorts }}
             - --stale-ports-path={{ $staleDir }}/containers
+            {{- end }}
+            {{- if $rdmaPlaceholders }}
+            - --rdma-placeholders-addr=127.0.0.1:{{ $rdmaPlaceholdersPort }}
             {{- end }}
             {{- if $imexBinaries }}
             - --imex-provided-dir={{ $imexProvidedDir }}
@@ -559,6 +572,9 @@ spec:
             - --node-name=$(NODE_NAME)
             - --health-addr=:{{ .Values.nri.healthPort }}
             - --agent-staged-url=http://127.0.0.1:9091/stagedz
+            {{- if $rdmaPlaceholders }}
+            - --agent-rdma-placeholders-url=http://127.0.0.1:{{ $rdmaPlaceholdersPort }}/rdma-placeholders
+            {{- end }}
             - --staging-lock-path={{ $stagingLock }}
             - --log-level={{ .Values.nri.logging.level }}
             - --log-format={{ .Values.nri.logging.format }}

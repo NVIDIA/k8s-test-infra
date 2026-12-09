@@ -4,6 +4,8 @@
 package ib
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -146,4 +148,88 @@ func TestDeviceFilesOnlyWhereTheKernelLeavesTheMajorFree(t *testing.T) {
 	require.ElementsMatch(t, []string{"rdma_cm", "uverbs0"}, files())
 	require.Equal(t, map[string]rdmadev.Number{"rdma_cm": rdmadev.RDMACM, "uverbs0": rdmadev.Verbs(0)}, made)
 	require.Empty(t, s.Reason())
+}
+
+// The NRI plugin's placeholders are made only on a node that stages its
+// RDMA device files, kept on every later render, bounded, and forgotten
+// with the device files: on a kernel that uses Mokka's major, and when the
+// node leaves its NIC slots.
+func TestRDMAPlaceholdersLiveWithTheDeviceFiles(t *testing.T) {
+	t.Parallel()
+	prefix := t.TempDir()
+	h := host.New(prefix)
+	made := map[string]rdmadev.Number{}
+	refuse := ""
+	s := New(h, Options{Mode: ModeSysfs, Mknod: func(path string, n rdmadev.Number, _ os.FileMode) error {
+		if filepath.Base(path) == refuse {
+			return errors.New("mknod refused")
+		}
+		made[filepath.Base(path)] = n
+		return os.WriteFile(path, nil, 0o600)
+	}})
+	devices := []sysfs.ClassDevice{{Name: "mlx5_0", Ports: []sysfs.ClassPort{{Number: 1}}}}
+	files := func() []string {
+		entries, err := os.ReadDir(h.RootPath("dev/infiniband"))
+		require.NoError(t, err)
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		return names
+	}
+	procDevices := filepath.Join(prefix, "proc/devices")
+	require.NoError(t, os.MkdirAll(filepath.Dir(procDevices), 0o755))
+	setMajor := func(used bool) {
+		body := "Character devices:\n 10 misc\n"
+		if used {
+			body += "120 local\n"
+		}
+		require.NoError(t, os.WriteFile(procDevices, []byte(body), 0o644))
+	}
+
+	require.ErrorContains(t, s.MakeRDMAPlaceholders([]string{"umad0"}), "stages no RDMA device files", "before the first render")
+
+	setMajor(false)
+	s.stageDeviceFiles(h.Root, devices, sysfs.UMAD{})
+	require.NoError(t, s.MakeRDMAPlaceholders([]string{"umad0", "issm0"}))
+	require.Equal(t, rdmadev.Placeholder, made["umad0"])
+	s.stageDeviceFiles(h.Root, devices, sysfs.UMAD{})
+	require.ElementsMatch(t, []string{"rdma_cm", "uverbs0", "umad0", "issm0"}, files(), "a render keeps the placeholders")
+
+	// A request that fails part way keeps what it made, as another container
+	// may bind it without asking: the plugin falls back for the requesting
+	// container only.
+	refuse = "umad1"
+	require.ErrorContains(t, s.MakeRDMAPlaceholders([]string{"issm1", "umad1"}), "mknod refused")
+	require.Contains(t, s.placeholders.names, "issm1")
+	require.NotContains(t, s.placeholders.names, "umad1")
+	refuse = ""
+	s.stageDeviceFiles(h.Root, devices, sysfs.UMAD{})
+	require.ElementsMatch(t, []string{"rdma_cm", "uverbs0", "umad0", "issm0", "issm1"}, files(), "a render keeps what a failed request made")
+	// A name that isn't a file name is never kept, even where the path it
+	// leads to exists.
+	require.Error(t, s.MakeRDMAPlaceholders([]string{"../infiniband"}))
+	require.NotContains(t, s.placeholders.names, "../infiniband")
+
+	many := make([]string, 0, maxPlaceholders)
+	for i := range maxPlaceholders {
+		many = append(many, fmt.Sprintf("x%d", i))
+	}
+	require.ErrorContains(t, s.MakeRDMAPlaceholders(many[:maxPlaceholders-2]), "limit of 256")
+	require.NoError(t, s.MakeRDMAPlaceholders(many[:maxPlaceholders-3]), "the names it keeps count once")
+	require.NoError(t, s.MakeRDMAPlaceholders([]string{"umad0"}))
+
+	setMajor(true)
+	s.stageDeviceFiles(h.Root, devices, sysfs.UMAD{})
+	require.Empty(t, files())
+	require.ErrorContains(t, s.MakeRDMAPlaceholders([]string{"umad0"}), "stages no RDMA device files")
+	setMajor(false)
+	s.stageDeviceFiles(h.Root, devices, sysfs.UMAD{})
+	require.ElementsMatch(t, []string{"rdma_cm", "uverbs0"}, files(), "placeholders went with the device files")
+
+	require.NoError(t, s.MakeRDMAPlaceholders([]string{"umad0"}))
+	require.NoError(t, s.leaveNICSlots())
+	require.ErrorContains(t, s.MakeRDMAPlaceholders([]string{"umad0"}), "stages no RDMA device files", "a node off its NIC slots")
+	s.stageDeviceFiles(h.Root, devices, sysfs.UMAD{})
+	require.ElementsMatch(t, []string{"rdma_cm", "uverbs0"}, files())
 }

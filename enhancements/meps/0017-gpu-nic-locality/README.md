@@ -861,6 +861,21 @@ major 120, and fails open: the `ib` component of `/readyz` says why a node
 has none. The files go with the rest of the class tree, when the agent stops
 or the node stops simulating RDMA devices.
 
+A privileged container, as dranet runs, also has each of the node's own
+`/dev/infiniband` files in its spec, which the runtime creates after the
+mounts; a name the bind lacks fails the container in the read-only bind, and
+containerd/nri v0.12.5 ignores a plugin's removal of a device the runtime
+added.
+
+| Option | Pros | Cons |
+|---|---|---|
+| **The plugin asks the agent, over the pod's loopback, for a placeholder under each such name (120:129, no class entry), then binds** | The container sees the simulated files on any host, and none of the node's | A placeholder stays until the agent stops; a new listener in the node pod |
+| No bind for such a container | Nothing new | dranet reads the simulated `/sys` and the node's files: no files for a simulated device, or a real one where a name matches |
+| Remove the device from the spec in containerd/nri | No placeholders | Needs an upstream change and a containerd release |
+
+Where the agent makes no placeholder, the container falls back to no bind,
+with a warning.
+
 ### Test plan
 
 - Unit tests per renderer package against rendered trees, including the

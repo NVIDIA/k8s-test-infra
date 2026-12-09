@@ -746,6 +746,7 @@ should match snapshot with default values:
                 - --node-name=$(NODE_NAME)
                 - --health-addr=:8080
                 - --agent-staged-url=http://127.0.0.1:9091/stagedz
+                - --agent-rdma-placeholders-url=http://127.0.0.1:9094/rdma-placeholders
                 - --staging-lock-path=/run/nvml-mock/nri-staging.lock
                 - --log-level=info
                 - --log-format=json
@@ -816,6 +817,7 @@ should match snapshot with default values:
                 - --staging-lock-path=/run/nvml-mock/nri-staging.lock
                 - --load-rdma-modules
                 - --stale-ports-path=/run/nvml-mock-stale/containers
+                - --rdma-placeholders-addr=127.0.0.1:9094
                 - --imex-download-timeout=1m
                 - --lldpd-socket=/run/nvml-mock/lldpd/lldpd.socket
                 - --lldpd-socket-group=0

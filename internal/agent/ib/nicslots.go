@@ -6,8 +6,10 @@ package ib
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -67,7 +69,7 @@ func (s *Simulator) stageNICSlots(state *agent.State) error {
 		devices = nil
 	}
 	umad := umadOf(state.NICs.RDMA)
-	if err := sysfs.RenderNICClasses(root, devices, umad); err != nil {
+	if err := s.renderClasses(root, devices, umad); err != nil {
 		return fmt.Errorf("render RDMA device classes: %w", err)
 	}
 	s.deviceFiles(root, devices, umad)
@@ -112,7 +114,7 @@ func (s *Simulator) leaveNICSlots() error {
 	s.reason.Store(nil)
 	s.filesReason.Store(nil)
 	errs := []error{
-		sysfs.ClearNICClasses(h.Root),
+		s.clearDeviceFiles(),
 		fsutil.Remove(h.RootPath(ibroot.File)),
 	}
 	for rel := range compatLinks {
@@ -212,6 +214,24 @@ func (s *Simulator) deviceFiles(root string, devices []sysfs.ClassDevice, umad s
 	s.stageDeviceFiles(root, devices, umad)
 }
 
+// renderClasses renders the RDMA device classes of devices. No devices
+// clears them, device files and placeholders included.
+func (s *Simulator) renderClasses(root string, devices []sysfs.ClassDevice, umad sysfs.UMAD) error {
+	if len(devices) == 0 {
+		return s.clearDeviceFiles()
+	}
+	return sysfs.RenderNICClasses(root, devices, umad)
+}
+
+// clearDeviceFiles removes the RDMA device classes and device files, and
+// forgets the placeholders, which went with them.
+func (s *Simulator) clearDeviceFiles() error {
+	s.placeholders.mu.Lock()
+	defer s.placeholders.mu.Unlock()
+	s.placeholders.names, s.placeholders.mknod = nil, nil
+	return sysfs.ClearNICClasses(s.host.Root)
+}
+
 // stageDeviceFiles makes the RDMA device files of devices, which fail open:
 // a node without them still simulates its RDMA devices, and a pod that
 // requests one gets no device files. They take rdmadev.Major, so a kernel
@@ -230,10 +250,75 @@ func (s *Simulator) stageDeviceFiles(root string, devices []sysfs.ClassDevice, u
 	case rdmadev.InUse(procDevices, rdmadev.Major):
 		mknod, why = nil, fmt.Sprintf("no RDMA device files: the kernel has a character driver on major %d, which they would take", rdmadev.Major)
 	}
-	if err := sysfs.StageDeviceFiles(root, devices, umad, mknod); err != nil {
+	s.placeholders.mu.Lock()
+	if mknod == nil {
+		// The placeholders go with the device files.
+		s.placeholders.names = nil
+	}
+	err = sysfs.StageDeviceFiles(root, devices, umad, mknod, slices.Sorted(maps.Keys(s.placeholders.names)))
+	s.placeholders.root, s.placeholders.mknod = root, mknod
+	s.placeholders.mu.Unlock()
+	if err != nil {
 		why = "some RDMA device files are missing: " + err.Error()
 	}
 	s.reportDeviceFiles(why)
+}
+
+// maxPlaceholders bounds the placeholders a node keeps: a node has a few
+// RDMA device files per port, and each placeholder stands in for one.
+const maxPlaceholders = 256
+
+// MakeRDMAPlaceholders makes a placeholder under each of names that the
+// node's RDMA device files lack, and keeps it on every later render until
+// the device files are cleared. The NRI plugin asks for them while it
+// decides a container's adjustment (see package internal/nri/inject); for a
+// container picked by the host-sys label alone, such as dranet, it holds no
+// staging lock then, so the placeholders' own lock alone orders a request
+// against a render or a clear. It fails on a node that stages no device files, as one off its
+// NIC slots or whose kernel uses rdmadev.Major, and past maxPlaceholders.
+func (s *Simulator) MakeRDMAPlaceholders(names []string) error {
+	p := &s.placeholders
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.mknod == nil {
+		return errors.New("this node stages no RDMA device files")
+	}
+	added := 0
+	for _, name := range names {
+		if !p.names[name] {
+			added++
+		}
+	}
+	if len(p.names)+added > maxPlaceholders {
+		return fmt.Errorf("the node keeps %d RDMA placeholders already; %d more would pass the limit of %d", len(p.names), added, maxPlaceholders)
+	}
+	err := sysfs.MakePlaceholders(p.root, names, p.mknod)
+	if p.names == nil {
+		p.names = map[string]bool{}
+	}
+	// A request that fails part way still keeps the placeholders it made:
+	// the plugin asks for no name the directory already has, so another
+	// container may bind them before the next render would prune them.
+	for _, name := range names {
+		if err == nil || p.present(name) {
+			p.names[name] = true
+		}
+	}
+	if err != nil {
+		return err
+	}
+	zap.L().Info("made RDMA placeholders", zap.Strings("names", names))
+	return nil
+}
+
+// present says whether name is a valid placeholder name that the staged
+// directory holds.
+func (p *placeholders) present(name string) bool {
+	if rdmadev.ValidPlaceholderName(name) != nil {
+		return false
+	}
+	_, err := os.Lstat(filepath.Join(p.root, ibroot.DevRelPath, name))
+	return err == nil
 }
 
 // reportDeviceFiles logs, and keeps for /readyz, why the node lacks some of

@@ -2012,16 +2012,18 @@ func requireRDMADeviceFiles(ctx context.Context, h *harness.Harness, container s
 	want := rendered + "\nrdma_cm " + rdmadev.RDMACM.String()
 	want = strings.Join(sortedLines(want), "\n")
 
+	// A placeholder an earlier privileged pod got stays until the agent
+	// stops (requirePrivilegedRDMADaemon).
 	res, err = runner.Run(ctx, "docker", "exec", container, "sh", "-c", rdmaDeviceFilesScript(nriOverlayHostPath+nriRDMADeviceDir))
 	Expect(err).NotTo(HaveOccurred(), "list the RDMA device files on %s: %s", container, res.Combined())
 	GinkgoWriter.Printf("RDMA device files on %s:\n%s", container, res.Stdout)
-	Expect(strings.TrimSpace(res.Stdout)).To(Equal(want),
+	Expect(withoutPlaceholders(res.Stdout)).To(Equal(want),
 		"%s must hold a character device for each rendered RDMA entry, numbered as its dev file says, and rdma_cm", container)
 
 	res, err = h.Kube.ExecSh(ctx, selected, rdmaDeviceFilesScript(nriRDMADeviceDir))
 	Expect(err).NotTo(HaveOccurred(), "list %s in %s: %s", nriRDMADeviceDir, selected.Pod, res.Combined())
 	GinkgoWriter.Printf("%s in %s:\n%s", nriRDMADeviceDir, selected.Pod, res.Stdout)
-	Expect(strings.TrimSpace(res.Stdout)).To(Equal(want),
+	Expect(withoutPlaceholders(res.Stdout)).To(Equal(want),
 		"%s must find the simulated RDMA device files under %s", selected.Pod, nriRDMADeviceDir)
 	res, err = h.Kube.ExecSh(ctx, selected, rdmaClassDevsScript("/sys/class"))
 	Expect(err).NotTo(HaveOccurred(), "read the RDMA dev files in %s: %s", selected.Pod, res.Combined())
@@ -2043,16 +2045,29 @@ func requireRDMADeviceFiles(ctx context.Context, h *harness.Harness, container s
 // runs. The runtime hands a privileged container each of the node's own
 // device files and creates them after the mounts (#1436). Where the
 // simulation has a file of each name, the daemon starts and finds the
-// simulated files. Where it lacks one, made here, the daemon would fail in
-// the read-only bind, so it starts with the node's own files instead.
+// simulated files. Where it lacks one, made here, the NRI plugin has the
+// node agent add a placeholder of that name (#1591), so the daemon starts
+// and finds the simulated files and the placeholder, and none of the
+// node's. A kernel with a driver on major 120 gets no staged files and no
+// placeholders, so the daemon starts with the node's own files instead.
 func requirePrivilegedRDMADaemon(ctx context.Context, h *harness.Harness, node, container string) {
 	GinkgoHelper()
 	staged := nriOverlayHostPath + nriRDMADeviceDir
-	// A kernel with a driver on major 120 gets no staged files at all.
-	res, err := runner.Run(ctx, "docker", "exec", container, "sh", "-c", "{ [ -c "+staged+"/rdma_cm ] || echo '(no staged rdma_cm)'; } && test ! -d "+nriRDMADeviceDir+" || { cd "+nriRDMADeviceDir+
+	res, err := runner.Run(ctx, "docker", "exec", container, "sh", "-c", "if [ -c "+staged+"/rdma_cm ]; then echo staged; fi")
+	Expect(err).NotTo(HaveOccurred(), "look for the staged RDMA device files on %s: %s", container, res.Combined())
+	stagesFiles := strings.TrimSpace(res.Stdout) == "staged"
+	// The kernel decides which branch runs: the agent stages the files
+	// unless a driver holds major 120, so a node that should stage them and
+	// doesn't fails here, not in the fallback.
+	major := strconv.Itoa(rdmadev.Major)
+	res, err = runner.Run(ctx, "docker", "exec", container, "cat", "/proc/devices")
+	Expect(err).NotTo(HaveOccurred(), "read /proc/devices on %s: %s", container, res.Combined())
+	Expect(stagesFiles).To(Equal(!rdmadev.InUse([]byte(res.Stdout), rdmadev.Major)),
+		"the node agent on %s must stage RDMA device files exactly when the kernel leaves major %s free", container, major)
+	res, err = runner.Run(ctx, "docker", "exec", container, "sh", "-c", "test ! -d "+nriRDMADeviceDir+" || { cd "+nriRDMADeviceDir+
 		` && for f in *; do [ -c "$f" ] && [ ! -e "`+staged+`/$f" ] && echo "$f"; done; true; }`)
 	Expect(err).NotTo(HaveOccurred(), "list the node's own RDMA device files on %s: %s", container, res.Combined())
-	if lacking := strings.TrimSpace(res.Stdout); lacking == "" {
+	if lacking := strings.TrimSpace(res.Stdout); stagesFiles && lacking == "" {
 		spec := nriHostSysWorkload("nri-merged-sys-privileged", node, map[string]string{nriHostSysLabel: "true"})
 		spec.ReadOnlyHostPaths = append(spec.ReadOnlyHostPaths, nriRDMADeviceDir)
 		spec.Privileged = true
@@ -2060,7 +2075,7 @@ func requirePrivilegedRDMADaemon(ctx context.Context, h *harness.Harness, node, 
 		res, err = h.Kube.ExecSh(ctx, pod, `[ "$(stat -c %Hr:%Lr `+nriRDMADeviceDir+`/rdma_cm)" = `+rdmadev.RDMACM.String()+` ]`)
 		Expect(err).NotTo(HaveOccurred(), "a privileged node daemon must find the simulated RDMA device files:\n%s", res.Combined())
 	} else {
-		GinkgoWriter.Printf("not checking a privileged daemon with the simulated files on %s, which has RDMA device files the simulation lacks:\n%s\n", container, lacking)
+		GinkgoWriter.Printf("not checking a privileged daemon without placeholders on %s, which has RDMA device files the simulation lacks or stages none:\n%s\n", container, lacking)
 	}
 
 	const nodeOnly = nriRDMADeviceDir + "/umad63"
@@ -2073,9 +2088,37 @@ func requirePrivilegedRDMADaemon(ctx context.Context, h *harness.Harness, node, 
 	spec.ReadOnlyHostPaths = append(spec.ReadOnlyHostPaths, nriRDMADeviceDir)
 	spec.Privileged = true
 	pod := applyNRIWorkload(ctx, h, spec.Render(), spec.Name)
-	res, err = h.Kube.ExecSh(ctx, pod, "test -c "+nodeOnly)
-	Expect(err).NotTo(HaveOccurred(),
-		"a privileged node daemon whose spec lists a device file the simulation lacks must start with the node's own files:\n%s", res.Combined())
+	if !stagesFiles {
+		res, err = h.Kube.ExecSh(ctx, pod, `[ "$(stat -c %Hr:%Lr `+nodeOnly+`)" = 231:63 ]`)
+		Expect(err).NotTo(HaveOccurred(),
+			"on a node that stages no RDMA device files, a privileged node daemon must start with the node's own files:\n%s", res.Combined())
+		return
+	}
+	res, err = h.Kube.ExecSh(ctx, pod, rdmaDeviceFilesScript(nriRDMADeviceDir))
+	Expect(err).NotTo(HaveOccurred(), "list %s in %s: %s", nriRDMADeviceDir, pod.Pod, res.Combined())
+	GinkgoWriter.Printf("%s in %s:\n%s", nriRDMADeviceDir, pod.Pod, res.Stdout)
+	files := strings.Split(strings.TrimSpace(res.Stdout), "\n")
+	Expect(files).To(ContainElements("rdma_cm "+rdmadev.RDMACM.String(), "umad63 "+rdmadev.Placeholder.String()),
+		"a privileged node daemon whose spec lists a device file the simulation lacks must start with the simulated files and a placeholder of that name")
+	for _, f := range files {
+		Expect(f).To(MatchRegexp(`^\S+ `+major+`:\d+$`), "a privileged node daemon must find none of the node's own RDMA device files")
+	}
+	res, err = runner.Run(ctx, "docker", "exec", container, "stat", "-c", "%Hr:%Lr", staged+"/umad63")
+	Expect(err).NotTo(HaveOccurred(), "the node agent must stage the placeholder on %s: %s", container, res.Combined())
+	Expect(strings.TrimSpace(res.Stdout)).To(Equal(rdmadev.Placeholder.String()))
+	AddReportEntry(nriRDMADeviceDir+" in a privileged pod on "+container, files)
+}
+
+// withoutPlaceholders sorts the lines of an RDMA device-file listing, minus
+// the placeholders.
+func withoutPlaceholders(listing string) string {
+	var out []string
+	for _, line := range sortedLines(listing) {
+		if !strings.HasSuffix(line, " "+rdmadev.Placeholder.String()) {
+			out = append(out, line)
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 // sortedLines splits s into lines and sorts them.

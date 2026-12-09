@@ -25,6 +25,7 @@ import (
 
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
 	"github.com/NVIDIA/k8s-test-infra/internal/nri/inject"
+	"github.com/NVIDIA/k8s-test-infra/internal/rdmadev"
 	"github.com/NVIDIA/k8s-test-infra/internal/staginggate"
 )
 
@@ -300,6 +301,21 @@ func (p *Plugin) CreateContainer(ctx context.Context, pod *api.PodSandbox, conta
 	return adjustment, updates, nil
 }
 
+// injectConfig is the injection config for one container's decision: with
+// the agent's placeholder URL, it asks the agent for RDMA placeholders within
+// ctx and agentCheckTimeout.
+func (p *Plugin) injectConfig(ctx context.Context) inject.Config {
+	cfg := p.cfg.Inject
+	if url := p.cfg.AgentRDMAPlaceholdersURL; url != "" {
+		cfg.RDMAPlaceholders = func(names []string) error {
+			ctx, cancel := context.WithTimeout(ctx, agentCheckTimeout)
+			defer cancel()
+			return rdmadev.RequestPlaceholders(ctx, p.agentClient, url, names)
+		}
+	}
+	return cfg
+}
+
 func (p *Plugin) createContainer(ctx context.Context, pod *api.PodSandbox, container *api.Container) (*api.ContainerAdjustment, []*api.ContainerUpdate, error) {
 	candidate := containerFromNRI(pod, container)
 	// Containers NRI skips anyway never reach the gate, so a closed gate is
@@ -329,7 +345,7 @@ func (p *Plugin) createContainer(ctx context.Context, pod *api.PodSandbox, conta
 	// Before the decision, so the agent sees this plugin before it could
 	// withdraw the hook's serving marker.
 	p.takePluginLock(zap.L().Debug)
-	adjustment, ok := inject.Adjust(p.cfg.Inject, candidate)
+	adjustment, ok := inject.Adjust(p.injectConfig(ctx), candidate)
 	if !ok {
 		zap.L().Debug("container left unmodified", zap.String("pod", pod.GetName()), zap.String("container", container.GetName()))
 		return nil, nil, nil

@@ -137,9 +137,15 @@ RDMA device files, mode 0666 or the profile's `umadMode`, in
 reserves for local use; it makes none if the kernel lists a driver on 120. The
 NRI plugin binds that directory read-only, `nosuid`, `nodev`, `noexec` over the
 hostPath `/dev/infiniband` of a container that gets the merged `/sys`. A
-privileged container whose device list has a node file under
-`/dev/infiniband` that the simulation lacks keeps the node's directory, since
-the runtime can't create that file inside the bind.
+privileged container's device list has the node's own files under
+`/dev/infiniband`, which the runtime creates after the mounts; for each one
+the simulation lacks, the plugin asks the node agent to make a placeholder of
+that name, a character device on 120:129 that opens no device, in the same
+directory. The agent takes these requests on a listener bound to
+`127.0.0.1:9094`, which only the containers of its own pod reach, and refuses
+a peer off loopback, a name that isn't a single file name, and more than 256
+placeholders per node. Where it makes none, the container keeps the node's
+directory, since the runtime can't create that file inside the bind.
 
 Inputs come from the operator installing the chart rather than from untrusted
 third parties, so validation is scoped accordingly: chart values are checked

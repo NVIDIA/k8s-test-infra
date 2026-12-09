@@ -398,6 +398,14 @@ driver owns the number.
 | The agent cannot make them (no `CAP_MKNOD`) | Those it could not make are left out, and `/readyz` says which |
 | Otherwise | All of them, `uverbsN` and `rdma_cm` with mode 0666, `umadN` and `issmN` with `umadMode` |
 
+Where a privileged container would get one of the node's own files under a
+name the simulation lacks, the NRI plugin asks the agent for a placeholder of
+that name (see [the NRI plugin](nri-plugin.md#rdma-device-files)). The agent
+serves those requests on `127.0.0.1:9094` (`--rdma-placeholders-addr`), from
+the pod's loopback only, and makes each placeholder in the same directory on
+120:129 with mode 0600: a number no simulated file uses, which opens no device.
+It keeps them on every render and makes none where it stages no device files.
+
 The files live as long as the rest of the class tree: the agent removes them
 when it stops, when the node stops simulating RDMA devices, or with the
 NodeNetworkSurfaces gate off, and makes them again when it starts. An agent

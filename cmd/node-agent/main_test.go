@@ -183,3 +183,14 @@ func TestProcfsHookAndSysOverlayAreOnTheBoard(t *testing.T) {
 		require.ElementsMatch(t, []string{"procfs-hook", "sys-overlay"}, listed, "gate on: %v", on)
 	}
 }
+
+// A placeholder listener that can't start fails open: it is reported on the
+// board, and the agent keeps running.
+func TestServePlaceholdersFailsOpen(t *testing.T) {
+	board := health.NewBoard()
+	servePlaceholders(t.Context(), "0.0.0.0:1", func([]string) error { return nil }, board)
+	var p health.Probe
+	board.Merge(&p)
+	require.Contains(t, p.Components, rdmaPlaceholdersComponent)
+	require.False(t, p.Components[rdmaPlaceholdersComponent].OK)
+}
