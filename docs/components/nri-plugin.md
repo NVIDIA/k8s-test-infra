@@ -302,13 +302,21 @@ the node's own `/sys`. Such a container keeps the node's `/sys` and still gets
 | Mount | At | Shows |
 |---|---|---|
 | Overlay | `devices` | The simulated root complexes beside the node's own |
-| Bind | `devices/virtual` | The node's own, so its network and other virtual devices stay live |
-| Bind, where the node's kernel has one | `devices/system/node` | The node's NUMA tree, including the simulated one the node agent mounts there with `nodeAgent.numa.enabled`, which the `devices` overlay would hide, so the links under `bus/node/devices` resolve |
+| Bind, one per entry of the node's `/sys/devices` | `devices/<entry>`, such as `devices/virtual`, `devices/system` and the host's own root complexes | The node's own, live: devices it removes and creates again, such as network interfaces, SR-IOV functions, rebound drivers or hot-plugged CPUs, read as on the node. `devices/system` carries the NUMA tree the node agent mounts with `nodeAgent.numa.enabled`, so the links under `bus/node/devices` resolve |
 | Overlay | `bus/pci/devices` | The simulated PCI functions beside the node's own |
 | Overlay | `bus/pci/drivers` | Each driver's directory with the simulated functions bound to it beside the node's own |
 | Overlay, one per simulated port | `devices/virtual/net/<port>` | The kernel's entry for the port plus a `device` link to its NIC function |
 | Overlay, where the node's kernel has one | `class/infiniband` | The simulated RDMA devices beside the node's own. A simulated device named like one of the node's, such as `mlx5_0` on a node with its own ConnectX, takes its place |
 | Overlay, where the node's kernel has one | `class/infiniband_verbs` | The simulated verbs devices (`uverbsN`) beside the node's own, the same way; `abi_version` stays the kernel's |
+
+Only the simulated root complexes stay behind the `devices` overlay. A host
+entry named like one of them, which the node agent avoids by moving the
+simulated PCI domain, stays merged with it. The number of mounts per hostPath
+`/sys` is 1 for `devices`, one per entry of the node's `/sys/devices` (8 on
+Docker Desktop: `breakpoint`, `kprobe`, `platform`, `software`, `system`,
+`tracepoint`, `uprobe`, `virtual`; more on a node with PCI root complexes of
+its own), one per live simulated port, 2 for `bus/pci`, and up to 2 for the
+RDMA classes.
 
 Each class overlay needs the node's class directory as its mount point, which
 exists only once the kernel has loaded `ib_core` (`ib_uverbs` for
@@ -372,14 +380,13 @@ Limitations:
   Warning Event `SysOverlayStalePorts` on the node agent's pod names, as
   `namespace/pod/container`, those that need a restart. Find it with
   `kubectl get events -n <release namespace>`. `/readyz` stays as it is.
-- The host's own PCI devices, drivers and RDMA devices sit under the
-  `devices`, `bus/pci/devices`, `bus/pci/drivers` and RDMA class
-  overlays. A file that stays in place
-  reads its live value, but an entry deleted and created again while the
-  container runs, such as an SR-IOV VF re-created through `sriov_numvfs` or a
-  device a CNI moves into a pod and back, or an RDMA device whose driver is
-  reloaded, can read `stale file handle` or old
-  content until the container restarts.
+- The host's lookup links and drivers sit under the `bus/pci/devices`,
+  `bus/pci/drivers` and RDMA class overlays. A file that stays in place reads
+  its live value, but an entry deleted and created again while the container
+  runs, such as the `bus/pci/devices` link of an SR-IOV VF re-created through
+  `sriov_numvfs`, or an RDMA device whose driver is reloaded, can read
+  `stale file handle` or old content until the container restarts. The
+  devices themselves, under `devices`, are bound back and stay live.
 - The node agent moves a simulated PCI domain the host also uses to a free
   one; see
   [PCI domains the host already uses](node-daemon.md#pci-domains-the-host-already-uses).

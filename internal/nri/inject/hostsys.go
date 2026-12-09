@@ -143,27 +143,22 @@ func attachProcfsHook(cfg Config, container Container, adjustment *Adjustment) {
 // PCI tree beside the node's own devices, and each simulated port's NIC:
 //
 //	<dest>/devices                   Mokka's root complexes over /sys/devices
-//	<dest>/devices/virtual           the kernel's own, bound back as it is
-//	<dest>/devices/system/node       the node's NUMA tree, bound back as it is, where the kernel has one
+//	<dest>/devices/<entry>           each of the node's own entries, bound back as it is
 //	<dest>/devices/virtual/net/<p>   per live port: its device link over the kernel's entry
 //	<dest>/bus/pci/devices           Mokka's lookup links over /sys/bus/pci/devices
 //	<dest>/bus/pci/drivers           Mokka's driver directories over /sys/bus/pci/drivers
 //	<dest>/class/infiniband          Mokka's RDMA class links over the node's, where the kernel has one
 //	<dest>/class/infiniband_verbs    Mokka's verbs class links over the node's, likewise
 //
-// The kernel's virtual devices are bound back because an overlay caches its
-// lookups: a host interface deleted and created again under the same name,
-// as CNIs do, would read "stale file handle" through it. Mokka's own ports
-// get their small overlay each instead, and a port created after the
-// container started has no device link there until it restarts.
-//
-// The NUMA tree is bound back because an overlay does not show a lower
-// layer's submounts, and the node agent's NUMA simulator mounts its own tree
-// over the node's: through the overlay, a daemon would read the kernel's
-// nodes while bus/node/devices, outside it, links to the simulated ones. A
-// kernel built without NUMA has no such directory, and a bind of a missing
-// source fails the container, so the plugin binds it only where its own
-// /sys, which shares the node's devices/system, has one.
+// The node's own entries are bound back because an overlay caches its
+// lookups: a host device removed and created again under the same name, as a
+// CNI does with interfaces, would read "stale file handle" through it (see
+// nodeDevices). Only the simulated root complexes stay behind the overlay.
+// Mokka's own ports get their small overlay each, and a port created after
+// the container started has no device link there until it restarts. The
+// binds are recursive, so the NUMA tree the node agent's NUMA simulator
+// mounts over the node's devices/system/node shows through system, and
+// bus/node/devices, outside the overlay, still resolves.
 //
 // Each RDMA class overlay needs the node's class directory as its mount
 // point, which exists only once the kernel has loaded ib_core (ib_uverbs for
@@ -187,8 +182,7 @@ func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
 	}
 	layer := syslayer.Dir(cfg.HostOverlayPath)
 	ports := livePorts(cfg)
-	_, err := os.Stat(filepath.Join(cfg.OwnSysfsPath, syslayer.SystemNodeRelPath))
-	numaTree := err == nil
+	hostEntries := nodeDevices(cfg, layer)
 	var rdmaClasses []string
 	for _, class := range syslayer.RDMAClasses {
 		if servesClass(cfg, class) {
@@ -203,11 +197,11 @@ func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
 			continue
 		}
 		adjustment.Mounts = append(adjustment.Mounts,
-			sysOverlay(filepath.Join(layer, syslayer.DevicesRelPath), filepath.Join(nodeSysfs, "devices"), filepath.Join(dest, "devices")),
-			sysBind(filepath.Join(nodeSysfs, syslayer.VirtualRelPath), filepath.Join(dest, syslayer.VirtualRelPath)))
-		if numaTree {
+			sysOverlay(filepath.Join(layer, syslayer.DevicesRelPath), filepath.Join(nodeSysfs, syslayer.DevicesRelPath), filepath.Join(dest, syslayer.DevicesRelPath)))
+		for _, name := range hostEntries {
+			rel := filepath.Join(syslayer.DevicesRelPath, name)
 			adjustment.Mounts = append(adjustment.Mounts,
-				sysBind(filepath.Join(nodeSysfs, syslayer.SystemNodeRelPath), filepath.Join(dest, syslayer.SystemNodeRelPath)))
+				sysBind(filepath.Join(nodeSysfs, rel), filepath.Join(dest, rel)))
 		}
 		for _, port := range ports {
 			rel := filepath.Join(syslayer.NetRelPath, port)
@@ -279,6 +273,41 @@ func ParsePorts(value string) map[string]string {
 		}
 	}
 	return indexes
+}
+
+// nodeDevices lists the entries of the node's /sys/devices that each merged
+// /sys binds back over the devices overlay, as they are: every one the layer
+// does not also have, so only the simulated root complexes sit behind the
+// overlay. An overlay caches what it looks up, so a host entry left inside it
+// can read as a stale file handle once the kernel removes and re-creates it,
+// as it does with network links, SR-IOV functions, driver rebinds and CPU
+// hotplug. virtual is always bound back, though the layer has it for the
+// per-port directories mounted over it. A bind is recursive, so it also
+// carries what is mounted under an entry, such as the NUMA tree the node
+// agent mounts at system/node. The plugin's own /sys lists the node's
+// entries: sysfs namespaces network links, not /sys/devices. A simulated
+// root complex named like one of the node's keeps the node's merged under it.
+func nodeDevices(cfg Config, layer string) []string {
+	virtual := filepath.Base(syslayer.VirtualRelPath)
+	names := []string{virtual}
+	entries, err := os.ReadDir(filepath.Join(cfg.OwnSysfsPath, syslayer.DevicesRelPath))
+	if err != nil {
+		zap.L().Warn("cannot list the node's /sys/devices; binding back only its virtual devices", zap.Error(err))
+		return names
+	}
+	simulated := map[string]bool{}
+	if layered, err := os.ReadDir(filepath.Join(layer, syslayer.DevicesRelPath)); err == nil {
+		for _, e := range layered {
+			simulated[e.Name()] = true
+		}
+	}
+	for _, e := range entries {
+		if name := e.Name(); name != virtual && !simulated[name] {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 // servesClass says whether to stack the layer's class directory rel over the
