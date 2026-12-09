@@ -35,11 +35,7 @@ func TestNetworkOperatorNodeFeatureCountsMatchedNICFunctions(t *testing.T) {
 		{Class: "0200", Device: "a2dc"}: 1,
 	}, nf.nicFunctions())
 	require.Equal(t, "true", nf.Spec.Labels["pci-10de.present"])
-}
-
-func TestNetworkOperatorNodeFeatureWithoutPCIDevicesCountsNothing(t *testing.T) {
-	t.Parallel()
-	require.Empty(t, nodeFeature{}.nicFunctions())
+	require.Empty(t, nodeFeature{}.nicFunctions(), "a NodeFeature without pci.device")
 }
 
 func TestRenderedNICFunctionsKeysLikeNFD(t *testing.T) {
