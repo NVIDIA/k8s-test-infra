@@ -44,6 +44,8 @@ restart to see their re-created ports; the node agent records it as an Event. */
 {{- fail (printf "nri.healthPort (%v) conflicts with another listener in the shared pod; use a port other than node-agent health port 9091 or the enabled InfiniBand ping port %v" .Values.nri.healthPort .Values.infiniband.ping.port) }}
 {{- end }}
 {{- $migProfiles := include "nvml-mock.migProfiles" . }}
+{{- /* A release upgraded with --reuse-values predates the identity key. */}}
+{{- $identityDerive := dig "derive" "" (.Values.identity | default dict) }}
 {{- /* dig: an upgrade with --reuse-values from a chart that predates
 imex.binaries has none. */}}
 {{- $imexBinariesImage := dig "binaries" "image" (dict) (.Values.imex | default dict) }}
@@ -331,12 +333,12 @@ spec:
             # writable, when nodeAgent.kernelLog is enabled.
             - name: MOCK_NVML_KMSG
               value: {{ ternary "/dev/kmsg" "" .Values.nodeAgent.kernelLog.enabled | quote }}
-            {{- if .Values.identity.derive }}
+            {{- if $identityDerive }}
             # One switch for both readers of the profile: the node agent derives
             # the config it stages for workloads, and the mock library derives
             # the same identities for nvidia-smi run in this pod.
             - name: MOKKA_IDENTITY_DERIVE
-              value: {{ .Values.identity.derive | quote }}
+              value: {{ $identityDerive | quote }}
             {{- end }}
             {{- if .Values.topology.enabled }}
             - name: MOCK_TOPOLOGY_CONFIG

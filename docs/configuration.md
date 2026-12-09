@@ -310,7 +310,9 @@ identity:
 The result depends only on the node name, the profile and the topology, so it is
 the same after a restart. A node no `topology.domains` entry lists keeps the
 profile's chassis, tray and slot, as does any node past the 18th of a domain.
-GPUs a profile does not list under `devices` keep the base mock's UUID. Slots are
+Only the fields in the table are derived: a per-device `pdi` or a hex
+`platform.gpu_fabric_guid` stays the same on every node. GPUs a profile does not
+list under `devices` keep the base mock's UUID. Slots are
 unique but approximate: a real rack numbers the switch trays between compute trays,
 and a tray on the other side of them is off by that gap.
 

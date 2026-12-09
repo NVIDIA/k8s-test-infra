@@ -985,6 +985,17 @@ tests:
             name: MOKKA_IDENTITY_DERIVE
             value: node
 
+  # helm upgrade --reuse-values from a release that predates the key.
+  - it: should render when the identity key is absent
+    set:
+      identity: null
+    asserts:
+      - notContains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: MOKKA_IDENTITY_DERIVE
+            value: node
+
   - it: should reject an unknown identity mode
     set:
       identity:
