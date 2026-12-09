@@ -33,6 +33,10 @@ Deploys a DaemonSet that creates on every node:
   `libmockfs.so` redirects both paths for libc consumers. Both CDI specs
   bind-mount the tree for Go consumers. A state reconcile refreshes the mirror,
   so it can lag a module load or unload
+- The driver's per-NVSwitch procfs entries at
+  `/var/lib/nvml-mock/driver/proc/driver/nvidia-nvswitch/devices/<bdf>/information`
+  (switch UUID for PCIe-attached NVSwitches whose `device_id` is set),
+  redirected from `/proc/driver/nvidia-nvswitch` by `libmockfs.so`.
 - The driver's per-GPU procfs entries at
   `/var/lib/nvml-mock/driver/proc/driver/nvidia/gpus/<bdf>/information` (model,
   UUID, bus location and device minor), and each GPU bound to the `nvidia` driver

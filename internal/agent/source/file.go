@@ -589,6 +589,7 @@ func compileSwitches(switches []engine.NVSwitchConfig) []agent.SwitchSpec {
 		}
 		out = append(out, agent.SwitchSpec{
 			PCIBusID:       sw.BDF,
+			UUID:           sw.UUID,
 			PCIDeviceID:    sw.DeviceID,
 			PCISubsystemID: sw.SubsystemID,
 		})

@@ -144,11 +144,11 @@ that inherits them without the corresponding configuration sees the real host.
 ### libmockfs
 
 Builds `libmockfs.so`. Redirects lookups under `/sys/bus/pci`,
-`/sys/devices/pci`, `/sys/module`, `/proc/modules` and `/proc/driver/nvidia`
-into the tree named by `MOCK_PCI_ROOT`, and is a no-op when that variable is
-unset. The two `/proc` paths cannot be bind-mounted, because runc refuses
-mounts inside `/proc`, so `lsmod` and Slurm's GPU autodetection reach the mock
-only through this shim.
+`/sys/devices/pci`, `/sys/module`, `/proc/modules`, `/proc/driver/nvidia` and
+`/proc/driver/nvidia-nvswitch` into the tree named by `MOCK_PCI_ROOT`, and is a
+no-op when that variable is unset. The `/proc` paths cannot be bind-mounted,
+because runc refuses mounts inside `/proc`, so `lsmod` and Slurm's GPU
+autodetection reach the mock only through this shim.
 
 ### libibmock
 

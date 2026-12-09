@@ -82,6 +82,8 @@ var stagedPaths = []string{
 	"driver/usr/bin/nvidia-smi.sh",
 	procDriverLinkRelPath,
 	procDriverRelPath,
+	procNVSwitchLinkRelPath,
+	procNVSwitchRelPath,
 	"driver/config/config.yaml",
 	machineTypeRel,
 	"config/config.yaml",
