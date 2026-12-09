@@ -25,10 +25,26 @@ const (
 	hostSysPodSelectorsArg = "--host-sys-pod-selectors="
 )
 
-// labelSelector is the matchLabels part of a Kubernetes label selector, the
-// part the scenario sets in nri.hostSys.podSelectors.
+// labelSelector is a Kubernetes label selector in nri.hostSys.podSelectors.
+// The scenario sets matchLabels only.
 type labelSelector struct {
-	MatchLabels map[string]string `json:"matchLabels,omitempty"`
+	MatchLabels      map[string]string `json:"matchLabels,omitempty"`
+	MatchExpressions []json.RawMessage `json:"matchExpressions,omitempty"`
+}
+
+// selects reports whether s selects a pod carrying labels: every label it
+// matches is on the pod with that value. A selector with expressions is not
+// read, and the scenario never writes one.
+func (s labelSelector) selects(labels map[string]string) bool {
+	if len(s.MatchExpressions) > 0 {
+		return false
+	}
+	for k, v := range s.MatchLabels {
+		if got, ok := labels[k]; !ok || got != v {
+			return false
+		}
+	}
+	return true
 }
 
 // hostSysValues returns Mokka chart values whose nri.hostSys.podSelectors
@@ -44,9 +60,10 @@ func hostSysValues(selectors ...map[string]string) ([]byte, error) {
 	})
 }
 
-// hostSysArgsSelect reports whether the node agent's args select the pods
-// carrying labels for the merged /sys. The args are what the running node
-// agent was started with, so they show a selection an earlier run left.
+// hostSysArgsSelect reports whether the node agent's args select a pod carrying
+// labels for the merged /sys. The args are what the running node agent was
+// started with, so they show a selection an earlier run left, including one
+// written with fewer labels.
 func hostSysArgsSelect(args []string, labels map[string]string) bool {
 	for _, a := range args {
 		v, ok := strings.CutPrefix(a, hostSysPodSelectorsArg)
@@ -57,7 +74,7 @@ func hostSysArgsSelect(args []string, labels map[string]string) bool {
 		if json.Unmarshal([]byte(v), &sels) != nil {
 			return false
 		}
-		if slices.ContainsFunc(sels, func(s labelSelector) bool { return maps.Equal(s.MatchLabels, labels) }) {
+		if slices.ContainsFunc(sels, func(s labelSelector) bool { return s.selects(labels) }) {
 			return true
 		}
 	}

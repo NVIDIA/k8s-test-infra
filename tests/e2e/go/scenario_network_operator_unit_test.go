@@ -115,7 +115,9 @@ func TestHostSysArgsSelectMatchesTheRenderedFlag(t *testing.T) {
 		"selected among others": {[]string{"--node-name=worker", `--host-sys-pod-selectors=[{"matchLabels":{"app":"x"}},{"matchLabels":{"app.kubernetes.io/instance":"network-operator","app.kubernetes.io/name":"node-feature-discovery","role":"worker"}}]`}, true},
 		"selected alone":        {[]string{nfd}, true},
 		"another pod selected":  {[]string{other}, false},
-		"another NFD":           {[]string{`--host-sys-pod-selectors=[{"matchLabels":{"app.kubernetes.io/name":"node-feature-discovery","role":"worker"}}]`}, false},
+		"fewer labels":          {[]string{`--host-sys-pod-selectors=[{"matchLabels":{"app.kubernetes.io/name":"node-feature-discovery","role":"worker"}}]`}, true},
+		"another NFD instance":  {[]string{`--host-sys-pod-selectors=[{"matchLabels":{"app.kubernetes.io/instance":"gpu-operator","app.kubernetes.io/name":"node-feature-discovery"}}]`}, false},
+		"with expressions":      {[]string{`--host-sys-pod-selectors=[{"matchLabels":{"role":"worker"},"matchExpressions":[{"key":"tier","operator":"Exists"}]}]`}, false},
 		"no flag":               {[]string{"--node-name=worker"}, false},
 		"malformed flag":        {[]string{"--host-sys-pod-selectors=[{"}, false},
 	} {
