@@ -358,6 +358,12 @@ awk '$5 == "/proc/driver" { print $6 }' /proc/self/mountinfo | grep -q '^ro,' &&
 				served := config.NodeNetworkSurfaces() && p.DeclaresNICSlots()
 				if served {
 					waitOnNode(ctx, node.Container, nriSysLayerReady, "the node agent never served the merged /sys")
+					// Every profile with NIC slots has Ethernet ports, which
+					// netdev lists apart from the merged /sys; wait for them,
+					// so the port checks below don't pass on an empty list.
+					Eventually(func() ([]liveports.Port, error) { return readNodeLivePorts(ctx, node.Container) }).
+						WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
+						ShouldNot(BeEmpty(), "the node agent never listed a live simulated port on %s", node.Container)
 				}
 
 				plain := nriHostSysWorkload("nri-merged-sys-plain", node.Name, nriHostSysNearMiss)
@@ -371,6 +377,7 @@ awk '$5 == "/proc/driver" { print $6 }' /proc/self/mountinfo | grep -q '^ro,' &&
 				res, err = h.Kube.ExecSh(ctx, plainPod, `ls -1 /sys/devices`)
 				Expect(err).NotTo(HaveOccurred(), "list the node's own /sys/devices:\n%s", res.Combined())
 				hostDevices := strings.Fields(res.Stdout)
+				requireKernelClassNet(ctx, h, node.Container, plainPod)
 
 				for _, optIn := range nriHostSysOptIns {
 					selected := nriHostSysWorkload("nri-merged-sys-"+optIn.name, node.Name, optIn.labels)
@@ -1803,11 +1810,13 @@ func indexOfGPUUUID(uuids []string, uuid string) int {
 // requireClassNetIntoFunctions checks, in a selected pod, that
 // /sys/class/net/<port> of every live simulated port links into the PCI
 // function netdev reports for it, as on a physical NIC, so dranet publishes
-// the port on its PCI device (#1569); that a link the node creates after the
-// pod started is listed there; and that a port moved into another network
+// the port on its PCI device (#1569); that the port's device link resolves
+// to that function (#1533); that a link the node creates after the pod
+// started is listed there; and that a port moved into another network
 // namespace, as a DRA driver moves one into a pod, keeps its link while it
 // is away, so the pod finds it linked into its function the moment it is
-// back.
+// back, and its device link, read through class/net, resolves to that
+// function again.
 func requireClassNetIntoFunctions(ctx context.Context, h *harness.Harness, container string, pod kube.PodRef) {
 	GinkgoHelper()
 	ports := nodeLivePorts(ctx, container)
@@ -1824,8 +1833,21 @@ func requireClassNetIntoFunctions(ctx context.Context, h *harness.Harness, conta
 			Should(SatisfyAll(HavePrefix("../../devices/pci"), HaveSuffix(want)),
 				"/sys/class/net/%s in %s must link into its PCI function %s", p.Name, pod.Pod, p.Function)
 	}
+	// #1533: a node daemon finds a port's PCI function by resolving its
+	// device link, which it may reach through class/net or through the
+	// port's own entry under devices/virtual/net.
+	deviceIntoFunction := func(p liveports.Port, links ...string) {
+		GinkgoHelper()
+		fn := resolvedPath(ctx, h, pod, "/sys/bus/pci/devices/"+p.Function)
+		Expect(fn).To(HaveSuffix("/"+p.Function), "/sys/bus/pci/devices/%s in %s", p.Function, pod.Pod)
+		for _, link := range links {
+			Expect(resolvedPath(ctx, h, pod, link)).To(Equal(fn),
+				"%s in %s must resolve to port %s's function %s", link, pod.Pod, p.Name, p.Function)
+		}
+	}
 	for _, p := range ports {
 		intoFunction(p)
+		deviceIntoFunction(p, "/sys/class/net/"+p.Name+"/device", "/sys/devices/virtual/net/"+p.Name+"/device")
 	}
 
 	// The node's own links show through below Mokka's, including one
@@ -1874,6 +1896,11 @@ func requireClassNetIntoFunctions(ctx context.Context, h *harness.Harness, conta
 	Eventually(listed).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
 		Should(ContainElement(moved.Name), "the node agent lists %s again once it is back", moved.Name)
 	intoFunction(moved)
+	// Only through class/net: the port's entry under devices/virtual/net
+	// leaves with it, and the one the kernel gives it as it comes back can
+	// lack the device link in this container until it restarts, as a
+	// re-created port's does.
+	deviceIntoFunction(moved, "/sys/class/net/"+moved.Name+"/device")
 }
 
 // nodeLivePorts reads the node agent's live-ports file on a Kind node.
@@ -1897,6 +1924,34 @@ func readNodeLivePorts(ctx context.Context, container string) ([]liveports.Port,
 		return nil, fmt.Errorf("parse %s on %s: %w", nriLivePorts, container, err)
 	}
 	return ports, nil
+}
+
+// resolvedPath resolves path in pod to the canonical path it leads to, which
+// must exist.
+func resolvedPath(ctx context.Context, h *harness.Harness, pod kube.PodRef, path string) string {
+	GinkgoHelper()
+	res, err := h.Kube.ExecSh(ctx, pod, "readlink -e "+path)
+	Expect(err).NotTo(HaveOccurred(), "resolve %s in %s:\n%s", path, pod.Pod, res.Combined())
+	return strings.TrimSpace(res.Stdout)
+}
+
+// requireKernelClassNet checks, in a pod that does not opt in, that
+// /sys/class/net/<port> of every live simulated port is the kernel's own
+// entry for a virtual link, with no device link (#1533).
+func requireKernelClassNet(ctx context.Context, h *harness.Harness, container string, pod kube.PodRef) {
+	GinkgoHelper()
+	for _, p := range nodeLivePorts(ctx, container) {
+		res, err := h.Kube.ExecSh(ctx, pod, "readlink /sys/class/net/"+p.Name)
+		Expect(err).NotTo(HaveOccurred(), "read /sys/class/net/%s in %s:\n%s", p.Name, pod.Pod, res.Combined())
+		Expect(strings.TrimSpace(res.Stdout)).To(Equal("../../devices/virtual/net/"+p.Name),
+			"/sys/class/net/%s in %s must be the kernel's own entry", p.Name, pod.Pod)
+		// -L too: a simulated device link would dangle here, as this pod
+		// has no simulated PCI tree for it to lead into.
+		device := "/sys/class/net/" + p.Name + "/device"
+		res, err = h.Kube.ExecSh(ctx, pod, "if [ -e "+device+" ] || [ -L "+device+" ]; then ls -l "+device+"; exit 1; fi")
+		Expect(err).NotTo(HaveOccurred(),
+			"%s in %s must not exist: the kernel gives a virtual link no device link; found:\n%s", device, pod.Pod, res.Combined())
+	}
 }
 
 // requireRecreatedLinkReadable deletes a link on the node and creates it
