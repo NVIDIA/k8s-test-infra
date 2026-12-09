@@ -158,7 +158,7 @@ func requireLLDPKeptWhileAPortMoves(ctx context.Context, h *harness.Harness, pro
 	}()
 	time.Sleep(2 * time.Second) // the sampler's first reads see every port
 
-	DeferCleanup(func(ctx SpecContext) {
+	DeferCleanup(func(ctx SpecContext) { //nolint:contextcheck // Ginkgo cleanup ctx is intentionally distinct from the outer spec ctx
 		_, _ = runner.RunQuiet(ctx, "docker", "exec", n.Container, "sh", "-c", // best effort: the port may be back already
 			"ip netns exec "+lldpMoveNetNS+" ip link set "+moved+" netns 1; ip netns del "+lldpMoveNetNS+"; ip link set "+moved+" up")
 	})
