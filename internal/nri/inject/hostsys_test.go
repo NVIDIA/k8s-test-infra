@@ -466,61 +466,100 @@ func TestNoPortOverAnotherLinkWithItsName(t *testing.T) {
 	require.Equal(t, []string{"enp3s0f0np0", "enp3s0f1np1"}, livePorts(cfg), "the same name with netdev's alias is the port")
 }
 
-// The RDMA class overlay mounts over the node's /sys/class/infiniband, which
-// exists only once the kernel has loaded ib_core, and a missing mount point
-// would fail the container. It is stacked only where the plugin's own /sys
-// has the class and the layer has simulated devices in it.
-func TestTheRDMAClassOnlyWhereTheNodeHasIt(t *testing.T) {
+// An RDMA class is stacked over the node's own class directory where the
+// node has one and the layer has simulated entries in it, the simulated
+// entries on top so one named like the node's wins.
+func TestTheRDMAClassOverTheNodesOwn(t *testing.T) {
 	t.Parallel()
-	container := Container{Namespace: "default", Mounts: []Mount{hostSys},
-		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
-	classMounts := func(cfg Config) []Mount {
-		adjustment, ok := Adjust(cfg, container)
-		require.True(t, ok)
-		var mounts []Mount
-		for _, m := range adjustment.Mounts {
-			if strings.HasPrefix(m.Destination, "/host/sys/class/") {
-				mounts = append(mounts, m)
-			}
-		}
-		return mounts
-	}
-	nodeClass := func(cfg Config) {
-		require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, syslayer.ClassInfinibandRelPath), 0o755))
-	}
-	simulated := func(cfg Config) {
-		dir := filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.ClassInfinibandRelPath)
-		require.NoError(t, os.MkdirAll(dir, 0o755))
-		require.NoError(t, os.Symlink("../../devices/pci0003:00/0003:03:00.0/infiniband/mlx5_0", filepath.Join(dir, "mlx5_0")))
-	}
-
 	cfg := mergedSysConfig(t)
-	simulated(cfg)
-	require.Empty(t, classMounts(cfg), "a node without ib_core has no mount point")
-
-	cfg = mergedSysConfig(t)
-	nodeClass(cfg)
+	nodeClass(t, cfg, syslayer.ClassInfinibandRelPath, "net")
 	require.NoError(t, os.MkdirAll(filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.ClassInfinibandRelPath), 0o755))
-	require.Empty(t, classMounts(cfg), "no simulated RDMA devices to add")
+	require.Empty(t, classMounts(t, cfg), "no simulated RDMA devices to add")
 
-	cfg = mergedSysConfig(t)
-	nodeClass(cfg)
-	simulated(cfg)
+	simulatedClass(t, cfg, syslayer.ClassInfinibandRelPath, "mlx5_0", "../../devices/pci0003:00/0003:03:00.0/infiniband/mlx5_0")
 	require.Equal(t, []Mount{{Source: "overlay", Destination: "/host/sys/class/infiniband", Type: "overlay",
 		Options: []string{"ro", "nosuid", "nodev", "noexec",
 			"lowerdir=" + filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.ClassInfinibandRelPath) + ":/sys/class/infiniband"}}},
-		classMounts(cfg), "the simulated devices on top, so one named like the node's wins")
+		classMounts(t, cfg), "the simulated devices on top, so one named like the node's wins")
 
-	// The verbs class needs ib_uverbs on the node as well.
-	verbs := filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.ClassInfinibandVerbsRelPath)
-	require.NoError(t, os.MkdirAll(verbs, 0o755))
-	require.NoError(t, os.Symlink("../../devices/pci0003:00/0003:03:00.0/infiniband_verbs/uverbs0", filepath.Join(verbs, "uverbs0")))
-	require.Len(t, classMounts(cfg), 1, "a node without ib_uverbs has no mount point for the verbs class")
-	require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, syslayer.ClassInfinibandVerbsRelPath), 0o755))
-	mounts := classMounts(cfg)
+	nodeClass(t, cfg, syslayer.ClassInfinibandVerbsRelPath)
+	verbs := simulatedClass(t, cfg, syslayer.ClassInfinibandVerbsRelPath, "uverbs0", "../../devices/pci0003:00/0003:03:00.0/infiniband_verbs/uverbs0")
+	mounts := classMounts(t, cfg)
 	require.Len(t, mounts, 2)
 	require.Equal(t, "/host/sys/class/infiniband_verbs", mounts[1].Destination)
 	require.Contains(t, mounts[1].Options, "lowerdir="+verbs+":/sys/class/infiniband_verbs")
+}
+
+// A node whose kernel lacks an RDMA class the layer has entries in, such as
+// Docker Desktop's without ib_core, has no mount point for that class, so
+// the layer's class directory goes over /sys/class itself. Each of the
+// node's own classes is bound back as it is, so none of its entries goes
+// stale behind the overlay, and a class with an overlay of its own, such as
+// class/net, gets that instead of a bind. Without a listing of the node's
+// classes, the container gets no overlay of /sys/class at all.
+func TestTheWholeClassWhereTheNodeLacksAnRDMAClass(t *testing.T) {
+	t.Parallel()
+	cfg := mergedSysConfig(t)
+	layer := syslayer.Dir(cfg.HostOverlayPath)
+	simulatedClass(t, cfg, syslayer.ClassInfinibandVerbsRelPath, "uverbs0", "../../devices/pci0003:00/0003:03:00.0/infiniband_verbs/uverbs0")
+	require.Empty(t, classMounts(t, cfg), "the node's classes cannot be listed")
+	require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, syslayer.ClassRelPath), 0o755))
+	require.Empty(t, classMounts(t, cfg), "the node's /sys/class lists no class")
+
+	nodeClass(t, cfg, syslayer.ClassInfinibandRelPath, "net", "block")
+	simulatedClass(t, cfg, syslayer.ClassInfinibandRelPath, "mlx5_0", "../../devices/pci0003:00/0003:03:00.0/infiniband/mlx5_0")
+	bind := func(class string) Mount {
+		return Mount{Source: "/sys/class/" + class, Destination: "/host/sys/class/" + class, Type: "bind",
+			Options: []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"}}
+	}
+	ro := []string{"ro", "nosuid", "nodev", "noexec"}
+	require.Equal(t, []Mount{
+		{Source: "overlay", Destination: "/host/sys/class", Type: "overlay",
+			Options: append(append([]string(nil), ro...), "lowerdir="+filepath.Join(layer, syslayer.ClassRelPath)+":/sys/class")},
+		bind("block"), bind("net"),
+		{Source: "overlay", Destination: "/host/sys/class/infiniband", Type: "overlay",
+			Options: append(append([]string(nil), ro...), "lowerdir="+filepath.Join(layer, syslayer.ClassInfinibandRelPath)+":/sys/class/infiniband")},
+	}, classMounts(t, cfg))
+
+	nodeClass(t, cfg, syslayer.ClassInfinibandVerbsRelPath)
+	for _, m := range classMounts(t, cfg) {
+		require.NotEqual(t, "/host/sys/class", m.Destination, "once the node has every class, each is stacked on its own")
+	}
+}
+
+// classMounts are the mounts a selected container gets under its /sys/class.
+func classMounts(t *testing.T, cfg Config) []Mount {
+	t.Helper()
+	container := Container{Namespace: "default", Mounts: []Mount{hostSys},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+	adjustment, ok := Adjust(cfg, container)
+	require.True(t, ok)
+	var mounts []Mount
+	for _, m := range adjustment.Mounts {
+		if m.Destination == "/host/sys/class" || strings.HasPrefix(m.Destination, "/host/sys/class/") {
+			mounts = append(mounts, m)
+		}
+	}
+	return mounts
+}
+
+// nodeClass gives the plugin's own /sys, which lists the node's classes,
+// each of classes.
+func nodeClass(t *testing.T, cfg Config, classes ...string) {
+	t.Helper()
+	for _, class := range classes {
+		require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, syslayer.ClassRelPath, filepath.Base(class)), 0o755))
+	}
+}
+
+// simulatedClass puts a class link into the layer's class directory rel and
+// returns that directory.
+func simulatedClass(t *testing.T, cfg Config, rel, name, target string) string {
+	t.Helper()
+	dir := filepath.Join(syslayer.Dir(cfg.HostOverlayPath), rel)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.Symlink(target, filepath.Join(dir, name)))
+	return dir
 }
 
 // class/net is stacked over the node's so each simulated port's class link
@@ -567,6 +606,8 @@ func TestClassNetWhereTheLayerHasALink(t *testing.T) {
 		Options: []string{"ro", "nosuid", "nodev", "noexec",
 			"lowerdir=" + filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.ClassNetRelPath) + ":/sys/class/net"}}},
 		classNetMounts(cfg), "the ports' links on top, the node's below")
+	simulatedClass(t, cfg, syslayer.ClassInfinibandVerbsRelPath, "uverbs0", "../../devices/pci0003:00/0003:03:00.0/infiniband_verbs/uverbs0")
+	require.Len(t, classNetMounts(cfg), 1, "under an overlay of the whole class, class/net gets its overlay and no bind")
 
 	cfg = setup(t)
 	link(t, cfg)

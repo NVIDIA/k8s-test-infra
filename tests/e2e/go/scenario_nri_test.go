@@ -408,6 +408,7 @@ grep -q '^[^ ]* [^ ]* [^ ]* [^ ]* /sys/bus/pci/devices ro,.* - overlay ' /proc/s
 						"a %s pod must get each of the node's /sys/devices entries as its own read-only bind:\n%s", optIn.name, res.Combined())
 					requireClassNetIntoFunctions(ctx, h, node.Container, selectedPod)
 					requireRecreatedLinkReadable(ctx, h, node.Container, selectedPod)
+					requireRDMAClasses(ctx, h, node.Container, selectedPod)
 				}
 			})
 
@@ -1901,6 +1902,42 @@ func requireClassNetIntoFunctions(ctx context.Context, h *harness.Harness, conta
 	// lack the device link in this container until it restarts, as a
 	// re-created port's does.
 	deviceIntoFunction(moved, "/sys/class/net/"+moved.Name+"/device")
+}
+
+// requireRDMAClasses checks that a selected pod finds each RDMA device and
+// verbs device the node agent renders under /sys/class, and the verbs
+// class's abi_version, without which libibverbs lists no device. On a
+// node whose kernel lacks an RDMA class, as on Docker Desktop, the classes
+// come through an overlay of /sys/class, and each of the node's own classes
+// must be bound back over it, live (#1436).
+func requireRDMAClasses(ctx context.Context, h *harness.Harness, container string, pod kube.PodRef) {
+	GinkgoHelper()
+	res, err := runner.Run(ctx, "docker", "exec", container, "sh", "-c",
+		"cd "+nriOverlayHostPath+"/sys/class && ls infiniband 2>/dev/null; ls infiniband_verbs 2>/dev/null | grep '^uverbs'")
+	Expect(err).NotTo(HaveOccurred(), "list the rendered RDMA classes on %s: %s", container, res.Combined())
+	entries := strings.Fields(res.Stdout)
+	GinkgoWriter.Printf("rendered RDMA class entries on %s: %v\n", container, entries)
+	Expect(entries).NotTo(BeEmpty(), "a profile with NIC slots must render RDMA class entries on %s", container)
+	res, err = h.Kube.ExecSh(ctx, pod, "for e in "+strings.Join(entries, " ")+`; do
+case $e in uverbs*) f=/sys/class/infiniband_verbs/$e/ibdev ;; *) f=/sys/class/infiniband/$e/node_guid ;; esac
+test -r $f || { echo "missing $f"; exit 1; }
+done
+test "$(cat /sys/class/infiniband_verbs/abi_version)" = 6`)
+	Expect(err).NotTo(HaveOccurred(),
+		"%s must find each rendered RDMA device and verbs device under /sys/class, and the verbs class's abi_version:\n%s", pod.Pod, res.Combined())
+
+	res, err = runner.Run(ctx, "docker", "exec", container, "sh", "-c",
+		"test -d /sys/class/infiniband && test -d /sys/class/infiniband_verbs && echo has || ls -1 /sys/class")
+	Expect(err).NotTo(HaveOccurred(), "list the classes of %s: %s", container, res.Combined())
+	if strings.TrimSpace(res.Stdout) == "has" {
+		return
+	}
+	classes := strings.Fields(res.Stdout)
+	res, err = h.Kube.ExecSh(ctx, pod, "m=; for c in "+strings.Join(classes, " ")+
+		"; do grep -Eq \"^[^ ]* [^ ]* [^ ]* [^ ]* /sys/class/$c ro,.* - (sysfs|overlay) \" /proc/self/mountinfo || m=\"$m $c\"; done"+
+		"; [ -z \"$m\" ] || { echo \"no read-only mount for:$m\"; exit 1; }")
+	Expect(err).NotTo(HaveOccurred(),
+		"on a node without the RDMA classes, %s must get each of the node's own classes over the class overlay, as a read-only bind or, like class/net, its own overlay:\n%s", pod.Pod, res.Combined())
 }
 
 // nodeLivePorts reads the node agent's live-ports file on a Kind node.
