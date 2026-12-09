@@ -312,11 +312,14 @@ the node's own `/sys`. Such a container keeps the node's `/sys` and still gets
 Only the simulated root complexes stay behind the `devices` overlay. A host
 entry named like one of them, which the node agent avoids by moving the
 simulated PCI domain, stays merged with it. The number of mounts per hostPath
-`/sys` is 1 for `devices`, one per entry of the node's `/sys/devices` (8 on
-Docker Desktop: `breakpoint`, `kprobe`, `platform`, `software`, `system`,
-`tracepoint`, `uprobe`, `virtual`; more on a node with PCI root complexes of
-its own), one per live simulated port, 2 for `bus/pci`, and up to 2 for the
-RDMA classes.
+`/sys` is 1 for `devices`, one per entry of the node's `/sys/devices`, one per
+live simulated port, 2 for `bus/pci`, and up to 2 for the RDMA classes. The
+node's entries are its PCI root complexes, each perf PMU, and `platform`,
+`system` and `virtual`: 8 on Docker Desktop (`breakpoint`, `kprobe`,
+`platform`, `software`, `system`, `tracepoint`, `uprobe`, `virtual`), and
+dozens on a server, where each root complex and each uncore PMU unit
+(`uncore_*`) is an entry. The plugin reads the list when it creates the
+container.
 
 Each class overlay needs the node's class directory as its mount point, which
 exists only once the kernel has loaded `ib_core` (`ib_uverbs` for
@@ -386,7 +389,9 @@ Limitations:
   runs, such as the `bus/pci/devices` link of an SR-IOV VF re-created through
   `sriov_numvfs`, or an RDMA device whose driver is reloaded, can read
   `stale file handle` or old content until the container restarts. The
-  devices themselves, under `devices`, are bound back and stay live.
+  devices themselves, under the node's `devices` entries, are bound back and
+  stay live. An entry the node adds after the container was created, and one
+  named like a simulated root complex, stays behind the `devices` overlay.
 - The node agent moves a simulated PCI domain the host also uses to a free
   one; see
   [PCI domains the host already uses](node-daemon.md#pci-domains-the-host-already-uses).
