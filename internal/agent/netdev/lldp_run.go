@@ -106,8 +106,9 @@ func (s *Simulator) runLLDP(ctx context.Context) {
 		case <-ctx.Done():
 			l.shutdown()
 			return
-		// A new or stopped lldpd has to be read soon, whatever the last
-		// check found: frames sent before it resumed are lost.
+		// A new or stopped lldpd, or one with new ports, has to be read
+		// soon, whatever the last check found: frames sent before it
+		// resumed, or before it took on a port, are lost.
 		case <-s.portsChanged:
 			l.sync(ctx)
 			check.Reset(s.timing.checkPending)
@@ -126,11 +127,12 @@ func (s *Simulator) runLLDP(ctx context.Context) {
 	}
 }
 
-// sync runs lldpd on the live scale-out ports: it starts lldpd, moves the
-// running one onto those ports when they changed, and stops it when there are
-// none. Moving keeps the neighbors of the ports that stay, which a restart
-// would drop on every port; a move that fails falls back to a restart. A
-// front-end port has no switch to hear, so it gets no lldpd.
+// sync runs lldpd on the live scale-out ports: it starts lldpd, sets the
+// running one's interface pattern to those ports when they changed, and stops
+// it when there are none. A new pattern keeps the neighbors of the ports that
+// stay, which a restart would drop on every port; a pattern lldpd refuses
+// falls back to a restart. A front-end port has no switch to hear, so it gets
+// no lldpd.
 func (l *lldpLoop) sync(ctx context.Context) {
 	names := l.s.scaleOutNames()
 	if l.exited != nil && slices.Equal(names, l.ifaces) {

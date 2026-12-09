@@ -155,8 +155,8 @@ until `lldpd` is up. Anyone who can use
 the socket can also reconfigure this `lldpd`. When the scale-out ports in the
 node's network namespace change, as when a DRA driver moves one into a pod and
 back, `netdev` sets the running `lldpd`'s interface pattern to the new list
-(`configure system interface pattern`) instead of restarting it, so the ports
-that stay keep their neighbors. `lldpd` stops with the daemon,
+(`configure system interface pattern`), so the ports that stay keep their
+neighbors throughout. `lldpd` stops with the daemon,
 and `netdev` starts it again when it exits, when it leaves three reads of
 its neighbors in a row unanswered, or when it refuses a new pattern.
 

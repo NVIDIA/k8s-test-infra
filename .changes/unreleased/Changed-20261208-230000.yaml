@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  node-agent: when the node's scale-out ports change, as when a DRA driver moves one into a pod and back, the agent sets the running `lldpd`'s interface pattern instead of restarting it, so `lldpcli show neighbors` keeps listing the other ports' switches throughout.
-time: 2026-12-08T23:00:00Z
-custom:
-  Issue: "1526"

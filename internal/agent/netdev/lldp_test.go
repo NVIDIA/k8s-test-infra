@@ -667,7 +667,7 @@ func TestExitErrorNamesACleanExit(t *testing.T) {
 
 // lldpd that can't take the new ports is started again on them: the node's
 // neighbors come back, if later.
-func TestLLDPDThatCantMoveIsStartedAgain(t *testing.T) {
+func TestLLDPDThatRefusesNewPortsIsStartedAgain(t *testing.T) {
 	t.Parallel()
 	s, _, _ := newSim(t, true)
 	fakeD := s.lldpd.(*fakeLLDPD)

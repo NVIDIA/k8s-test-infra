@@ -18,8 +18,9 @@ type lldpdRunner interface {
 	// Start runs lldpd on ifaces and returns once its socket answers, or
 	// ctx ends. The returned channel gets lldpd's exit.
 	Start(ctx context.Context, ifaces []string) (<-chan error, error)
-	// SetInterfaces moves the running lldpd onto ifaces without starting
-	// it again, so the neighbors of the ports that stay are kept.
+	// SetInterfaces sets the running lldpd's interface pattern to ifaces
+	// without starting it again, so the ports that stay keep their
+	// neighbors.
 	SetInterfaces(ctx context.Context, ifaces []string) error
 	// Stop ends the running lldpd, if any, and removes its socket.
 	Stop()
