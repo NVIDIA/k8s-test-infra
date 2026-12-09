@@ -141,6 +141,11 @@ var _ = Describe("Network Operator NFD on simulated NICs", Label("network-operat
 	})
 
 	It("labels the NIC node pci-15b3.present once Mokka selects the operator's NFD", Label("network-operator-nfd"), func(ctx SpecContext) {
+		if _, ok := hostLabels[nicVendorLabel]; ok {
+			// GitHub's hosted runners carry a real ConnectX function. There
+			// the PCI-scan spec is the one that shows NFD finds Mokka's NICs.
+			Skip("the node's own NIC already gives it " + nicVendorLabel)
+		}
 		assertions.WaitNodeLabelsPresent(ctx, h.Kube, node,
 			[]string{nicVendorLabel}, nfdLabelTimeout, nfdLabelPoll)
 		assertions.NodeLabelEquals(ctx, h.Kube, node, nicVendorLabel, "true")
