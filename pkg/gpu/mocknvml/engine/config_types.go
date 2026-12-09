@@ -147,6 +147,17 @@ type DeviceConfig struct {
 	PersistenceMode string `json:"persistence_mode,omitempty"`
 	ComputeMode     string `json:"compute_mode,omitempty"`
 
+	// APIRestrictions is which root-only APIs nvmlDeviceGetAPIRestriction
+	// reports as restricted. Unset, the applications clocks are restricted,
+	// the driver's default.
+	APIRestrictions *APIRestrictionsConfig `json:"api_restrictions,omitempty"`
+
+	// RusdPollMask is the read-only user shared data polling mask
+	// nvmlDeviceSetRusdSettings_v1 last set. NVML has no getter for it; it is
+	// recorded so the write shows in the override document. A hex string, as
+	// the mask uses all 64 bits.
+	RusdPollMask *HexID `json:"rusd_poll_mask,omitempty"`
+
 	// BoardID is the board nvmlDeviceGetBoardId reports. Unset, it is derived
 	// from the PCI address, so every GPU is a board of its own. GPUs that share
 	// one, as the two GPUs behind a dual-GPU card's PLX switch do, answer
@@ -546,6 +557,18 @@ type ThermalConfig struct {
 	MaxOperating_C      int `json:"max_operating_c,omitzero"`
 	// Nil means unsupported; zero is an explicitly configured target.
 	TargetTemperature_C *int `json:"target_temperature_c,omitempty"`
+
+	// TargetTemperatureMin_C and TargetTemperatureMax_C bound the target
+	// temperature nvmlDeviceSetTemperatureThreshold accepts, the range
+	// nvidia-smi prints under Supported GPU Target Temp. A bound left unset
+	// reads max_operating_c.
+	TargetTemperatureMin_C int `json:"target_temperature_min_c,omitzero"`
+	TargetTemperatureMax_C int `json:"target_temperature_max_c,omitzero"`
+
+	// AppliedTargetTemperature_C is the target nvmlDeviceSetTemperatureThreshold
+	// wrote. It lives apart from TargetTemperature_C so a write does not change
+	// whether the profile declares a target, and it is read ahead of it.
+	AppliedTargetTemperature_C *int `json:"applied_target_temperature_c,omitempty"`
 
 	// TLimit is the T.Limit view an Ada-or-later board reports through
 	// GetMarginTemperature and the NVML_FI_DEV_TEMPERATURE_*_TLIMIT fields.
@@ -955,6 +978,12 @@ type MIGComputeInstanceRecord struct {
 type GPUOperationModeConfig struct {
 	Current string `json:"current,omitempty"`
 	Pending string `json:"pending,omitempty"`
+}
+
+// APIRestrictionsConfig names, per restrictable API, whether only root may call
+// it: "restricted" or "unrestricted".
+type APIRestrictionsConfig struct {
+	ApplicationsClocks string `json:"applications_clocks,omitempty"`
 }
 
 // DriverModelConfig defines driver model (Windows)

@@ -928,14 +928,15 @@ func (d *ConfigurableDevice) GetTemperatureThreshold(thresholdType nvml.Temperat
 	return temp, nvml.SUCCESS
 }
 
-// optionalTemperatureThreshold preserves the legacy max-operating fallback and
-// returns an explicitly configured target for strict profiles.
+// optionalTemperatureThreshold answers the thresholds a profile may leave out.
+// The acoustic thresholds come from acousticThreshold; any other reads the
+// maximum operating temperature, as it did before the profile could omit it.
 func (d *ConfigurableDevice) optionalTemperatureThreshold(thermal *ThermalConfig, thresholdType nvml.TemperatureThresholds) (uint32, nvml.Return) {
 	if ret := d.unsupportedWhenAbsent("nvmlDeviceGetTemperatureThreshold", declaresThreshold(thermal, thresholdType)); ret != nvml.SUCCESS {
 		return 0, ret
 	}
-	if thresholdType == nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_CURR && d.absentNotSupported && thermal.TargetTemperature_C != nil {
-		return uint32(*thermal.TargetTemperature_C), nvml.SUCCESS
+	if celsius, ok := d.acousticThreshold(thermal, thresholdType); ok {
+		return uint32(celsius), nvml.SUCCESS
 	}
 	return uint32(thermal.MaxOperating_C), nvml.SUCCESS
 }

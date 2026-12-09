@@ -255,6 +255,63 @@ func SetMemoryLimit(path string, index int, namespace string, limit *engine.Memo
 	})
 }
 
+// SetComputeMode persists the compute mode nvmlDeviceSetComputeMode applied.
+func SetComputeMode(path string, index int, mode string) error {
+	return setDeviceFields(path, index, map[string]any{"compute_mode": mode})
+}
+
+// SetGpuOperationModePending persists the GPU operation mode the next GPU reset
+// applies.
+func SetGpuOperationModePending(path string, index int, mode string) error {
+	return setDeviceFields(path, index, map[string]any{
+		"gpu_operation_mode": map[string]any{"pending": mode},
+	})
+}
+
+// SetVirtualizationMode persists the virtualization mode
+// nvmlDeviceSetVirtualizationMode applied.
+func SetVirtualizationMode(path string, index int, mode string) error {
+	return setDeviceFields(path, index, map[string]any{
+		"virtualization": map[string]any{"mode": mode},
+	})
+}
+
+// SetApplicationsClocksRestriction persists whether only root may change the
+// applications clocks, as nvmlDeviceSetAPIRestriction set it.
+func SetApplicationsClocksRestriction(path string, index int, restricted bool) error {
+	state := "unrestricted"
+	if restricted {
+		state = "restricted"
+	}
+	return setDeviceFields(path, index, map[string]any{
+		"api_restrictions": map[string]any{"applications_clocks": state},
+	})
+}
+
+// SetTargetTemperature persists the target temperature
+// nvmlDeviceSetTemperatureThreshold applied.
+func SetTargetTemperature(path string, index int, celsius int) error {
+	return setDeviceFields(path, index, map[string]any{
+		"thermal": map[string]any{"applied_target_temperature_c": celsius},
+	})
+}
+
+// SetRusdPollMask persists the polling mask nvmlDeviceSetRusdSettings_v1 set.
+// It is written as the quoted hex string the config schema takes, because a
+// number would pass through a float64 and lose the mask's upper bits.
+func SetRusdPollMask(path string, index int, mask uint64) error {
+	return setDeviceFields(path, index, map[string]any{
+		"rusd_poll_mask": fmt.Sprintf("0x%016x", mask),
+	})
+}
+
+func setDeviceFields(path string, index int, fields map[string]any) error {
+	return mutateDevice(path, func(d *Doc) error {
+		d.SetFields(Target{Index: index}, fields)
+		return nil
+	})
+}
+
 // accountingTerminatedKey is the accounting field both accounting setters
 // empty.
 const accountingTerminatedKey = "terminated"

@@ -35,9 +35,10 @@ import (
 // override bucket, taking the same flock as every other writer of this file so a
 // concurrent injection cannot interleave with the reset.
 //
-// The exception is an ECC mode nvmlDeviceSetEccMode left pending. A GPU reset
-// is what makes a pending mode current on hardware, so the reset writes it back
-// as both modes instead of dropping it with the injected state.
+// The exception is a mode nvmlDeviceSetEccMode or nvmlDeviceSetGpuOperationMode
+// left pending. A GPU reset is what makes a pending mode current on hardware, so
+// the reset writes it back as both modes instead of dropping it with the
+// injected state.
 //
 // The index is deliberately not a Target: a Target can say "all", and the shared
 // `all:` bucket is not resettable per device. Doc.Reset leaves that bucket alone
@@ -71,10 +72,16 @@ func ResetDevice(path string, index int) error {
 		return err
 	}
 	eccMode, eccPending := doc.pendingEccMode(index)
+	gom, gomPending := doc.pendingGpuOperationMode(index)
 	doc.Reset(Target{Index: index})
 	if eccPending {
 		doc.SetFields(Target{Index: index}, map[string]any{
 			"ecc": map[string]any{"mode_current": eccMode, "mode_pending": eccMode},
+		})
+	}
+	if gomPending {
+		doc.SetFields(Target{Index: index}, map[string]any{
+			"gpu_operation_mode": map[string]any{"current": gom, "pending": gom},
 		})
 	}
 	return WriteAtomic(path, doc)
@@ -86,6 +93,15 @@ func ResetDevice(path string, index int) error {
 func (d *Doc) pendingEccMode(index int) (string, bool) {
 	ecc, _ := d.Devices[strconv.Itoa(index)]["ecc"].(map[string]any)
 	mode, ok := ecc["mode_pending"].(string)
+	return mode, ok
+}
+
+// pendingGpuOperationMode reports the GPU operation mode
+// SetGpuOperationModePending recorded for device index, read from the same
+// bucket for the same reason as pendingEccMode.
+func (d *Doc) pendingGpuOperationMode(index int) (string, bool) {
+	gom, _ := d.Devices[strconv.Itoa(index)]["gpu_operation_mode"].(map[string]any)
+	mode, ok := gom["pending"].(string)
 	return mode, ok
 }
 

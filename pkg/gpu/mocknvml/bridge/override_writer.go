@@ -169,3 +169,37 @@ func (overrideWriter) SetCoCoGpusReady(ready, profileReady, revokes bool) error 
 func (overrideWriter) SetCoCoKeyRotationThreshold(advantage uint64, profileReady bool) error {
 	return mockctl.SetCoCoKeyRotationThreshold(engine.ConfigOverridePath(), advantage, profileReady)
 }
+
+// SetComputeMode records the mode nvmlDeviceSetComputeMode applied.
+func (overrideWriter) SetComputeMode(index int, mode string) error {
+	return mockctl.SetComputeMode(engine.ConfigOverridePath(), index, mode)
+}
+
+// SetGpuOperationModePending records the mode nvmlDeviceSetGpuOperationMode
+// applied.
+func (overrideWriter) SetGpuOperationModePending(index int, mode string) error {
+	return mockctl.SetGpuOperationModePending(engine.ConfigOverridePath(), index, mode)
+}
+
+// SetVirtualizationMode records the mode nvmlDeviceSetVirtualizationMode
+// applied.
+func (overrideWriter) SetVirtualizationMode(index int, mode string) error {
+	return mockctl.SetVirtualizationMode(engine.ConfigOverridePath(), index, mode)
+}
+
+// SetApplicationsClocksRestriction records the restriction
+// nvmlDeviceSetAPIRestriction applied.
+func (overrideWriter) SetApplicationsClocksRestriction(index int, restricted bool) error {
+	return mockctl.SetApplicationsClocksRestriction(engine.ConfigOverridePath(), index, restricted)
+}
+
+// SetTargetTemperature records the target nvmlDeviceSetTemperatureThreshold
+// applied.
+func (overrideWriter) SetTargetTemperature(index int, celsius int) error {
+	return mockctl.SetTargetTemperature(engine.ConfigOverridePath(), index, celsius)
+}
+
+// SetRusdPollMask records the mask nvmlDeviceSetRusdSettings_v1 applied.
+func (overrideWriter) SetRusdPollMask(index int, mask uint64) error {
+	return mockctl.SetRusdPollMask(engine.ConfigOverridePath(), index, mask)
+}

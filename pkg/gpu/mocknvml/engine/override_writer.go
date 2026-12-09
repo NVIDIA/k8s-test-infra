@@ -145,6 +145,28 @@ type OverrideWriter interface {
 	// SetMemoryLimit records the GPU memory limit of one cgroup on one device.
 	// A nil limit clears it.
 	SetMemoryLimit(index int, namespace string, limit *MemoryLimitConfig) error
+
+	// SetComputeMode records the compute mode, by its config name.
+	SetComputeMode(index int, mode string) error
+
+	// SetGpuOperationModePending records the GPU operation mode, by its config
+	// name, that applies after the next GPU reset. The current mode is left
+	// alone, as it is on hardware.
+	SetGpuOperationModePending(index int, mode string) error
+
+	// SetVirtualizationMode records the virtualization mode, by its config
+	// name. The rest of the virtualization block is left alone.
+	SetVirtualizationMode(index int, mode string) error
+
+	// SetApplicationsClocksRestriction records whether only root may change
+	// the applications clocks.
+	SetApplicationsClocksRestriction(index int, restricted bool) error
+
+	// SetTargetTemperature records the target temperature, in degrees C.
+	SetTargetTemperature(index int, celsius int) error
+
+	// SetRusdPollMask records the read-only user shared data polling mask.
+	SetRusdPollMask(index int, mask uint64) error
 }
 
 // ErrCoCoGpusReady is what a Confidential Compute writer returns when

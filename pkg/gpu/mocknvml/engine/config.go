@@ -1358,6 +1358,12 @@ func mergeDeviceOverride(base *DeviceConfig, override *DeviceOverride) {
 	if override.GPUOperationMode != nil {
 		base.GPUOperationMode = override.GPUOperationMode
 	}
+	if override.APIRestrictions != nil {
+		base.APIRestrictions = override.APIRestrictions
+	}
+	if override.RusdPollMask != nil {
+		base.RusdPollMask = override.RusdPollMask
+	}
 	if override.BoardID != nil {
 		base.BoardID = override.BoardID
 	}

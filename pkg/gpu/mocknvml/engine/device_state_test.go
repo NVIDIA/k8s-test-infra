@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright 2026 NVIDIA CORPORATION
+
+package engine
+
+import (
+	"testing"
+
+	"github.com/NVIDIA/go-nvml/pkg/nvml"
+	"github.com/stretchr/testify/require"
+)
+
+// stateDevice declares every block the device-state setters gate on.
+func stateDevice(t *testing.T) *ConfigurableDevice {
+	t.Helper()
+	return newTestDeviceWithConfig(t, &DeviceConfig{
+		ComputeMode:      "default",
+		GPUOperationMode: &GPUOperationModeConfig{Current: "all_on", Pending: "all_on"},
+		Thermal:          &ThermalConfig{ShutdownThreshold_C: 92, SlowdownThreshold_C: 89, MaxOperating_C: 87, TargetTemperature_C: new(83)},
+		Virtualization:   &VirtualizationConfig{Mode: "none"},
+	})
+}
+
+// nvidia-smi -c changes the mode at once, so a reader sees the new one with no
+// reset in between.
+func TestSetComputeMode_RoundTrips(t *testing.T) {
+	persistSetterWrites(t)
+	dev := stateDevice(t)
+
+	for _, mode := range []nvml.ComputeMode{
+		nvml.COMPUTEMODE_EXCLUSIVE_PROCESS, nvml.COMPUTEMODE_PROHIBITED, nvml.COMPUTEMODE_DEFAULT,
+	} {
+		require.Equal(t, nvml.SUCCESS, dev.SetComputeMode(mode))
+		got, ret := dev.GetComputeMode()
+		require.Equal(t, nvml.SUCCESS, ret)
+		require.Equal(t, mode, got)
+	}
+}
+
+func TestSetComputeMode_RefusesWhatTheDriverDoes(t *testing.T) {
+	persistSetterWrites(t)
+	dev := stateDevice(t)
+
+	require.Equal(t, nvml.ERROR_NOT_SUPPORTED, dev.SetComputeMode(nvml.COMPUTEMODE_EXCLUSIVE_THREAD),
+		"exclusive thread mode was removed from the driver")
+	require.Equal(t, nvml.ERROR_INVALID_ARGUMENT, dev.SetComputeMode(nvml.COMPUTEMODE_COUNT))
+
+	got, ret := dev.GetComputeMode()
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, nvml.COMPUTEMODE_DEFAULT, got, "a refused write must not land")
+}
+
+func TestSetComputeMode_RefusedWithMIGOn(t *testing.T) {
+	persistSetterWrites(t)
+	dev := newTestDeviceWithConfig(t, a100MIGConfig())
+	enableMIG(t, dev)
+
+	require.Equal(t, nvml.ERROR_NOT_SUPPORTED, dev.SetComputeMode(nvml.COMPUTEMODE_PROHIBITED))
+}
+
+// --gom needs a reboot, so a write moves pending and leaves current alone.
+func TestSetGpuOperationMode_TakesEffectAfterReset(t *testing.T) {
+	persistSetterWrites(t)
+	dev := stateDevice(t)
+
+	require.Equal(t, nvml.SUCCESS, dev.SetGpuOperationMode(nvml.GOM_COMPUTE))
+
+	current, pending, ret := dev.GetGpuOperationMode()
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, nvml.GOM_ALL_ON, current)
+	require.Equal(t, nvml.GOM_COMPUTE, pending)
+
+	require.Equal(t, nvml.ERROR_INVALID_ARGUMENT, dev.SetGpuOperationMode(nvml.GpuOperationMode(3)))
+}
+
+// A not_supported profile without the block keeps answering NOT_SUPPORTED, as
+// the getter does there.
+func TestSetGpuOperationMode_AbsentFromTheProfile(t *testing.T) {
+	persistSetterWrites(t)
+	d := shippedProfileDevice(t, "vrnvl72", "")
+
+	require.Equal(t, nvml.ERROR_NOT_SUPPORTED, d.SetGpuOperationMode(nvml.GOM_COMPUTE))
+}
+
+func TestSetVirtualizationMode_RoundTrips(t *testing.T) {
+	persistSetterWrites(t)
+	dev := stateDevice(t)
+
+	require.Equal(t, nvml.SUCCESS, dev.SetVirtualizationMode(nvml.GPU_VIRTUALIZATION_MODE_PASSTHROUGH))
+	got, ret := dev.GetVirtualizationMode()
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, nvml.GPU_VIRTUALIZATION_MODE_PASSTHROUGH, got)
+}
+
+func TestSetVirtualizationMode_Refusals(t *testing.T) {
+	persistSetterWrites(t)
+	dev := stateDevice(t)
+
+	require.Equal(t, nvml.ERROR_NOT_SUPPORTED, dev.SetVirtualizationMode(nvml.GPU_VIRTUALIZATION_MODE_HOST_VGPU),
+		"no vGPU types to host")
+	require.Equal(t, nvml.ERROR_NOT_SUPPORTED, dev.SetVirtualizationMode(nvml.GPU_VIRTUALIZATION_MODE_VGPU),
+		"a GPU cannot turn itself into a guest")
+	require.Equal(t, nvml.ERROR_NOT_SUPPORTED, dev.SetVirtualizationMode(nvml.GPU_VIRTUALIZATION_MODE_HOST_VSGA))
+	require.Equal(t, nvml.ERROR_INVALID_ARGUMENT, dev.SetVirtualizationMode(nvml.GpuVirtualizationMode(5)))
+
+	guest := newTestDeviceWithConfig(t, &DeviceConfig{Virtualization: &VirtualizationConfig{Mode: VirtualizationModeVGPU}})
+	require.Equal(t, nvml.ERROR_NO_PERMISSION, guest.SetVirtualizationMode(nvml.GPU_VIRTUALIZATION_MODE_NONE),
+		"a guest cannot change the mode the hypervisor gave it")
+}
+
+// A host whose profile declares the vGPU types can drop out of host mode and
+// come back.
+func TestSetVirtualizationMode_VgpuHostCanReturn(t *testing.T) {
+	persistSetterWrites(t)
+	host := newTestDeviceWithConfig(t, &DeviceConfig{Virtualization: vgpuHostVirtualization(0)})
+
+	require.Equal(t, nvml.SUCCESS, host.SetVirtualizationMode(nvml.GPU_VIRTUALIZATION_MODE_NONE))
+	require.False(t, host.IsVgpuHost())
+
+	require.Equal(t, nvml.SUCCESS, host.SetVirtualizationMode(nvml.GPU_VIRTUALIZATION_MODE_HOST_VGPU))
+	got, ret := host.GetVirtualizationMode()
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, nvml.GPU_VIRTUALIZATION_MODE_HOST_VGPU, got)
+	require.True(t, host.IsVgpuHost())
+}
+
+// nvidia-smi -acp: applications clocks start restricted, the driver default.
+func TestAPIRestriction_RoundTrips(t *testing.T) {
+	persistSetterWrites(t)
+	dev := stateDevice(t)
+
+	state, ret := dev.GetAPIRestriction(nvml.RESTRICTED_API_SET_APPLICATION_CLOCKS)
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, nvml.FEATURE_ENABLED, state)
+
+	require.Equal(t, nvml.SUCCESS, dev.SetAPIRestriction(nvml.RESTRICTED_API_SET_APPLICATION_CLOCKS, nvml.FEATURE_DISABLED))
+	state, ret = dev.GetAPIRestriction(nvml.RESTRICTED_API_SET_APPLICATION_CLOCKS)
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, nvml.FEATURE_DISABLED, state)
+
+	require.Equal(t, nvml.SUCCESS, dev.SetAPIRestriction(nvml.RESTRICTED_API_SET_APPLICATION_CLOCKS, nvml.FEATURE_ENABLED))
+	state, ret = dev.GetAPIRestriction(nvml.RESTRICTED_API_SET_APPLICATION_CLOCKS)
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, nvml.FEATURE_ENABLED, state)
+}
+
+func TestAPIRestriction_Refusals(t *testing.T) {
+	persistSetterWrites(t)
+	dev := stateDevice(t)
+
+	_, ret := dev.GetAPIRestriction(nvml.RESTRICTED_API_SET_AUTO_BOOSTED_CLOCKS)
+	require.Equal(t, nvml.ERROR_NOT_SUPPORTED, ret, "auto boost is not supported, as the auto-boost calls are not")
+	require.Equal(t, nvml.ERROR_NOT_SUPPORTED,
+		dev.SetAPIRestriction(nvml.RESTRICTED_API_SET_AUTO_BOOSTED_CLOCKS, nvml.FEATURE_DISABLED))
+
+	_, ret = dev.GetAPIRestriction(nvml.RESTRICTED_API_COUNT)
+	require.Equal(t, nvml.ERROR_INVALID_ARGUMENT, ret)
+	require.Equal(t, nvml.ERROR_INVALID_ARGUMENT,
+		dev.SetAPIRestriction(nvml.RESTRICTED_API_SET_APPLICATION_CLOCKS, nvml.EnableState(2)))
+
+	_, ret = shippedProfileDevice(t, "vrnvl72", "").GetAPIRestriction(nvml.RESTRICTED_API_SET_APPLICATION_CLOCKS)
+	require.Equal(t, nvml.ERROR_NOT_SUPPORTED, ret, "the Vera Rubin capture answers NOT_SUPPORTED")
+}
+
+// nvidia-smi -gtt moves the acoustic threshold within the range the minimum
+// and maximum report. The legacy profile reads the maximum operating
+// temperature until the write, which then wins.
+func TestSetTemperatureThreshold_TargetRoundTrips(t *testing.T) {
+	persistSetterWrites(t)
+	dev := newTestDeviceWithConfig(t, &DeviceConfig{Thermal: &ThermalConfig{
+		ShutdownThreshold_C: 92, SlowdownThreshold_C: 89, MaxOperating_C: 87,
+		TargetTemperature_C: new(83), TargetTemperatureMin_C: 65, TargetTemperatureMax_C: 88,
+	}})
+
+	for th, want := range map[nvml.TemperatureThresholds]uint32{
+		nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_MIN:  65,
+		nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_CURR: 87,
+		nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_MAX:  88,
+	} {
+		got, ret := dev.GetTemperatureThreshold(th)
+		require.Equal(t, nvml.SUCCESS, ret, "threshold %d", th)
+		require.Equal(t, want, got, "threshold %d", th)
+	}
+
+	require.Equal(t, nvml.SUCCESS, dev.SetTemperatureThreshold(nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_CURR, 70))
+	got, ret := dev.GetTemperatureThreshold(nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_CURR)
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, uint32(70), got)
+
+	for _, c := range []int{64, 89} {
+		require.Equal(t, nvml.ERROR_INVALID_ARGUMENT,
+			dev.SetTemperatureThreshold(nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_CURR, c), "%d C is outside 65..88", c)
+	}
+	require.Equal(t, nvml.ERROR_NOT_SUPPORTED, dev.SetTemperatureThreshold(nvml.TEMPERATURE_THRESHOLD_SHUTDOWN, 90),
+		"only the target temperature is settable")
+	require.Equal(t, nvml.ERROR_INVALID_ARGUMENT,
+		dev.SetTemperatureThreshold(nvml.TEMPERATURE_THRESHOLD_COUNT, 70))
+}
+
+// A profile without the range keys keeps reporting the maximum operating
+// temperature for both bounds, as before the keys existed.
+func TestTemperatureThreshold_RangeDefaultsToMaxOperating(t *testing.T) {
+	persistSetterWrites(t)
+	dev := stateDevice(t)
+
+	for _, th := range []nvml.TemperatureThresholds{
+		nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_MIN, nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_MAX,
+	} {
+		got, ret := dev.GetTemperatureThreshold(th)
+		require.Equal(t, nvml.SUCCESS, ret)
+		require.Equal(t, uint32(87), got, "threshold %d", th)
+	}
+	require.Equal(t, nvml.SUCCESS, dev.SetTemperatureThreshold(nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_CURR, 87))
+	require.Equal(t, nvml.ERROR_INVALID_ARGUMENT, dev.SetTemperatureThreshold(nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_CURR, 86))
+}
+
+// A not_supported profile reports its configured target until a write
+// replaces it.
+func TestSetTemperatureThreshold_StrictProfileReadsTheTarget(t *testing.T) {
+	persistSetterWrites(t)
+	dev := stateDevice(t)
+	dev.absentNotSupported = true
+
+	got, ret := dev.GetTemperatureThreshold(nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_CURR)
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, uint32(83), got)
+
+	require.Equal(t, nvml.SUCCESS, dev.SetTemperatureThreshold(nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_CURR, 87))
+	got, ret = dev.GetTemperatureThreshold(nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_CURR)
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, uint32(87), got)
+}
+
+func TestSetTemperatureThreshold_AbsentFromTheProfile(t *testing.T) {
+	persistSetterWrites(t)
+	d := shippedProfileDevice(t, "vrnvl72", "")
+
+	require.Equal(t, nvml.ERROR_NOT_SUPPORTED, d.SetTemperatureThreshold(nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_CURR, 80))
+}
+
+// The affinity calls succeed where GetCpuAffinity answers, without pinning the
+// caller to CPUs the simulated topology may not match.
+func TestCpuAffinitySetters(t *testing.T) {
+	t.Parallel()
+	d0 := fabricDevice(t, newFabricEngine(t), 0)
+	require.Equal(t, nvml.SUCCESS, d0.SetCpuAffinity())
+	require.Equal(t, nvml.SUCCESS, d0.ClearCpuAffinity())
+
+	noTopology := newTestDeviceWithConfig(t, &DeviceConfig{})
+	require.Equal(t, nvml.ERROR_NOT_SUPPORTED, noTopology.SetCpuAffinity())
+	require.Equal(t, nvml.SUCCESS, noTopology.ClearCpuAffinity())
+}
+
+// NVML has no getter for the polling mask, so the round trip is through the
+// effective config the override document produces.
+func TestSetRusdSettings_RecordsTheMask(t *testing.T) {
+	persistSetterWrites(t)
+	dev := stateDevice(t)
+	const mask = uint64(0x8000_0000_0000_0003)
+
+	require.Equal(t, nvml.SUCCESS, dev.SetRusdSettings_v1(nvml.RusdSettings_v1{PollMask: mask}))
+
+	got := dev.cfg().RusdPollMask
+	require.NotNil(t, got)
+	require.Equal(t, mask, uint64(*got), "all 64 bits survive the override document")
+}
+
+func TestDeviceStateSetters_DeclineWithoutAWriter(t *testing.T) {
+	dev := stateDevice(t)
+
+	for name, ret := range map[string]nvml.Return{
+		"SetComputeMode":          dev.SetComputeMode(nvml.COMPUTEMODE_PROHIBITED),
+		"SetGpuOperationMode":     dev.SetGpuOperationMode(nvml.GOM_COMPUTE),
+		"SetVirtualizationMode":   dev.SetVirtualizationMode(nvml.GPU_VIRTUALIZATION_MODE_PASSTHROUGH),
+		"SetAPIRestriction":       dev.SetAPIRestriction(nvml.RESTRICTED_API_SET_APPLICATION_CLOCKS, nvml.FEATURE_DISABLED),
+		"SetTemperatureThreshold": dev.SetTemperatureThreshold(nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_CURR, 87),
+		"SetRusdSettings_v1":      dev.SetRusdSettings_v1(nvml.RusdSettings_v1{PollMask: 1}),
+	} {
+		require.Equal(t, nvml.ERROR_NO_PERMISSION, ret, "%s with nowhere to record the write", name)
+	}
+}

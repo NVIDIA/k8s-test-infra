@@ -314,7 +314,16 @@ device_defaults:
     slowdown_threshold_c: 87
     max_operating_c: 83
     target_temperature_c: 83
+    target_temperature_min_c: 65      # optional; defaults to max_operating_c
+    target_temperature_max_c: 88      # optional; defaults to max_operating_c
 ```
+
+`target_temperature_c` is the acoustic threshold, the `GPU Target Temperature`
+row of `nvidia-smi -q`. The two range keys are the `Supported GPU Target Temp`
+rows. `nvidia-smi -gtt` (`nvmlDeviceSetTemperatureThreshold` with the acoustic
+threshold) moves the target within that range and refuses a value outside it
+with `NVML_ERROR_INVALID_ARGUMENT`. No other threshold can be set. The write is
+recorded in the [runtime override document](#static--held-until-the-config-changes).
 
 How these thresholds are reported depends on `device_defaults.architecture`,
 as on real hardware. Ada and later expose them as signed T.Limit offsets
@@ -792,7 +801,23 @@ device_defaults:
                                       # prohibited, exclusive_process
   addressing_mode: "hmm"              # hmm, ats, none
   egm: false                          # Extended GPU Memory capability
+  api_restrictions:
+    applications_clocks: "restricted" # restricted (default), unrestricted
 ```
+
+`nvidia-smi -c` (`nvmlDeviceSetComputeMode`) changes `compute_mode` at once. It
+refuses `exclusive_thread`, which the driver no longer supports, and refuses
+any mode on a GPU with MIG enabled, where NVML sets the mode per MIG device and
+the mock does not model that.
+
+`api_restrictions` is what `nvmlDeviceGetAPIRestriction` reports, the
+`Applications Clocks Permission` setting of `nvidia-smi -acp`. The mock does not
+model the caller's privileges, so the setting is reported back but does not
+refuse anyone. Auto boost answers `NOT_SUPPORTED`, as the auto-boost calls
+themselves do.
+
+Both setters record the write in the
+[runtime override document](#static--held-until-the-config-changes).
 
 `addressing_mode` is the `Addressing Mode` row of `nvidia-smi -q`: how the GPU
 reaches memory the host allocated with `malloc` or `mmap`. It belongs to the
@@ -824,19 +849,21 @@ captured tray reported. A `devices[]` entry can turn it on for one GPU.
 
 | Profile key left out | NVML calls that answer `NOT_SUPPORTED` |
 |---|---|
-| `gpu_operation_mode` | `nvmlDeviceGetGpuOperationMode` |
+| `gpu_operation_mode` | `nvmlDeviceGetGpuOperationMode`, `nvmlDeviceSetGpuOperationMode` |
 | `retired_pages` | `nvmlDeviceGetRetiredPages`, `nvmlDeviceGetRetiredPages_v2`, `nvmlDeviceGetRetiredPagesPendingStatus` |
 | `ecc.dram_encryption` | `nvmlDeviceGetDramEncryptionMode`, `nvmlDeviceSetDramEncryptionMode` |
 | `bank_remapper` | `nvmlDeviceGetBankRemapperStatus_v1` and field IDs 303–307, on Rubin and later |
+| `api_restrictions` | `nvmlDeviceGetAPIRestriction`, `nvmlDeviceSetAPIRestriction` |
 | `thermal.temperature_memory_c` | `nvmlDeviceGetTemperatureThreshold` for the memory maximum |
-| `thermal.target_temperature_c` | `nvmlDeviceGetTemperatureThreshold` for the acoustic thresholds (the target temperature and its range) |
+| `thermal.target_temperature_c` | `nvmlDeviceGetTemperatureThreshold` for the acoustic thresholds (the target temperature and its range), `nvmlDeviceSetTemperatureThreshold` |
 | `sparse_operation_mode` | Sparse operation mode through the internal export table |
 | none | `nvmlDeviceGetTemperatureThreshold` for the GPS threshold |
 
 An explicit `target_temperature_c: 0` declares the acoustic target, just as a
 nonzero value does. The current acoustic threshold returns the configured
 target for `not_supported` profiles. Legacy profiles retain the max-operating
-temperature even when a target is configured.
+temperature even when a target is configured. A target written through
+`nvidia-smi -gtt` is reported on both.
 `sparse_operation_mode: false` declares a supported, disabled mode; `true`
 enables it. A missing sparse mode returns `NOT_SUPPORTED` in strict profiles
 and the previous disabled response in legacy profiles. Per-device values
@@ -937,6 +964,19 @@ device_defaults:
 `virtualization.vgpu` block; its fields, defaults and validation are on a page
 of their own: [vGPU](vgpu.md).
 
+`nvmlDeviceSetVirtualizationMode` records `mode` in the
+[runtime override document](#static--held-until-the-config-changes) and leaves
+the rest of the block alone. It accepts the following modes:
+
+| Target mode | Accepted when |
+|---|---|
+| `none`, `passthrough` | Always, except on a vGPU guest |
+| `host_vgpu` | The block declares vGPU types and a `host_vgpu_mode`, and MIG is disabled |
+| `vgpu`, host vSGA | Never: `NOT_SUPPORTED` |
+
+A vGPU guest cannot change the mode its hypervisor gave it and gets
+`NVML_ERROR_NO_PERMISSION`.
+
 ### InfoROM
 
 ```yaml
@@ -1022,7 +1062,12 @@ device_defaults:
 ```
 
 `gpu_operation_mode` is what `nvmlDeviceGetGpuOperationMode` reports; an
-unknown value is rejected when the profile loads.
+unknown value is rejected when the profile loads. `nvidia-smi --gom`
+(`nvmlDeviceSetGpuOperationMode`) records `pending` in the
+[runtime override document](#static--held-until-the-config-changes) and leaves
+`current` alone. A GPU reset with
+[`nvidia-smi -r`](nvml-mock-ctl.md#reset-via-nvidia-smi) makes it current, as a
+reboot does on hardware.
 
 ```yaml
 devices:
@@ -1669,9 +1714,9 @@ and failure injection. Each holds its configured value until the profile changes
 or `nvml-mock-ctl` writes a runtime override, which takes effect within one
 override TTL — see [nvml-mock-ctl](nvml-mock-ctl.md).
 
-Three of these also accept writes from the consumer: the power management
-limit, persistence mode and clocks. Clock tuning (`nvidia-smi -ac`, `-lgc`,
-`-lmc`) works like the power limit below; see
+Several of these also accept writes from the consumer: the power management
+limit, persistence mode, clocks, and the device-state settings below. Clock
+tuning (`nvidia-smi -ac`, `-lgc`, `-lmc`) works like the power limit below; see
 [Tuning clocks at runtime](#tuning-clocks-at-runtime).
 
 The power management limit (`nvidia-smi -pl`, in milliwatts and inclusive of
@@ -1689,6 +1734,23 @@ Persistence mode (`nvidia-smi -pm`) is recorded the same way, under the same
 reset and the same `NVML_ERROR_NO_PERMISSION` refusal. It matters beyond its own
 query: a GPU in persistence mode refuses to drain — see
 [Drain, removal and exclusion](#drain-removal-and-exclusion).
+
+The device-state setters are recorded the same way, under the same reset and
+the same refusal:
+
+| Call | `nvidia-smi` | Recorded as |
+|---|---|---|
+| `nvmlDeviceSetComputeMode` | `-c` | `compute_mode` — see [Modes](#modes) |
+| `nvmlDeviceSetGpuOperationMode` | `--gom` | `gpu_operation_mode.pending` — see [Board and operation mode](#board-and-operation-mode) |
+| `nvmlDeviceSetVirtualizationMode` | — | `virtualization.mode` — see [Virtualization](#virtualization) |
+| `nvmlDeviceSetAPIRestriction` | `-acp` | `api_restrictions` — see [Modes](#modes) |
+| `nvmlDeviceSetTemperatureThreshold` | `-gtt` | `thermal.applied_target_temperature_c`, kept apart from the profile's target — see [Thermal](#thermal) |
+| `nvmlDeviceSetRusdSettings_v1` | — | `rusd_poll_mask`, a quoted hex string. NVML has no getter for it |
+
+`nvmlDeviceSetCpuAffinity` and `nvmlDeviceClearCpuAffinity` succeed without
+changing the calling thread's scheduler affinity, because the simulated CPU
+topology need not match the host's CPUs. The set call answers `NOT_SUPPORTED`
+on a node without a PCIe topology, as `nvmlDeviceGetCpuAffinity` does.
 
 ### Workload power profiles
 
