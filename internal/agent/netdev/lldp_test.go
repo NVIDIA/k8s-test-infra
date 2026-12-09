@@ -262,34 +262,45 @@ func TestLLDPDThatCantStartIsReported(t *testing.T) {
 	require.False(t, component(s, lldpName).OK)
 }
 
-// lldpd moves onto the new scale-out ports when they change, without
-// starting again, keeps running untouched when only a front-end port changes,
-// and stops when none is left.
+// lldpd takes on the new scale-out ports when they change, without starting
+// again, whether a port joins or leaves while another stays; it keeps running
+// untouched when only a front-end port changes, and stops when none is left.
+// Checks and periodic announcements wait an hour here, so a joining port
+// hears its switch only through the announcement its join sends.
 func TestLLDPDFollowsThePorts(t *testing.T) {
 	t.Parallel()
 	s, fake, _ := newSim(t, true)
 	fakeD := s.lldpd.(*fakeLLDPD)
+	s.timing.checkPending, s.timing.checkReady = time.Hour, time.Hour
 	require.NoError(t, s.Stage(t.Context(), ethernetState()))
 	stop := startRun(t, s)
 	defer stop()
-	require.Eventually(t, func() bool { return component(s, lldpName).OK }, time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { return len(fakeD.startList()) == 1 }, time.Second, time.Millisecond)
 
 	st := ethernetState()
-	st.NICs.Netdevs = st.NICs.Netdevs[:2]
+	first, ib, second := st.NICs.Netdevs[0], st.NICs.Netdevs[1], secondScaleOutPort()
+	st.NICs.Netdevs = []nicstate.Netdev{first, ib}
 	require.NoError(t, s.Stage(t.Context(), st))
-	require.Never(t, func() bool { return len(fakeD.startList()) > 1 }, 30*time.Millisecond, time.Millisecond,
-		"the same scale-out ports keep the same lldpd")
+	require.Never(t, func() bool { return len(fakeD.startList()) > 1 || len(fakeD.setList()) > 0 },
+		30*time.Millisecond, time.Millisecond, "the same scale-out ports keep the same lldpd")
 
-	st.NICs.Netdevs = append(st.NICs.Netdevs, secondScaleOutPort())
+	st.NICs.Netdevs = []nicstate.Netdev{first, ib, second}
 	require.NoError(t, s.Stage(t.Context(), st))
 	require.Eventually(t, func() bool { return len(fakeD.setList()) == 1 }, time.Second, time.Millisecond)
 	require.Equal(t, []string{"enp3s0f0np0", "enp3s0f1np1"}, fakeD.setList()[0])
-	require.Len(t, fakeD.startList(), 1, "lldpd moves onto the new ports without starting again")
+	require.Len(t, fakeD.startList(), 1, "lldpd takes on a joining port without starting again")
 	require.Eventually(t, func() bool {
 		return slices.Contains(fake.heardAll("enp3s0f1np1"), neighbor{Switch: "leaf-plane1", Port: "swp1"})
-	}, time.Second, time.Millisecond, "the new port hears its switch at once")
+	}, time.Second, time.Millisecond, "the joining port hears its switch at once")
 
-	st.NICs.Netdevs = st.NICs.Netdevs[1:2]
+	// The port a DRA driver moves into a pod leaves; the other one stays.
+	st.NICs.Netdevs = []nicstate.Netdev{ib, second}
+	require.NoError(t, s.Stage(t.Context(), st))
+	require.Eventually(t, func() bool { return len(fakeD.setList()) == 2 }, time.Second, time.Millisecond)
+	require.Equal(t, []string{"enp3s0f1np1"}, fakeD.setList()[1])
+	require.Len(t, fakeD.startList(), 1, "lldpd lets a port go without starting again")
+
+	st.NICs.Netdevs = []nicstate.Netdev{ib}
 	require.NoError(t, s.Stage(t.Context(), st))
 	require.Eventually(t, func() bool { return !fakeD.running() }, time.Second, time.Millisecond)
 }
