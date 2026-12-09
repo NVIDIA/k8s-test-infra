@@ -64,6 +64,9 @@ var nicClassFunctionsByProfile = map[string]map[pciFunction]int{
 	// Four ConnectX-8 InfiniBand functions and the BlueField-3's two
 	// Ethernet functions.
 	"gb300": {{Class: "0207", Device: "1023"}: 4, {Class: "0200", Device: "a2dc"}: 2},
+	// Eight ConnectX-9 Ethernet functions and the BlueField-4's four, as the
+	// vr-nvl72 hardware capture lists them.
+	"vrnvl72": {{Class: "0200", Device: "1025"}: 8, {Class: "0200", Device: "a2df"}: 4},
 }
 
 // The NVIDIA Network Operator, installed from its released chart at its
@@ -99,9 +102,9 @@ var _ = Describe("Network Operator NFD on simulated NICs", Label("network-operat
 		rendered = renderedNICFunctions(renderedNICs(ctx, h, profiles[0]))
 		Expect(rendered).NotTo(BeEmpty(),
 			"profile %s renders no NIC the Network Operator's rule matches; run it on a profile with NIC slots, such as gb300, with NodeNetworkSurfaces on", profiles[0])
-		if want, ok := nicClassFunctionsByProfile[profiles[0]]; ok {
-			Expect(rendered).To(Equal(want), "NIC functions of profile %s", profiles[0])
-		}
+		want, ok := nicClassFunctionsByProfile[profiles[0]]
+		Expect(ok).To(BeTrue(), "no pinned NIC functions for profile %s: add them to nicClassFunctionsByProfile from its hardware capture", profiles[0])
+		Expect(rendered).To(Equal(want), "NIC functions of profile %s", profiles[0])
 		AddReportEntry("NIC functions Mokka renders", rendered)
 
 		var container string

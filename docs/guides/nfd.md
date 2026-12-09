@@ -159,8 +159,8 @@ you installed it, remove it first:
 $ helm uninstall nfd --namespace node-feature-discovery
 ```
 
-On a profile with NIC slots, such as `gb300`, Mokka serves the simulated PCI
-tree to a selected node daemon in the `/sys` it mounts; see
+On a profile with NIC slots, such as `gb300` or `vrnvl72`, Mokka serves the
+simulated PCI tree to a selected node daemon in the `/sys` it mounts; see
 [the merged `/sys`](../components/nri-plugin.md#the-merged-sys). Select the
 operator's NFD worker by the labels its chart already gives the pod. This is
 the one Mokka value it takes, and the operator chart stays at its defaults.
@@ -208,8 +208,8 @@ container was created. See the
 [limitations of the merged `/sys`](../components/nri-plugin.md#the-merged-sys).
 
 The `e2e-network-operator` scenario
-(`tests/e2e/go/scenario_network_operator_test.go`) checks the label with the
-operator pinned to 26.10.0.
+(`tests/e2e/go/scenario_network_operator_test.go`) checks the label on `gb300`
+and `vrnvl72`, with the operator pinned to 26.10.0.
 
 ## Troubleshooting
 

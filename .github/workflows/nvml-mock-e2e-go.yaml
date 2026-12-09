@@ -784,9 +784,9 @@ jobs:
       fail-fast: false
       matrix:
         # Not fanned out over inputs.gpu_profiles: the label needs a profile
-        # with NIC slots, and the scenario pins what gb300's default NIC
+        # with NIC slots, and the scenario pins what each one's default NIC
         # configuration renders.
-        gpu-profile: [gb300]
+        gpu-profile: [gb300, vrnvl72]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6

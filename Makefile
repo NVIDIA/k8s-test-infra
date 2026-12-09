@@ -821,8 +821,8 @@ e2e-nri: ## e2e — NRI injection scenario
 e2e-nfd: ## e2e — NFD label-provenance scenario (pinned to a100)
 	$(MAKE) e2e E2E_PROFILES=a100 E2E_GINKGO_FLAGS='--label-filter=nfd'
 
-# Set E2E_PROFILES to the profile the cluster runs, one with NIC slots (gb300,
-# the default): the scenario compares NFD's PCI scan with that profile's NICs.
+# Set E2E_PROFILES to the profile the cluster runs: gb300 (the default) or
+# vrnvl72, the profiles whose NIC functions the scenario pins.
 e2e-network-operator: ## e2e — the Network Operator's NFD labels NIC nodes from the merged /sys (E2E_PROFILES, default gb300)
 	$(MAKE) e2e E2E_PROFILES=$(or $(E2E_PROFILES),gb300) E2E_GINKGO_FLAGS='--label-filter=network-operator'
 
