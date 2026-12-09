@@ -65,15 +65,12 @@ One pairing is still off: a driver from 580.95 to 614 numbers the clock-event
 counter fields the newer way, which the 580.65.06 binary cannot read, so it
 shows them as `N/A`. No shipped profile uses such a driver.
 
-The binaries come from NVIDIA's CUDA repository (580) and Canonical's Ubuntu
-archive (615, repackaged from NVIDIA's driver installer), pinned in
-`deployments/nvml-mock/Dockerfile`. The 615 package is checked against its
-pinned checksum, so any source will do: snapshot.ubuntu.com (amd64),
-Launchpad, or one added to the `NVIDIA_SMI_615_URLS` build argument. Ubuntu has
-superseded it, so the archive pools no longer carry it. When no package source
-answers on arm64, the build unpacks the same nvidia-smi from NVIDIA's 615.71.09
-installer, pinned by its own checksum. `make nvidia-smi-smoke` runs each bundled
-nvidia-smi against the mock NVML without a cluster.
+Both binaries come from NVIDIA's CUDA repositories, pinned in
+`deployments/nvml-mock/Dockerfile`: 580 from the Ubuntu 22.04 repository's
+`nvidia-utils-580`, and 615 from the Debian 12 repository's
+`nvidia-driver-cuda`, checked against a pinned checksum per architecture.
+`make nvidia-smi-smoke` runs each of them against the mock NVML without a
+cluster.
 
 ### Network ports
 

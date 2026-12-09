@@ -139,30 +139,18 @@ ARG TARGETARCH
 # dummies) and matches the 580 profiles' driver_version. See
 # NVIDIA/k8s-test-infra#371.
 ARG NVIDIA_SMI_580_PACKAGE=nvidia-utils-580=580.65.06-0ubuntu1
-# 615 from Canonical's archive. NVIDIA's CUDA repositories carry no 615
-# nvidia-utils package yet; Canonical's does, repackaging the binaries of
-# NVIDIA's 615.71.09 installer (the arm64 nvidia-smi is byte-identical to the
-# installer's), in a 640 KB package instead of the whole driver. The checksums
-# pin the bytes, so any source will do; the first that serves them wins.
-# Ubuntu has superseded the package with a transitional one (0ubuntu0.22.04.2
-# depends on nvidia-utils-620-server), so the archive pools no longer carry it.
-# snapshot.ubuntu.com keeps it for amd64; Launchpad keeps it for both, when it
-# is up. {deb} is the package's file name.
-ARG NVIDIA_SMI_615_PACKAGE=nvidia-utils-615-server_615.71.09-0ubuntu0.22.04.1
-ARG NVIDIA_SMI_615_URLS="https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/multiverse/n/nvidia-graphics-drivers-615-server/{deb} https://launchpad.net/ubuntu/+archive/primary/+files/{deb}"
-ARG NVIDIA_SMI_615_SHA256_AMD64=9294fabc15010dee248244fb6b4fd7f2dc093fab65508428c86ef404ad3a731e
-ARG NVIDIA_SMI_615_SHA256_ARM64=b1646aad3b9acb1439c3b6ea94de8c8946b631ee9edb962ea5e5ea2b29c85b5a
-# When no package source answers, nvidia-smi comes from NVIDIA's own 615.71.09
-# installer: the same binary (identical sections and build id; only the RPATH
-# patched below differs), in a 390 MB download. The installer is never run: its
-# zstd payload is unpacked directly. Only arm64 needs this fallback, since
-# snapshot.ubuntu.com does not serve ports; an architecture with no installer
-# checksum pinned skips it. {arch} is aarch64 or x86_64.
-ARG NVIDIA_SMI_615_INSTALLER_URL="https://download.nvidia.com/XFree86/Linux-{arch}/615.71.09/NVIDIA-Linux-{arch}-615.71.09.run"
-ARG NVIDIA_SMI_615_INSTALLER_SHA256_ARM64=21b7a442113b7057e69cf65a2d8f4d0d8705ec2a0d67ed906fbb1177810e8163
+# 615 from NVIDIA's CUDA repository for Debian 12 (the stage's own release).
+# There, nvidia-smi ships in nvidia-driver-cuda; the package named nvidia-smi
+# holds only documentation, and the Ubuntu CUDA repositories carry no 615
+# nvidia-utils. Its nvidia-smi is byte-identical to the one in NVIDIA's
+# 615.71.09 installer. The repository keeps superseded versions (615.71.09-1
+# sits next to its -2 rebuild), and the checksums pin the bytes.
+ARG NVIDIA_SMI_615_PACKAGE=nvidia-driver-cuda_615.71.09-1
+ARG NVIDIA_SMI_615_SHA256_AMD64=ab0ad6523decafb99e7a2e25d421f345c058af3f45e55f9de881b5d061391308
+ARG NVIDIA_SMI_615_SHA256_ARM64=0f72c30393344bca4e1208335566e547ee1039cee8b168377df304c2bb8ff6c4
 RUN set -eux; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates curl gnupg2 patchelf zstd; \
+    apt-get install -y --no-install-recommends ca-certificates curl gnupg2 patchelf; \
     # stage <extracted package root> <driver version>
     stage() { install -D -m 0755 "$1/usr/bin/nvidia-smi" "/out/$2/nvidia-smi"; }; \
     # Map TARGETARCH to NVIDIA's repository path: amd64 -> x86_64, arm64 -> sbsa.
@@ -177,35 +165,15 @@ RUN set -eux; \
     version="${NVIDIA_SMI_580_PACKAGE#*=}"; \
     stage /tmp/580 "${version%%-*}"; \
     case "${TARGETARCH}" in \
-      amd64) sha256="${NVIDIA_SMI_615_SHA256_AMD64}"; run_arch=x86_64; run_sha256= ;; \
-      arm64) sha256="${NVIDIA_SMI_615_SHA256_ARM64}"; run_arch=aarch64; run_sha256="${NVIDIA_SMI_615_INSTALLER_SHA256_ARM64}" ;; \
+      amd64) sha256="${NVIDIA_SMI_615_SHA256_AMD64}" ;; \
+      arm64) sha256="${NVIDIA_SMI_615_SHA256_ARM64}" ;; \
       *) echo "no 615 nvidia-smi pinned for ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
     deb="${NVIDIA_SMI_615_PACKAGE}_${TARGETARCH}.deb"; \
-    got=; \
-    for url in ${NVIDIA_SMI_615_URLS}; do \
-      url=$(echo "${url}" | sed "s|{deb}|${deb}|"); \
-      if curl -fsSL --connect-timeout 20 --max-time 300 -o "/tmp/${deb}" "${url}" \
-          && echo "${sha256}  /tmp/${deb}" | sha256sum -c -; then got="${url}"; break; fi; \
-      echo "nvidia-smi 615: ${url} did not serve the pinned package; trying the next source" >&2; \
-      rm -f "/tmp/${deb}"; \
-    done; \
-    if [ -n "${got}" ]; then \
-      dpkg-deb -x "/tmp/${deb}" /tmp/615; \
-    elif [ -n "${run_sha256}" ]; then \
-      url=$(echo "${NVIDIA_SMI_615_INSTALLER_URL}" | sed "s|{arch}|${run_arch}|g"); \
-      echo "nvidia-smi 615: no package source answered; using ${url}" >&2; \
-      curl -fsSL --connect-timeout 20 --max-time 1200 -o /tmp/615.run "${url}"; \
-      echo "${run_sha256}  /tmp/615.run" | sha256sum -c -; \
-      # A makeself archive: a shell header whose skip= line gives the line
-      # the compressed payload starts on.
-      skip=$(head -n 20 /tmp/615.run | sed -n 's/^skip=//p'); \
-      mkdir -p /tmp/615/usr/bin; \
-      tail -n +"${skip}" /tmp/615.run | zstd -dc | tar -x -C /tmp/615/usr/bin nvidia-smi; \
-      rm -f /tmp/615.run; \
-    else \
-      echo "no source served ${deb} with the pinned checksum" >&2; exit 1; \
-    fi; \
+    curl -fsSL --connect-timeout 20 --max-time 300 -o "/tmp/${deb}" \
+        "https://developer.download.nvidia.com/compute/cuda/repos/debian12/${repo_arch}/${deb}"; \
+    echo "${sha256}  /tmp/${deb}" | sha256sum -c -; \
+    dpkg-deb -x "/tmp/${deb}" /tmp/615; \
     version="${NVIDIA_SMI_615_PACKAGE#*_}"; \
     stage /tmp/615 "${version%%-*}"; \
     # Set RPATH so nvidia-smi finds libs relative to its own location
