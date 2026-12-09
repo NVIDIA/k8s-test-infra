@@ -21,8 +21,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// testLLDPD runs a stand-in for lldpd that creates the socket and lock files
-// and runs until it is signalled.
+// testLLDPD runs a stand-in for lldpd that creates the lock file, then the
+// socket, and runs until it is signalled. Its answers returns at once, so the
+// socket comes last: real lldpd answers only once both files exist.
 func testLLDPD(t *testing.T) *execLLDPD {
 	t.Helper()
 	socket := filepath.Join(t.TempDir(), "lldpd", "lldpd.socket")
@@ -33,7 +34,7 @@ func testLLDPD(t *testing.T) *execLLDPD {
 		l.owner = os.Getuid()
 	}
 	l.command = func(string, []string) *exec.Cmd {
-		return exec.Command("sh", "-c", `: > "$0"; : > "$0.lock"; exec sleep 60`, socket)
+		return exec.Command("sh", "-c", `: > "$0.lock"; : > "$0"; exec sleep 60`, socket)
 	}
 	l.answers = func(context.Context) error { return nil }
 	return l
@@ -116,7 +117,8 @@ func TestExecLLDPDGivesTheSocketToRootAndItsGroup(t *testing.T) {
 	l.opts.SocketGroup = 4242
 	socket := l.opts.Socket
 	// As lldpd does: its unprivileged user takes both files once bound. The
-	// socket appears last, so the agent finds both as lldpd left them.
+	// socket appears last, standing in for answers, so the agent finds both
+	// as lldpd left them.
 	l.command = func(string, []string) *exec.Cmd {
 		return exec.Command("sh", "-c", `: > "$0.lock"; : > "$0.new"; chown 999:999 "$0.lock" "$0.new"; `+
 			`chmod 0770 "$0.lock" "$0.new"; mv "$0.new" "$0"; exec sleep 60`, socket)
