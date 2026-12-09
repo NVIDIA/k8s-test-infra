@@ -149,6 +149,7 @@ func attachProcfsHook(cfg Config, container Container, adjustment *Adjustment) {
 //	<dest>/bus/pci/drivers           Mokka's driver directories over /sys/bus/pci/drivers
 //	<dest>/class/infiniband          Mokka's RDMA class links over the node's, where the kernel has one
 //	<dest>/class/infiniband_verbs    Mokka's verbs class links over the node's, likewise
+//	<dest>/class/net                 each simulated port's class link into its NIC function, over the node's
 //
 // The node's own entries are bound back because an overlay caches its
 // lookups: a host device removed and created again under the same name, as a
@@ -168,6 +169,19 @@ func attachProcfsHook(cfg Config, container Container, adjustment *Adjustment) {
 // has simulated entries in it. A
 // simulated device named like one of the node's hides the node's there; the
 // node agent reports that.
+//
+// class/net links each simulated port into its function's net/<port>, as
+// the kernel links a physical NIC's netdev, so a consumer that reads the PCI
+// function from the target of /sys/class/net/<port>, such as dranet, finds
+// it; the kernel's link for a virtual link, such as a tap, leads to
+// devices/virtual/net. The node's own links show through below, a link
+// created after the container started included. It is stacked even while no
+// port is on the node, as while the agent restarts: the overlay keeps what
+// it looks up, so a port's link must be there before the port is. Like the
+// bus/pci overlays, a node link the container looked up, deleted and created
+// again reads "stale file handle" there until it restarts. A link that took
+// a port's name while the agent was down would be hidden by the port's, so
+// then class/net is left as the node's.
 //
 // The node agent writes the layer's ready marker, holding the node's boot
 // ID, only once the kernel has accepted sysfs as an overlay lower layer. A
@@ -189,6 +203,7 @@ func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
 			rdmaClasses = append(rdmaClasses, class)
 		}
 	}
+	classNet := servesClassNet(cfg, layer)
 	for _, m := range hostSysMounts(cfg, container) {
 		dest := filepath.Clean(m.Destination)
 		if sharedWithNode(m) {
@@ -213,6 +228,10 @@ func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
 			sysOverlay(filepath.Join(layer, syslayer.PCIDevicesRelPath), filepath.Join(nodeSysfs, syslayer.PCIDevicesRelPath), filepath.Join(dest, syslayer.PCIDevicesRelPath)),
 			// Each simulated function's driver link points here.
 			sysOverlay(filepath.Join(layer, syslayer.PCIDriversRelPath), filepath.Join(nodeSysfs, syslayer.PCIDriversRelPath), filepath.Join(dest, syslayer.PCIDriversRelPath)))
+		if classNet {
+			adjustment.Mounts = append(adjustment.Mounts,
+				sysOverlay(filepath.Join(layer, syslayer.ClassNetRelPath), filepath.Join(nodeSysfs, syslayer.ClassNetRelPath), filepath.Join(dest, syslayer.ClassNetRelPath)))
+		}
 		for _, class := range rdmaClasses {
 			adjustment.Mounts = append(adjustment.Mounts,
 				sysOverlay(filepath.Join(layer, class), filepath.Join(nodeSysfs, class), filepath.Join(dest, class)))
@@ -333,6 +352,27 @@ func servesClass(cfg Config, rel string) bool {
 	}
 	entries, err := os.ReadDir(filepath.Join(syslayer.Dir(cfg.HostOverlayPath), rel))
 	return err == nil && len(entries) > 0
+}
+
+// servesClassNet says whether to stack the layer's class/net: the layer has
+// a port's link, and no other link on the node holds a port's name. The
+// agent links no such port, but the plugin may run while the agent is down.
+func servesClassNet(cfg Config, layer string) bool {
+	if cfg.NodeSysfsPath == "" || !servesClass(cfg, syslayer.ClassNetRelPath) {
+		return false
+	}
+	entries, err := os.ReadDir(filepath.Join(layer, syslayer.ClassNetRelPath))
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		iface := filepath.Join(cfg.NodeSysfsPath, syslayer.NetRelPath, e.Name())
+		if _, err := os.Lstat(iface); err == nil && syslayer.NotAPort(iface) {
+			zap.L().Warn("an interface with a simulated port's name is not Mokka's; not stacking class/net", zap.String("port", e.Name()))
+			return false
+		}
+	}
+	return true
 }
 
 // layerReady says whether the node agent marked the layer ready in the

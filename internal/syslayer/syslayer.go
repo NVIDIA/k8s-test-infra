@@ -19,13 +19,15 @@
 //	                             over /sys/class/infiniband where the node has one
 //	class/infiniband_verbs/<uverbsN>  their verbs devices' class links, likewise, over
 //	                             /sys/class/infiniband_verbs where the node has one
+//	class/net/<port>             each simulated port's class link into its NIC
+//	                             function's net/<port>, over /sys/class/net
 //	ready                        the node's boot ID, written once the kernel has accepted
 //	                             sysfs as an overlay lower layer; the plugin emits no
 //	                             overlay without a marker from the node's current boot
 //
 // An overlay keeps serving the old content of a lower entry that was deleted
 // and created again, so the agent changes every entry in place and never
-// removes devices/, bus/pci/devices, bus/pci/drivers or the RDMA classes.
+// removes devices/, bus/pci/devices, bus/pci/drivers or the class directories.
 package syslayer
 
 import (
@@ -64,6 +66,11 @@ const (
 	// devices. ib_uverbs creates the node's, so it is stacked only where
 	// the node has that directory too.
 	ClassInfinibandVerbsRelPath = "class/infiniband_verbs"
+	// ClassNetRelPath holds a class link per simulated port into its NIC
+	// function's net/<port>, as the kernel links a physical NIC's netdev, so
+	// a consumer that reads the PCI function from the link's target, such as
+	// dranet, finds it. The node always has /sys/class/net.
+	ClassNetRelPath = "class/net"
 	// DeviceLinkName is the link a port's directory holds.
 	DeviceLinkName = "device"
 	// BootIDRelPath is the node's boot ID below /proc. The kernel does not
@@ -153,3 +160,22 @@ func IsPort(dir string) bool {
 	alias, err := os.ReadFile(filepath.Join(dir, AliasName))
 	return err == nil && strings.TrimSuffix(string(alias), "\n") == PortAlias
 }
+
+// NotAPort reports whether dir, an interface's directory under
+// devices/virtual/net that has a simulated port's name, belongs to something
+// other than Mokka: it is not a tap, or its alias names something else. A
+// tap without an alias is a port netdev is still setting up, so it counts as
+// Mokka's.
+func NotAPort(dir string) bool {
+	if IsPort(dir) {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(dir, tunFlagsName)); err != nil {
+		return true
+	}
+	alias, err := os.ReadFile(filepath.Join(dir, AliasName))
+	return err == nil && strings.TrimSpace(string(alias)) != ""
+}
+
+// tunFlagsName is the attribute only a tun or tap interface has.
+const tunFlagsName = "tun_flags"

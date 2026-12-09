@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  nvml-mock: in a node daemon's merged `/sys`, each simulated port's `/sys/class/net/<port>` links into its NIC's PCI function, so dranet publishes it there. See [The merged `/sys`](docs/components/nri-plugin.md#the-merged-sys).
+time: 2026-12-09T12:00:00Z
+custom:
+  Issue: "1569"

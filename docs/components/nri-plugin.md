@@ -288,8 +288,9 @@ Limitations:
 A selected container also finds the simulated PCI tree in the `/sys` it
 mounts: the simulated root complexes and their functions beside the host's own
 devices under `devices`, their lookup links under `bus/pci/devices`, and the
-driver directories their `driver` links point to under `bus/pci/drivers`, and
-the simulated RDMA devices under `class/infiniband` and `class/infiniband_verbs`. The
+driver directories their `driver` links point to under `bus/pci/drivers`, the
+simulated RDMA devices under `class/infiniband` and `class/infiniband_verbs`,
+and, under `class/net`, each simulated port linked into its NIC function. The
 host's own entries are still the kernel's; see the limitations below for the
 ones the overlay can leave stale.
 
@@ -308,12 +309,14 @@ the node's own `/sys`. Such a container keeps the node's `/sys` and still gets
 | Overlay, one per simulated port | `devices/virtual/net/<port>` | The kernel's entry for the port plus a `device` link to its NIC function |
 | Overlay, where the node's kernel has one | `class/infiniband` | The simulated RDMA devices beside the node's own. A simulated device named like one of the node's, such as `mlx5_0` on a node with its own ConnectX, takes its place |
 | Overlay, where the node's kernel has one | `class/infiniband_verbs` | The simulated verbs devices (`uverbsN`) beside the node's own, the same way; `abi_version` stays the kernel's |
+| Overlay, where the node has simulated ports | `class/net` | Each simulated port as a link into its NIC function, `../../devices/<root complex>/…/<function>/net/<port>`, as on a physical NIC, in place of the kernel's link into `devices/virtual/net`. Files read through it are the simulated netdev's static ones, such as `address`, `phys_port_name` and an `operstate` of `up`, with no `ifindex`; netlink and `devices/virtual/net/<port>` show the live link. The node's own links, `bonding_masters` and links created after the container started show through below |
 
 Only the simulated root complexes stay behind the `devices` overlay. A host
 entry named like one of them, which the node agent avoids by moving the
 simulated PCI domain, stays merged with it. The number of mounts per hostPath
 `/sys` is 1 for `devices`, one per entry of the node's `/sys/devices`, one per
-live simulated port, 2 for `bus/pci`, and up to 2 for the RDMA classes. The
+live simulated port, 2 for `bus/pci`, 1 for `class/net` where the node has
+simulated ports, and up to 2 for the RDMA classes. The
 node's entries include its PCI root complexes, each perf PMU, and `platform`,
 `system` and `virtual`, plus others such as ACPI's `LNXSYSTM:00` and `pnp0` on
 servers: 8 on Docker Desktop (`breakpoint`, `kprobe`,
@@ -355,6 +358,22 @@ serve the merged `/sys`: the `NodeNetworkSurfaces` gate is on and the profile,
 or `nics.slots`, declares NIC slots. A GPU-only node gets neither that mount
 nor `--node-sysfs-path`.
 
+dranet ties an interface to its PCI device through the target of
+`/sys/class/net/<if>`, so a dranet given the merged `/sys` publishes each
+simulated port on its NIC function, with the interface name, MAC, `pcieRoot`
+and NUMA node on one device. The `class/net` overlay sits on the class
+directory, not on each port, and holds a link for every simulated port of the
+node, even one that is not on the node: a port a DRA driver moved into a pod,
+or the ports of a node agent that is restarting. An overlay keeps what it
+looked up, so a link added only once the port is back would come too late for
+a consumer that looks the port up as it returns, as dranet does on the netlink
+event, and it would keep the kernel's link into `devices/virtual/net`. Each
+link leads through the `devices` overlay, never through the port's own mount.
+A link on the node that holds a simulated port's name and isn't Mokka's keeps
+its place: the node agent gives that port no link, and a container the plugin
+creates while such a link and the port's saved link are both there keeps the
+node's `class/net`.
+
 Until the agent has checked, in the node's current boot, that the kernel
 accepts sysfs as an overlay lower layer, and has written the simulated tree
 whole, the plugin adds none of these mounts and the container reads the
@@ -388,15 +407,34 @@ Limitations:
   worker selected this way labels the node from what it saw when it started,
   so restart it after changing the selectors either way; see
   [NIC nodes for the NVIDIA Network Operator](../guides/nfd.md#nic-nodes-for-the-nvidia-network-operator).
-- A port created after a container started is not in that container's
-  `/sys` until the container restarts. Re-creating a port has the same
-  effect: the container keeps the old interface, without its `device` link.
+- A port created after a container started has no `device` link under
+  `devices/virtual/net` in that container until the container restarts; its
+  `class/net` link, into its NIC function, is there from the start.
+  Re-creating a port has the same effect: the container keeps the old
+  interface, without its `device` link.
   Every node agent restart or chart upgrade re-creates all the ports, so
   restart the selected node daemons afterwards. The plugin notices: it
   records each port's interface index on the containers it serves, and a
   Warning Event `SysOverlayStalePorts` on the node agent's pod names, as
   `namespace/pod/container`, those that need a restart. Find it with
   `kubectl get events -n <release namespace>`. `/readyz` stays as it is.
+- A port that leaves the node's network namespace, as when a DRA driver moves
+  it into a pod, loses its `devices/virtual/net` overlay in every container
+  the plugin serves: the kernel drops that mount once a lookup finds the port
+  gone. When the port is back, those containers see it without its `device`
+  link until they restart, and `SysOverlayStalePorts` names them. Its
+  `class/net` link, into its NIC function, stays.
+- The node's own network links sit under the `class/net` overlay. Links the
+  node creates after a container started show up in it, but a link the
+  container looked up, that the node then deleted, reads `stale file handle`
+  there, even once a link of the same name is created again, until the
+  container restarts. This hits a node link that is deleted and re-created
+  under the same name while a selected daemon runs, such as a CNI-managed or
+  SR-IOV netdev. Simulated ports are not affected: their links come from
+  Mokka's layer.
+- A simulated port that is not on the node, because a DRA driver moved it
+  into a pod or the node agent is down, is still listed in `class/net`, with
+  its static files, while netlink doesn't have it.
 - The host's lookup links and drivers sit under the `bus/pci/devices`,
   `bus/pci/drivers` and RDMA class overlays. A file that stays in place reads
   its live value, but an entry deleted and created again while the container
@@ -414,9 +452,10 @@ Limitations:
   with both sets of entries: the simulated file or link where both have one,
   such as its `driver` link and `config`, and the host's for the rest.
 - The merged entries are read-only even where the container mounts `/sys`
-  read-write, so writes under `devices`, `bus/pci/devices` and
-  `bus/pci/drivers`, such as to `sriov_numvfs`, `power/control` or a driver's
-  `bind`, fail with `EROFS`. Keep daemons that write there unselected.
+  read-write, so writes under `devices`, `bus/pci/devices`,
+  `bus/pci/drivers` and `class/net`, such as to `sriov_numvfs`,
+  `power/control`, a driver's `bind` or `bonding_masters`, fail with `EROFS`.
+  Keep daemons that write there unselected.
   The read-only options cover the binds themselves, not mounts the node has
   under the entries they bind, such as a `tmpfs`: those keep the node's own
   options, even where the container's `/sys` mount sets `recursiveReadOnly`.

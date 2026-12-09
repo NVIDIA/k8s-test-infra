@@ -17,6 +17,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/liveports"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/assertions"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/assertions/nvidiasmi"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/assets"
@@ -96,6 +97,12 @@ const (
 	// nriSysLayerReady is the marker the node agent writes once the layer of
 	// the merged /sys is whole and the kernel accepts it.
 	nriSysLayerReady = nriOverlayHostPath + "/sys-layer/ready"
+	// nriLivePorts is the node agent's live-ports file: the simulated ports
+	// in the node's network namespace and the PCI function of each.
+	nriLivePorts = nriOverlayHostPath + "/" + liveports.RelPath
+	// nriPortMoveNetNS is the network namespace on the Kind node that a
+	// simulated port is moved into, as a DRA driver moves one into a pod.
+	nriPortMoveNetNS = "mokka-e2e-port-move"
 )
 
 // A dedicated Kind cluster with containerd NRI enabled is created once; the
@@ -392,6 +399,7 @@ grep -q '^[^ ]* [^ ]* [^ ]* [^ ]* /sys/bus/pci/devices ro,.* - overlay ' /proc/s
 						"; [ -z \"$m\" ] || { echo \"no read-only sysfs bind for:$m\"; exit 1; }")
 					Expect(err).NotTo(HaveOccurred(),
 						"a %s pod must get each of the node's /sys/devices entries as its own read-only bind:\n%s", optIn.name, res.Combined())
+					requireClassNetIntoFunctions(ctx, h, node.Container, selectedPod)
 					requireRecreatedLinkReadable(ctx, h, node.Container, selectedPod)
 				}
 			})
@@ -1790,6 +1798,105 @@ func indexOfGPUUUID(uuids []string, uuid string) int {
 		}
 	}
 	return -1
+}
+
+// requireClassNetIntoFunctions checks, in a selected pod, that
+// /sys/class/net/<port> of every live simulated port links into the PCI
+// function netdev reports for it, as on a physical NIC, so dranet publishes
+// the port on its PCI device (#1569); that a link the node creates after the
+// pod started is listed there; and that a port moved into another network
+// namespace, as a DRA driver moves one into a pod, keeps its link while it
+// is away, so the pod finds it linked into its function the moment it is
+// back.
+func requireClassNetIntoFunctions(ctx context.Context, h *harness.Harness, container string, pod kube.PodRef) {
+	GinkgoHelper()
+	ports := nodeLivePorts(ctx, container)
+	GinkgoWriter.Printf("live simulated ports on %s: %d\n", container, len(ports))
+	// Every profile that serves the merged /sys has Ethernet ports.
+	Expect(ports).NotTo(BeEmpty(), "%s serves the merged /sys, so netdev must list its simulated ports", container)
+	intoFunction := func(p liveports.Port) {
+		GinkgoHelper()
+		want := "/" + p.Function + "/net/" + p.Name
+		Eventually(func() (string, error) {
+			res, err := h.Kube.ExecSh(ctx, pod, "readlink /sys/class/net/"+p.Name+" && test -e /sys/class/net/"+p.Name+"/device/vendor")
+			return strings.TrimSpace(res.Stdout), err
+		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
+			Should(SatisfyAll(HavePrefix("../../devices/pci"), HaveSuffix(want)),
+				"/sys/class/net/%s in %s must link into its PCI function %s", p.Name, pod.Pod, p.Function)
+	}
+	for _, p := range ports {
+		intoFunction(p)
+	}
+
+	// The node's own links show through below Mokka's, including one
+	// created after the pod started.
+	const link = "mokka-e2e-cn0"
+	DeferCleanup(func(ctx SpecContext) { //nolint:contextcheck // Ginkgo cleanup ctx is intentionally distinct from the outer spec ctx
+		_, _ = runner.RunQuiet(ctx, "docker", "exec", container, "ip", "link", "del", link) // best effort
+	})
+	res, err := runner.Run(ctx, "docker", "exec", container, "ip", "link", "add", link, "type", "dummy")
+	Expect(err).NotTo(HaveOccurred(), "create %s on the node: %s", link, res.Combined())
+	res, err = h.Kube.ExecSh(ctx, pod, "ls -1 /sys/class/net")
+	Expect(err).NotTo(HaveOccurred(), "list /sys/class/net in %s:\n%s", pod.Pod, res.Combined())
+	Expect(strings.Fields(res.Stdout)).To(ContainElement(link), "%s must list a link the node created after it started", pod.Pod)
+	res, err = runner.Run(ctx, "docker", "exec", container, "ip", "link", "del", link)
+	Expect(err).NotTo(HaveOccurred(), "delete %s on the node: %s", link, res.Combined())
+
+	moved := ports[0]
+	DeferCleanup(func(ctx SpecContext) { //nolint:contextcheck // Ginkgo cleanup ctx is intentionally distinct from the outer spec ctx
+		_, _ = runner.RunQuiet(ctx, "docker", "exec", container, "sh", "-c", // best effort: the port may be back already
+			"ip netns exec "+nriPortMoveNetNS+" ip link set "+moved.Name+" netns 1; ip netns del "+nriPortMoveNetNS+"; ip link set "+moved.Name+" up")
+	})
+	// Returns its error, so Eventually retries a failed read.
+	listed := func() ([]string, error) {
+		live, err := readNodeLivePorts(ctx, container)
+		names := make([]string, 0, len(live))
+		for _, p := range live {
+			names = append(names, p.Name)
+		}
+		return names, err
+	}
+	res, err = runner.Run(ctx, "docker", "exec", container, "sh", "-c",
+		"ip netns add "+nriPortMoveNetNS+" && ip link set "+moved.Name+" netns "+nriPortMoveNetNS)
+	Expect(err).NotTo(HaveOccurred(), "move %s out of the node's network namespace: %s", moved.Name, res.Combined())
+	Eventually(listed).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
+		ShouldNot(ContainElement(moved.Name), "the node agent takes %s off its live ports while it is away", moved.Name)
+	// The pod's overlay keeps what it looked up: had the link gone while the
+	// port was away, a lookup as it came back would find the kernel's link.
+	// A listing is read afresh, so this fails if the link went.
+	res, err = h.Kube.ExecSh(ctx, pod, "ls -1 /sys/class/net")
+	Expect(err).NotTo(HaveOccurred(), "list /sys/class/net in %s:\n%s", pod.Pod, res.Combined())
+	Expect(strings.Fields(res.Stdout)).To(ContainElement(moved.Name), "%s must keep %s's link while it is away", pod.Pod, moved.Name)
+	intoFunction(moved)
+	res, err = runner.Run(ctx, "docker", "exec", container, "sh", "-c",
+		"ip netns exec "+nriPortMoveNetNS+" ip link set "+moved.Name+" netns 1 && ip netns del "+nriPortMoveNetNS+" && ip link set "+moved.Name+" up")
+	Expect(err).NotTo(HaveOccurred(), "move %s back: %s", moved.Name, res.Combined())
+	Eventually(listed).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
+		Should(ContainElement(moved.Name), "the node agent lists %s again once it is back", moved.Name)
+	intoFunction(moved)
+}
+
+// nodeLivePorts reads the node agent's live-ports file on a Kind node.
+func nodeLivePorts(ctx context.Context, container string) []liveports.Port {
+	GinkgoHelper()
+	ports, err := readNodeLivePorts(ctx, container)
+	Expect(err).NotTo(HaveOccurred())
+	return ports
+}
+
+// readNodeLivePorts is nodeLivePorts for a polled function: it returns the
+// error instead of failing the spec.
+func readNodeLivePorts(ctx context.Context, container string) ([]liveports.Port, error) {
+	// netdev writes no file on a node without Ethernet ports.
+	res, err := runner.RunQuiet(ctx, "docker", "exec", container, "sh", "-c", "test ! -e "+nriLivePorts+" || cat "+nriLivePorts)
+	if err != nil {
+		return nil, fmt.Errorf("read %s on %s: %w: %s", nriLivePorts, container, err, res.Combined())
+	}
+	ports, err := liveports.Parse([]byte(res.Stdout))
+	if err != nil {
+		return nil, fmt.Errorf("parse %s on %s: %w", nriLivePorts, container, err)
+	}
+	return ports, nil
 }
 
 // requireRecreatedLinkReadable deletes a link on the node and creates it
