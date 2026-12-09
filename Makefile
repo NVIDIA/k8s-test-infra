@@ -758,7 +758,7 @@ image-load:
 #   make e2e-multi-node            # heterogeneous A100/T4 multi-node scenario
 #   make e2e-nri                   # NRI injection scenario
 #   make e2e-nfd                   # NFD label-provenance scenario
-#   make e2e-network-operator      # Network Operator's NFD labels gb300 and vrnvl72 NIC nodes
+#   make e2e-network-operator      # Network Operator's NFD labels NIC nodes; the operator places its SR-IOV device plugin on them only (gb300 or vrnvl72)
 #   make e2e-mig                   # MIG scenario, device plugin in migStrategy=single
 #   make e2e-vgpu                  # vGPU host and guest scenario
 #   make e2e-cc                    # Confidential Computing scenario (h100)
@@ -826,8 +826,10 @@ e2e-nfd: ## e2e — NFD label-provenance scenario (pinned to a100)
 	$(MAKE) e2e E2E_PROFILES=a100 E2E_GINKGO_FLAGS='--label-filter=nfd'
 
 # Set E2E_PROFILES to the profile the cluster runs: gb300 (the default) or
-# vrnvl72, the profiles whose NIC functions the scenario pins.
-e2e-network-operator: ## e2e — the Network Operator's NFD labels NIC nodes from the merged /sys (E2E_PROFILES, default gb300)
+# vrnvl72, the profiles whose NIC functions the scenario pins. It needs two
+# workers: it keeps the profile on one and gives the other an a100 release
+# without NICs.
+e2e-network-operator: ## e2e — the Network Operator labels NIC nodes from the merged /sys and places its SR-IOV device plugin there only (E2E_PROFILES, default gb300)
 	$(MAKE) e2e E2E_PROFILES=$(or $(E2E_PROFILES),gb300) E2E_GINKGO_FLAGS='--label-filter=network-operator'
 
 # NUMA uses one explicit two-zone fixture; CPU counts come from the worker.
