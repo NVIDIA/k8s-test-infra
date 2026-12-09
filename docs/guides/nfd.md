@@ -142,6 +142,68 @@ EOF
 $ kubectl get pod nfd-labelled-workload -o wide
 ```
 
+## NIC nodes for the NVIDIA Network Operator
+
+The [NVIDIA Network Operator](https://github.com/Mellanox/network-operator)
+deploys its own NFD and places its components on nodes labelled
+`feature.node.kubernetes.io/pci-15b3.present=true`. That label does not come
+from a feature file: the operator chart's NodeFeatureRule `nvidia-nics-rules`
+sets it when NFD's PCI scan of the node's `/sys` finds a vendor `15b3`
+function of the Ethernet (`0200`) or InfiniBand (`0207`) class.
+
+On a profile with NIC slots, such as `gb300`, Mokka serves the simulated PCI
+tree to a selected node daemon in the `/sys` it mounts; see
+[the merged `/sys`](../components/nri-plugin.md#the-merged-sys). Select the
+operator's NFD worker by the labels its chart already gives the pod. This is
+the one Mokka value it takes, and the operator chart stays at its defaults.
+Save it as `network-operator-nfd.values.yaml`:
+
+```yaml
+nri:
+  hostSys:
+    podSelectors:
+      - matchLabels:
+          app.kubernetes.io/name: node-feature-discovery
+          role: worker
+```
+
+Install Mokka with it before the operator, so the NFD worker starts on a node
+that already serves the merged `/sys`:
+
+```console
+$ helm upgrade --install nvml-mock oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock \
+    --namespace mokka --create-namespace \
+    --set gpu.profile=gb300 -f network-operator-nfd.values.yaml \
+    --wait --timeout 120s
+$ helm repo add nvidia https://helm.ngc.nvidia.com/nvidia
+$ helm install network-operator nvidia/network-operator --version 26.10.0 \
+    --namespace nvidia-network-operator --create-namespace \
+    --wait
+$ kubectl get nodes -L feature.node.kubernetes.io/pci-15b3.present
+```
+
+Every node runs the operator's NFD worker, so every node reports `true`. NFD
+keeps the labels it gave the node from the node's own `/sys`, and lists
+`pci-15b3.present` in the `nfd.node.kubernetes.io/feature-labels` annotation.
+If the operator was installed first, restart its NFD worker once Mokka is
+ready:
+
+```console
+$ kubectl -n nvidia-network-operator rollout restart \
+    daemonset/network-operator-node-feature-discovery-worker
+```
+
+The worker reads the merged `/sys` only if its container was created while the
+node served it. A worker that restarts while its node has no NIC slots, for
+example during a switch to a profile without them, does not see NICs added to
+that node later: the label stays absent until the worker restarts again. NICs
+removed from a node that keeps serving the merged `/sys` drop the label at
+NFD's next scan, without a restart.
+
+The `e2e-network-operator` scenario
+(`tests/e2e/go/scenario_network_operator_test.go`) checks the label with the
+operator pinned to 26.10.0.
+
 ## Troubleshooting
 
 **The label is missing.** Check that the Mokka DaemonSet is ready and that the
