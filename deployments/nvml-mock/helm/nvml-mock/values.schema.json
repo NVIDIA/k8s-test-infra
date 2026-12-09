@@ -381,7 +381,7 @@
         "rdmaModules": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Load ib_core and ib_uverbs on a node whose kernel lacks the RDMA classes, for the simulated ones (NodeNetworkSurfaces). Closed to unknown keys because a typo here would silently leave the modules loading while reading as if it had been turned off.",
+          "description": "Load ib_core, ib_uverbs and ib_umad on a node whose kernel lacks the RDMA classes, for the simulated ones (NodeNetworkSurfaces). Closed to unknown keys because a typo here would silently leave the modules loading while reading as if it had been turned off.",
           "properties": {
             "load": { "type": "boolean" }
           }

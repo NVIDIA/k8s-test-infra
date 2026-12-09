@@ -13,6 +13,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/capture/nicsurfaces"
 	"github.com/NVIDIA/k8s-test-infra/internal/nic/declaration"
 	"github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+	"github.com/NVIDIA/k8s-test-infra/internal/rdmadev"
 )
 
 // records is a declared node's NIC surfaces, each record with the capture
@@ -224,8 +225,8 @@ func viewDevice(r records, n *state.NICs, i int, files *deviceFiles) {
 	uo := "uverbs/" + d.Function + "/dev"
 	r.Set(uo, "name", fmt.Sprintf("uverbs%d", i))
 	r.Set(uo, "abi_version", "1")
-	r.Set(uo, "dev", fmt.Sprintf("231:%d", 192+i))
-	r.Set(uo, "devnode", fmt.Sprintf("231:%d 666", 192+i))
+	r.Set(uo, "dev", rdmadev.Verbs(i).String())
+	r.Set(uo, "devnode", rdmadev.Verbs(i).String()+" 666")
 	files.names = append(files.names, fmt.Sprintf("uverbs%d", i))
 }
 
@@ -261,14 +262,16 @@ func viewPort(r records, n *state.NICs, d *state.RDMADevice, p *state.Port, file
 	if n.RDMA.UMAD {
 		mo := fmt.Sprintf("mad/%s/dev/%d/", d.Function, p.Number)
 		r.Set(mo+"umad", "name", fmt.Sprintf("umad%d", files.umad))
-		r.Set(mo+"umad", "dev", fmt.Sprintf("231:%d", files.umad))
-		r.Set(mo+"umad", "devnode", fmt.Sprintf("231:%d %s", files.umad, n.RDMA.UMADMode))
+		umad, _ := rdmadev.UMAD(files.umad)
+		r.Set(mo+"umad", "dev", umad.String())
+		r.Set(mo+"umad", "devnode", umad.String()+" "+n.RDMA.UMADMode)
 		files.names = append(files.names, fmt.Sprintf("umad%d", files.umad))
 		// A port with planes has no subnet-management interface of its own.
 		if p.Technology == v1alpha1.NICTechnologyIB && p.Planes == 0 {
 			r.Set(mo+"issm", "name", fmt.Sprintf("issm%d", files.umad))
-			r.Set(mo+"issm", "dev", fmt.Sprintf("231:%d", 64+files.umad))
-			r.Set(mo+"issm", "devnode", fmt.Sprintf("231:%d %s", 64+files.umad, n.RDMA.UMADMode))
+			issm, _ := rdmadev.ISSM(files.umad)
+			r.Set(mo+"issm", "dev", issm.String())
+			r.Set(mo+"issm", "devnode", issm.String()+" "+n.RDMA.UMADMode)
 			files.names = append(files.names, fmt.Sprintf("issm%d", files.umad))
 		}
 		files.umad++

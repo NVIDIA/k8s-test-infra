@@ -930,6 +930,49 @@ func TestServesTheSimulatedVerbsClass(t *testing.T) {
 		"only a device's name clashes, not the class file both have")
 }
 
+// madPort renders an ib_umad class entry as ib does, a directory with the
+// port's device, port number and device file number, and the class's
+// abi_version.
+func (f *fixture) madPort(entry, dev string) {
+	f.t.Helper()
+	dir := filepath.Join(f.host.Root, "sys", syslayer.ClassInfinibandMADRelPath, entry)
+	f.mkdir(dir)
+	for name, value := range map[string]string{"ibdev": "mlx5_0\n", "port": "1\n", "dev": dev + "\n"} {
+		require.NoError(f.t, os.WriteFile(filepath.Join(dir, name), []byte(value), 0o644))
+	}
+	require.NoError(f.t, os.WriteFile(filepath.Join(filepath.Dir(dir), "abi_version"), []byte("5\n"), 0o644))
+}
+
+// ib_umad's class entries go into the layer as ib renders them, since dranet
+// finds a device's umad and issm files through them; ib_umad is loaded where
+// the node lacks the class, and a node's own entry of the same name is a
+// clash like any other.
+func TestServesTheSimulatedMADClass(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	l := withLoader(f, nil)
+	f.rdmaDevice("mlx5_0")
+	f.madPort("umad0", "120:0")
+	f.madPort("issm0", "120:64")
+	f.nodeRDMA()
+	sim := f.simulator(true)
+
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	require.Equal(t, []string{"ib_umad"}, l.loaded)
+	require.Equal(t, "120:64\n", read(t, f.layer(filepath.Join(syslayer.ClassInfinibandMADRelPath, "issm0", "dev"))))
+	require.Equal(t, "mlx5_0\n", read(t, f.layer(filepath.Join(syslayer.ClassInfinibandMADRelPath, "umad0", "ibdev"))))
+	require.FileExists(t, f.layer(filepath.Join(syslayer.ClassInfinibandMADRelPath, "abi_version")), "the node still lacks the class")
+
+	f.nodeClass(syslayer.ClassInfinibandMADRelPath, "infiniband_mad", "umad0")
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	require.NoFileExists(t, f.layer(filepath.Join(syslayer.ClassInfinibandMADRelPath, "abi_version")), "the kernel's once the node has the class")
+	require.Equal(t, health.Probe{OK: true, Reason: "selected containers see simulated RDMA devices in place of the node's own umad0"}, component(sim))
+
+	require.NoError(t, os.RemoveAll(filepath.Join(f.host.Root, "sys", syslayer.ClassInfinibandMADRelPath, "issm0")))
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	require.NoDirExists(t, f.layer(filepath.Join(syslayer.ClassInfinibandMADRelPath, "issm0")), "an entry ib no longer renders leaves the layer")
+}
+
 func TestNotesEachRDMAClassTheNodeLacks(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

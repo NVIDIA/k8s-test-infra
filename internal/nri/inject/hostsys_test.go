@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
 	"github.com/NVIDIA/k8s-test-infra/internal/procfshook"
 	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
 )
@@ -714,4 +715,81 @@ func TestIgnoredPodSelectorKeepsTheOtherOptIns(t *testing.T) {
 		sel, _, skipped := decide(withDefaults(cfg), Container{Namespace: "default", PodLabels: labels, Mounts: []Mount{hostSys}})
 		require.True(t, !skipped && sel.hostSys, name)
 	}
+}
+
+// A selected container that mounts the node's /dev/infiniband, as dranet
+// does, sees the node agent's RDMA device files there instead, read-only,
+// so a device found through the merged /sys/class never resolves to a file
+// of the node's own. Only on a node whose RDMA devices come from its NIC
+// slots and that stages the files, only for a hostPath of /dev/infiniband,
+// and never into a mount shared with the node.
+func TestSelectedContainersGetTheSimulatedRDMADeviceFiles(t *testing.T) {
+	t.Parallel()
+	devIB := Mount{Source: "/dev/infiniband", Destination: "/dev/infiniband", Type: "bind", Options: []string{"rbind", "rslave", "rw"}}
+	devMounts := func(cfg Config, mounts ...Mount) []Mount {
+		t.Helper()
+		container := Container{Namespace: "dranet", Mounts: append([]Mount{hostSys}, mounts...),
+			PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+		adjustment, ok := Adjust(cfg, container)
+		require.True(t, ok)
+		var out []Mount
+		for _, m := range adjustment.Mounts {
+			if strings.HasPrefix(m.Destination, "/dev/") {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+	cfg := mergedSysConfig(t)
+	files := filepath.Join(cfg.HostOverlayPath, ibroot.DevRelPath)
+	require.NoError(t, os.MkdirAll(files, 0o755))
+	require.Empty(t, devMounts(cfg, devIB), "a node on the legacy path keeps its tree elsewhere")
+
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.HostOverlayPath, ibroot.File), []byte(ibroot.NICSlots+"\n"), 0o644))
+	require.Equal(t, []Mount{{Source: files, Destination: "/dev/infiniband", Type: "bind",
+		Options: []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"}}}, devMounts(cfg, devIB))
+	require.Empty(t, devMounts(cfg), "a container without the node's /dev/infiniband gets none")
+	require.Empty(t, devMounts(cfg, Mount{Source: "/dev/infiniband/uverbs0", Destination: "/dev/infiniband/uverbs0", Type: "bind"}))
+	require.Empty(t, devMounts(cfg, Mount{Source: "/dev/infiniband", Destination: "/dev/infiniband", Type: "tmpfs"}),
+		"a mount of /dev/infiniband that is not a bind of the node's gets none")
+	shared := devIB
+	shared.Options = []string{"rbind", "rshared"}
+	require.Empty(t, devMounts(cfg, shared), "a mount under a shared one would reach the node")
+	sharedSys := Container{Namespace: "dranet", Mounts: []Mount{{Source: "/sys", Destination: "/host/sys", Type: "bind", Options: []string{"rbind", "rshared", "ro"}}, devIB},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+	adjustment, ok := Adjust(cfg, sharedSys)
+	require.True(t, ok)
+	require.Empty(t, adjustment.Mounts, "a container that keeps the node's /sys keeps the node's device files too")
+
+	// A privileged container's spec carries each of the node's own device
+	// files, which the runtime makes after the mounts: one the bind has is
+	// left as it is, one it lacks would fail the container in the read-only
+	// bind, so that container keeps the node's.
+	require.NoError(t, os.WriteFile(filepath.Join(files, "uverbs0"), nil, 0o644))
+	privileged := Container{Namespace: "dranet", Mounts: []Mount{hostSys, devIB},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"},
+		IncomingDevices: []RuntimeDevice{
+			{Path: "/dev/infiniband/uverbs0", Type: "c", Major: 231, Minor: 192},
+			{Path: "/dev/infiniband", Type: "c", Major: 1, Minor: 1},
+			{Path: "/dev/infiniband1", Type: "c", Major: 1, Minor: 2},
+			{Path: "/dev/null", Type: "c", Major: 1, Minor: 3},
+		}}
+	adjustment, ok = Adjust(cfg, privileged)
+	require.True(t, ok)
+	require.Contains(t, adjustment.Mounts, Mount{Source: files, Destination: "/dev/infiniband", Type: "bind",
+		Options: []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"}}, "a device file the bind has is no clash")
+	privileged.IncomingDevices = append(privileged.IncomingDevices, RuntimeDevice{Path: "/dev/infiniband/umad0", Type: "c", Major: 231, Minor: 0})
+	adjustment, ok = Adjust(cfg, privileged)
+	require.True(t, ok)
+	for _, m := range adjustment.Mounts {
+		require.NotEqual(t, "/dev/infiniband", m.Destination, "a device file the bind lacks keeps the node's directory")
+	}
+	require.NoError(t, os.Remove(filepath.Join(files, "uverbs0")))
+
+	require.NoError(t, os.Remove(files))
+	require.Empty(t, devMounts(cfg, devIB), "a node that stages no files leaves the container the node's")
+
+	unselected := Container{Namespace: "dranet", Mounts: []Mount{hostSys, devIB}}
+	adjustment, _ = Adjust(cfg, unselected)
+	require.Empty(t, adjustment.Mounts, "only for a container that gets the merged /sys")
 }

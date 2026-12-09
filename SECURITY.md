@@ -129,8 +129,17 @@ read-only, to check that a port's interface exists. Before the plugin adds any o
 overlays, the node agent mounts one, once, in a child process with a private
 mount namespace, to check that the kernel accepts it. On the same nodes, unless
 `nodeAgent.rdmaModules.load` is false, the node agent mounts the node's
-`/lib/modules` read-only and loads the `ib_core` and `ib_uverbs` kernel modules
-where the kernel lacks their `/sys/class` directories; it never unloads them.
+`/lib/modules` read-only and loads the `ib_core`, `ib_uverbs` and `ib_umad`
+kernel modules where the kernel lacks their `/sys/class` directories; it never
+unloads them. There the node agent also uses `CAP_MKNOD` to make the simulated
+RDMA device files, mode 0666 or the profile's `umadMode`, in
+`/var/lib/nvml-mock/dev/infiniband`, on character major 120, which Linux
+reserves for local use; it makes none if the kernel lists a driver on 120. The
+NRI plugin binds that directory read-only, `nosuid`, `nodev`, `noexec` over the
+hostPath `/dev/infiniband` of a container that gets the merged `/sys`. A
+privileged container whose device list has a node file under
+`/dev/infiniband` that the simulation lacks keeps the node's directory, since
+the runtime can't create that file inside the bind.
 
 Inputs come from the operator installing the chart rather than from untrusted
 third parties, so validation is scoped accordingly: chart values are checked

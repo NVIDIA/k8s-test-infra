@@ -7,13 +7,14 @@
 // beside the node's own devices, and a device link for each live simulated
 // port, so a node daemon finds each simulated interface's PCI function while
 // the node's own entries stay the kernel's live ones. It also holds the
-// simulated RDMA devices' class links, which the plugin stacks over the
-// node's /sys/class/infiniband and infiniband_verbs where the kernel has them,
-// and each simulated port's class link into its NIC function's net/<port>,
-// which it stacks over the node's /sys/class/net.
+// simulated RDMA devices' class links and their ports' ib_umad entries,
+// which the plugin stacks over the node's /sys/class/infiniband,
+// infiniband_verbs and infiniband_mad where the kernel has them, and each
+// simulated port's class link into its NIC function's net/<port>, which it
+// stacks over the node's /sys/class/net.
 // A node whose kernel lacks a class gets the module that creates it loaded
-// (ib_core, ib_uverbs), unless the node agent was told not to; a module is
-// never unloaded. The feature, its
+// (ib_core, ib_uverbs, ib_umad), unless the node agent was told not to; a
+// module is never unloaded. The feature, its
 // /readyz component and its Events are named after the overlay (sys-overlay);
 // the directory and the layout package (syslayer) after the layer it stacks.
 // See package syslayer for the layout.
@@ -102,6 +103,7 @@ type Options struct {
 var rdmaModules = []struct{ class, module string }{
 	{syslayer.ClassInfinibandRelPath, "ib_core"},
 	{syslayer.ClassInfinibandVerbsRelPath, "ib_uverbs"},
+	{syslayer.ClassInfinibandMADRelPath, "ib_umad"},
 }
 
 // moduleLoadTimeout bounds one modprobe.
@@ -550,7 +552,9 @@ const arphrdInfiniBand = "32"
 // linkRDMAClasses copies the class links of the simulated RDMA devices and
 // their verbs devices that the NIC tree renders beside the PCI functions
 // (sys/class/infiniband/<device>, sys/class/infiniband_verbs/<uverbsN>),
-// each only once its target is in the layer's devices/. The plugin stacks
+// each only once its target is in the layer's devices/, and ib_umad's class
+// entries as ib renders them (sys/class/infiniband_mad/<umadN|issmN>),
+// directories rather than links. The plugin stacks
 // each class over the node's, where a simulated entry hides the node's own of
 // the same name, as on a cloud VM whose own NIC is mlx5_0: that is noted,
 // with a Warning Event, without degrading the component. A node without a
@@ -581,9 +585,9 @@ func (s *Simulator) linkRDMAClasses(layer string) error {
 }
 
 // renderedClass says whether the NIC tree simulates a device in class, that
-// is, renders a link there. A class file alone, such as
-// infiniband_verbs/abi_version, doesn't count: the node loads a class's module
-// only for a simulated device.
+// is, renders an entry there other than a class file, such as
+// infiniband_verbs/abi_version: the node loads a class's module only for a
+// simulated device.
 func (s *Simulator) renderedClass(class string) (bool, error) {
 	entries, err := os.ReadDir(filepath.Join(s.host.Root, "sys", class))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -706,13 +710,17 @@ func (s *Simulator) linkRDMAClass(layer, class string, classFiles bool) (clashes
 }
 
 // syncRDMAClassEntry puts the rendered entry src of class into the layer at
-// dst and says whether the layer keeps it: a class link always, a class file
-// only with classFiles.
+// dst and says whether the layer keeps it: a class link or an ib_umad entry
+// always, a class file only with classFiles.
 func syncRDMAClassEntry(layer, class string, e fs.DirEntry, src, dst string, classFiles bool) (bool, error) {
 	if e.Type().IsRegular() {
 		if !classFiles {
 			return false, nil
 		}
+		return true, syncEntry(src, dst)
+	}
+	if e.IsDir() {
+		// ib_umad's entries, which have no PCI-side directory to link to.
 		return true, syncEntry(src, dst)
 	}
 	target, err := classTarget(layer, class, src)

@@ -18,6 +18,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/liveports"
+	"github.com/NVIDIA/k8s-test-infra/internal/rdmadev"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/assertions"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/assertions/nvidiasmi"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/assets"
@@ -366,7 +367,11 @@ awk '$5 == "/proc/driver" { print $6 }' /proc/self/mountinfo | grep -q '^ro,' &&
 						ShouldNot(BeEmpty(), "the node agent never listed a live simulated port on %s", node.Container)
 				}
 
+				// #1436: the pods also mount the node's /dev/infiniband, as
+				// dranet and RDMA daemons do.
+				keepNodeRDMADeviceDir(ctx, node.Container)
 				plain := nriHostSysWorkload("nri-merged-sys-plain", node.Name, nriHostSysNearMiss)
+				plain.ReadOnlyHostPaths = append(plain.ReadOnlyHostPaths, nriRDMADeviceDir)
 				plainPod := applyNRIWorkload(ctx, h, plain.Render(), plain.Name)
 				res, err := h.Kube.ExecSh(ctx, plainPod, absent)
 				Expect(err).NotTo(HaveOccurred(),
@@ -381,6 +386,7 @@ awk '$5 == "/proc/driver" { print $6 }' /proc/self/mountinfo | grep -q '^ro,' &&
 
 				for _, optIn := range nriHostSysOptIns {
 					selected := nriHostSysWorkload("nri-merged-sys-"+optIn.name, node.Name, optIn.labels)
+					selected.ReadOnlyHostPaths = append(selected.ReadOnlyHostPaths, nriRDMADeviceDir)
 					selectedPod := applyNRIWorkload(ctx, h, selected.Render(), selected.Name)
 					if !served {
 						res, err := h.Kube.ExecSh(ctx, selectedPod, absent)
@@ -409,6 +415,10 @@ grep -q '^[^ ]* [^ ]* [^ ]* [^ ]* /sys/bus/pci/devices ro,.* - overlay ' /proc/s
 					requireClassNetIntoFunctions(ctx, h, node.Container, selectedPod)
 					requireRecreatedLinkReadable(ctx, h, node.Container, selectedPod)
 					requireRDMAClasses(ctx, h, node.Container, selectedPod)
+					requireRDMADeviceFiles(ctx, h, node.Container, selectedPod, plainPod)
+				}
+				if served {
+					requirePrivilegedRDMADaemon(ctx, h, node.Name, node.Container)
 				}
 			})
 
@@ -1927,7 +1937,9 @@ test "$(cat /sys/class/infiniband_verbs/abi_version)" = 6`)
 		"%s must find each rendered RDMA device and verbs device under /sys/class, and the verbs class's abi_version:\n%s", pod.Pod, res.Combined())
 
 	res, err = runner.Run(ctx, "docker", "exec", container, "sh", "-c",
-		"test -d /sys/class/infiniband && test -d /sys/class/infiniband_verbs && echo has || ls -1 /sys/class")
+		"lack=; for c in infiniband infiniband_verbs infiniband_mad; do "+
+			"[ -n \"$(ls -A "+nriOverlayHostPath+"/sys/class/$c 2>/dev/null)\" ] && [ ! -d /sys/class/$c ] && lack=1; done; "+
+			"[ -z \"$lack\" ] && echo has || ls -1 /sys/class")
 	Expect(err).NotTo(HaveOccurred(), "list the classes of %s: %s", container, res.Combined())
 	if strings.TrimSpace(res.Stdout) == "has" {
 		return
@@ -1938,6 +1950,139 @@ test "$(cat /sys/class/infiniband_verbs/abi_version)" = 6`)
 		"; [ -z \"$m\" ] || { echo \"no read-only mount for:$m\"; exit 1; }")
 	Expect(err).NotTo(HaveOccurred(),
 		"on a node without the RDMA classes, %s must get each of the node's own classes over the class overlay, as a read-only bind or, like class/net, its own overlay:\n%s", pod.Pod, res.Combined())
+}
+
+// nriRDMADeviceDir is where RDMA daemons find the RDMA device files, on the
+// node and in their containers.
+const nriRDMADeviceDir = "/dev/infiniband"
+
+// keepNodeRDMADeviceDir removes, once the spec ends, the empty
+// /dev/infiniband the runtime creates on a node without one when a pod
+// mounts it.
+func keepNodeRDMADeviceDir(ctx context.Context, container string) {
+	GinkgoHelper()
+	res, err := runner.RunQuiet(ctx, "docker", "exec", container, "test", "-e", nriRDMADeviceDir)
+	if err == nil {
+		return
+	}
+	GinkgoWriter.Printf("%s has no %s (%s); removing the one the pods create at the end\n", container, nriRDMADeviceDir, strings.TrimSpace(res.Combined()))
+	DeferCleanup(func(ctx SpecContext) { //nolint:contextcheck // Ginkgo cleanup ctx is intentionally distinct from the outer spec ctx
+		_, _ = runner.RunQuiet(ctx, "docker", "exec", container, "rmdir", nriRDMADeviceDir)
+	})
+}
+
+// rdmaDeviceFilesScript lists the character devices under dir as
+// "<name> <major>:<minor>", one per line, sorted.
+func rdmaDeviceFilesScript(dir string) string {
+	return "cd " + dir + " && for f in *; do [ -c \"$f\" ] && echo \"$f $(stat -c %Hr:%Lr \"$f\")\"; done | LC_ALL=C sort"
+}
+
+// rdmaClassDevsScript lists the dev files of the uverbs, umad and issm
+// entries under classDir as "<name> <major>:<minor>", one per line, sorted.
+func rdmaClassDevsScript(classDir string) string {
+	return "cd " + classDir + ` &&
+for d in infiniband_verbs/uverbs* infiniband_mad/umad* infiniband_mad/issm*; do [ -r "$d/dev" ] && echo "${d##*/} $(cat "$d/dev")"; done | LC_ALL=C sort`
+}
+
+// requireRDMADeviceFiles checks the RDMA device files (#1436). On the node,
+// the agent's dev/infiniband holds a character device for each rendered
+// uverbs, umad and issm entry, numbered as that entry's dev file says, and
+// rdma_cm. A selected pod finds the same devices under the /dev/infiniband
+// it mounts, numbered as its /sys/class says, and a pod that does not opt in
+// finds only the node's own.
+func requireRDMADeviceFiles(ctx context.Context, h *harness.Harness, container string, selected, plain kube.PodRef) {
+	GinkgoHelper()
+	res, err := runner.Run(ctx, "docker", "exec", container, "sh", "-c", rdmaClassDevsScript(nriOverlayHostPath+"/sys/class"))
+	Expect(err).NotTo(HaveOccurred(), "read the rendered RDMA dev files on %s: %s", container, res.Combined())
+	rendered := strings.TrimSpace(res.Stdout)
+	GinkgoWriter.Printf("rendered RDMA dev files on %s:\n%s\n", container, rendered)
+	Expect(rendered).NotTo(BeEmpty(), "a profile with NIC slots must render RDMA dev files on %s", container)
+	for _, line := range strings.Split(rendered, "\n") {
+		Expect(line).To(MatchRegexp(`^\S+ `+strconv.Itoa(rdmadev.Major)+`:\d+$`), "every simulated RDMA device file on %s takes the local-use major %d", container, rdmadev.Major)
+	}
+	res, err = runner.Run(ctx, "docker", "exec", container, "sh", "-c",
+		`sed -n '/^Character/,/^$/p' /proc/devices | grep -q '^ *`+strconv.Itoa(int(rdmadev.Major))+` '`)
+	if err == nil {
+		res, err = runner.Run(ctx, "docker", "exec", container, "sh", "-c", "ls -A "+nriOverlayHostPath+nriRDMADeviceDir)
+		Expect(err).NotTo(HaveOccurred(), "list the RDMA device files on %s: %s", container, res.Combined())
+		Expect(strings.TrimSpace(res.Stdout)).To(BeEmpty(),
+			"the kernel of %s has a driver on major %d, so the agent must stage no RDMA device files", container, rdmadev.Major)
+		return
+	}
+	want := rendered + "\nrdma_cm " + rdmadev.RDMACM.String()
+	want = strings.Join(sortedLines(want), "\n")
+
+	res, err = runner.Run(ctx, "docker", "exec", container, "sh", "-c", rdmaDeviceFilesScript(nriOverlayHostPath+nriRDMADeviceDir))
+	Expect(err).NotTo(HaveOccurred(), "list the RDMA device files on %s: %s", container, res.Combined())
+	GinkgoWriter.Printf("RDMA device files on %s:\n%s", container, res.Stdout)
+	Expect(strings.TrimSpace(res.Stdout)).To(Equal(want),
+		"%s must hold a character device for each rendered RDMA entry, numbered as its dev file says, and rdma_cm", container)
+
+	res, err = h.Kube.ExecSh(ctx, selected, rdmaDeviceFilesScript(nriRDMADeviceDir))
+	Expect(err).NotTo(HaveOccurred(), "list %s in %s: %s", nriRDMADeviceDir, selected.Pod, res.Combined())
+	GinkgoWriter.Printf("%s in %s:\n%s", nriRDMADeviceDir, selected.Pod, res.Stdout)
+	Expect(strings.TrimSpace(res.Stdout)).To(Equal(want),
+		"%s must find the simulated RDMA device files under %s", selected.Pod, nriRDMADeviceDir)
+	res, err = h.Kube.ExecSh(ctx, selected, rdmaClassDevsScript("/sys/class"))
+	Expect(err).NotTo(HaveOccurred(), "read the RDMA dev files in %s: %s", selected.Pod, res.Combined())
+	// A node's own entry in a class the profile doesn't render, such as a
+	// real umad0 on vrnvl72, shows through the merged /sys beside them.
+	Expect(strings.Split(strings.TrimSpace(res.Stdout), "\n")).To(ContainElements(strings.Split(rendered, "\n")),
+		"the dev files %s reads under /sys/class must number its RDMA device files", selected.Pod)
+
+	res, err = runner.Run(ctx, "docker", "exec", container, "sh", "-c", "test ! -d "+nriRDMADeviceDir+" || ls -A "+nriRDMADeviceDir)
+	Expect(err).NotTo(HaveOccurred(), "list %s on %s: %s", nriRDMADeviceDir, container, res.Combined())
+	nodeOwn := strings.Fields(res.Stdout)
+	res, err = h.Kube.ExecSh(ctx, plain, "ls -A "+nriRDMADeviceDir)
+	Expect(err).NotTo(HaveOccurred(), "list %s in %s: %s", nriRDMADeviceDir, plain.Pod, res.Combined())
+	Expect(strings.Fields(res.Stdout)).To(Equal(nodeOwn),
+		"a pod that does not opt in must find only the node's own %s", nriRDMADeviceDir)
+}
+
+// requirePrivilegedRDMADaemon checks a privileged node daemon, as dranet
+// runs. The runtime hands a privileged container each of the node's own
+// device files and creates them after the mounts (#1436). Where the
+// simulation has a file of each name, the daemon starts and finds the
+// simulated files. Where it lacks one, made here, the daemon would fail in
+// the read-only bind, so it starts with the node's own files instead.
+func requirePrivilegedRDMADaemon(ctx context.Context, h *harness.Harness, node, container string) {
+	GinkgoHelper()
+	staged := nriOverlayHostPath + nriRDMADeviceDir
+	// A kernel with a driver on major 120 gets no staged files at all.
+	res, err := runner.Run(ctx, "docker", "exec", container, "sh", "-c", "{ [ -c "+staged+"/rdma_cm ] || echo '(no staged rdma_cm)'; } && test ! -d "+nriRDMADeviceDir+" || { cd "+nriRDMADeviceDir+
+		` && for f in *; do [ -c "$f" ] && [ ! -e "`+staged+`/$f" ] && echo "$f"; done; true; }`)
+	Expect(err).NotTo(HaveOccurred(), "list the node's own RDMA device files on %s: %s", container, res.Combined())
+	if lacking := strings.TrimSpace(res.Stdout); lacking == "" {
+		spec := nriHostSysWorkload("nri-merged-sys-privileged", node, map[string]string{nriHostSysLabel: "true"})
+		spec.ReadOnlyHostPaths = append(spec.ReadOnlyHostPaths, nriRDMADeviceDir)
+		spec.Privileged = true
+		pod := applyNRIWorkload(ctx, h, spec.Render(), spec.Name)
+		res, err = h.Kube.ExecSh(ctx, pod, `[ "$(stat -c %Hr:%Lr `+nriRDMADeviceDir+`/rdma_cm)" = `+rdmadev.RDMACM.String()+` ]`)
+		Expect(err).NotTo(HaveOccurred(), "a privileged node daemon must find the simulated RDMA device files:\n%s", res.Combined())
+	} else {
+		GinkgoWriter.Printf("not checking a privileged daemon with the simulated files on %s, which has RDMA device files the simulation lacks:\n%s\n", container, lacking)
+	}
+
+	const nodeOnly = nriRDMADeviceDir + "/umad63"
+	res, err = runner.Run(ctx, "docker", "exec", container, "sh", "-c", "mkdir -p "+nriRDMADeviceDir+" && mknod "+nodeOnly+" c 231 63")
+	Expect(err).NotTo(HaveOccurred(), "make %s on %s: %s", nodeOnly, container, res.Combined())
+	DeferCleanup(func(ctx SpecContext) { //nolint:contextcheck // Ginkgo cleanup ctx is intentionally distinct from the outer spec ctx
+		_, _ = runner.RunQuiet(ctx, "docker", "exec", container, "rm", "-f", nodeOnly)
+	})
+	spec := nriHostSysWorkload("nri-merged-sys-privileged-node", node, map[string]string{nriHostSysLabel: "true"})
+	spec.ReadOnlyHostPaths = append(spec.ReadOnlyHostPaths, nriRDMADeviceDir)
+	spec.Privileged = true
+	pod := applyNRIWorkload(ctx, h, spec.Render(), spec.Name)
+	res, err = h.Kube.ExecSh(ctx, pod, "test -c "+nodeOnly)
+	Expect(err).NotTo(HaveOccurred(),
+		"a privileged node daemon whose spec lists a device file the simulation lacks must start with the node's own files:\n%s", res.Combined())
+}
+
+// sortedLines splits s into lines and sorts them.
+func sortedLines(s string) []string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	slices.Sort(lines)
+	return lines
 }
 
 // nodeLivePorts reads the node agent's live-ports file on a Kind node.

@@ -20,6 +20,8 @@
 //	class/infiniband_verbs/<uverbsN>  their verbs devices' class links, likewise, over
 //	                             /sys/class/infiniband_verbs where the node has one,
 //	                             and its abi_version where it has none
+//	class/infiniband_mad/<umadN|issmN>  ib_umad's class entries, as ib renders them,
+//	                             over /sys/class/infiniband_mad where the node has one
 //	class/                       over /sys/class itself where the node lacks an RDMA
 //	                             class the layer has entries in, with each of the
 //	                             node's own classes bound back
@@ -74,6 +76,10 @@ const (
 	// devices. ib_uverbs creates the node's, so it is stacked only where
 	// the node has that directory too.
 	ClassInfinibandVerbsRelPath = "class/infiniband_verbs"
+	// ClassInfinibandMADRelPath holds ib_umad's class entries of the
+	// simulated devices' ports, umadN and issmN, which dranet reads to find
+	// their device files. ib_umad creates the node's.
+	ClassInfinibandMADRelPath = "class/infiniband_mad"
 	// ClassNetRelPath holds a class link per simulated port into its NIC
 	// function's net/<port>, as the kernel links a physical NIC's netdev, so
 	// a consumer that reads the PCI function from the link's target, such as
@@ -94,8 +100,8 @@ const (
 )
 
 // RDMAClasses are the RDMA class directories the layer adds to, each stacked
-// over the node's only where the node has it.
-var RDMAClasses = []string{ClassInfinibandRelPath, ClassInfinibandVerbsRelPath}
+// over the node's where the node has it.
+var RDMAClasses = []string{ClassInfinibandRelPath, ClassInfinibandVerbsRelPath, ClassInfinibandMADRelPath}
 
 // maxPortName is the longest interface name the kernel takes: IFNAMSIZ less
 // the terminating NUL.

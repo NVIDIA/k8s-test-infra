@@ -22,6 +22,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 	"github.com/NVIDIA/k8s-test-infra/internal/nicsysfs"
+	"github.com/NVIDIA/k8s-test-infra/internal/rdmadev"
 )
 
 // On a node whose RDMA devices come from its NIC slots (State.RDMASource),
@@ -65,9 +66,11 @@ func (s *Simulator) stageNICSlots(state *agent.State) error {
 	if !simulating {
 		devices = nil
 	}
-	if err := sysfs.RenderNICClasses(root, devices, umadOf(state.NICs.RDMA)); err != nil {
+	umad := umadOf(state.NICs.RDMA)
+	if err := sysfs.RenderNICClasses(root, devices, umad); err != nil {
 		return fmt.Errorf("render RDMA device classes: %w", err)
 	}
+	s.deviceFiles(root, devices, umad)
 	// The legacy tree goes; its root shows this node's instead.
 	if err := stageCompatLinks(s.host); err != nil {
 		return err
@@ -107,6 +110,7 @@ func (s *Simulator) leaveNICSlots() error {
 	h := s.host
 	s.sweep.Store(nil)
 	s.reason.Store(nil)
+	s.filesReason.Store(nil)
 	errs := []error{
 		sysfs.ClearNICClasses(h.Root),
 		fsutil.Remove(h.RootPath(ibroot.File)),
@@ -187,12 +191,57 @@ func (s *Simulator) reportPlaced(err error, placed, total int) {
 }
 
 // Reason says why the node shows fewer RDMA devices than its state declares,
-// or nothing.
+// and why it lacks some of their device files, or nothing.
 func (s *Simulator) Reason() string {
-	if r := s.reason.Load(); r != nil {
-		return *r
+	var reasons []string
+	for _, r := range []*string{s.reason.Load(), s.filesReason.Load()} {
+		if r != nil && *r != "" {
+			reasons = append(reasons, *r)
+		}
 	}
-	return ""
+	return strings.Join(reasons, "; ")
+}
+
+// deviceFiles stages the RDMA device files of devices, or, on a node that
+// simulates none, clears the reason it would give for lacking them.
+func (s *Simulator) deviceFiles(root string, devices []sysfs.ClassDevice, umad sysfs.UMAD) {
+	if len(devices) == 0 {
+		s.reportDeviceFiles("")
+		return
+	}
+	s.stageDeviceFiles(root, devices, umad)
+}
+
+// stageDeviceFiles makes the RDMA device files of devices, which fail open:
+// a node without them still simulates its RDMA devices, and a pod that
+// requests one gets no device files. They take rdmadev.Major, so a kernel
+// that already has a driver on it, or whose /proc/devices can't be read to
+// tell, gets none, since a file could open that driver's device.
+func (s *Simulator) stageDeviceFiles(root string, devices []sysfs.ClassDevice, umad sysfs.UMAD) {
+	mknod := s.opts.Mknod
+	if mknod == nil {
+		mknod = rdmadev.Mknod
+	}
+	why := ""
+	procDevices, err := os.ReadFile(s.host.ProcPath("devices"))
+	switch {
+	case err != nil:
+		mknod, why = nil, fmt.Sprintf("no RDMA device files: cannot tell whether the kernel uses character major %d: %v", rdmadev.Major, err)
+	case rdmadev.InUse(procDevices, rdmadev.Major):
+		mknod, why = nil, fmt.Sprintf("no RDMA device files: the kernel has a character driver on major %d, which they would take", rdmadev.Major)
+	}
+	if err := sysfs.StageDeviceFiles(root, devices, umad, mknod); err != nil {
+		why = "some RDMA device files are missing: " + err.Error()
+	}
+	s.reportDeviceFiles(why)
+}
+
+// reportDeviceFiles logs, and keeps for /readyz, why the node lacks some of
+// its RDMA device files, once per change.
+func (s *Simulator) reportDeviceFiles(why string) {
+	if prev := s.filesReason.Swap(&why); (prev == nil || *prev != why) && why != "" {
+		zap.L().Warn(why)
+	}
 }
 
 // umadOf is what ib_umad shows under the node's RDMA software settings. A

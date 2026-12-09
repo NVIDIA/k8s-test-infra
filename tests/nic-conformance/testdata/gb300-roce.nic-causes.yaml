@@ -14,6 +14,9 @@
 # lag/mpesw.c requires switchdev). The declaration describes the ASIC before
 # that: each PF with its own RDMA device and port.
 
+- match: '^(uverbs|mad)\.(dev|devnode) '
+  cause: by design
+  note: Mokka numbers its RDMA device files on major 120, which Linux reserves for local use, so a pod never opens a node's own RDMA device; the minors keep the kernel's layout
 - match: '^\S+ \S+/(0000|0002|0010|0012):03:00\.4(/|$)'
   cause: by design
   note: a VF that cluster software enabled on PF0; VFs aren't declared

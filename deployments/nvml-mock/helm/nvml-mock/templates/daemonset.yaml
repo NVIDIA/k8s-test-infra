@@ -474,7 +474,7 @@ spec:
             {{- end }}
             {{- if $rdmaModules }}
             # The node's kernel modules, at the path modprobe reads, for
-            # ib_core and ib_uverbs on a node without RDMA hardware.
+            # ib_core, ib_uverbs and ib_umad on a node without RDMA hardware.
             - name: kernel-modules
               mountPath: /lib/modules
               readOnly: true

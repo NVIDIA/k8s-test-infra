@@ -290,6 +290,7 @@ mounts: the simulated root complexes and their functions beside the host's own
 devices under `devices`, their lookup links under `bus/pci/devices`, and the
 driver directories their `driver` links point to under `bus/pci/drivers`, the
 simulated RDMA devices under `class/infiniband` and `class/infiniband_verbs`,
+their ports' `umadN` and `issmN` under `class/infiniband_mad`,
 and, under `class/net`, each simulated port linked into its NIC function. The
 host's own entries are still the kernel's; see the limitations below for the
 ones the overlay can leave stale.
@@ -309,6 +310,7 @@ the node's own `/sys`. Such a container keeps the node's `/sys` and still gets
 | Overlay, one per simulated port | `devices/virtual/net/<port>` | The kernel's entry for the port plus a `device` link to its NIC function |
 | Overlay, where the node's kernel has one | `class/infiniband` | The simulated RDMA devices beside the node's own. A simulated device named like one of the node's, such as `mlx5_0` on a node with its own ConnectX, takes its place |
 | Overlay, where the node's kernel has one | `class/infiniband_verbs` | The simulated verbs devices (`uverbsN`) beside the node's own, the same way; `abi_version` stays the kernel's |
+| Overlay, where the node's kernel has one | `class/infiniband_mad` | The simulated ports' `umadN` and `issmN` beside the node's own, the same way, each with the `dev` file of its [device file](#rdma-device-files); `abi_version` stays the kernel's |
 | Overlay, where the node's kernel lacks an RDMA class the simulated devices need | `class` | The simulated RDMA classes the node lacks, with their class files such as `infiniband_verbs/abi_version`, beside the node's own classes |
 | Bind, one per class of the node, with the `class` overlay only | `class/<class>`, such as `class/net` and `class/block` | The node's own classes, live, so none of their entries goes stale behind the `class` overlay. A class that gets an overlay of its own, such as `class/net` where the node has simulated ports, gets no bind: the runtime takes one mount per destination |
 | Overlay, where the node has simulated ports | `class/net` | Each simulated port as a link into its NIC function, `../../devices/<root complex>/…/<function>/net/<port>`, as on a physical NIC, in place of the kernel's link into `devices/virtual/net`. Files read through it are the simulated netdev's static ones, such as `address`, `phys_port_name` and an `operstate` of `up`, with no `ifindex`; netlink and `devices/virtual/net/<port>` show the live link. The node's own links, `bonding_masters` and links created after the container started show through below |
@@ -318,7 +320,7 @@ entry named like one of them, which the node agent avoids by moving the
 simulated PCI domain, stays merged with it. The number of mounts per hostPath
 `/sys` is 1 for `devices`, one per entry of the node's `/sys/devices`, one per
 live simulated port, 2 for `bus/pci`, 1 for `class/net` where the node has
-simulated ports, and up to 2 for the RDMA classes, or, on a node that lacks
+simulated ports, and up to 3 for the RDMA classes, or, on a node that lacks
 one of them, 1 for `class` plus one per other class of the node (36 besides
 `net` on Docker Desktop). The
 node's entries include its PCI root complexes, each perf PMU, and `platform`,
@@ -336,9 +338,9 @@ container.
 
 Each class overlay needs the node's class directory as its mount point, which
 exists only once the kernel has loaded `ib_core` (`ib_uverbs` for
-`infiniband_verbs`), and sysfs takes no new directories. A Linux node without
-RDMA hardware, such as a cloud VM, has neither, so the node agent loads both
-modules before it reports ready, from the node's `/lib/modules`, which the
+`infiniband_verbs`, `ib_umad` for `infiniband_mad`), and sysfs takes no new
+directories. A Linux node without RDMA hardware, such as a cloud VM, has
+none of them, so the node agent loads the modules before it reports ready, from the node's `/lib/modules`, which the
 chart mounts read-only into its container. It never unloads them: they stay
 loaded after Mokka is uninstalled. Set `nodeAgent.rdmaModules.load=false` to
 leave the node's modules alone. A container created before the modules were
@@ -353,7 +355,44 @@ binds each of the node's own classes back over that overlay, as for
 of each class the node lacks into the layer, such as
 `infiniband_verbs/abi_version`, without which libibverbs lists no device;
 where the node has the class, they stay the kernel's.
-`class/infiniband_mad` stays the node's.
+
+#### RDMA device files
+
+A selected container that also mounts the node's `/dev/infiniband` through a
+hostPath, as dranet does, gets the node agent's
+[RDMA device files](node-daemon.md#rdma-device-files) there instead: a
+read-only bind of `/var/lib/nvml-mock/dev/infiniband`, on a node whose RDMA
+devices come from its NIC slots. A DRA driver finds a device's files through
+the merged `/sys/class`, stats them under `/dev/infiniband`, and hands the
+pod their numbers; the runtime then creates the pod's own device nodes, so
+the node needs none. The pod gets exactly the requested device's `uverbsN`,
+`umadN` and `issmN`, and `rdma_cm`. A pod that claims `mlx5_1` through dranet
+v1.5.0 on the `gb300` profile:
+
+```console
+$ kubectl exec rdma-claim -- ls -l /dev/infiniband
+total 0
+crw-rw-rw-    1 root     root      120,  65 Dec  9 09:12 issm1
+crw-rw-rw-    1 root     root      120, 128 Dec  9 09:12 rdma_cm
+crw-rw-rw-    1 root     root      120,   1 Dec  9 09:12 umad1
+crw-rw-rw-    1 root     root      120, 193 Dec  9 09:12 uverbs1
+```
+
+The container sees the simulated files only, not the node's own. A simulated
+class entry wins a name clash in the merged `/sys`, so on a node with its own
+RDMA device, such as a cloud VM whose own NIC is `mlx5_0` with `uverbs0`, the
+node's `/dev/infiniband/uverbs0` would otherwise be handed to a pod that
+requested the simulated `mlx5_0`. The bind needs the merged `/sys`, and
+skips a mount shared with the node.
+
+A privileged container's spec lists each of the node's own files under
+`/dev/infiniband`, and the runtime creates them after the mounts. A file the
+simulation also has is left as it is. A file it lacks, such as a real `umad0`
+where the profile renders no MAD class, can't be made in the read-only bind
+and would fail the container. NRI can't remove it from the spec either:
+containerd/nri v0.12.5 drops a plugin's removal of a device the runtime put
+there itself. So that container gets no bind and keeps the node's files, and
+the plugin logs a warning naming them.
 
 The per-port mounts follow the live ports the node agent lists. The plugin
 adds a port's mount only while the port's interface exists on the node,
@@ -467,6 +506,11 @@ Limitations:
   The read-only options cover the binds themselves, not mounts the node has
   under the entries they bind, such as a `tmpfs`: those keep the node's own
   options, even where the container's `/sys` mount sets `recursiveReadOnly`.
+- The RDMA device files are bound as a directory, so a file the agent makes
+  later shows in a running container. The agent removes the directory when it
+  stops and makes it again when it starts, so a container created before an
+  agent restart sees an empty `/dev/infiniband` until it restarts. A pod that
+  requests an RDMA device meanwhile gets no device files.
 - `helm uninstall` leaves the layer in `/var/lib/nvml-mock/sys-layer`, like
   the agent's other files there.
 
