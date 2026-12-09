@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  node-agent: on a profile with NIC slots, a PCI domain the host already uses, such as 0000, renders as a free one where one fits, so the simulated devices don't hide the host's; NVML, DRA and interface names follow the move, which /readyz (pci-domains) and Events report.
-time: 2026-12-02T19:00:00Z
-custom:
-  Issue: "1470"

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  node-agent: a container that sets `NVIDIA_VISIBLE_DEVICES=none` on a node where the agent sets up the container runtime starts, with no GPU, instead of failing with "unresolvable CDI devices nvidia.com/gpu=none".
-time: 2026-12-02T21:37:53Z
-custom:
-  Issue: "1495"

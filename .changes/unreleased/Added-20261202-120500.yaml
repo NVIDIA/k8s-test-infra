@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  node-agent: on a profile with NIC slots, each scale-out Ethernet port has a stand-in leaf switch as its LLDP neighbor, listed by an lldpd 1.0.18 in the node's network namespace on /run/nvml-mock/lldpd/lldpd.socket; an lldp component of /readyz reports it.
-time: 2026-12-02T19:05:00Z
-custom:
-  Issue: "1447"

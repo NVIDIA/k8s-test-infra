@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  node-agent: on a profile with NIC slots, such as gb300 and vrnvl72, the PCI tree lists each NIC function with its IDs, class, NUMA node and driver. A NIC declaration whose devices name another NUMA node than the GPU in their root complex is rejected.
-time: 2026-12-02T18:28:10Z
-custom:
-  Issue: "1430"

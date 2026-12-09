@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  nvml-mock: on `b200` and `l40s`, `nvidia-smi topo -m` prints `SYS` instead of `PIX` between GPUs on different NUMA nodes, matching `nvmlDeviceGetTopologyCommonAncestor`.
-time: 2026-12-07T23:17:36Z
-custom:
-  Issue: "1433"

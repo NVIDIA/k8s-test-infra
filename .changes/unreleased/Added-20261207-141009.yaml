@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  mokka-capture: `collect network` also records LLDP neighbours and frames, `rdma_topo` output (or the PCI sysfs it reads), every VPD keyword and the host verbs stack. The pinned `rdma_topo` is downloaded on your machine, or read from the new `-rdma-topo` flag. `scrub` covers the new files.
-time: 2026-12-07T21:10:09Z
-custom:
-  Issue: "1543"
