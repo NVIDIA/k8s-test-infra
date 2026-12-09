@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -185,12 +186,45 @@ func TestLLDPDCommandLine(t *testing.T) {
 	require.Equal(t, []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}, cmd.Env)
 }
 
-// The running lldpd moves onto new ports through lldpcli with the same
-// written-out list -I gives at start, never a wildcard.
+// The running lldpd takes on new ports through lldpcli on its socket, with
+// the same written-out list -I gives at start, never a wildcard.
 func TestLLDPDInterfacePatternAtRuntime(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, []string{"configure", "system", "interface", "pattern", "a,b"},
-		setInterfacesArgs([]string{"a", "b"}))
+	l := testLLDPD(t)
+	_, err := l.Start(t.Context(), []string{"a"})
+	require.NoError(t, err)
+	defer l.Stop()
+	args := filepath.Join(t.TempDir(), "args")
+	l.cli = standInLLDPCLI(t, `printf '%s\n' "$@" > `+args)
+
+	require.NoError(t, l.SetInterfaces(t.Context(), []string{"a", "b"}))
+	got, err := os.ReadFile(args)
+	require.NoError(t, err)
+	require.Equal(t, []string{"-u", l.opts.Socket, "configure", "system", "interface", "pattern", "a,b"},
+		strings.Fields(string(got)))
+}
+
+// lldpcli's own message comes with its failure, so a log line says why
+// lldpd refused, not only lldpcli's exit status.
+func TestLLDPCLIFailureNamesItsMessage(t *testing.T) {
+	t.Parallel()
+	l := testLLDPD(t)
+	_, err := l.Start(t.Context(), []string{"a"})
+	require.NoError(t, err)
+	defer l.Stop()
+	l.cli = standInLLDPCLI(t, `echo "unable to connect to socket" >&2; exit 1`)
+
+	err = l.SetInterfaces(t.Context(), []string{"a", "b"})
+	require.ErrorContains(t, err, "exit status 1")
+	require.ErrorContains(t, err, "unable to connect to socket")
+}
+
+// standInLLDPCLI writes a script that runs body in place of lldpcli.
+func standInLLDPCLI(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "lldpcli")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755))
+	return path
 }
 
 // An lldpd that isn't running has no pattern to change: the caller starts
