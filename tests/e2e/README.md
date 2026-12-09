@@ -64,7 +64,7 @@ CI uses scenario labels to split the suite into parallel jobs.
 entirely as exclusions:
 
 ```make
-E2E_DEFAULT_LABEL_FILTER ?= !dra && !gpu-operator && !multi-node && !nri && !nfd && !network-operator && !numa && !mig && !dra-compute-domain && !vgpu
+E2E_DEFAULT_LABEL_FILTER ?= !dra && !gpu-operator && !multi-node && !nri && !nfd && !network-operator && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok
 ```
 
 The filter is phrased that way because the standalone scenario has no scenario
@@ -153,7 +153,7 @@ make e2e E2E_PROFILES=a100
 make e2e E2E_PROFILES="a100 h100"
 
 # A subset of standalone checks.
-make e2e E2E_GINKGO_FLAGS='--label-filter="(nvidia-smi || nvlink) && !dra && !gpu-operator && !multi-node && !nri && !nfd && !network-operator && !mig && !dra-compute-domain && !vgpu"'
+make e2e E2E_GINKGO_FLAGS='--label-filter="(nvidia-smi || nvlink) && !dra && !gpu-operator && !multi-node && !nri && !nfd && !network-operator && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok"'
 
 # Against an image Tilt deployed under a different ref.
 make e2e E2E_IMAGE=ghcr.io/nvidia/nvml-mock:tilt-<digest>
@@ -293,7 +293,7 @@ runtime-override TTL waits (30s).
 
 ```bash
 make e2e E2E_PROFILES=h100 E2E_GINKGO_FLAGS='--label-filter="failure-injection"'
-make e2e E2E_GINKGO_FLAGS='--label-filter="(nvidia-smi || nvlink) && !dra && !gpu-operator && !multi-node && !nri && !nfd && !network-operator && !mig && !dra-compute-domain && !vgpu"'
+make e2e E2E_GINKGO_FLAGS='--label-filter="(nvidia-smi || nvlink) && !dra && !gpu-operator && !multi-node && !nri && !nfd && !network-operator && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok"'
 make e2e E2E_GINKGO_FLAGS='--label-filter="gb200 && ibping"'
 make e2e E2E_GINKGO_FLAGS='--label-filter="nri && nri-cdi-suppression"'
 ```
@@ -322,9 +322,10 @@ cluster, loads the image onto the nodes, and rolls it out with
 `tilt ci -- --nvmlmock-image="$E2E_IMAGE"`. Using an artifact rather than a
 registry keeps this working on fork pull requests with no credentials.
 
-The scenario jobs run in parallel: `e2e`, `e2e-dra`, `e2e-compute-domain`,
-`e2e-gpu-operator`, `e2e-multi-node`, `e2e-nri`, `e2e-nfd`,
-`e2e-network-operator`, `e2e-mig` and `e2e-vgpu`. Each runs one GPU profile per
+The scenario jobs run in parallel: `e2e`, `e2e-kwok`, `e2e-dra`,
+`e2e-compute-domain`, `e2e-gpu-operator`, `e2e-multi-node`, `e2e-nri`,
+`e2e-nfd`, `e2e-network-operator`, `e2e-numa`, `e2e-mig`, `e2e-vgpu` and
+`e2e-cc`. Each runs one GPU profile per
 matrix entry, with `fail-fast: false` so one profile's failure does not cancel
 the others. `e2e-nfd` and `e2e-vgpu` are pinned to `a100`,
 `e2e-network-operator` runs `gb300` and `vrnvl72`, and `e2e-mig` runs `h100` and `b200`; `e2e-multi-node` has
