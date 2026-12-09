@@ -361,6 +361,9 @@ awk '$5 == "/proc/driver" { print $6 }' /proc/self/mountinfo | grep -q '^ro,' &&
 				res, err = h.Kube.ExecSh(ctx, plainPod, `ls -1 /sys/bus/pci/devices`)
 				Expect(err).NotTo(HaveOccurred(), "list the node's own PCI functions:\n%s", res.Combined())
 				hostFunctions := strings.Fields(res.Stdout)
+				res, err = h.Kube.ExecSh(ctx, plainPod, `ls -1 /sys/devices`)
+				Expect(err).NotTo(HaveOccurred(), "list the node's own /sys/devices:\n%s", res.Combined())
+				hostDevices := strings.Fields(res.Stdout)
 
 				for _, optIn := range nriHostSysOptIns {
 					selected := nriHostSysWorkload("nri-merged-sys-"+optIn.name, node.Name, optIn.labels)
@@ -382,6 +385,14 @@ grep -q '^[^ ]* [^ ]* [^ ]* [^ ]* /sys/bus/pci/devices ro,.* - overlay ' /proc/s
 						Expect(err).NotTo(HaveOccurred(),
 							"a %s pod must still find every one of the node's own PCI functions:\n%s", optIn.name, res.Combined())
 					}
+					// #1532: each of the node's own entries is bound back
+					// live, so none goes stale behind the overlay.
+					res, err = h.Kube.ExecSh(ctx, selectedPod, "m=; for e in "+strings.Join(hostDevices, " ")+
+						"; do grep -q \"^[^ ]* [^ ]* [^ ]* [^ ]* /sys/devices/$e ro,.* - sysfs \" /proc/self/mountinfo || m=\"$m $e\"; done"+
+						"; [ -z \"$m\" ] || { echo \"no read-only sysfs bind for:$m\"; exit 1; }")
+					Expect(err).NotTo(HaveOccurred(),
+						"a %s pod must get each of the node's /sys/devices entries as its own read-only bind:\n%s", optIn.name, res.Combined())
+					requireRecreatedLinkReadable(ctx, h, node.Container, selectedPod)
 				}
 			})
 
@@ -1779,4 +1790,29 @@ func indexOfGPUUUID(uuids []string, uuid string) int {
 		}
 	}
 	return -1
+}
+
+// requireRecreatedLinkReadable deletes a link on the node and creates it
+// again under the same name, and checks that pod reads the new one's ifindex,
+// not "stale file handle".
+func requireRecreatedLinkReadable(ctx context.Context, h *harness.Harness, container string, pod kube.PodRef) {
+	GinkgoHelper()
+	const link = "mokka-e2e-d0"
+	ifindex := "/sys/devices/virtual/net/" + link + "/ifindex"
+	DeferCleanup(func(ctx SpecContext) { //nolint:contextcheck // Ginkgo cleanup ctx is intentionally distinct from the outer spec ctx
+		_, _ = runner.RunQuiet(ctx, "docker", "exec", container, "ip", "link", "del", link) // best effort
+	})
+	const rounds = 2
+	seen := make([]string, 0, rounds)
+	for range rounds {
+		res, err := runner.Run(ctx, "docker", "exec", container, "sh", "-c",
+			"ip link del "+link+" 2>/dev/null; ip link add "+link+" type dummy && cat /sys/class/net/"+link+"/ifindex")
+		Expect(err).NotTo(HaveOccurred(), "create %s on the node: %s", link, res.Combined())
+		want := strings.TrimSpace(res.Stdout)
+		res, err = h.Kube.ExecSh(ctx, pod, "cat "+ifindex)
+		Expect(err).NotTo(HaveOccurred(), "read %s in %s:\n%s", ifindex, pod.Pod, res.Combined())
+		Expect(strings.TrimSpace(res.Stdout)).To(Equal(want), "%s must read the node's current %s", pod.Pod, link)
+		seen = append(seen, want)
+	}
+	Expect(seen[0]).NotTo(Equal(seen[1]), "the second %s is a new link", link)
 }

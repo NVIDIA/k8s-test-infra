@@ -44,7 +44,9 @@ const (
 	ReadyName = "ready"
 	// DevicesRelPath is stacked over /sys/devices.
 	DevicesRelPath = "devices"
-	// VirtualRelPath is the kernel's own virtual devices, bound back as they are.
+	// VirtualRelPath is the kernel's own virtual devices, bound back as they
+	// are, like every other entry of the node's /sys/devices the layer does
+	// not have.
 	VirtualRelPath = "devices/virtual"
 	// NetRelPath holds a directory per live simulated port.
 	NetRelPath = "devices/virtual/net"
@@ -64,10 +66,6 @@ const (
 	ClassInfinibandVerbsRelPath = "class/infiniband_verbs"
 	// DeviceLinkName is the link a port's directory holds.
 	DeviceLinkName = "device"
-	// SystemNodeRelPath is the node's NUMA tree, bound back over the devices
-	// overlay as it is: the node agent's NUMA simulator mounts its own tree
-	// there, and an overlay does not show a lower layer's submounts.
-	SystemNodeRelPath = "devices/system/node"
 	// BootIDRelPath is the node's boot ID below /proc. The kernel does not
 	// namespace it, so every container reads the node's.
 	BootIDRelPath = "sys/kernel/random/boot_id"

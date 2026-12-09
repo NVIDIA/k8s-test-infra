@@ -97,9 +97,9 @@ type Config struct {
 	// The plugin serves the merged /sys only from a layer the node agent
 	// marked ready in the current boot.
 	BootIDPath string
-	// OwnSysfsPath is the plugin's own /sys. Its devices/system is not
-	// namespaced, so it says whether the node's kernel has a NUMA tree to
-	// bind back over the merged /sys; a kernel built without NUMA has none.
+	// OwnSysfsPath is the plugin's own /sys. The top-level entries of its
+	// devices are the node's, which sysfs does not namespace, so it lists
+	// the entries to bind back over the merged /sys.
 	// Its class/infiniband and class/infiniband_verbs exist whenever the
 	// node's do, which says whether each RDMA class can be stacked.
 	OwnSysfsPath string
