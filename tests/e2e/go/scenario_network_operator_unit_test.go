@@ -18,7 +18,7 @@ func TestNetworkOperatorNodeFeatureCountsMatchedNICFunctions(t *testing.T) {
 	t.Parallel()
 	// The shape NFD's worker publishes: pci.device elements carry IDs and
 	// class, never an address.
-	raw := `{"spec":{"labels":{"pci-10de.present":"true"},"features":{"instances":{"pci.device":{"elements":[
+	raw := `{"spec":{"labels":{"feature.node.kubernetes.io/pci-10de.present":"true","pci-10de.present":"true"},"features":{"instances":{"pci.device":{"elements":[
 		{"attributes":{"vendor":"15b3","class":"0207","device":"1023"}},
 		{"attributes":{"vendor":"15b3","class":"0207","device":"1023"}},
 		{"attributes":{"vendor":"15b3","class":"0200","device":"a2dc"}},
@@ -34,7 +34,7 @@ func TestNetworkOperatorNodeFeatureCountsMatchedNICFunctions(t *testing.T) {
 		{Class: "0207", Device: "1023"}: 2,
 		{Class: "0200", Device: "a2dc"}: 1,
 	}, nf.nicFunctions())
-	require.Equal(t, "true", nf.Spec.Labels["pci-10de.present"])
+	require.Equal(t, "true", nf.Spec.Labels["feature.node.kubernetes.io/pci-10de.present"])
 	require.Empty(t, nodeFeature{}.nicFunctions(), "a NodeFeature without pci.device")
 }
 

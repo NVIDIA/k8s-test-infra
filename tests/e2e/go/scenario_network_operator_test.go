@@ -171,6 +171,9 @@ var _ = Describe("Network Operator NFD on simulated NICs", Label("network-operat
 
 	It("does not take pci-15b3.present from a feature file", Label("network-operator-nfd"), func(ctx SpecContext) {
 		labels := networkOperatorNodeFeature(ctx, h, node).Spec.Labels
+		// Mokka's feature file gives pci-10de.present here, so the object holds
+		// feature-file labels and the absence below means something.
+		Expect(labels).To(HaveKey(pciVendorLabel), "the NodeFeature of %s lacks the feature-file label %s", node, pciVendorLabel)
 		Expect(labels).NotTo(HaveKey(nicVendorFeature), "a feature file on %s sets %s", node, nicVendorFeature)
 		Expect(labels).NotTo(HaveKey(nicVendorLabel), "a feature file on %s sets %s", node, nicVendorLabel)
 	})
