@@ -829,3 +829,105 @@ test("real Octokit HTTP transport admits only the exact conflict label", async (
   }
   assert.equal(requests.length, 2, "rejected labels must not make an HTTP request");
 });
+
+// Serves several open PRs over real Octokit HTTP. A branch absent from `branches` answers 404.
+async function scanHttpClient(pulls, branches = { main: BASE }) {
+  const { getOctokit } = await import("@actions/github");
+  const byNumber = new Map(pulls.map((pr) => [pr.number, pr]));
+  const labels = new Map(pulls.map((pr) => [pr.number, new Set(["maintainer/custom"])]));
+  const requests = [];
+  const octokit = getOctokit("contract-test-token", {
+    baseUrl: "https://github-api.example.test",
+    request: {
+      fetch: async (url, options) => {
+        const pathname = new globalThis.URL(url).pathname;
+        const body = options.body === undefined ? null : JSON.parse(options.body);
+        requests.push({ method: options.method, pathname, body });
+        const repoPath = "/repos/NVIDIA/k8s-test-infra";
+        let status = 200;
+        let data;
+        if (pathname === "/graphql") {
+          const pr = byNumber.get(body.variables.number);
+          data = { data: { repository: { pullRequest: {
+            number: pr.number, id: `PR_node_${pr.number}`, state: "OPEN", isDraft: false,
+            headRefOid: HEAD, baseRefName: pr.baseBranch, baseRefOid: BASE,
+            baseRef: { name: pr.baseBranch, target: { oid: BASE } },
+            mergeable: "CONFLICTING", autoMergeRequest: null,
+            ...pr.graph,
+          } } } };
+        } else if (pathname === `${repoPath}/pulls`) {
+          data = pulls.map((pr) => ({ number: pr.number }));
+        } else if (pathname.startsWith(`${repoPath}/pulls/`)) {
+          const pr = byNumber.get(Number(pathname.split("/").at(-1)));
+          data = {
+            number: pr.number, node_id: `PR_node_${pr.number}`, title: "feat: conflict scan",
+            body: "", draft: false, state: "open", user: { login: "contributor" },
+            head: { sha: HEAD },
+            base: { ref: pr.baseBranch, repo: { owner: { login: "NVIDIA" }, name: "k8s-test-infra" } },
+          };
+        } else if (pathname.startsWith(`${repoPath}/branches/`)) {
+          const name = decodeURIComponent(pathname.slice(`${repoPath}/branches/`.length));
+          if (branches[name] === undefined) {
+            status = 404;
+            data = { message: "Branch not found" };
+          } else {
+            data = { name, commit: { sha: branches[name] } };
+          }
+        } else {
+          const match = pathname.match(/^\/repos\/NVIDIA\/k8s-test-infra\/issues\/([0-9]+)\/labels/);
+          assert.ok(match, pathname);
+          const current = labels.get(Number(match[1]));
+          if (options.method === "POST") body.labels.forEach((label) => current.add(label));
+          if (options.method === "DELETE") current.delete(decodeURIComponent(pathname.split("/").at(-1)));
+          data = [...current].map((name) => ({ name }));
+        }
+        return new globalThis.Response(JSON.stringify(data), {
+          status, headers: { "content-type": "application/json" },
+        });
+      },
+    },
+  });
+  const labelWrites = () => requests.filter((request) => request.method !== "GET"
+    && request.pathname.includes("/labels"));
+  return { octokit, labels, labelWrites };
+}
+
+for (const [name, graph, branches] of [
+  ["deleted base branch", { baseRef: null }, {}],
+  ["missing base ref", { baseRef: null }, { main: BASE }],
+  ["missing base ref target", { baseRef: { name: "main", target: null } }, { main: BASE }],
+  ["mismatched base ref name", { baseRef: { name: "release-1.2", target: { oid: BASE } } }, { main: BASE }],
+]) {
+  test(`a live ${name} defers the PR and preserves its labels without failing the run`, async () => {
+    // The PR-associated base OID equals the REST tip, so a fallback to it would pass the fence and write.
+    const { octokit, labels, labelWrites } = await scanHttpClient(
+      [{ number: 42, baseBranch: "main", graph: { ...graph, baseRefOid: BASE } }], branches);
+    const summary = await invoke(undefined, { octokit });
+    assert.equal(summary.status, "complete");
+    assert.deepEqual(summary.results.map(({ prNumber, status }) => ({ prNumber, status })), [
+      { prNumber: 42, status: "deferred" },
+    ]);
+    assert.deepEqual(labelWrites(), []);
+    assert.deepEqual([...labels.get(42)], ["maintainer/custom"]);
+  });
+}
+
+test("a scheduled scan defers a PR on a deleted base and still reconciles the next PR", async () => {
+  const { octokit, labels, labelWrites } = await scanHttpClient([
+    { number: 42, baseBranch: "stacked-base", graph: { baseRef: null } },
+    { number: 43, baseBranch: "main" },
+  ]);
+  const summary = await invoke(undefined, {
+    octokit, eventName: "schedule", event: { repository, schedule: "*/15 * * * *" },
+  });
+  assert.equal(summary.status, "complete");
+  assert.deepEqual(summary.results.map(({ prNumber, status }) => ({ prNumber, status })), [
+    { prNumber: 42, status: "deferred" },
+    { prNumber: 43, status: "applied" },
+  ]);
+  assert.deepEqual(labelWrites(), [
+    { method: "POST", pathname: "/repos/NVIDIA/k8s-test-infra/issues/43/labels", body: { labels: ["needs-rebase"] } },
+  ]);
+  assert.deepEqual([...labels.get(42)], ["maintainer/custom"]);
+  assert.deepEqual([...labels.get(43)], ["maintainer/custom", "needs-rebase"]);
+});
