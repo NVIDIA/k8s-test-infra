@@ -192,8 +192,7 @@ $ helm install network-operator nvidia/network-operator --version 26.10.0 \
 $ kubectl get nodes -L feature.node.kubernetes.io/pci-15b3.present
 ```
 
-Every node runs the operator's NFD worker, so every node reports `true`. NFD
-keeps the labels it gave the node from the node's own `/sys`, and lists
+Each node whose profile has NIC slots reports `true`. NFD keeps the labels it gave the node from the node's own `/sys`, and lists
 `pci-15b3.present` in the `nfd.node.kubernetes.io/feature-labels` annotation.
 If the operator was installed first, restart its NFD worker once Mokka is
 ready:
@@ -203,12 +202,10 @@ $ kubectl -n nvidia-network-operator rollout restart \
     daemonset/network-operator-node-feature-discovery-worker
 ```
 
-The worker reads the merged `/sys` only if its container was created while the
-node served it. A worker that restarts while its node has no NIC slots, for
-example during a switch to a profile without them, does not see NICs added to
-that node later: the label stays absent until the worker restarts again. NICs
-removed from a node that keeps serving the merged `/sys` drop the label at
-NFD's next scan, without a restart.
+Restart the worker the same way after a node switches to a profile with NIC
+slots: a container reads the merged `/sys` only if its node served it when the
+container was created. See the
+[limitations of the merged `/sys`](../components/nri-plugin.md#the-merged-sys).
 
 The `e2e-network-operator` scenario
 (`tests/e2e/go/scenario_network_operator_test.go`) checks the label with the

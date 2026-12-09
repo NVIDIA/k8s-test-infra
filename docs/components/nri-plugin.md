@@ -378,9 +378,9 @@ Limitations:
   container is created. One created while the node's profile declares no NIC
   slots keeps the node's own `/sys` after the node gets NIC slots, until it
   restarts. NICs removed from a node that keeps serving the merged `/sys`
-  disappear from running containers without a restart. See
-  [NIC nodes for the NVIDIA Network Operator](../guides/nfd.md#nic-nodes-for-the-nvidia-network-operator)
-  for what this means for NFD's labels.
+  disappear from running containers without a restart. An NFD worker selected
+  this way labels the node from what it saw when it started; see
+  [NIC nodes for the NVIDIA Network Operator](../guides/nfd.md#nic-nodes-for-the-nvidia-network-operator).
 - A port created after a container started is not in that container's
   `/sys` until the container restarts. Re-creating a port has the same
   effect: the container keeps the old interface, without its `device` link.
