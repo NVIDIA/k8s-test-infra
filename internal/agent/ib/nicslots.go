@@ -260,7 +260,9 @@ func classDevices(devs []nicstate.RDMADevice) []sysfs.ClassDevice {
 	for _, d := range devs {
 		cd := sysfs.ClassDevice{Name: d.Name}
 		for _, p := range d.Ports {
-			cd.Ports = append(cd.Ports, sysfs.ClassPort{Number: p.Number, InfiniBand: p.Technology == v1alpha1.NICTechnologyIB})
+			// ib_umad gives a port an issm only where the driver reports a
+			// subnet-management interface: on InfiniBand without planes.
+			cd.Ports = append(cd.Ports, sysfs.ClassPort{Number: p.Number, SMI: p.Technology == v1alpha1.NICTechnologyIB && p.Planes == 0})
 		}
 		out = append(out, cd)
 	}

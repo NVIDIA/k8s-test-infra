@@ -481,7 +481,7 @@ kind: SGPURackProfile
 spec:
   software:
     rdma:                           # new: the node image's optional RDMA modules
-      umad: bool                    # ib_umad loaded: umad and issm files, the infiniband_mad class
+      umad: bool                    # ib_umad loaded: umad files, issm on ib ports without planes, the infiniband_mad class
       ipoib: bool                   # ib_ipoib loaded: an IPoIB netdev per InfiniBand port
       umadMode: string?             # udev file mode of umad and issm files, such as "666"; empty means the kernel's 600
       driverVersion: string?        # the RDMA stack's version, as /sys/module/mlx5_core/version shows it, such as 26.01-1.0.0
@@ -1025,8 +1025,10 @@ spec:
     #   assumed unchanged on InfiniBand.
     # - The rest, such as LIDs and LMC at boot, GUIDs and IPoIB names, follow
     #   the generation rules the GB300 InfiniBand capture checks.
-    # umad, issm and IPoIB depend on the node's image (software.rdma). The
-    # VR capture's image loads neither ib_umad nor ib_ipoib; a GB300
+    # umad and IPoIB depend on the node's image (software.rdma). A port with
+    # planes gets no issm: the GB300 ConnectX-8 capture shows none on such
+    # ports, assumed the same on ConnectX-9 until a VR InfiniBand capture.
+    # The VR capture's image loads neither ib_umad nor ib_ipoib; a GB300
     # InfiniBand image loads both.
     - name: ib-xdr-4plane
       ports:

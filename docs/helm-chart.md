@@ -299,8 +299,8 @@ helm install nvml-mock oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock \
 Selecting an InfiniBand configuration doesn't change the profile's
 `software.rdma`, which belongs to the node's image. `vrnvl72`'s image, as
 captured on Ethernet, loads neither ib_umad nor ib_ipoib, so set `nics.rdma`
-as above for what Mokka renders on a `gb300` InfiniBand node: the umad and
-issm files, and an IPoIB entry per port under `/sys/class/net` (type 32), in
+as above for what Mokka renders on a `gb300` InfiniBand node: the umad
+files, and an IPoIB entry per port under `/sys/class/net` (type 32), in
 sysfs only, with no network interface behind it. No VR NVL72 tray has been captured on InfiniBand, so
 `cx9-vr`'s `ib-xdr-4plane` names the source of each value in the profile.
 

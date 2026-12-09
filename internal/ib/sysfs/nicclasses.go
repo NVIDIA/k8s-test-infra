@@ -34,8 +34,11 @@ type ClassDevice struct {
 
 // ClassPort is one port of a ClassDevice.
 type ClassPort struct {
-	Number     int
-	InfiniBand bool
+	Number int
+	// SMI says whether the port has a subnet-management interface, which
+	// ib_umad gives an issm file: an InfiniBand port without planes. A
+	// multi-plane port has none; its planes' SMI devices do.
+	SMI bool
 }
 
 // UMAD is what ib_umad shows of the RDMA devices.
@@ -53,7 +56,7 @@ type Mknod func(path string, n rdmadev.Number, mode os.FileMode) error
 
 // RenderNICClasses brings the device-class files under root onto devices:
 //
-//	sys/class/infiniband_mad/    abi_version, umadN/{ibdev,port,dev} per port, issmN per InfiniBand port
+//	sys/class/infiniband_mad/    abi_version, umadN/{ibdev,port,dev} per port, issmN per SMI port
 //	dev/infiniband/              the device files' directory; see StageDeviceFiles
 //
 // The infiniband_mad class exists only when umad.Loaded. Anything else in it
@@ -80,7 +83,7 @@ func RenderNICClasses(root string, devices []ClassDevice, umad UMAD) error {
 //
 //	uverbsN   0666, the verbs device the NIC renderer numbers N, whose dev file names the same number
 //	umadN     umad.Mode, one per port, where umad.Loaded
-//	issmN     umad.Mode, one per InfiniBand port, likewise
+//	issmN     umad.Mode, one per SMI port, with its umad's N, likewise
 //	rdma_cm   0666
 //
 // mknod makes them; a nil mknod makes none, as on a node whose kernel uses
@@ -114,31 +117,47 @@ type deviceFile struct {
 }
 
 // deviceFiles are the device files of devices, by path below root: a
-// uverbsN per device, a umadN per port and an issmN per InfiniBand port
-// where umad.Loaded, and rdma_cm. A port past the layout's room for umad and
-// issm files gets none.
+// uverbsN per device, a umadN per port and an issmN per SMI port where
+// umad.Loaded, and rdma_cm. A port's issm takes its umad's N, as the
+// kernel's ib_umad numbers both by the port. A port past the layout's room
+// for umad and issm files gets none.
 func deviceFiles(devices []ClassDevice, umad UMAD) map[string]deviceFile {
 	files := map[string]deviceFile{filepath.Join(devDir, "rdma_cm"): {rdmadev.RDMACM, 0o666}}
-	nUMAD, nISSM := 0, 0
-	for i, d := range devices {
+	for i := range devices {
 		files[filepath.Join(devDir, "uverbs"+strconv.Itoa(i))] = deviceFile{rdmadev.Verbs(i), 0o666}
-		if !umad.Loaded {
-			continue
+	}
+	if !umad.Loaded {
+		return files
+	}
+	for _, p := range madPorts(devices) {
+		if n, ok := rdmadev.UMAD(p.n); ok {
+			files[filepath.Join(devDir, "umad"+strconv.Itoa(p.n))] = deviceFile{n, umad.Mode}
 		}
-		for _, p := range d.Ports {
-			if n, ok := rdmadev.UMAD(nUMAD); ok {
-				files[filepath.Join(devDir, "umad"+strconv.Itoa(nUMAD))] = deviceFile{n, umad.Mode}
-			}
-			nUMAD++
-			if p.InfiniBand {
-				if n, ok := rdmadev.ISSM(nISSM); ok {
-					files[filepath.Join(devDir, "issm"+strconv.Itoa(nISSM))] = deviceFile{n, umad.Mode}
-				}
-				nISSM++
-			}
+		if n, ok := rdmadev.ISSM(p.n); ok && p.SMI {
+			files[filepath.Join(devDir, "issm"+strconv.Itoa(p.n))] = deviceFile{n, umad.Mode}
 		}
 	}
 	return files
+}
+
+// madPort is a port as ib_umad numbers it: n is its umad's N, and its issm's
+// where it has one.
+type madPort struct {
+	ClassPort
+	device string
+	n      int
+}
+
+// madPorts are the ports of devices in order, numbered as ib_umad numbers
+// them: each port, whatever its link layer, takes the next N.
+func madPorts(devices []ClassDevice) []madPort {
+	var out []madPort
+	for _, d := range devices {
+		for _, p := range d.Ports {
+			out = append(out, madPort{ClassPort: p, device: d.Name, n: len(out)})
+		}
+	}
+	return out
 }
 
 // ensureNode makes full the device file f, leaving one that already is
@@ -157,36 +176,29 @@ func ensureNode(full string, f deviceFile, mknod Mknod) error {
 // classFiles are the class files of devices, with each file's value.
 func classFiles(devices []ClassDevice, umad UMAD) map[string]string {
 	want := map[string]string{}
-	if umad.Loaded {
-		want["sys/class/infiniband_mad/abi_version"] = "5\n"
+	if !umad.Loaded {
+		return want
 	}
-	nUMAD, nISSM := 0, 0
-	for _, d := range devices {
-		if !umad.Loaded {
-			continue
-		}
-		for _, p := range d.Ports {
-			n, _ := rdmadev.UMAD(nUMAD)
-			madPort(want, "umad", nUMAD, d.Name, p.Number, n)
-			nUMAD++
-			if p.InfiniBand {
-				n, _ := rdmadev.ISSM(nISSM)
-				madPort(want, "issm", nISSM, d.Name, p.Number, n)
-				nISSM++
-			}
+	want["sys/class/infiniband_mad/abi_version"] = "5\n"
+	for _, p := range madPorts(devices) {
+		n, _ := rdmadev.UMAD(p.n)
+		madClassEntry(want, "umad", p, n)
+		if p.SMI {
+			n, _ := rdmadev.ISSM(p.n)
+			madClassEntry(want, "issm", p, n)
 		}
 	}
 	return want
 }
 
-// madPort adds the ib_umad class files of one port: kind is umad or issm, n
-// its index, and number its device file's number, which a dev file names as
-// the kernel's does. A port past the layout's room has no number and no dev
+// madClassEntry adds the ib_umad class files of one port: kind is umad or
+// issm, and number its device file's number, which a dev file names as the
+// kernel's does. A port past the layout's room has no number and no dev
 // file.
-func madPort(want map[string]string, kind string, n int, dev string, port int, number rdmadev.Number) {
-	class := fmt.Sprintf("%s/%s%d", madClassDir, kind, n)
-	want[class+"/ibdev"] = dev + "\n"
-	want[class+"/port"] = strconv.Itoa(port) + "\n"
+func madClassEntry(want map[string]string, kind string, p madPort, number rdmadev.Number) {
+	class := fmt.Sprintf("%s/%s%d", madClassDir, kind, p.n)
+	want[class+"/ibdev"] = p.device + "\n"
+	want[class+"/port"] = strconv.Itoa(p.Number) + "\n"
 	if number != (rdmadev.Number{}) {
 		want[class+"/dev"] = number.String() + "\n"
 	}

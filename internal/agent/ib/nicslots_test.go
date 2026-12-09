@@ -86,6 +86,23 @@ func TestSweepPortsSkipsAnUnplacedDevice(t *testing.T) {
 	require.Empty(t, sweepPorts(state, state.NICs.Devices, false))
 }
 
+// ib_umad gives a port an issm only where the driver reports a
+// subnet-management interface: an InfiniBand port without planes. A
+// multi-plane InfiniBand port and a RoCE one have none.
+func TestClassDevicesGiveAnSMIOnlyToInfiniBandWithoutPlanes(t *testing.T) {
+	t.Parallel()
+	devs := []nicstate.RDMADevice{
+		{Name: "mlx5_0", Ports: []nicstate.Port{{Number: 1, Technology: v1alpha1.NICTechnologyIB}}},
+		{Name: "mlx5_1", Ports: []nicstate.Port{{Number: 1, Technology: v1alpha1.NICTechnologyIB, Planes: 4}}},
+		{Name: "mlx5_2", Ports: []nicstate.Port{{Number: 1, Technology: v1alpha1.NICTechnologyRoCE}}},
+	}
+	require.Equal(t, []sysfs.ClassDevice{
+		{Name: "mlx5_0", Ports: []sysfs.ClassPort{{Number: 1, SMI: true}}},
+		{Name: "mlx5_1", Ports: []sysfs.ClassPort{{Number: 1}}},
+		{Name: "mlx5_2", Ports: []sysfs.ClassPort{{Number: 1}}},
+	}, classDevices(devs))
+}
+
 // The device files take Mokka's major only where the kernel has no driver on
 // it, and fail open: a kernel that has one, or whose /proc/devices can't be
 // read, gets none, and /readyz says why without failing the node. Once the
@@ -99,7 +116,7 @@ func TestDeviceFilesOnlyWhereTheKernelLeavesTheMajorFree(t *testing.T) {
 		made[filepath.Base(path)] = n
 		return os.WriteFile(path, nil, 0o600)
 	}})
-	devices := []sysfs.ClassDevice{{Name: "mlx5_0", Ports: []sysfs.ClassPort{{Number: 1, InfiniBand: true}}}}
+	devices := []sysfs.ClassDevice{{Name: "mlx5_0", Ports: []sysfs.ClassPort{{Number: 1, SMI: true}}}}
 	files := func() []string {
 		entries, err := os.ReadDir(h.RootPath("dev/infiniband"))
 		require.NoError(t, err)

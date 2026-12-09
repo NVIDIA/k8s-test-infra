@@ -290,7 +290,8 @@ mounts: the simulated root complexes and their functions beside the host's own
 devices under `devices`, their lookup links under `bus/pci/devices`, and the
 driver directories their `driver` links point to under `bus/pci/drivers`, the
 simulated RDMA devices under `class/infiniband` and `class/infiniband_verbs`,
-their ports' `umadN` and `issmN` under `class/infiniband_mad`,
+their ports' `umadN` (and `issmN`, on InfiniBand ports without planes) under
+`class/infiniband_mad`,
 and, under `class/net`, each simulated port linked into its NIC function. The
 host's own entries are still the kernel's; see the limitations below for the
 ones the overlay can leave stale.
@@ -310,7 +311,7 @@ the node's own `/sys`. Such a container keeps the node's `/sys` and still gets
 | Overlay, one per simulated port | `devices/virtual/net/<port>` | The kernel's entry for the port plus a `device` link to its NIC function |
 | Overlay, where the node's kernel has one | `class/infiniband` | The simulated RDMA devices beside the node's own. A simulated device named like one of the node's, such as `mlx5_0` on a node with its own ConnectX, takes its place |
 | Overlay, where the node's kernel has one | `class/infiniband_verbs` | The simulated verbs devices (`uverbsN`) beside the node's own, the same way; `abi_version` stays the kernel's |
-| Overlay, where the node's kernel has one | `class/infiniband_mad` | The simulated ports' `umadN` and `issmN` beside the node's own, the same way, each with the `dev` file of its [device file](#rdma-device-files); `abi_version` stays the kernel's |
+| Overlay, where the node's kernel has one | `class/infiniband_mad` | The simulated ports' `umadN` and, on InfiniBand ports without planes, `issmN` beside the node's own, the same way, each with the `dev` file of its [device file](#rdma-device-files); `abi_version` stays the kernel's |
 | Overlay, where the node's kernel lacks an RDMA class the simulated devices need | `class` | The simulated RDMA classes the node lacks, with their class files such as `infiniband_verbs/abi_version`, beside the node's own classes |
 | Bind, one per class of the node, with the `class` overlay only | `class/<class>`, such as `class/net` and `class/block` | The node's own classes, live, so none of their entries goes stale behind the `class` overlay. A class that gets an overlay of its own, such as `class/net` where the node has simulated ports, gets no bind: the runtime takes one mount per destination |
 | Overlay, where the node has simulated ports | `class/net` | Each simulated port as a link into its NIC function, `../../devices/<root complex>/…/<function>/net/<port>`, as on a physical NIC, in place of the kernel's link into `devices/virtual/net`. Files read through it are the simulated netdev's static ones, such as `address`, `phys_port_name` and an `operstate` of `up`, with no `ifindex`; netlink and `devices/virtual/net/<port>` show the live link. The node's own links, `bonding_masters` and links created after the container started show through below |
@@ -366,13 +367,13 @@ devices come from its NIC slots. A DRA driver finds a device's files through
 the merged `/sys/class`, stats them under `/dev/infiniband`, and hands the
 pod their numbers; the runtime then creates the pod's own device nodes, so
 the node needs none. The pod gets exactly the requested device's `uverbsN`,
-`umadN` and `issmN`, and `rdma_cm`. A pod that claims `mlx5_1` through dranet
-v1.5.0 on the `gb300` profile:
+`umadN` and, on an InfiniBand port without planes, `issmN`, and `rdma_cm`. A
+pod that claims `mlx5_1` through dranet v1.5.0 on the `gb300` profile, whose
+multi-plane ports have no `issmN`:
 
 ```console
 $ kubectl exec rdma-claim -- ls -l /dev/infiniband
 total 0
-crw-rw-rw-    1 root     root      120,  65 Dec  9 09:12 issm1
 crw-rw-rw-    1 root     root      120, 128 Dec  9 09:12 rdma_cm
 crw-rw-rw-    1 root     root      120,   1 Dec  9 09:12 umad1
 crw-rw-rw-    1 root     root      120, 193 Dec  9 09:12 uverbs1

@@ -17,7 +17,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/rdmadev"
 )
 
-// One umad class entry per port and one issm per InfiniBand port, each
+// One umad class entry per port and one issm per SMI port, each
 // with the dev file of its device file; fewer devices take theirs away, and
 // none clears the classes and the device files. The verbs class is the NIC
 // renderer's, so it stays untouched.
@@ -26,7 +26,7 @@ func TestRenderNICClasses(t *testing.T) {
 	root := t.TempDir()
 	loaded := UMAD{Loaded: true, Mode: 0o666}
 	devices := []ClassDevice{
-		{Name: "mlx5_0", Ports: []ClassPort{{Number: 1, InfiniBand: true}}},
+		{Name: "mlx5_0", Ports: []ClassPort{{Number: 1, SMI: true}}},
 		{Name: "mlx5_1", Ports: []ClassPort{{Number: 1}}},
 	}
 	verbs := filepath.Join(root, "sys/class/infiniband_verbs/uverbs0")
@@ -49,15 +49,15 @@ func TestRenderNICClasses(t *testing.T) {
 	require.DirExists(t, verbs)
 }
 
-// One uverbs device file per device, one umad per port, one issm per
-// InfiniBand port and rdma_cm, each with the number rdmadev gives it and
+// One uverbs device file per device, one umad per port, one issm per SMI
+// port and rdma_cm, each with the number rdmadev gives it and
 // the mode udev gives it; fewer devices take theirs away.
 func TestStageDeviceFiles(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	loaded := UMAD{Loaded: true, Mode: 0o660}
 	devices := []ClassDevice{
-		{Name: "mlx5_0", Ports: []ClassPort{{Number: 1, InfiniBand: true}}},
+		{Name: "mlx5_0", Ports: []ClassPort{{Number: 1, SMI: true}}},
 		{Name: "mlx5_1", Ports: []ClassPort{{Number: 1}}},
 	}
 	require.NoError(t, StageDeviceFiles(root, devices, loaded, fakeMknod))
@@ -71,12 +71,43 @@ func TestStageDeviceFiles(t *testing.T) {
 	require.Equal(t, map[string]string{"uverbs0": "120:192 0666", "umad0": "120:0 0660", "rdma_cm": "120:128 0666"}, fakeNodes(t, root))
 }
 
+// A port's issm takes its umad's number, as ib_umad numbers both by the
+// port, not the device: an SMI port after three ports without one (one of
+// them a device's second port) gets umad3 and issm3 (120:67), and a port
+// without an SMI gets a umad and no issm.
+func TestISSMTakesItsPortsUMADNumber(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	loaded := UMAD{Loaded: true, Mode: 0o660}
+	devices := []ClassDevice{
+		{Name: "mlx5_0", Ports: []ClassPort{{Number: 1}}},
+		{Name: "mlx5_1", Ports: []ClassPort{{Number: 1}, {Number: 2}}},
+		{Name: "mlx5_2", Ports: []ClassPort{{Number: 1, SMI: true}}},
+		{Name: "mlx5_3", Ports: []ClassPort{{Number: 1}}},
+	}
+	require.NoError(t, RenderNICClasses(root, devices, loaded))
+	require.ElementsMatch(t, []string{"abi_version", "umad0", "umad1", "umad2", "umad3", "umad4", "issm3"}, names(t, root, "sys/class/infiniband_mad"))
+	require.Equal(t, "mlx5_1\n", read(t, root, "sys/class/infiniband_mad/umad2/ibdev"))
+	require.Equal(t, "2\n", read(t, root, "sys/class/infiniband_mad/umad2/port"))
+	require.Equal(t, "mlx5_2\n", read(t, root, "sys/class/infiniband_mad/issm3/ibdev"))
+	require.Equal(t, "1\n", read(t, root, "sys/class/infiniband_mad/issm3/port"))
+	require.Equal(t, "120:67\n", read(t, root, "sys/class/infiniband_mad/issm3/dev"))
+
+	require.NoError(t, StageDeviceFiles(root, devices, loaded, fakeMknod))
+	require.Equal(t, map[string]string{
+		"uverbs0": "120:192 0666", "uverbs1": "120:193 0666", "uverbs2": "120:194 0666", "uverbs3": "120:195 0666",
+		"umad0": "120:0 0660", "umad1": "120:1 0660", "umad2": "120:2 0660", "umad3": "120:3 0660", "umad4": "120:4 0660",
+		"issm3":   "120:67 0660",
+		"rdma_cm": "120:128 0666",
+	}, fakeNodes(t, root))
+}
+
 // Without ib_umad there are no umad or issm files, and turning it off takes
 // them away.
 func TestStageDeviceFilesWithoutUMAD(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	devices := []ClassDevice{{Name: "mlx5_0", Ports: []ClassPort{{Number: 1, InfiniBand: true}}}}
+	devices := []ClassDevice{{Name: "mlx5_0", Ports: []ClassPort{{Number: 1, SMI: true}}}}
 	require.NoError(t, RenderNICClasses(root, devices, UMAD{Loaded: true, Mode: 0o600}))
 	require.NoError(t, StageDeviceFiles(root, devices, UMAD{Loaded: true, Mode: 0o600}, fakeMknod))
 	require.Contains(t, fakeNodes(t, root), "umad0")
@@ -93,7 +124,7 @@ func TestStageDeviceFilesWithoutUMAD(t *testing.T) {
 func TestNoDeviceFilesWithoutMknod(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	devices := []ClassDevice{{Name: "mlx5_0", Ports: []ClassPort{{Number: 1, InfiniBand: true}}}}
+	devices := []ClassDevice{{Name: "mlx5_0", Ports: []ClassPort{{Number: 1, SMI: true}}}}
 	require.NoError(t, StageDeviceFiles(root, devices, UMAD{}, fakeMknod))
 	require.NoError(t, StageDeviceFiles(root, devices, UMAD{}, nil))
 	require.DirExists(t, filepath.Join(root, "dev/infiniband"))
@@ -119,7 +150,7 @@ func TestStageDeviceFilesReplacesPlaceholders(t *testing.T) {
 		t.Skip("mknod needs root")
 	}
 	root := t.TempDir()
-	devices := []ClassDevice{{Name: "mlx5_0", Ports: []ClassPort{{Number: 1, InfiniBand: true}}}}
+	devices := []ClassDevice{{Name: "mlx5_0", Ports: []ClassPort{{Number: 1, SMI: true}}}}
 	umad := UMAD{Loaded: true, Mode: 0o660}
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "dev/infiniband"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "dev/infiniband/uverbs0"), nil, 0o644))

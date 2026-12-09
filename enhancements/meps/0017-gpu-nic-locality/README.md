@@ -561,7 +561,8 @@ its reason, plus a `SysOverlayRDMANameClash` Warning Event. The pod is meant to
 see the simulated node, the host device stays reachable by its PCI path, and
 GitHub's hosted runners and Azure VMs carry a real `mlx5_0` and `uverbs0`.
 `class/infiniband_mad` is merged the same way, as `ib` renders it: a DRA
-driver such as dranet finds a device's `umadN` and `issmN` there
+driver such as dranet finds a device's `umadN` (and `issmN`, on an InfiniBand
+port without planes) there
 ([D30](#d30-rdma-device-files)).
 
 `class/net` is merged too. The kernel links a tap's `class/net/<if>` into
@@ -840,7 +841,8 @@ hardware database, so `lspci` in the node pod prints some Mellanox names as
 #### D30. RDMA device files
 
 A DRA driver such as dranet hands a pod that requests an RDMA device the
-device's `/dev/infiniband/uverbsN`, `umadN`, `issmN` and `rdma_cm`: it finds
+device's `/dev/infiniband/uverbsN`, `umadN`, `issmN` (an InfiniBand port
+without planes only) and `rdma_cm`: it finds
 their names through `class/infiniband_verbs` and `class/infiniband_mad`,
 stats each file under its hostPath `/dev/infiniband`, and passes the major
 and minor to the runtime, which accepts only character devices. A node with

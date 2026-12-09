@@ -1006,7 +1006,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `umad` _boolean_ | UMAD reports whether ib_umad loads: umad and issm files and the<br />infiniband_mad class exist. |  | Optional: \{\} <br /> |
+| `umad` _boolean_ | UMAD reports whether ib_umad loads: umad files, issm files on<br />InfiniBand ports without planes, and the infiniband_mad class exist. |  | Optional: \{\} <br /> |
 | `ipoib` _boolean_ | IPoIB reports whether ib_ipoib loads: each InfiniBand port gets an IPoIB<br />netdev. |  | Optional: \{\} <br /> |
 | `umadMode` _string_ | UMADMode is the udev file mode of umad and issm files, such as "666";<br />empty means the kernel's 600. |  | Pattern: `^[0-7]\{3,4\}$` <br />Optional: \{\} <br /> |
 | `driverVersion` _string_ | DriverVersion is the version the image's NIC driver module reports,<br />such as 26.01-1.0.0 from a driver package. Empty means the module<br />reports none. |  | Optional: \{\} <br /> |
