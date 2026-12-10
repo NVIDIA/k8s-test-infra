@@ -9,10 +9,11 @@
 #
 # Usage: release-notes.sh X.Y.Z [CHANGELOG.md]
 #
-# Read-only: it resolves digests from GHCR and never writes anything remote.
-# Run it after the tag's publish runs succeed, because the digests are those of
-# the published artefacts. Exits non-zero if any digest does not resolve, so
-# notes are never written with a missing digest.
+# Read-only: it reads the tag's workflow list from GitHub, resolves digests from
+# GHCR and never writes anything remote. Run it after the tag's publish runs
+# succeed, because the digests are those of the published artefacts. Exits
+# non-zero if any digest does not resolve, so notes are never written with a
+# missing digest.
 set -euo pipefail
 
 version="${1:-}"
@@ -51,9 +52,33 @@ if ! grep -q '^- ' <<<"$section"; then
 fi
 compare="$(grep -m1 -F "[$version]: " "$changelog" | sed 's/^[^ ]* //')"
 
+# Only tags that have the KWOK publish workflow published mokka-kwok; older
+# ones did not. The list is read at the tag, as verify-release.sh does, because
+# this checkout can be ahead of it. A list that cannot be read stops the notes
+# rather than guess which images the release has.
+workflows="$(gh api "repos/NVIDIA/k8s-test-infra/contents/.github/workflows?ref=refs/tags/v$version")" || {
+  echo "cannot list .github/workflows at v$version, so whether it published mokka-kwok is unknown" >&2
+  exit 1
+}
+case "$(jq -r 'if type == "array" then any(.[]; .name == "mokka-kwok-publish.yaml") else "unreadable" end' <<<"$workflows" 2>/dev/null)" in
+  true) with_kwok=yes ;;
+  false) with_kwok=no ;;
+  *)
+    echo "unreadable .github/workflows list at v$version, so whether it published mokka-kwok is unknown" >&2
+    exit 1
+    ;;
+esac
+
 nvml_mock="$(image_digest "ghcr.io/nvidia/nvml-mock:$version")"
 control_plane="$(image_digest "ghcr.io/nvidia/mokka-control-plane:$version")"
-kwok="$(image_digest "ghcr.io/nvidia/mokka-kwok:$version")"
+if [ "$with_kwok" = yes ]; then
+  kwok="$(image_digest "ghcr.io/nvidia/mokka-kwok:$version")"
+  images="\`ghcr.io/nvidia/nvml-mock:$version\` (\`$nvml_mock\`), \`ghcr.io/nvidia/mokka-control-plane:$version\` (\`$control_plane\`) and \`ghcr.io/nvidia/mokka-kwok:$version\` (\`$kwok\`)"
+  tags="This tag moves \`nvml-mock:latest\` and the \`$minor\` tags of \`nvml-mock\` and \`mokka-control-plane\` to $version. \`mokka-control-plane:latest\` and \`mokka-kwok:latest\` follow \`main\` builds, and \`mokka-kwok\` has no \`$minor\` tag."
+else
+  images="\`ghcr.io/nvidia/nvml-mock:$version\` (\`$nvml_mock\`) and \`ghcr.io/nvidia/mokka-control-plane:$version\` (\`$control_plane\`)"
+  tags="This tag moves \`nvml-mock:latest\` and both images' \`$minor\` tags to $version. \`mokka-control-plane:latest\` follows \`main\` builds."
+fi
 chart_nvml_mock="$(chart_digest nvml-mock)"
 chart_crds="$(chart_digest mokka-crds)"
 
@@ -62,7 +87,7 @@ SUMMARY
 
 ## Artifacts
 
-- \`ghcr.io/nvidia/nvml-mock:$version\` (\`$nvml_mock\`), \`ghcr.io/nvidia/mokka-control-plane:$version\` (\`$control_plane\`) and \`ghcr.io/nvidia/mokka-kwok:$version\` (\`$kwok\`): linux/amd64 and linux/arm64, signed with cosign (keyless), with SPDX SBOM attestations
+- $images: linux/amd64 and linux/arm64, signed with cosign (keyless), with SPDX SBOM attestations
 - \`oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock\` (\`$chart_nvml_mock\`) and \`oci://ghcr.io/nvidia/k8s-test-infra/chart/mokka-crds\` (\`$chart_crds\`), version $version, signed with cosign
 
 \`\`\`bash
@@ -76,7 +101,7 @@ cosign verify ghcr.io/nvidia/nvml-mock:$version \\
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 \`\`\`
 
-This tag moves \`nvml-mock:latest\` and the \`$minor\` tags of \`nvml-mock\` and \`mokka-control-plane\` to $version. \`mokka-control-plane:latest\` and \`mokka-kwok:latest\` follow \`main\` builds, and \`mokka-kwok\` has no \`$minor\` tag.
+$tags
 
 ## Changelog
 
