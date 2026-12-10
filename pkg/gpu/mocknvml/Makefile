@@ -14,7 +14,6 @@
 DOCKER   ?= docker
 MKDIR    ?= mkdir
 
-GOLANG_VERSION ?= 1.27.4
 IMAGE_TAG ?= mock-nvml-builder
 BUILDIMAGE ?= $(IMAGE_TAG)
 
@@ -133,7 +132,6 @@ clean:
 
 .build-image: Dockerfile
 	$(DOCKER) build \
-		--build-arg GOLANG_VERSION=$(GOLANG_VERSION) \
 		-t $(BUILDIMAGE) \
 		-f Dockerfile .
 

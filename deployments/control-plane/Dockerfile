@@ -18,8 +18,7 @@
 # Kubernetes-idiomatic default for stateless services. Revisit if the CP later
 # needs CGO (for example for Redis TLS with a custom CA closure).
 
-ARG GOLANG_VERSION=1.27.4
-FROM golang:${GOLANG_VERSION}-bookworm AS builder
+FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS builder
 # Dependency resolution mirrors deployments/nvml-mock/Dockerfile: public by
 # default, Artifactory when the build supplies GOPROXY and mounts the
 # credential. See that file's header for why it arrives as a secret.

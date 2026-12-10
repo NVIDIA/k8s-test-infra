@@ -163,7 +163,6 @@ on.
 
 ```bash
 docker build -t nvml-mock:compute-domain \
-  --build-arg GOLANG_VERSION="$(hack/golang-version.sh)" \
   -f deployments/nvml-mock/Dockerfile .
 kind load docker-image nvml-mock:compute-domain --name mokka-compute-domain
 ```
