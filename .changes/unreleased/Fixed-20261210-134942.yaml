@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  node-agent: generate stable node-specific GPU UUIDs for file profiles that omit them.
+time: 2026-12-10T13:49:42Z

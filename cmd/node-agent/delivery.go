@@ -16,6 +16,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 	"go.uber.org/zap"
+	"golang.org/x/sys/unix"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
@@ -101,12 +102,23 @@ func lookupNodeUID(nodes coreclient.NodeInterface) func(context.Context, string)
 }
 
 func deliveryToken(path string) func(context.Context) (string, error) {
-	return func(_ context.Context) (_ string, err error) {
-		file, err := os.Open(path)
+	return func(ctx context.Context) (_ string, err error) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		// Follow projected Secret symlinks, but do not wait on a nonregular path.
+		file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
 		if err != nil {
 			return "", err
 		}
 		defer func() { err = errors.Join(err, file.Close()) }()
+		info, err := file.Stat()
+		if err != nil {
+			return "", err
+		}
+		if !info.Mode().IsRegular() {
+			return "", errors.New("delivery token must be a regular file")
+		}
 		const limit = 16 << 10
 		data, err := io.ReadAll(io.LimitReader(file, limit+1))
 		if err != nil {
@@ -114,6 +126,9 @@ func deliveryToken(path string) func(context.Context) (string, error) {
 		}
 		if len(data) > limit {
 			return "", errors.New("delivery token file exceeds size limit")
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
 		}
 		return strings.TrimSpace(string(data)), nil
 	}

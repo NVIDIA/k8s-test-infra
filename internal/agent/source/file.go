@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 	"sigs.k8s.io/yaml"
 
@@ -310,7 +311,8 @@ func compileStateWith(data, migTable []byte, migPath string, retained *declarati
 	// Keep the declared count and explicitly described capped GPUs for NICs,
 	// but give them the same active GPU addresses as the staged NVML config.
 	profile.System.NumDevices = declaredDeviceCount(profile)
-	devices, err := resolveFileDevices(&profile, count)
+	node := agent.NodeMeta{NodeName: os.Getenv("NODE_NAME"), Hostname: os.Getenv("HOSTNAME"), HostRoot: "/host"}
+	devices, err := resolveFileDevices(&profile, count, node)
 	if err != nil {
 		return nil, err
 	}
@@ -322,8 +324,7 @@ func compileStateWith(data, migTable []byte, migPath string, retained *declarati
 	if err != nil {
 		return nil, err
 	}
-	node := agent.NodeMeta{NodeName: os.Getenv("NODE_NAME"), Hostname: os.Getenv("HOSTNAME"), HostRoot: "/host"}
-	state, err := projectConfiguration(delivery.Configuration{NVML: &cfg, Infiniband: &ib}, LocalProjectionOptions(node))
+	state, err := projectFileConfiguration(&cfg, &ib, node)
 	if err != nil {
 		return nil, err
 	}
@@ -333,14 +334,22 @@ func compileStateWith(data, migTable []byte, migPath string, retained *declarati
 	return state, nil
 }
 
+func projectFileConfiguration(cfg *nvmlconfig.YAMLConfig, ib *ibconfig.Infiniband, node agent.NodeMeta) (*agent.State, error) {
+	state, err := projectConfiguration(delivery.Configuration{NVML: cfg, Infiniband: ib}, LocalProjectionOptions(node))
+	if err != nil {
+		return nil, err
+	}
+	if state.Software.NVMLVersion == "" {
+		state.Software.NVMLVersion = engine.BaseSoftwareVersions().NVMLVersion
+	}
+	return state, nil
+}
+
 func resolveFileVersions(sys *nvmlconfig.SystemConfig) {
 	if sys.DriverVersion == "" {
 		sys.DriverVersion = os.Getenv("DRIVER_VERSION")
 	}
 	defaults := engine.BaseSoftwareVersions()
-	if sys.NVMLVersion == "" {
-		sys.NVMLVersion = defaults.NVMLVersion
-	}
 	if sys.CUDAVersionMajor <= 0 {
 		sys.CUDAVersionMajor, sys.CUDAVersionMinor = defaults.CUDAVersionMajor, defaults.CUDAVersionMinor
 	}
@@ -351,19 +360,12 @@ func resolveFileVersions(sys *nvmlconfig.SystemConfig) {
 
 // resolveFileDevices puts the active devices first, keeping the remaining
 // declarations available to the file-only NIC resolver.
-func resolveFileDevices(profile *nvmlconfig.YAMLConfig, count int) ([]nvmlconfig.DeviceOverride, error) {
-	devices := make([]nvmlconfig.DeviceOverride, count)
-	stems := make(map[string]bool, len(profile.Devices))
-	for _, device := range profile.Devices {
-		if device.Index >= 0 && device.Index < count {
-			devices[device.Index] = device
-		} else {
-			devices = append(devices, device)
-		}
-		if device.UUID != "" {
-			stems[strings.ToLower(engine.MIGDeviceUUIDStem(device.UUID))] = true
-		}
+func resolveFileDevices(profile *nvmlconfig.YAMLConfig, count int, node agent.NodeMeta) ([]nvmlconfig.DeviceOverride, error) {
+	name, err := fileGPUUUIDNodeName(node)
+	if err != nil {
+		return nil, err
 	}
+	devices, stems := arrangeFileDevices(profile.Devices, count)
 	bdfs := filePCIClaims(profile, devices[:count])
 	for i := range count {
 		device := &devices[i]
@@ -371,7 +373,7 @@ func resolveFileDevices(profile *nvmlconfig.YAMLConfig, count int) ([]nvmlconfig
 		minor := profile.GetDeviceMinorNumber(i)
 		device.MinorNumber = &minor
 		if device.UUID == "" {
-			device.UUID = allocateFileUUID(i, stems)
+			device.UUID = allocateFileUUID(name, i, stems)
 		}
 		if device.PCI == nil || device.PCI.BusID == "" {
 			bdf := engine.BaseDevicePCIBusID(i)
@@ -386,11 +388,45 @@ func resolveFileDevices(profile *nvmlconfig.YAMLConfig, count int) ([]nvmlconfig
 	return devices, nil
 }
 
-func allocateFileUUID(index int, stems map[string]bool) string {
+func arrangeFileDevices(declared []nvmlconfig.DeviceOverride, count int) ([]nvmlconfig.DeviceOverride, map[string]bool) {
+	devices := make([]nvmlconfig.DeviceOverride, count)
+	stems := make(map[string]bool, len(declared))
+	for _, device := range declared {
+		if device.Index >= 0 && device.Index < count {
+			devices[device.Index] = device
+		} else {
+			devices = append(devices, device)
+		}
+		if device.UUID != "" {
+			stems[strings.ToLower(engine.MIGDeviceUUIDStem(device.UUID))] = true
+		}
+	}
+	return devices, stems
+}
+
+func fileGPUUUIDNodeName(node agent.NodeMeta) (string, error) {
+	if node.NodeName != "" {
+		return node.NodeName, nil
+	}
+	if node.Hostname != "" {
+		return node.Hostname, nil
+	}
+	hostname, err := os.Hostname()
+	if err != nil {
+		return "", fmt.Errorf("get local hostname: %w", err)
+	}
+	return hostname, nil
+}
+
+func fileGPUUUID(name string, candidate int) string {
+	return "GPU-" + uuid.NewSHA1(uuid.NameSpaceOID, fmt.Appendf(nil, "mokka-gpu:%s:%d", name, candidate)).String()
+}
+
+func allocateFileUUID(name string, index int, stems map[string]bool) string {
 	// Keep each index's preferred UUID unless it is reserved. The stride
 	// keeps any alternate out of the other indices' candidate sequences.
 	for candidate := index; ; candidate += nvmlconfig.MaxDevices {
-		uuid := engine.DefaultDeviceUUID(candidate)
+		uuid := fileGPUUUID(name, candidate)
 		stem := strings.ToLower(engine.MIGDeviceUUIDStem(uuid))
 		if !stems[stem] {
 			stems[stem] = true

@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  node-agent: retry a failed containerd restart before acknowledging a delivered assignment.
+time: 2026-12-10T13:19:10Z

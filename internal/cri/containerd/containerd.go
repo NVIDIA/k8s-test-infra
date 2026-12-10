@@ -135,6 +135,7 @@ func (r *Runtime) Setup(ctx context.Context) error {
 		return nil
 	}
 
+	r.loaded = false
 	if r.opts.RestartMode == cri.RestartNone {
 		return cri.ErrRestartPending
 	}

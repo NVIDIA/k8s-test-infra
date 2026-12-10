@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  nvml-mock: preserve the driver-based pre-init NVML version when a file profile omits the NVML version.
+time: 2026-12-10T13:50:32Z

@@ -34,7 +34,7 @@ type Agent struct {
 	stagingLockPath string
 	// enrichRetryFirst is the first delay before a failed enrichment is retried.
 	enrichRetryFirst time.Duration
-	live             atomic.Pointer[health.Probe] // last Stage wave outcome, served on /healthz
+	live             atomic.Pointer[health.Probe] // last Stage wave outcome
 	staged           atomic.Bool                  // latest Stage wave completed; false while restaging and during teardown
 	applied          atomic.Bool                  // an Apply wave has returned, successfully or not
 	nicStatus        atomic.Pointer[string]       // what the node does about an ignored NIC declaration, if one was
@@ -106,9 +106,14 @@ func New(cfg Config) *Agent {
 
 func (a *Agent) setLive(probe health.Probe) { a.live.Store(&probe) }
 
-// Liveness passes while the last Stage wave completed without error, naming the
-// simulators that failed when it did. It recovers once Stage succeeds again.
-func (a *Agent) Liveness() health.Probe { return *a.live.Load() }
+// Liveness reports failed staging in file mode. Delivery retries failed
+// candidates in process and reports their staging failures through readiness.
+func (a *Agent) Liveness() health.Probe {
+	if a.delivery != nil {
+		return health.OK()
+	}
+	return *a.live.Load()
+}
 
 // Staged passes once the latest Stage wave has written the tree NRI injects.
 // It closes during restaging and teardown, and stays closed after a failed
@@ -143,6 +148,10 @@ func (a *Agent) Readiness() health.Probe {
 			probe.OK = false
 		}
 		probe.Components[sim.Name()] = health.Probe{OK: ready}
+	}
+	if stage := a.live.Load(); a.delivery != nil && !stage.OK {
+		probe.OK = false
+		probe.Components["stage"] = *stage
 	}
 	// A bad NIC declaration degrades the node rather than failing it: its GPUs
 	// still serve, so readiness stays up and says what the node does instead.
@@ -353,8 +362,8 @@ func (a *Agent) withStagingLock(ctx context.Context, fn func() error) (err error
 	return fn()
 }
 
-// stage runs the Stage wave with the gate closed. A failure leaves it closed and
-// fails liveness, so kubelet restarts the agent into a fresh reconcile.
+// stage runs the Stage wave with the gate closed. A failure leaves it closed;
+// file mode fails liveness while delivery retries the candidate.
 func (a *Agent) stage(ctx context.Context, state *State) error {
 	a.staged.Store(false)
 	for _, sim := range a.simulators {

@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  node-agent: retry failed staging in control-plane mode without triggering a liveness restart.
+time: 2026-12-10T13:40:12Z

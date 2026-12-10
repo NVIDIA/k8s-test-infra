@@ -192,6 +192,9 @@ func mergeDeviceOverride(base *DeviceConfig, override *DeviceOverride) {
 	if override.Architecture != "" {
 		base.Architecture = override.Architecture
 	}
+	if override.ComputeCapability != nil {
+		base.ComputeCapability = override.ComputeCapability
+	}
 	if override.Excluded {
 		base.Excluded = true
 	}

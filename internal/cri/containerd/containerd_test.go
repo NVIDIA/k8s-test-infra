@@ -172,6 +172,18 @@ func TestSetupRestartsOnlyWhenTheFileChanged(t *testing.T) {
 	require.Len(t, n.calls, 2)
 }
 
+func TestSetupRetriesFailedRestartAfterConfigChange(t *testing.T) {
+	t.Parallel()
+	n := newNode(t)
+	require.NoError(t, n.rt.Setup(t.Context()))
+	n.content = "version = 3\n"
+	n.sysErr = errors.New("restart failed")
+	require.ErrorIs(t, n.rt.Setup(t.Context()), n.sysErr)
+	n.sysErr = nil
+	require.NoError(t, n.rt.Setup(t.Context()))
+	require.Len(t, n.calls, 3, "retry the restart even though the new bytes are already on disk")
+}
+
 func TestRestartsAreLogged(t *testing.T) {
 	core, logs := observer.New(zapcore.DebugLevel)
 	t.Cleanup(zap.ReplaceGlobals(zap.New(core)))

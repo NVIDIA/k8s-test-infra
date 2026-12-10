@@ -211,6 +211,18 @@ func TestStageWithdrawsNRISpec(t *testing.T) {
 	require.FileExists(t, h.RunPath(nriSpecFile))
 }
 
+func TestDeliveryPrepareStageWithdrawsCDI(t *testing.T) {
+	t.Parallel()
+	h := host.New(t.TempDir())
+	s := New(h, Options{})
+	state := testState()
+	state.AssignmentRevision = 1
+	require.NoError(t, s.ApplyDelivery(t.Context(), state))
+	require.NoError(t, s.PrepareStage(t.Context(), state))
+	require.NoFileExists(t, h.RunPath(nvidiaSpecFile))
+	require.NoFileExists(t, h.RunPath(nriSpecFile))
+}
+
 func TestRevokeBeforeApplyIsNoop(t *testing.T) {
 	s := New(host.New(t.TempDir()), Options{})
 	require.NoError(t, s.Revoke(t.Context()))

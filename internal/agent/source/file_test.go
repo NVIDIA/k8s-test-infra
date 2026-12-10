@@ -1331,6 +1331,7 @@ devices:
 	require.NoError(t, err)
 	require.Equal(t, "550.163.01", state.Software.DriverVersion, "YAML wins over DRIVER_VERSION")
 	require.Equal(t, "12.550.54.15", state.Software.NVMLVersion)
+	require.Empty(t, state.NVML.System.NVMLVersion, "preserve the library's driver-dependent pre-init fallback")
 	require.Equal(t, "12.4", state.Software.CUDAVersion)
 	require.Len(t, state.Devices, 3)
 	require.Equal(t, []int{1, 0, 2}, []int{state.Devices[0].MinorNumber, state.Devices[1].MinorNumber, state.Devices[2].MinorNumber})
@@ -1351,10 +1352,15 @@ devices:
 }
 
 func TestCompileState_SparseUUIDAvoidsDeclaredIdentities(t *testing.T) {
-	preferred := engine.DefaultDeviceUUID(0)
+	const node = "worker-a"
+	t.Setenv("NODE_NAME", node)
+	preferred := fileGPUUUID(node, 0)
+	parts := strings.Split(preferred, "-")
+	parts[4] = "abcd"
+	alternateStem := strings.Join(parts, "-")
 	for _, tc := range []struct{ name, uuid string }{
 		{"exact UUID", preferred},
-		{"same MIG stem", strings.Replace(preferred, "-0000-000000000000", "-abcd-000000000000", 1)},
+		{"same MIG stem", alternateStem},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("GPU_COUNT", "")
@@ -1371,7 +1377,13 @@ devices:
 			require.NotEqual(t, preferred, uuid)
 			require.Equal(t, uuid, state.NVML.GetDeviceUUID(0))
 			require.Equal(t, tc.uuid, state.Devices[1].UUID)
-			require.Equal(t, engine.DefaultDeviceUUID(2), state.Devices[2].UUID)
+			require.Equal(t, fileGPUUUID(node, 2), state.Devices[2].UUID)
+			t.Setenv("NODE_NAME", "worker-b")
+			other, err := compileState(data, "")
+			require.NoError(t, err)
+			require.NotEqual(t, state.Devices[2].UUID, other.Devices[2].UUID)
+			require.Equal(t, tc.uuid, other.Devices[1].UUID)
+			t.Setenv("NODE_NAME", node)
 
 			t.Setenv("GPU_COUNT", "1")
 			capped, err := compileState(data, "")

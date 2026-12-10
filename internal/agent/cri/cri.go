@@ -71,6 +71,15 @@ func (s *Simulator) Name() string { return name }
 // why it stands aside.
 func (s *Simulator) Ready() bool { return s.ready.Load() }
 
+// PrepareStage withdraws delivery publications before parallel staging can
+// remove device nodes that the specs reference.
+func (s *Simulator) PrepareStage(ctx context.Context, state *agent.State) error {
+	if state.AssignmentRevision == 0 {
+		return nil
+	}
+	return s.RevokeDelivery(ctx)
+}
+
 // Stage writes no spec. Writing one before the Stage barrier means the spec's
 // hostPaths (chardevs, shims) may not exist yet; containerd fails every container
 // creation that references an unresolvable spec. The write is deferred to Apply.
@@ -78,7 +87,7 @@ func (s *Simulator) Ready() bool { return s.ready.Load() }
 // Stage does withdraw the NRI spec, for the same reason: gpudriver prunes the
 // nodes of GPUs a smaller profile dropped, and the NRI plugin may run between
 // Stage and Apply. Without a spec it falls back to raw nodes from the new tree.
-// The nvidia spec stays because its consumers have no such fallback.
+// In file mode the nvidia spec stays because its consumers have no fallback.
 func (s *Simulator) Stage(_ context.Context, _ *agent.State) error {
 	s.ready.Store(false)
 	return fsutil.Remove(s.host.RunPath(nriSpecFile))
