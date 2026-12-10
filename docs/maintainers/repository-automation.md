@@ -235,8 +235,9 @@ and, optionally, the changed-path globs that make it required; each check entry
 names a check run and the GitHub App id that must publish it. The current list
 requires successful current-head runs of **Basic checks** and
 **Validate changelog**, plus a successful `DCO` check from the DCO app. It also
-requires the action CI, Helm, dependency-integrity, and documentation workflows
-when their tracked PR path filters match a changed or renamed path. It uses the
+requires the action CI, Helm, dependency-integrity, documentation, and Security
+Insights workflows when their tracked PR path filters match a changed or renamed
+path. It uses the
 latest run number and current attempt for each required workflow. Runs must
 belong to this repository, use the `pull_request` event, and match the current
 head and expected workflow path. A populated PR mapping must identify this PR.

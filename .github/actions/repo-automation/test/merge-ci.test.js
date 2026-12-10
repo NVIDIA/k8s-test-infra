@@ -15,7 +15,7 @@ const golden = require("./fixtures/merge-ci/golden-809294d.json");
 const HEAD = "a".repeat(40);
 const OLD_HEAD = "b".repeat(40);
 const REPOSITORY = "nvidia/k8s-test-infra";
-const WORKFLOWS = ["basic-checks.yaml", "validate-changelog.yaml", "automation-ci.yml", "helm.yaml", "dependency-integrity.yaml", "deploy-pages.yaml"];
+const WORKFLOWS = ["basic-checks.yaml", "validate-changelog.yaml", "automation-ci.yml", "helm.yaml", "dependency-integrity.yaml", "deploy-pages.yaml", "security-insights.yaml"];
 const requiredCI = loadConfig(path.resolve(__dirname, "../../../..")).policy.merge.requiredCI;
 
 function run(workflow, overrides = {}) {
@@ -335,6 +335,9 @@ test("requires conditional workflows for changed paths and both sides of renames
     ["Makefile", ["automation-ci.yml", "dependency-integrity.yaml", "deploy-pages.yaml"]],
     [".github/workflows/dependency-integrity.yaml", ["automation-ci.yml", "dependency-integrity.yaml"]],
     [".github/workflows/deploy-pages.yaml", ["automation-ci.yml", "deploy-pages.yaml"]],
+    [".github/security-insights.yml", ["security-insights.yaml"]],
+    ["hack/verify-security-insights.sh", ["security-insights.yaml"]],
+    [".github/workflows/security-insights.yaml", ["automation-ci.yml", "security-insights.yaml"]],
     ["README.md", []], ["deployments/nvml-mock/manifests/deployment.yaml", []], ["hack/other.sh", []],
   ];
   for (const [changedPath, required] of cases) {
