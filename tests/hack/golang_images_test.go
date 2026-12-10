@@ -231,6 +231,49 @@ func TestGolangImagesMatchDevelVersion(t *testing.T) {
 		want, strings.Join(problems, "\n"))
 }
 
+// TestDockerfilesSkipsScratchDirectories pins which directories the walk
+// skips. A gitignored root tmp/ can hold a sibling repository's clone (the
+// Makefile names tmp/topograph/), whose Dockerfiles would fail
+// TestGolangImagesMatchDevelVersion on files this repository does not own.
+func TestDockerfilesSkipsScratchDirectories(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	for _, rel := range []string{
+		"Dockerfile",
+		"deployments/devel/Dockerfile",
+		".github/actions/build/Dockerfile",
+		"tests/e2e/kind.Dockerfile",
+		"cmd/agent/Dockerfile.debug",
+		"pkg/tmp/Dockerfile",
+		"tmp/topograph/Dockerfile",
+		"tmp/bin/Dockerfile.tools",
+		".worktrees/feature/Dockerfile",
+		"node_modules/pkg/Dockerfile",
+		"docs/README.md",
+	} {
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte("FROM scratch\n"), 0o644))
+	}
+
+	paths := dockerfiles(t, root)
+	got := make([]string, 0, len(paths))
+	for _, path := range paths {
+		rel, err := filepath.Rel(root, path)
+		require.NoError(t, err)
+		got = append(got, filepath.ToSlash(rel))
+	}
+	require.ElementsMatch(t, []string{
+		"Dockerfile",
+		"deployments/devel/Dockerfile",
+		".github/actions/build/Dockerfile",
+		"tests/e2e/kind.Dockerfile",
+		"cmd/agent/Dockerfile.debug",
+		"pkg/tmp/Dockerfile",
+	}, got)
+}
+
 // dockerfiles lists the Dockerfiles under root. Hidden directories hold VCS
 // data, worktrees and tool state rather than sources, so they are skipped;
 // .github is the exception.
