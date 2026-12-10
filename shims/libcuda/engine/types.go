@@ -45,6 +45,8 @@ type AllocationInfo struct {
 	Ptr      uintptr
 	Size     uint64
 	DeviceID int
+	// Ctx is the context bound when the memory was allocated, 0 for none.
+	Ctx uintptr
 }
 
 // errorStrings maps CUDA error codes to human-readable strings.

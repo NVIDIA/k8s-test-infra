@@ -546,6 +546,11 @@ mockfs-shim: ## Build the mockfs LD_PRELOAD shim (libmockfs.so)
 test-mockfs: mockfs-shim ## Run mockfs integration tests
 	@$(GO_CMD) test -tags integration -v ./shims/libmockfs/...
 
+.PHONY: test-libcuda
+test-libcuda: ## Run libcuda integration tests against the mock NVML
+	@$(MAKE) -C pkg/gpu/mocknvml
+	@$(MAKE) -C shims/libcuda test
+
 .PHONY: test-nvidia-imex-shim
 test-nvidia-imex-shim: build ## Run nvidia-imex-shim integration tests
 	@$(GO_CMD) test -v ./shims/nvidia-imex-shim/...

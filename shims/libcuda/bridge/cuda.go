@@ -19,6 +19,7 @@ package main
 #include <stdlib.h>
 #include <string.h>
 #include "cuda_types.h"
+#include "mock_alloc.h"
 */
 import "C"
 
@@ -34,7 +35,7 @@ import (
 
 //export cuInit
 func cuInit(flags C.uint) C.CUresult {
-	return toCudaError(engine.GetEngine().Init(uint(flags)))
+	return C.CUresult(engine.GetEngine().Init(uint(flags)))
 }
 
 //export cudaDriverGetVersion
@@ -81,9 +82,12 @@ func cudaMalloc(devPtr *unsafe.Pointer, size C.size_t) C.cudaError_t {
 	if devPtr == nil {
 		return C.cudaErrorInvalidValue
 	}
+	if !engine.GetEngine().Fits(uint64(size)) {
+		return C.cudaErrorMemoryAllocation
+	}
 	// Allocate real C memory so the pointer is valid and go vet clean.
 	// The engine tracks it by uintptr key for bookkeeping.
-	cPtr := C.malloc(size)
+	cPtr := C.mock_try_malloc(size)
 	if cPtr == nil {
 		return C.cudaErrorMemoryAllocation
 	}
@@ -110,14 +114,36 @@ func cudaMemcpy(dst unsafe.Pointer, src unsafe.Pointer, count C.size_t, kind C.c
 	if count == 0 {
 		return C.cudaSuccess
 	}
-	// For host-to-host, do a real copy
-	if kind == C.cudaMemcpyHostToHost {
-		if dst == nil || src == nil {
-			return C.cudaErrorInvalidValue
-		}
-		C.memcpy(dst, src, count)
+	if err := engine.GetEngine().Memcpy(engine.CudaMemcpyKind(kind)); err != engine.CudaSuccess {
+		return toCudaError(err)
 	}
-	return toCudaError(engine.GetEngine().Memcpy(engine.CudaMemcpyKind(kind)))
+	if dst == nil || src == nil || !cudaMemcpyInBounds(dst, src, uint64(count), engine.CudaMemcpyKind(kind)) {
+		return C.cudaErrorInvalidValue
+	}
+	// Device memory is host memory, so every direction is a real copy and
+	// data survives a round trip through the GPU.
+	C.memcpy(dst, src, count)
+	return C.cudaSuccess
+}
+
+// cudaMemcpyInBounds holds the device side of a copy, as kind names it, to
+// its allocation.
+func cudaMemcpyInBounds(dst, src unsafe.Pointer, n uint64, kind engine.CudaMemcpyKind) bool {
+	e := engine.GetEngine()
+	dev := func(p unsafe.Pointer) bool { return e.CheckRange(uintptr(p), n) == engine.CUDASuccess }
+	unified := func(p unsafe.Pointer) bool { return e.CheckUnified(uintptr(p), n) == engine.CUDASuccess }
+	switch kind {
+	case engine.CudaMemcpyHostToDevice:
+		return dev(dst)
+	case engine.CudaMemcpyDeviceToHost:
+		return dev(src)
+	case engine.CudaMemcpyDeviceToDevice:
+		return dev(dst) && dev(src)
+	case engine.CudaMemcpyDefault:
+		return unified(dst) && unified(src)
+	default:
+		return true
+	}
 }
 
 // =============================================================================

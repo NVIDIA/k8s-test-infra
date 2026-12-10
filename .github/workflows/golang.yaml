@@ -91,6 +91,10 @@ jobs:
     - name: Run mockfs integration tests
       run: make test-mockfs
 
+    # The unit run covers the libcuda engine only; this drives the C ABI.
+    - name: Run libcuda integration tests
+      run: make test-libcuda
+
     # The unit run above never links the shared object, so a missing export or
     # a broken --defsym alias passes it. This drives the real .so via go-nvml.
     - name: Run mock NVML bridge integration tests
