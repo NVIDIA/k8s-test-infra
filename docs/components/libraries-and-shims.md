@@ -140,6 +140,7 @@ that inherits them without the corresponding configuration sees the real host.
 | `libmockfs` | `LD_PRELOAD` | `lspci`, topology-aware schedulers and Slurm's `AutoDetect=nvidia` see mock GPUs |
 | `libibmock` | `LD_PRELOAD` | `ibstat`, `ibstatus`, `iblinkinfo`, `ibv_devinfo` see mock InfiniBand HCAs |
 | `nvidia-imex-shim` | `execve` wrapper | `nvidia-imex` starts on a machine with no GPU |
+| `libcublas` | application library | A program that multiplies matrices with cuBLAS gets correct results |
 
 ### libmockfs
 
@@ -201,6 +202,27 @@ IMEX gets onto a node.
 
 This one is meant to disappear: it exists only until upstream supports passing
 extra arguments ([#304](https://github.com/NVIDIA/k8s-test-infra/issues/304)).
+
+### libcublas
+
+Builds `libcublas.so.12`: `cublasCreate_v2`, `cublasDestroy_v2`,
+`cublasGetVersion_v2`, the stream accessors and `cublasSgemm_v2`. The
+multiplication runs on the CPU over the device pointers, which the mock libcuda
+backs with host memory, so the result is the one a real GPU would return.
+
+cuBLAS ships with the CUDA toolkit inside an application image, not with the
+driver, so the node agent does not stage it. Copy it into the workload image
+in place of the real library:
+
+```dockerfile
+COPY libcublas.so.12 /usr/local/lib/
+RUN ldconfig
+```
+
+```bash
+make -C shims/libcublas         # build libcublas.so.12
+make -C shims/libcublas test    # integration tests against a C test binary
+```
 
 ### How they reach a process
 
