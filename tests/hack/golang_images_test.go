@@ -276,7 +276,8 @@ func TestDockerfilesSkipsScratchDirectories(t *testing.T) {
 
 // dockerfiles lists the Dockerfiles under root. Hidden directories hold VCS
 // data, worktrees and tool state rather than sources, so they are skipped;
-// .github is the exception.
+// .github is the exception. The root tmp/ is skipped too: it is gitignored
+// scratch space that can hold another repository's clone.
 func dockerfiles(t *testing.T, root string) []string {
 	t.Helper()
 
@@ -287,7 +288,7 @@ func dockerfiles(t *testing.T, root string) []string {
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if path != root && (name == "node_modules" || (strings.HasPrefix(name, ".") && name != ".github")) {
+			if skipDir(root, path, name) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -299,4 +300,12 @@ func dockerfiles(t *testing.T, root string) []string {
 	})
 	require.NoError(t, err)
 	return paths
+}
+
+// skipDir reports whether dockerfiles leaves out the directory at path.
+func skipDir(root, path, name string) bool {
+	if path == root {
+		return false
+	}
+	return name == "node_modules" || path == filepath.Join(root, "tmp") || (strings.HasPrefix(name, ".") && name != ".github")
 }
