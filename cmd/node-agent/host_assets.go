@@ -37,6 +37,7 @@ func checkDeliveryHostAssets(h *host.Host, cmd *cli.Command) error {
 	}
 	paths := []string{
 		h.RunPath("cdi/nvidia.yaml"),
+		h.RunPath("cdi/nvidia-none.yaml"),
 		h.RunPath("cdi/nvml-mock-nri.yaml"),
 		h.RunPath("nvidia/driver"),
 		h.EtcPath(nfd.FeaturesDir, "nvml-mock.features"),

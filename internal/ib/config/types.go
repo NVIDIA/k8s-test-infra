@@ -6,6 +6,9 @@
 // takes the resolved Infiniband value and writes the sysfs tree from it.
 package config
 
+// MaxHCAs is the capacity of the HCA index in the mock GUID encoding.
+const MaxHCAs = 256
+
 // Profile is the slice of the mock-nvml profile YAML this package cares about,
 // so the same file can be unmarshalled a second time without modelling the GPU
 // fields the NVML engine owns.

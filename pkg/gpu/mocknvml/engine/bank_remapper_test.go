@@ -100,7 +100,9 @@ func TestBankRemapperFieldValues(t *testing.T) {
 
 func TestBankRemapperStatus_DeviceOverrideReplacesTheBlock(t *testing.T) {
 	t.Parallel()
-	base := DeviceConfig{BankRemapper: &BankRemapperConfig{ActiveRemappings: 1}}
-	mergeDeviceOverride(&base, &DeviceOverride{DeviceConfig: DeviceConfig{BankRemapper: degradedBanks()}})
-	require.Equal(t, degradedBanks(), base.BankRemapper)
+	cfg := YAMLConfig{
+		DeviceDefaults: DeviceConfig{BankRemapper: &BankRemapperConfig{ActiveRemappings: 1}},
+		Devices:        []DeviceOverride{{Index: 0, DeviceConfig: DeviceConfig{BankRemapper: degradedBanks()}}},
+	}
+	require.Equal(t, degradedBanks(), cfg.GetDeviceConfig(0).BankRemapper)
 }

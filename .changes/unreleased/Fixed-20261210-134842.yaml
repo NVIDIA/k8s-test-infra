@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  nvml-mock: honor per-GPU compute capability overrides instead of reporting the profile default.
+time: 2026-12-10T13:48:42Z

@@ -118,6 +118,15 @@ func TestDecodeResponseDriverVersion(t *testing.T) {
 	}
 }
 
+func TestConfigurationInfiniBandCapacity(t *testing.T) {
+	t.Parallel()
+	candidate := response(t, "assigned-gb200")
+	candidate.Configuration.Infiniband.HCACountOverride = 256
+	require.NoError(t, candidate.Validate(request()))
+	candidate.Configuration.Infiniband.HCACountOverride++
+	require.ErrorContains(t, candidate.Validate(request()), "exceeds mock GUID capacity")
+}
+
 func TestConfigurationRejectsCountsBeyondConsumerCapacity(t *testing.T) {
 	t.Parallel()
 	for _, count := range []int{engine.MaxDevices, engine.MaxDevices + 1} {

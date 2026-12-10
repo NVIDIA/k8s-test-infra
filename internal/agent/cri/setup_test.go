@@ -200,6 +200,7 @@ func TestDeliveryRequiresTheRuntimeSetup(t *testing.T) {
 	require.NoError(t, r.sim.RevokeDelivery(t.Context()))
 	require.NoFileExists(t, r.h.RunPath(nvidiaSpecFile))
 	require.NoFileExists(t, r.h.RunPath(nriSpecFile))
+	require.NoFileExists(t, r.h.RunPath(noneSpecFile))
 	require.Zero(t, r.rt.cleanups, "withdrawal must not remove the runtime handler")
 }
 

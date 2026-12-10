@@ -513,7 +513,7 @@ func (s *Simulator) serveOnce(ctx context.Context) error {
 	return nil
 }
 
-func (s *Simulator) watchRestart(ctx context.Context, shape *agent.NetworkShape) {
+func (s *Simulator) watchRestart(ctx context.Context, shape *stagedShape) {
 	for {
 		select {
 		case <-ctx.Done():

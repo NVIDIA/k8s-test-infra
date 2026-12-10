@@ -3,8 +3,22 @@
 
 package config
 
-// VirtualizationModeVGPU makes a GPU the vGPU a VM sees.
-const VirtualizationModeVGPU = "vgpu"
+const (
+	// VirtualizationModeHostVGPU makes a physical GPU run the vGPU manager.
+	VirtualizationModeHostVGPU = "host_vgpu"
+	// VirtualizationModeVGPU makes a GPU the vGPU a VM sees.
+	VirtualizationModeVGPU = "vgpu"
+)
+
+// IsVgpuHost reports whether a GPU with this config runs the vGPU manager.
+func (c *DeviceConfig) IsVgpuHost() bool {
+	return c.Virtualization.IsVgpuHost()
+}
+
+// IsVgpuHost reports whether a host mode and its required vGPU block are present.
+func (v *VirtualizationConfig) IsVgpuHost() bool {
+	return v != nil && v.Mode == VirtualizationModeHostVGPU && v.VGPU != nil
+}
 
 // Guest returns the guest block when the GPU is a vGPU guest, and nil
 // otherwise — including for mode vgpu with no block, which reports the mode

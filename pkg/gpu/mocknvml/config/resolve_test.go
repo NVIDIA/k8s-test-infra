@@ -17,17 +17,19 @@ func TestDeviceResolution(t *testing.T) {
 	config := &nvmlconfig.YAMLConfig{
 		System: nvmlconfig.SystemConfig{NumDevices: 2},
 		DeviceDefaults: nvmlconfig.DeviceConfig{
-			Name:      "default GPU",
-			PCI:       &nvmlconfig.PCIConfig{DeviceID: 1, SubsystemID: 2},
-			Platform:  &nvmlconfig.PlatformConfig{SlotNumber: 3, ModuleID: 1},
-			Processes: []nvmlconfig.ProcessConfig{{PID: 100}},
+			Name:              "default GPU",
+			ComputeCapability: &nvmlconfig.ComputeCapabilityConfig{Major: 8, Minor: 6},
+			PCI:               &nvmlconfig.PCIConfig{DeviceID: 1, SubsystemID: 2},
+			Platform:          &nvmlconfig.PlatformConfig{SlotNumber: 3, ModuleID: 1},
+			Processes:         []nvmlconfig.ProcessConfig{{PID: 100}},
 		},
 		Devices: []nvmlconfig.DeviceOverride{{
 			Index: 1, UUID: "GPU-1", MinorNumber: new(2),
 			DeviceConfig: nvmlconfig.DeviceConfig{
-				PCI:       &nvmlconfig.PCIConfig{BusID: "0000:02:00.0"},
-				Platform:  &nvmlconfig.PlatformConfig{ModuleID: 2},
-				Processes: []nvmlconfig.ProcessConfig{},
+				PCI:               &nvmlconfig.PCIConfig{BusID: "0000:02:00.0"},
+				Platform:          &nvmlconfig.PlatformConfig{ModuleID: 2},
+				Processes:         []nvmlconfig.ProcessConfig{},
+				ComputeCapability: &nvmlconfig.ComputeCapabilityConfig{Major: 9, Minor: 0},
 			},
 		}},
 	}
@@ -37,12 +39,14 @@ func TestDeviceResolution(t *testing.T) {
 	require.Equal(t, &nvmlconfig.PCIConfig{DeviceID: 1, SubsystemID: 2, BusID: "0000:02:00.0"}, resolved.PCI)
 	require.Equal(t, &nvmlconfig.PlatformConfig{SlotNumber: 3, ModuleID: 2}, resolved.Platform)
 	require.Empty(t, resolved.Processes)
+	require.Equal(t, &nvmlconfig.ComputeCapabilityConfig{Major: 9, Minor: 0}, resolved.ComputeCapability)
 	require.Equal(t, "GPU-1", config.GetDeviceUUID(1))
 	require.Equal(t, "0000:02:00.0", config.GetDevicePCIBusID(1))
 	require.Equal(t, 2, config.GetDeviceMinorNumber(1))
 	require.NoError(t, nvmlconfig.ValidateMinorNumbers(config))
 
 	inherited := config.GetDeviceConfig(0)
+	require.Equal(t, &nvmlconfig.ComputeCapabilityConfig{Major: 8, Minor: 6}, inherited.ComputeCapability)
 	require.Empty(t, inherited.PCI.BusID, "resolution must not change shared PCI defaults")
 	require.Equal(t, uint8(1), inherited.Platform.ModuleID, "resolution must not change shared platform defaults")
 	require.Equal(t, []nvmlconfig.ProcessConfig{{PID: 100}}, inherited.Processes)

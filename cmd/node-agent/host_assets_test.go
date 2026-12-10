@@ -21,6 +21,7 @@ func TestDeliveryFirstReservationRejectsOccupiedHostAssets(t *testing.T) {
 	t.Setenv(fabricmanager.EnvStateDir, "/run/fabric-state")
 	for _, rel := range []string{
 		"run/cdi/nvidia.yaml",
+		"run/cdi/nvidia-none.yaml",
 		"run/cdi/nvml-mock-nri.yaml",
 		"run/nvidia/driver",
 		"run/fabric-state/" + fabricmanager.ReadyMarker,

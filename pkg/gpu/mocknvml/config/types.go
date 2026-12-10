@@ -896,6 +896,11 @@ type DisplayConfig struct {
 	Active string `json:"active,omitempty"`
 }
 
+// MIGEnabled reports whether a GPU with this config has MIG mode on.
+func (c *DeviceConfig) MIGEnabled() bool {
+	return c.MIG != nil && c.MIG.ModeCurrent == "enabled"
+}
+
 // MIGConfig defines MIG configuration.
 //
 // GPUInstances declares the partitioning the device boots with. It is only

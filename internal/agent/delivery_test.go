@@ -120,6 +120,22 @@ func TestDeliveryEnrichmentFailureDoesNotAuthorizeMutation(t *testing.T) {
 	require.Zero(t, sim.stageCalls.Load())
 }
 
+func TestDeliveryRetriesStageWithoutFailingLiveness(t *testing.T) {
+	t.Parallel()
+	sim := &mockSimApplier{name: "driver"}
+	sim.stageFailN.Store(1)
+	a := New(Config{Simulators: []Simulator{sim}, Delivery: deliveryDrive(nil), Log: zap.NewNop()})
+	state := &State{AssignmentRevision: 1}
+	claim := func() error { return nil }
+	require.ErrorContains(t, a.applyDelivery(t.Context(), state, claim), "stage error")
+	require.True(t, a.Liveness().OK)
+	require.False(t, a.Staged().OK)
+	require.Equal(t, "stage failed: driver", a.Readiness().Components["stage"].Reason)
+	require.NoError(t, a.applyDelivery(t.Context(), state, claim))
+	require.True(t, a.Readiness().OK)
+	require.True(t, a.Staged().OK)
+}
+
 func TestDeliveryReportsSynchronousDaemonReloadFailure(t *testing.T) {
 	t.Parallel()
 	reloadErr := errors.New("reload failed")

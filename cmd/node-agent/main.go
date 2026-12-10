@@ -374,25 +374,13 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 
 	// Fail-open surfaces publish their /readyz components here.
 	board := health.NewBoard()
-	netdevSim, err := netdev.New(h, netdev.Options{
-		Enabled:         features.Enabled(features.NodeNetworkSurfaces),
-		Events:          events,
-		Board:           board,
-		StagingLockPath: cmd.String("staging-lock-path"),
-		LLDPSocket:      cmd.String("lldpd-socket"),
-		LLDPSocketGroup: cmd.Int("lldpd-socket-group"),
-		NodeName:        nodeName(),
-	})
-	if err != nil {
-		return err
-	}
 	ibSim := ib.New(h, ib.Options{
 		Mode:    ibMode,
 		TCPPort: cmd.Int("ib-fabric-port"),
 		Fabric:  cmd.Bool("ib-fabric"),
 	})
 	simulators, err := buildSimulators(cmd, h, board, simulatorDeps{
-		events: events, pluginLock: pluginLock, ib: ibSim, cri: criOpts, netdev: netdevSim, fabric: fabricOpts,
+		events: events, pluginLock: pluginLock, ib: ibSim, cri: criOpts, fabric: fabricOpts,
 	})
 	if err != nil {
 		return err
@@ -470,7 +458,6 @@ type simulatorDeps struct {
 	pluginLock string
 	ib         *ib.Simulator
 	cri        crisim.Options
-	netdev     agent.Simulator
 	fabric     fabricmanager.Options
 }
 
@@ -495,6 +482,18 @@ func fileModeNUMA(cmd *cli.Command, h *host.Host) ([]agent.Simulator, error) {
 }
 
 func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps simulatorDeps) ([]agent.Simulator, error) {
+	netdevSim, err := netdev.New(h, netdev.Options{
+		Enabled:         features.Enabled(features.NodeNetworkSurfaces),
+		Events:          deps.events,
+		Board:           board,
+		StagingLockPath: cmd.String("staging-lock-path"),
+		LLDPSocket:      cmd.String("lldpd-socket"),
+		LLDPSocketGroup: cmd.Int("lldpd-socket-group"),
+		NodeName:        nodeName(),
+	})
+	if err != nil {
+		return nil, err
+	}
 	numaSims, err := fileModeNUMA(cmd, h)
 	if err != nil {
 		return nil, err
@@ -513,7 +512,7 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 	sims := append(numaSims,
 		gpudriver.New(h),
 		pcibus.New(h, pcibus.Options{}),
-		deps.netdev,
+		netdevSim,
 		crisim.New(h, deps.cri),
 		imex.New(h, imex.Options{
 			ProvidedDir:     cmd.String("imex-provided-dir"),

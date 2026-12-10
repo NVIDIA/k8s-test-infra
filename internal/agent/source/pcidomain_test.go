@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"sigs.k8s.io/yaml"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	crisim "github.com/NVIDIA/k8s-test-infra/internal/agent/cri"
@@ -21,7 +20,6 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcibus"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcidomain"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/rdmasource"
-	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/engine"
 )
 
 // remapNode compiles a chart profile, as its node agent named node-a does, on
@@ -41,8 +39,6 @@ func remapNode(t *testing.T, h *host.Host, enricher *pcidomain.Enricher, profile
 	state, err := compileState(doc, filepath.Join(chartDir, "profiles", profile+".yaml"))
 	require.NoError(t, err)
 	require.Empty(t, state.NICError)
-	// The file source sets it; the enricher rewrites it with the State.
-	state.ConfigRaw = doc
 	if enricher == nil {
 		enricher = pcidomain.NewEnricher(h, pcidomain.Options{NetworkSurfaces: gate})
 	}
@@ -212,8 +208,8 @@ func requireRootsKept(t *testing.T, declared, state *agent.State, moved pcidomai
 // requireEngineMoved checks mock NVML reports the State's addresses.
 func requireEngineMoved(t *testing.T, state *agent.State, hostDomain uint16) {
 	t.Helper()
-	var cfg engine.YAMLConfig
-	require.NoError(t, yaml.Unmarshal(state.ConfigRaw, &cfg))
+	cfg := state.NVML
+	require.NotNil(t, cfg)
 	moved := 0
 	for _, d := range cfg.Devices {
 		if d.PCI == nil || d.PCI.BusID == "" {
@@ -274,7 +270,7 @@ func TestPCIDomainsStayDeclaredWithoutAMergedView(t *testing.T) {
 			state, _ := remapNode(t, h, nil, tc.profile, tc.gate, pcidomain.Declared(declared)...)
 			require.Equal(t, agent.PCIDomainState{Off: tc.off}, state.PCIDomains)
 			require.Equal(t, declared.Devices, state.Devices)
-			require.Equal(t, declared.ConfigRaw, state.ConfigRaw)
+			require.Equal(t, declared.NVML, state.NVML)
 			require.NoFileExists(t, h.RootPath(pcidomain.RecordFile))
 		})
 	}

@@ -294,7 +294,7 @@ func TestStage_RemovesThePCIDomainRecordWhenNothingMoves(t *testing.T) {
 	h := testHost(t)
 	sim := New(h, Options{})
 	moved := stateWithTopology()
-	require.NoError(t, pcidomain.Apply(moved, pcidomain.Map{0: 1}))
+	pcidomain.Apply(moved, pcidomain.Map{0: 1})
 	moved.PCIDomains = agent.PCIDomainState{Remaps: []agent.PCIDomainRemap{{From: "0000", To: "0001", Reason: "the host uses it"}}}
 	require.NoError(t, sim.Stage(t.Context(), moved))
 	record := h.RootPath(pcidomain.RecordFile)

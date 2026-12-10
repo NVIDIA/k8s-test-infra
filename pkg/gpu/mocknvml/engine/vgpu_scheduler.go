@@ -446,7 +446,7 @@ func (d *ConfigurableDevice) setVgpuScheduler(op string, policy, avgFactor, freq
 // under its lock from the config the document resolves to, since another
 // process may have turned MIG on, started instances or narrowed the
 // capabilities since the caller last looked.
-func (c *DeviceConfig) VgpuSchedulerSettable(policy string, avgFactor, frequencyHz uint32) (uint32, uint32, error) {
+func VgpuSchedulerSettable(c *DeviceConfig, policy string, avgFactor, frequencyHz uint32) (uint32, uint32, error) {
 	if !c.IsVgpuHost() {
 		return 0, 0, ErrNotVgpuHost
 	}

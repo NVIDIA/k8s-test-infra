@@ -346,9 +346,10 @@ func Declared(s *agent.State) []uint16 {
 	for _, a := range nicAddrs(&s.NICs) {
 		add(a)
 	}
-	for _, a := range engineAddrs(s.ConfigRaw) {
+	mapEngineAddresses(s.NVML, func(a string) string {
 		add(a)
-	}
+		return a
+	})
 	return slices.Sorted(maps.Keys(seen))
 }
 
@@ -390,17 +391,11 @@ func Fits(s *agent.State) func(from, to uint16) bool {
 // root complexes, the NIC tree, netdev names and the references to them, and
 // the engine config mock NVML loads. Lists keep their order, so names the
 // resolver gave in address order, such as mlx5_<n>, stay as they were.
-func Apply(s *agent.State, m Map) error {
+func Apply(s *agent.State, m Map) {
 	if len(m) == 0 {
-		return nil
+		return
 	}
-	if len(s.ConfigRaw) > 0 {
-		raw, err := applyEngine(s.ConfigRaw, m)
-		if err != nil {
-			return err
-		}
-		s.ConfigRaw = raw
-	}
+	s.NVML = mapEngineAddresses(s.NVML, m.Addr)
 	s.Devices = slices.Clone(s.Devices)
 	for i := range s.Devices {
 		s.Devices[i].PCIBusID = m.Addr(s.Devices[i].PCIBusID)
@@ -423,7 +418,6 @@ func Apply(s *agent.State, m Map) error {
 	}
 	s.NodeShape.Topology.RootComplexes = rcs
 	applyNICs(&s.NICs, m)
-	return nil
 }
 
 // defaultRoot reports whether s's PCI tree hangs off agent.DefaultRootComplexID:

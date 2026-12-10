@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/gpuarch"
+	ibconfig "github.com/NVIDIA/k8s-test-infra/internal/ib/config"
 	nvmlconfig "github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/config"
 )
 
@@ -30,6 +31,9 @@ func (c Configuration) validate() error {
 	ib := *c.Infiniband
 	if ib.Enabled && (ib.HCACountOverride <= 0 || ib.RateGbps <= 0 || ib != ib.Defaults()) {
 		return errors.New("enabled infiniband requires an explicit positive hca_count, link speed and resolved defaults")
+	}
+	if ib.Enabled && ib.HCACountOverride > ibconfig.MaxHCAs {
+		return fmt.Errorf("infiniband: hca_count=%d exceeds mock GUID capacity %d", ib.HCACountOverride, ibconfig.MaxHCAs)
 	}
 	return nil
 }

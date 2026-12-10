@@ -14,6 +14,7 @@ import (
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+	nvmlconfig "github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/config"
 )
 
 // declared is a profile's domains, as gb300 declares them.
@@ -187,8 +188,10 @@ func TestFits(t *testing.T) {
 func TestDeclaredCountsEngineAddresses(t *testing.T) {
 	t.Parallel()
 	s := &agent.State{
-		Devices:   []agent.DeviceSpec{{PCIBusID: "0008:06:00.0"}},
-		ConfigRaw: []byte("nvlink:\n  switches:\n    - bdf: \"0003:01:00.0\"\n"),
+		Devices: []agent.DeviceSpec{{PCIBusID: "0008:06:00.0"}},
+		NVML: &nvmlconfig.YAMLConfig{NVLink: &nvmlconfig.NVLinkConfig{
+			Switches: []nvmlconfig.NVSwitchConfig{{BDF: "0003:01:00.0"}},
+		}},
 	}
 	require.Contains(t, Declared(s), uint16(3))
 }
@@ -243,15 +246,14 @@ func TestScan(t *testing.T) {
 	require.Empty(t, h)
 }
 
-// The engine config's addresses move, and every other key keeps its exact
-// value, including ones the engine's types don't know and integers too large
-// for a float.
+// The engine config's addresses move without modifying the input or unrelated
+// fields, including integers too large for a float.
 func TestApplyEngine(t *testing.T) {
 	t.Parallel()
 	raw := []byte(`version: "1.0"
 device_defaults:
   pci: {bus_id: "0000:01:00.0", device_id: 0x2941}
-  memory_bytes: 18446744073709551615
+  memory: {total_bytes: 18446744073709551615}
 devices:
   - index: 0
     pci: {bus_id: "0000:1A:00.0"}
@@ -268,26 +270,25 @@ nvlink:
       links: [{link: 1, remote_pci_bus_id: "0000:05:00.0"}]
     - index: 1
       links: [{link: 0, remote_index: 0, remote_pci_bus_id: "00000000:1A:00.0"}]
-nics: {slots: [{name: nic0, address: "0000:03:00.0"}]}
 `)
-	out, err := applyEngine(raw, Map{0: 1})
-	require.NoError(t, err)
-
-	var got map[string]any
-	require.NoError(t, yaml.Unmarshal(out, &got))
-	require.Equal(t, "0001:01:00.0", dig(got, "device_defaults", "pci", "bus_id"))
-	require.Equal(t, "0001:1A:00.0", dig(got, "devices", 0, "pci", "bus_id"))
-	require.Equal(t, "0008:06:00.0", dig(got, "devices", 1, "pci", "bus_id"))
-	require.Equal(t, "pci0001:00", dig(got, "pcie_topology", "root_complexes", 0, "id"))
-	require.Equal(t, "0001:1A:00.0", dig(got, "pcie_topology", "root_complexes", 0, "devices", 0))
-	require.Equal(t, "0001:05:00.0", dig(got, "nvlink", "switches", 0, "bdf"))
-	require.Equal(t, "0001:05:00.0", dig(got, "nvlink", "links", 0, "remote_pci_bus_id"))
-	require.Equal(t, "0001:05:00.0", dig(got, "nvlink", "device_links", 0, "links", 0, "remote_pci_bus_id"))
-	require.Equal(t, "00000001:1A:00.0", dig(got, "nvlink", "device_links", 1, "links", 0, "remote_pci_bus_id"),
+	var original, baseline nvmlconfig.YAMLConfig
+	require.NoError(t, yaml.Unmarshal(raw, &original))
+	require.NoError(t, yaml.Unmarshal(raw, &baseline))
+	moves := Map{0: 1}
+	out := mapEngineAddresses(&original, moves.Addr)
+	require.Equal(t, "0001:01:00.0", out.DeviceDefaults.PCI.BusID)
+	require.Equal(t, "0001:1A:00.0", out.Devices[0].PCI.BusID)
+	require.Equal(t, "0008:06:00.0", out.Devices[1].PCI.BusID)
+	require.Equal(t, "pci0001:00", out.PCIeTopology.RootComplexes[0].ID)
+	require.Equal(t, []string{"0001:1A:00.0"}, out.PCIeTopology.RootComplexes[0].Devices)
+	require.Equal(t, "0001:05:00.0", out.NVLink.Switches[0].BDF)
+	require.Equal(t, "0001:05:00.0", out.NVLink.Links[0].RemotePCIBusID)
+	require.Equal(t, "0001:05:00.0", out.NVLink.DeviceLinks[0].Links[0].RemotePCIBusID)
+	require.Equal(t, "00000001:1A:00.0", out.NVLink.DeviceLinks[1].Links[0].RemotePCIBusID,
 		"a peer GPU in NVML's eight-digit form moves with it")
-	require.Equal(t, "0000:03:00.0", dig(got, "nics", "slots", 0, "address"), "the NIC declaration is the source's, not mock NVML's")
-	require.Contains(t, string(out), "memory_bytes: 18446744073709551615")
-	require.Contains(t, string(out), "device_id: 0x2941")
+	require.Equal(t, uint64(18446744073709551615), out.DeviceDefaults.Memory.TotalBytes)
+	require.Equal(t, uint32(0x2941), out.DeviceDefaults.PCI.DeviceID)
+	require.Equal(t, baseline, original, "the typed source remains unchanged")
 }
 
 // An address a profile sets through a YAML merge key moves too, as the engine
@@ -303,41 +304,12 @@ devices:
     index: 1
     pci: {bus_id: "0008:06:00.0"}
 `)
-	out, err := applyEngine(raw, Map{0: 1})
-	require.NoError(t, err)
-
-	var got map[string]any
-	require.NoError(t, yaml.Unmarshal(out, &got))
-	require.Equal(t, "0001:1A:00.0", dig(got, "devices", 0, "pci", "bus_id"))
-	require.Equal(t, "0008:06:00.0", dig(got, "devices", 1, "pci", "bus_id"))
-}
-
-// A parser that allows a repeated key may read any of its values, so every
-// one moves.
-func TestApplyEngineRewritesRepeatedKeys(t *testing.T) {
-	t.Parallel()
-	raw := []byte(`devices:
-  - index: 0
-    pci: {bus_id: "0000:1A:00.0"}
-    pci: {bus_id: "0000:1B:00.0"}
-`)
-	out, err := applyEngine(raw, Map{0: 1})
-	require.NoError(t, err)
-	require.Contains(t, string(out), "0001:1A:00.0")
-	require.Contains(t, string(out), "0001:1B:00.0")
-	require.NotContains(t, string(out), "0000:1")
-}
-
-func dig(v any, path ...any) any {
-	for _, p := range path {
-		switch k := p.(type) {
-		case string:
-			v = v.(map[string]any)[k]
-		case int:
-			v = v.([]any)[k]
-		}
-	}
-	return v
+	var original nvmlconfig.YAMLConfig
+	require.NoError(t, yaml.Unmarshal(raw, &original))
+	moves := Map{0: 1}
+	out := mapEngineAddresses(&original, moves.Addr)
+	require.Equal(t, "0001:1A:00.0", out.Devices[0].PCI.BusID)
+	require.Equal(t, "0008:06:00.0", out.Devices[1].PCI.BusID)
 }
 
 // A profile that declares no root complex hangs its devices off the default
@@ -349,7 +321,7 @@ func TestApplyMovesTheDefaultRoot(t *testing.T) {
 		Switches: []agent.SwitchSpec{{PCIBusID: "0000:05:00.0"}},
 	}
 	require.Contains(t, Declared(s), uint16(0))
-	require.NoError(t, Apply(s, Map{0: 1}))
+	Apply(s, Map{0: 1})
 	require.Equal(t, []agent.RootComplex{{
 		ID: "pci0001:00", DeviceBDFs: []string{"0001:03:00.0", "0001:04:00.0", "0001:05:00.0"},
 	}}, s.NodeShape.Topology.RootComplexes)

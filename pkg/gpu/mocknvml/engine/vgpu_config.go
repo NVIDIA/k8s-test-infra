@@ -23,7 +23,7 @@ const (
 
 	// VirtualizationModeHostVGPU makes a GPU a vGPU host: a hypervisor's
 	// physical GPU running the vGPU manager and the declared instances.
-	VirtualizationModeHostVGPU = "host_vgpu"
+	VirtualizationModeHostVGPU = nvmlconfig.VirtualizationModeHostVGPU
 	// VirtualizationModeVGPU makes a GPU the vGPU a VM sees.
 	VirtualizationModeVGPU = nvmlconfig.VirtualizationModeVGPU
 

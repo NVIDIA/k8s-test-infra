@@ -575,8 +575,8 @@ func TestSupervise_StartRunsBeforeRunAndApply(t *testing.T) {
 	for _, startErr := range []error{nil, errors.New("start error")} {
 		sim := &startingDaemon{mockDaemon: mockDaemon{name: "daemon"}, startErr: startErr}
 		a := newAgentWith(t, sim,
-			Update{State: &State{Generation: 1}, At: time.Now()},
-			Update{State: &State{Generation: 2}, At: time.Now()},
+			Update{State: &State{}, At: time.Now()},
+			Update{State: &State{}, At: time.Now()},
 		)
 		runAgent(t, a)
 
@@ -741,7 +741,7 @@ func TestLivePortsChangeFollowsWithoutRestaging(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()
 
-	updates <- Update{State: &State{Generation: 1}}
+	updates <- Update{State: &State{}}
 	<-sim.staged
 	<-sim.applied
 
@@ -762,7 +762,7 @@ func TestLivePortsChangeFollowsWithoutRestaging(t *testing.T) {
 	// After a failed Stage wave the rendered tree may be half written; the
 	// next successful reconcile's Apply reads the file.
 	sim.fail.Store(true)
-	updates <- Update{State: &State{Generation: 2}}
+	updates <- Update{State: &State{}}
 	<-sim.staged
 	require.Eventually(t, func() bool { return !a.staged.Load() }, time.Second, time.Millisecond)
 	sim.changed <- struct{}{}
@@ -912,9 +912,7 @@ func TestReadinessReportsRDMASource(t *testing.T) {
 	require.Eventually(t, func() bool { return len(events.list()) == 1 }, time.Second, time.Millisecond)
 	require.Equal(t, health.Probe{OK: true, Reason: RDMASourceLegacy}, component())
 
-	again := legacy
-	again.Generation = 1
-	updates <- Update{State: &again, At: time.Now()}
+	updates <- Update{State: &legacy, At: time.Now()}
 	updates <- Update{State: &ib, At: time.Now()}
 	require.Eventually(t, func() bool { return component().Reason == RDMASourceNICSlots }, time.Second, time.Millisecond)
 	require.True(t, a.Readiness().OK)

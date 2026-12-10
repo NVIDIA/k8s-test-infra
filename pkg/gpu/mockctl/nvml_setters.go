@@ -305,7 +305,7 @@ func SetVgpuSchedulerState(path string, index int, policy string, avgFactor, fre
 		if err != nil {
 			return err
 		}
-		avgFactor, frequencyHz, err = dev.VgpuSchedulerSettable(policy, avgFactor, frequencyHz)
+		avgFactor, frequencyHz, err = engine.VgpuSchedulerSettable(dev, policy, avgFactor, frequencyHz)
 		if err != nil {
 			return err
 		}
