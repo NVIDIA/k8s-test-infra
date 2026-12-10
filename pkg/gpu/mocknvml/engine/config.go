@@ -335,6 +335,7 @@ func validateYAMLConfig(config *YAMLConfig) error {
 		validateDeviceIdentifiers,
 		validateMIGConfigs,
 		validateGPUOperationModes,
+		validateAPIRestrictions,
 		validateBoardIDs,
 		validateFabricCliques,
 		validateCoCo,
@@ -874,6 +875,31 @@ func validateGPUOperationModes(config *YAMLConfig) error {
 	}
 	for _, dev := range config.Devices {
 		if err := check(fmt.Sprintf("devices[index=%d]", dev.Index), dev.GPUOperationMode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateAPIRestrictions rejects an api_restrictions value the getter would
+// otherwise silently read as restricted.
+func validateAPIRestrictions(config *YAMLConfig) error {
+	check := func(where string, r *APIRestrictionsConfig) error {
+		if r == nil {
+			return nil
+		}
+		switch r.ApplicationsClocks {
+		case "", apiRestricted, apiUnrestricted:
+			return nil
+		}
+		return fmt.Errorf("%s.api_restrictions.applications_clocks must be %q or %q, got %q",
+			where, apiRestricted, apiUnrestricted, r.ApplicationsClocks)
+	}
+	if err := check("device_defaults", config.DeviceDefaults.APIRestrictions); err != nil {
+		return err
+	}
+	for _, dev := range config.Devices {
+		if err := check(fmt.Sprintf("devices[index=%d]", dev.Index), dev.APIRestrictions); err != nil {
 			return err
 		}
 	}

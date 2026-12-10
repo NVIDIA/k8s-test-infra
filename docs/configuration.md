@@ -814,7 +814,10 @@ the mock does not model that.
 `Applications Clocks Permission` setting of `nvidia-smi -acp`. The mock does not
 model the caller's privileges, so the setting is reported back but does not
 refuse anyone. Auto boost answers `NOT_SUPPORTED`, as the auto-boost calls
-themselves do.
+themselves do. A value other than `restricted` or `unrestricted` fails the
+config load. Under the default `legacy_defaults`, a profile without the key
+reports applications clocks as restricted; see
+[Features a profile leaves out](#features-a-profile-leaves-out).
 
 Both setters record the write in the
 [runtime override document](#static--held-until-the-config-changes).

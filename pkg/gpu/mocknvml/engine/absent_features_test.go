@@ -45,6 +45,7 @@ func absentFeatureReturns(d *ConfigurableDevice) map[string]nvml.Return {
 	_, memMax := d.GetTemperatureThreshold(nvml.TEMPERATURE_THRESHOLD_MEM_MAX)
 	_, acoustic := d.GetTemperatureThreshold(nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_MAX)
 	_, gps := d.GetTemperatureThreshold(nvml.TEMPERATURE_THRESHOLD_GPS_CURR)
+	_, apiRestriction := d.GetAPIRestriction(nvml.RESTRICTED_API_SET_APPLICATION_CLOCKS)
 	return map[string]nvml.Return{
 		"GetGpuOperationMode":               gom,
 		"GetRetiredPages":                   retired,
@@ -55,6 +56,7 @@ func absentFeatureReturns(d *ConfigurableDevice) map[string]nvml.Return {
 		"GetTemperatureThreshold(MEM_MAX)":  memMax,
 		"GetTemperatureThreshold(ACOUSTIC)": acoustic,
 		"GetTemperatureThreshold(GPS)":      gps,
+		"GetAPIRestriction(APP_CLOCKS)":     apiRestriction,
 	}
 }
 

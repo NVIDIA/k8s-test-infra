@@ -124,6 +124,20 @@ func TestSetVirtualizationMode_VgpuHostCanReturn(t *testing.T) {
 	require.True(t, host.IsVgpuHost())
 }
 
+// A board whose vGPU block would load as a host still cannot become one while
+// MIG is on, which the config load refuses on a host too.
+func TestSetVirtualizationMode_NoVgpuHostWithMIGOn(t *testing.T) {
+	persistSetterWrites(t)
+	cfg := a100MIGConfig()
+	v := vgpuHostVirtualization(0)
+	v.Mode = "none"
+	cfg.Virtualization = v
+	dev := newTestDeviceWithConfig(t, cfg)
+	enableMIG(t, dev)
+
+	require.Equal(t, nvml.ERROR_NOT_SUPPORTED, dev.SetVirtualizationMode(nvml.GPU_VIRTUALIZATION_MODE_HOST_VGPU))
+}
+
 // nvidia-smi -acp: applications clocks start restricted, the driver default.
 func TestAPIRestriction_RoundTrips(t *testing.T) {
 	persistSetterWrites(t)
@@ -157,9 +171,21 @@ func TestAPIRestriction_Refusals(t *testing.T) {
 	require.Equal(t, nvml.ERROR_INVALID_ARGUMENT, ret)
 	require.Equal(t, nvml.ERROR_INVALID_ARGUMENT,
 		dev.SetAPIRestriction(nvml.RESTRICTED_API_SET_APPLICATION_CLOCKS, nvml.EnableState(2)))
+}
 
-	_, ret = shippedProfileDevice(t, "vrnvl72", "").GetAPIRestriction(nvml.RESTRICTED_API_SET_APPLICATION_CLOCKS)
-	require.Equal(t, nvml.ERROR_NOT_SUPPORTED, ret, "the Vera Rubin capture answers NOT_SUPPORTED")
+func TestValidateYAMLConfig_RejectsUnknownAPIRestriction(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"", apiRestricted, apiUnrestricted} {
+		cfg := &YAMLConfig{DeviceDefaults: DeviceConfig{APIRestrictions: &APIRestrictionsConfig{ApplicationsClocks: state}}}
+		require.NoError(t, validateAPIRestrictions(cfg), state)
+	}
+
+	cfg := &YAMLConfig{Devices: []DeviceOverride{{Index: 2, DeviceConfig: DeviceConfig{
+		APIRestrictions: &APIRestrictionsConfig{ApplicationsClocks: "open"},
+	}}}}
+	err := validateAPIRestrictions(cfg)
+	require.ErrorContains(t, err, "devices[index=2].api_restrictions.applications_clocks")
+	require.ErrorContains(t, err, `got "open"`)
 }
 
 // nvidia-smi -gtt moves the acoustic threshold within the range the minimum
