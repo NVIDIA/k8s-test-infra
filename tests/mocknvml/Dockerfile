@@ -37,8 +37,7 @@ COPY cmd/ ./cmd/
 # needs every root-module tree it imports, not only the mock's own.
 COPY internal/ ./internal/
 
-# Build via the Makefile, not a bare `go build`: it owns the --defsym aliases
-# for the unversioned entry points (nvmlEventSetWait, ...), the SONAME and the
+# Build via the Makefile, not a bare `go build`: it owns the SONAME and the
 # symlinks. nopadding keeps the test image small.
 # `clean` first: the library target has no prerequisites, so a host-built
 # libnvidia-ml.so.* carried in by `COPY pkg/` would satisfy it unrebuilt.

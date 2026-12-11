@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  nvml-mock: a program built against an older NVML header no longer has its buffer overrun when it calls an unversioned entry point such as nvmlDeviceGetPciInfo or nvmlEventSetWait; each answers with that header's struct, so unversioned process lists return 16-byte entries, as a real driver does.
+time: 2026-12-11T08:31:27Z
+custom:
+  Issue: "1048"

@@ -59,25 +59,9 @@ $(LIB_NAME): $(LIB_REALNAME)
 	ln -sf $(LIB_REALNAME) $(LIB_SONAME)
 	ln -sf $(LIB_SONAME) $(LIB_NAME)
 
-# Version aliases: NVML header macros map unversioned names to versioned ones
-# (e.g., nvmlDeviceGetPciInfo → nvmlDeviceGetPciInfo_v3). nvidia-smi dlsym()s
-# the unversioned names, so we need linker aliases. An alias is only sound when
-# both revisions share a signature: nvmlDeviceRemoveGpu takes one argument to
-# _v2's three, so bridge/drain.go exports it instead.
-VERSION_ALIASES := \
-	-Wl,--defsym,nvmlDeviceGetPciInfo=nvmlDeviceGetPciInfo_v3 \
-	-Wl,--defsym,nvmlDeviceGetHandleByPciBusId=nvmlDeviceGetHandleByPciBusId_v2 \
-	-Wl,--defsym,nvmlDeviceGetNvLinkRemotePciInfo=nvmlDeviceGetNvLinkRemotePciInfo_v2 \
-	-Wl,--defsym,nvmlDeviceGetGridLicensableFeatures=nvmlDeviceGetGridLicensableFeatures_v4 \
-	-Wl,--defsym,nvmlEventSetWait=nvmlEventSetWait_v2 \
-	-Wl,--defsym,nvmlDeviceGetAttributes=nvmlDeviceGetAttributes_v2 \
-	-Wl,--defsym,nvmlComputeInstanceGetInfo=nvmlComputeInstanceGetInfo_v2 \
-	-Wl,--defsym,nvmlDeviceGetComputeRunningProcesses=nvmlDeviceGetComputeRunningProcesses_v3 \
-	-Wl,--defsym,nvmlDeviceGetGraphicsRunningProcesses=nvmlDeviceGetGraphicsRunningProcesses_v3 \
-	-Wl,--defsym,nvmlDeviceGetMPSComputeRunningProcesses=nvmlDeviceGetMPSComputeRunningProcesses_v3 \
-	-Wl,--defsym,nvmlDeviceGetGpuInstancePossiblePlacements=nvmlDeviceGetGpuInstancePossiblePlacements_v2 \
-	-Wl,--defsym,nvmlVgpuInstanceGetLicenseInfo=nvmlVgpuInstanceGetLicenseInfo_v2 \
-	-Wl,--defsym,nvmlDeviceGetDriverModel=nvmlDeviceGetDriverModel_v2
+# No linker aliases for the unversioned names (nvmlDeviceGetPciInfo, ...): each
+# keeps the ABI of the NVML release that introduced it, which usually differs
+# from the latest revision's, so the bridge exports every one itself.
 
 # Set SONAME so nvidia-container-toolkit CDI spec generation creates the
 # libnvidia-ml.so.1 symlink (nvidia-smi dlopen's this soname).
@@ -88,8 +72,8 @@ define filesize
 $$(stat -c %s $(1) 2>/dev/null || stat -f %z $(1))
 endef
 
-GO_BUILD_CMD = CGO_LDFLAGS_ALLOW='--defsym|-soname' \
-	CGO_LDFLAGS='$(VERSION_ALIASES) $(SONAME_FLAG)' \
+GO_BUILD_CMD = CGO_LDFLAGS_ALLOW='-soname' \
+	CGO_LDFLAGS='$(SONAME_FLAG)' \
 	go build $(GO_TAGS_FLAG) -buildmode=c-shared -o $(LIB_REALNAME) ./bridge
 
 $(LIB_REALNAME):
@@ -101,8 +85,8 @@ else ifneq ($(strip $(PADDING_BYTES)),)
 	CGO_CFLAGS='-DNVML_MOCK_PADDING_BYTES=$(PADDING_BYTES)' $(GO_BUILD_CMD)
 else
 	@echo "  Probing unpadded size for two-pass build (target: $(TARGET_LIB_SIZE) bytes)..."
-	@CGO_LDFLAGS_ALLOW='--defsym|-soname' \
-		CGO_LDFLAGS='$(VERSION_ALIASES) $(SONAME_FLAG)' \
+	@CGO_LDFLAGS_ALLOW='-soname' \
+		CGO_LDFLAGS='$(SONAME_FLAG)' \
 		go build $(PROBE_TAGS_FLAG) -buildmode=c-shared -o $(LIB_REALNAME).probe ./bridge
 	@base=$(call filesize,$(LIB_REALNAME).probe); \
 		pad=$$(( $(TARGET_LIB_SIZE) - base )); \
@@ -112,8 +96,8 @@ else
 		fi; \
 		echo "  Padding: base=$$base bytes, padding=$$pad bytes, target=$(TARGET_LIB_SIZE) bytes"; \
 		rm -f $(LIB_REALNAME).probe; \
-		CGO_LDFLAGS_ALLOW='--defsym|-soname' \
-		CGO_LDFLAGS='$(VERSION_ALIASES) $(SONAME_FLAG)' \
+		CGO_LDFLAGS_ALLOW='-soname' \
+		CGO_LDFLAGS='$(SONAME_FLAG)' \
 		CGO_CFLAGS="-DNVML_MOCK_PADDING_BYTES=$$pad" \
 			go build $(GO_TAGS_FLAG) -buildmode=c-shared -o $(LIB_REALNAME) ./bridge
 endif

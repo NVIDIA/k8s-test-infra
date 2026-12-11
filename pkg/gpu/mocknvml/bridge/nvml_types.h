@@ -1249,7 +1249,14 @@ _Static_assert(sizeof(nvmlProcessDetail_v1_t) == 32,
                "nvmlProcessDetail_v1_t must stay 32 bytes to match the go-nvml ABI");
 _Static_assert(sizeof(nvmlProcessDetailList_v1_t) == 24 && offsetof(nvmlProcessDetailList_v1_t, procArray) == 16,
                "nvmlProcessDetailList_v1_t must stay 24 bytes with procArray at offset 16 to match the go-nvml ABI");
-typedef struct nvmlProcessInfo_v1_st                        nvmlProcessInfo_v1_t;
+/* What the legacy unversioned running-process lists write per entry. */
+typedef struct nvmlProcessInfo_v1_st
+{
+    unsigned int        pid;
+    unsigned long long  usedGpuMemory;
+} nvmlProcessInfo_v1_t;
+_Static_assert(sizeof(nvmlProcessInfo_v1_t) == 16,
+               "nvmlProcessInfo_v1_t must stay 16 bytes to match the go-nvml ABI");
 /* Upstream declares the v2 and unversioned process infos as one type. */
 typedef nvmlProcessInfo_t                                   nvmlProcessInfo_v2_t;
 
@@ -1842,6 +1849,87 @@ struct nvmlHostname_v1_st
 {
     char value[NVML_DEVICE_HOSTNAME_BUFFER_SIZE]; //!< IN/OUT: NUL-terminated hostname
 };
+
+/**
+ * Legacy layouts. The unversioned entry points (nvmlDeviceGetPciInfo,
+ * nvmlEventSetWait, ...) keep the ABI of the NVML release that introduced
+ * them, which is how a binary built against an old header still runs on a new
+ * driver: the header since renamed the struct's current layout, but the old
+ * binary allocates the old one. Upstream no longer declares these layouts, so
+ * the names are the mock's own; each size is the old header's.
+ */
+
+/* NVML 8 and earlier: busId was 16 bytes, followed by four reserved words. */
+typedef struct nvmlLegacyPciInfo_st
+{
+    char         busId[NVML_DEVICE_PCI_BUS_ID_LEGACY_FMT_SIZE];
+    unsigned int domain;
+    unsigned int bus;
+    unsigned int device;
+    unsigned int pciDeviceId;
+    unsigned int pciSubSystemId;
+    unsigned int reserved0;
+    unsigned int reserved1;
+    unsigned int reserved2;
+    unsigned int reserved3;
+} nvmlLegacyPciInfo_t;
+
+/* Before the MIG instance ids were added. */
+typedef struct nvmlLegacyEventData_st
+{
+    nvmlDevice_t       device;
+    unsigned long long eventType;
+    unsigned long long eventData;
+} nvmlLegacyEventData_t;
+
+/* NVML 11.0: the engine counts only, without slice counts or memory size. */
+typedef struct nvmlLegacyDeviceAttributes_st
+{
+    unsigned int multiprocessorCount;
+    unsigned int sharedCopyEngineCount;
+    unsigned int sharedDecoderCount;
+    unsigned int sharedEncoderCount;
+    unsigned int sharedJpegCount;
+    unsigned int sharedOfaCount;
+} nvmlLegacyDeviceAttributes_t;
+
+/* NVML 11.0: without the placement. */
+typedef struct nvmlLegacyComputeInstanceInfo_st
+{
+    nvmlDevice_t      device;
+    nvmlGpuInstance_t gpuInstance;
+    unsigned int      id;
+    unsigned int      profileId;
+} nvmlLegacyComputeInstanceInfo_t;
+
+/* NVML 11.5: without currentState. */
+typedef struct nvmlLegacyVgpuLicenseInfo_st
+{
+    unsigned char           isLicensed;
+    nvmlVgpuLicenseExpiry_t licenseExpiry;
+} nvmlLegacyVgpuLicenseInfo_t;
+
+/* NVML 9: a feature was its code, state and license string. */
+typedef struct nvmlLegacyGridLicensableFeature_st
+{
+    nvmlGridLicenseFeatureCode_t featureCode;
+    unsigned int                 featureState;
+    char                         licenseInfo[NVML_GRID_LICENSE_BUFFER_SIZE];
+} nvmlLegacyGridLicensableFeature_t;
+
+typedef struct nvmlLegacyGridLicensableFeatures_st
+{
+    int                               isGridLicenseSupported;
+    unsigned int                      licensableFeaturesCount;
+    nvmlLegacyGridLicensableFeature_t gridLicensableFeatures[NVML_GRID_LICENSE_FEATURE_MAX_COUNT];
+} nvmlLegacyGridLicensableFeatures_t;
+
+_Static_assert(sizeof(nvmlLegacyPciInfo_t) == 52, "legacy nvmlPciInfo_t is 52 bytes");
+_Static_assert(sizeof(nvmlLegacyEventData_t) == 24, "legacy nvmlEventData_t is 24 bytes");
+_Static_assert(sizeof(nvmlLegacyDeviceAttributes_t) == 24, "legacy nvmlDeviceAttributes_t is 24 bytes");
+_Static_assert(sizeof(nvmlLegacyComputeInstanceInfo_t) == 24, "legacy nvmlComputeInstanceInfo_t is 24 bytes");
+_Static_assert(sizeof(nvmlLegacyVgpuLicenseInfo_t) == 20, "legacy nvmlVgpuLicenseInfo_t is 20 bytes");
+_Static_assert(sizeof(nvmlLegacyGridLicensableFeatures_t) == 416, "legacy nvmlGridLicensableFeatures_t is 416 bytes");
 
 #ifdef __cplusplus
 }

@@ -717,11 +717,28 @@ func nvmlComputeInstanceGetInfo_v2(
 	return C.NVML_SUCCESS
 }
 
+// nvmlComputeInstanceGetInfo is the NVML 11.0 ABI, whose struct ends before
+// the placement _v2 appends.
+//
 //export nvmlComputeInstanceGetInfo
 func nvmlComputeInstanceGetInfo(
-	computeInstance C.nvmlComputeInstance_t, info *C.nvmlComputeInstanceInfo_t,
+	computeInstance C.nvmlComputeInstance_t, info *C.nvmlLegacyComputeInstanceInfo_t,
 ) C.nvmlReturn_t {
-	return nvmlComputeInstanceGetInfo_v2(computeInstance, info)
+	if ret, ok := bridgeVersionCheck("nvmlComputeInstanceGetInfo"); !ok {
+		return ret
+	}
+	if info == nil {
+		return C.NVML_ERROR_INVALID_ARGUMENT
+	}
+	got, deviceHandle, giHandle, ret := engine.GetEngine().ComputeInstanceGetInfo(unsafe.Pointer(computeInstance))
+	if ret != nvml.SUCCESS {
+		return toReturn(ret)
+	}
+	info.device.handle = (*C.struct_nvmlDevice_st)(deviceHandle)
+	info.gpuInstance = C.nvmlGpuInstance_t(giHandle)
+	info.id = C.uint(got.Id)
+	info.profileId = C.uint(got.ProfileId)
+	return C.NVML_SUCCESS
 }
 
 // =============================================================================
@@ -780,13 +797,9 @@ func nvmlDeviceGetAttributes_v2(device C.nvmlDevice_t, attributes *C.nvmlDeviceA
 	if attributes == nil {
 		return C.NVML_ERROR_INVALID_ARGUMENT
 	}
-	dev := engine.GetEngine().LookupConfigurableDevice(unsafe.Pointer(device.handle))
-	if dev == nil {
-		return C.NVML_ERROR_INVALID_ARGUMENT
-	}
-	got, ret := dev.GetAttributes()
-	if ret != nvml.SUCCESS {
-		return toReturn(ret)
+	got, ret := migDeviceAttributes(device)
+	if ret != C.NVML_SUCCESS {
+		return ret
 	}
 
 	attributes.multiprocessorCount = C.uint(got.MultiprocessorCount)
@@ -801,9 +814,39 @@ func nvmlDeviceGetAttributes_v2(device C.nvmlDevice_t, attributes *C.nvmlDeviceA
 	return C.NVML_SUCCESS
 }
 
+// nvmlDeviceGetAttributes is the NVML 11.0 ABI: the six engine counts only,
+// 24 bytes to _v2's 40.
+//
 //export nvmlDeviceGetAttributes
-func nvmlDeviceGetAttributes(device C.nvmlDevice_t, attributes *C.nvmlDeviceAttributes_t) C.nvmlReturn_t {
-	return nvmlDeviceGetAttributes_v2(device, attributes)
+func nvmlDeviceGetAttributes(device C.nvmlDevice_t, attributes *C.nvmlLegacyDeviceAttributes_t) C.nvmlReturn_t {
+	if ret, ok := bridgeVersionCheck("nvmlDeviceGetAttributes"); !ok {
+		return ret
+	}
+	if attributes == nil {
+		return C.NVML_ERROR_INVALID_ARGUMENT
+	}
+	got, ret := migDeviceAttributes(device)
+	if ret != C.NVML_SUCCESS {
+		return ret
+	}
+	*attributes = C.nvmlLegacyDeviceAttributes_t{
+		multiprocessorCount:   C.uint(got.MultiprocessorCount),
+		sharedCopyEngineCount: C.uint(got.SharedCopyEngineCount),
+		sharedDecoderCount:    C.uint(got.SharedDecoderCount),
+		sharedEncoderCount:    C.uint(got.SharedEncoderCount),
+		sharedJpegCount:       C.uint(got.SharedJpegCount),
+		sharedOfaCount:        C.uint(got.SharedOfaCount),
+	}
+	return C.NVML_SUCCESS
+}
+
+func migDeviceAttributes(device C.nvmlDevice_t) (nvml.DeviceAttributes, C.nvmlReturn_t) {
+	dev := engine.GetEngine().LookupConfigurableDevice(unsafe.Pointer(device.handle))
+	if dev == nil {
+		return nvml.DeviceAttributes{}, C.NVML_ERROR_INVALID_ARGUMENT
+	}
+	got, ret := dev.GetAttributes()
+	return got, toReturn(ret)
 }
 
 // copyProfileName writes a MIG profile name into a fixed C buffer, always

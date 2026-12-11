@@ -57,7 +57,7 @@ func main() {
 	stats := flag.Bool("stats", false, "Print coverage statistics and exit")
 	validate := flag.Bool("validate", false, "Validate hand-written export parameter counts against nvml.h prototypes")
 	symbols := flag.String("symbols", "", "File listing the exported symbols of a real libnvidia-ml.so (`nm -D --defined-only` output or bare names); report how the bridge answers each and exit")
-	mockSymbols := flag.String("mock-symbols", "", "With -symbols: the same listing for the built mock library, so legacy names the C shim exports are counted")
+	mockSymbols := flag.String("mock-symbols", "", "With -symbols: the same listing for the built mock library, to count exports the bridge sources do not show")
 	flag.Parse()
 
 	if *symbols != "" {
@@ -169,7 +169,13 @@ func requirePath(name, value string) string {
 	return value
 }
 
-// parseNVMLFunctions extracts all function names starting with "nvml" from the input file.
+// parseNVMLFunctions extracts the C symbol behind every "nvml" wrapper in the
+// input file. A wrapper's Go name is not always the symbol it calls: go-nvml
+// names its bindings to the legacy unversioned entry points with a _v1 suffix
+// (nvmlDeviceGetAttributes_v1 calls C.nvmlDeviceGetAttributes), and no real
+// driver exports those _v1 names. The library must export what the C side
+// links against, so the called symbol wins and the Go name is only the
+// fallback for a wrapper that calls nothing.
 func parseNVMLFunctions(filename string) ([]string, error) {
 	fset := token.NewFileSet()
 	node, err := parser.ParseFile(fset, filename, nil, 0)
@@ -177,17 +183,51 @@ func parseNVMLFunctions(filename string) ([]string, error) {
 		return nil, err
 	}
 
+	seen := map[string]bool{}
 	var functions []string
-	ast.Inspect(node, func(n ast.Node) bool {
-		funcDecl, ok := n.(*ast.FuncDecl)
+	for _, decl := range node.Decls {
+		funcDecl, ok := decl.(*ast.FuncDecl)
 		if !ok || !strings.HasPrefix(funcDecl.Name.Name, "nvml") {
-			return true
+			continue
 		}
-		functions = append(functions, funcDecl.Name.Name)
-		return true
-	})
+		name := calledCSymbol(funcDecl)
+		if name == "" {
+			name = funcDecl.Name.Name
+		}
+		if !seen[name] {
+			seen[name] = true
+			functions = append(functions, name)
+		}
+	}
 
 	return functions, nil
+}
+
+// calledCSymbol returns the first C.nvml* function a wrapper calls, or "".
+func calledCSymbol(funcDecl *ast.FuncDecl) string {
+	if funcDecl.Body == nil {
+		return ""
+	}
+	var name string
+	ast.Inspect(funcDecl.Body, func(n ast.Node) bool {
+		if name != "" {
+			return false
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "C" && strings.HasPrefix(sel.Sel.Name, "nvml") {
+			name = sel.Sel.Name
+			return false
+		}
+		return true
+	})
+	return name
 }
 
 // scanBridgeExports scans all .go files in the bridge directory for //export comments.
@@ -558,14 +598,13 @@ func scanStubExports(bridgeDir string) (map[string]bool, error) {
 
 // symbolClasses is how the bridge answers each symbol of the real library.
 type symbolClasses struct {
-	implemented, stubbed, aliased, absent, extra []string
+	implemented, stubbed, builtOnly, absent, extra []string
 }
 
 // classifySymbols sorts the real library's symbols by how the bridge answers
-// them. The bridge sources do not show every export: the C shim provides the
-// legacy unversioned names (nvmlDeviceGetPciInfo and the like) as aliases. With
-// built, the symbols of the compiled mock library, those count as exported;
-// without it they show as missing.
+// them. With built, the symbols of the compiled mock library, a name the
+// library exports without a //export in the bridge sources counts as exported
+// rather than missing; such a name means the sources and the build disagree.
 func classifySymbols(realSyms []string, handWritten, stubs, built map[string]bool) symbolClasses {
 	var c symbolClasses
 	realSet := make(map[string]bool, len(realSyms))
@@ -577,7 +616,7 @@ func classifySymbols(realSyms []string, handWritten, stubs, built map[string]boo
 		case stubs[name]:
 			c.stubbed = append(c.stubbed, name)
 		case built[name]:
-			c.aliased = append(c.aliased, name)
+			c.builtOnly = append(c.builtOnly, name)
 		default:
 			c.absent = append(c.absent, name)
 		}
@@ -615,12 +654,12 @@ func printSymbolReport(w io.Writer, realSyms []string, handWritten, stubs, built
 	_, _ = fmt.Fprintf(w, "  Implemented by the bridge:      %d (%.1f%%)\n", len(c.implemented), pct(len(c.implemented)))
 	_, _ = fmt.Fprintf(w, "  Generated stubs (NOT_SUPPORTED): %d (%.1f%%)\n", len(c.stubbed), pct(len(c.stubbed)))
 	if built != nil {
-		_, _ = fmt.Fprintf(w, "  Aliases exported by the C shim: %d (%.1f%%)\n", len(c.aliased), pct(len(c.aliased)))
+		_, _ = fmt.Fprintf(w, "  Exported by the built library:  %d (%.1f%%)\n", len(c.builtOnly), pct(len(c.builtOnly)))
 	}
 	_, _ = fmt.Fprintf(w, "  Not exported by the bridge:     %d (%.1f%%)\n", len(c.absent), pct(len(c.absent)))
 	_, _ = fmt.Fprintf(w, "  Exported by the bridge only:    %d\n", len(c.extra))
 	if built == nil && len(c.absent) > 0 {
-		_, _ = fmt.Fprintln(w, "  Note: the bridge sources were scanned. Legacy unversioned names exported by the C shim\n  count as missing here; pass -mock-symbols (nm -D of the built mock library) to count them.")
+		_, _ = fmt.Fprintln(w, "  Note: the bridge sources were scanned, not the built library; pass -mock-symbols\n  (nm -D of the built mock library) to check what it actually exports.")
 	}
 	listSymbols(w, "Not exported by the bridge (a program linked against the library fails to load; go-nvml fails per call)", c.absent)
 	listSymbols(w, "Exported by the bridge but not by the real library", c.extra)

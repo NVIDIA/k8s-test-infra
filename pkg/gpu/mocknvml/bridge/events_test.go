@@ -190,6 +190,7 @@ var eventSetWaits = []struct {
 	setup   func(t *testing.T)
 	wait    func(args eventSetWaitTestArgs, timeoutms uint32) uint32
 }{
+	{"unversioned", func(*testing.T) {}, eventSetWaitUnversionedForTest},
 	{"v1", func(*testing.T) {}, eventSetWaitV1ForTest},
 	{"v2", func(*testing.T) {}, eventSetWaitV2ForTest},
 	// _v3 exists from driver 615 only, so it needs an engine declaring one.
@@ -293,6 +294,22 @@ func TestEventSetWait_DeliversPendingXid(t *testing.T) {
 		"a non-MIG Xid must carry NVML's 0xFFFFFFFF gpuInstanceId sentinel, not GI 0")
 	require.Equal(t, nvmlNoMIGInstanceID, got.computeInstanceID,
 		"a non-MIG Xid must carry NVML's 0xFFFFFFFF computeInstanceId sentinel, not CI 0")
+}
+
+// The unversioned wait keeps the pre-MIG payload, 8 bytes shorter than the
+// current one; a caller built against that header allocates only 24 bytes.
+func TestEventSetWait_UnversionedWritesTheLegacyPayload(t *testing.T) {
+	const xid = 48
+
+	require.Equal(t, uintptr(24), legacyEventDataSizeForTest())
+
+	got, tailIntact := eventSetWaitUnversionedWithPendingXidForTest(xid)
+
+	require.Equal(t, uint32(nvml.SUCCESS), got.status)
+	require.Equal(t, uint64(nvml.EventTypeXidCriticalError), got.eventType)
+	require.Equal(t, uint64(xid), got.eventData)
+	require.True(t, got.deviceSet)
+	require.True(t, tailIntact, "the unversioned wait wrote past the legacy nvmlEventData_t")
 }
 
 // An Xid pending while the caller is parked must arrive within one poll

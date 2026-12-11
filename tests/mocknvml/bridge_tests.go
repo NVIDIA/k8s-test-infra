@@ -54,6 +54,7 @@ func bridgeTests(deviceCount int) []testResult {
 	results = append(results, testErrorStrings()...)
 	results = append(results, testInvalidIndices(deviceCount)...)
 	results = append(results, testEventSetWait(deviceCount)...)
+	results = append(results, testLegacyUnversionedSymbols()...)
 	results = append(results, testGpuOperationalEvents(deviceCount)...)
 	results = append(results, testInitShutdownCycles()...)
 	results = append(results, testInternalExportTable()...)
@@ -1299,28 +1300,55 @@ func testEventSetWait(deviceCount int) []testResult {
 }
 
 // testEventSetWaitSymbols checks the wait symbols the library claims. go-nvml
-// only calls v2 (via the unversioned alias), so v1 needs an explicit dlsym.
+// only calls v2, so v1 and the unversioned name need an explicit dlsym.
 func testEventSetWaitSymbols() []testResult {
-	var results []testResult
+	return testSymbolsExported("event", []string{
+		"nvmlEventSetWait", "nvmlEventSetWait_v1", "nvmlEventSetWait_v2", "nvmlEventSetWait_v3",
+	})
+}
 
+// testLegacyUnversionedSymbols checks the unversioned names a binary built
+// against an older header resolves. go-nvml binds only the versioned names, so
+// nothing else would notice one of these exports going missing.
+func testLegacyUnversionedSymbols() []testResult {
+	return testSymbolsExported("legacy", []string{
+		"nvmlComputeInstanceGetInfo",
+		"nvmlDeviceGetAttributes",
+		"nvmlDeviceGetComputeRunningProcesses",
+		"nvmlDeviceGetDriverModel",
+		"nvmlDeviceGetGpuInstancePossiblePlacements",
+		"nvmlDeviceGetGraphicsRunningProcesses",
+		"nvmlDeviceGetGridLicensableFeatures",
+		"nvmlDeviceGetHandleByPciBusId",
+		"nvmlDeviceGetMPSComputeRunningProcesses",
+		"nvmlDeviceGetNvLinkRemotePciInfo",
+		"nvmlDeviceGetPciInfo",
+		"nvmlDeviceRemoveGpu",
+		"nvmlEventSetWait",
+		"nvmlVgpuInstanceGetLicenseInfo",
+	})
+}
+
+func testSymbolsExported(group string, symbols []string) []testResult {
 	lib := dl.New("libnvidia-ml.so.1", dl.RTLD_LAZY|dl.RTLD_GLOBAL)
 	if err := lib.Open(); err != nil {
-		return append(results, testResult{"event/dlopen", false, fmt.Sprintf("dlopen libnvidia-ml.so.1: %v", err)})
+		return []testResult{{group + "/dlopen", false, fmt.Sprintf("dlopen libnvidia-ml.so.1: %v", err)}}
 	}
 	defer func() {
 		if err := lib.Close(); err != nil {
-			log.Printf("  WARN  event/dlclose: %v", err)
+			log.Printf("  WARN  %s/dlclose: %v", group, err)
 		}
 	}()
 
-	for _, symbol := range []string{"nvmlEventSetWait", "nvmlEventSetWait_v1", "nvmlEventSetWait_v2", "nvmlEventSetWait_v3"} {
+	results := make([]testResult, 0, len(symbols))
+	for _, symbol := range symbols {
+		name := group + "/symbol_" + symbol
 		if err := lib.Lookup(symbol); err != nil {
-			results = append(results, testResult{fmt.Sprintf("event/symbol_%s", symbol), false, err.Error()})
+			results = append(results, testResult{name, false, err.Error()})
 		} else {
-			results = append(results, testResult{fmt.Sprintf("event/symbol_%s", symbol), true, ""})
+			results = append(results, testResult{name, true, ""})
 		}
 	}
-
 	return results
 }
 
