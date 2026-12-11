@@ -14,7 +14,9 @@ than fail in an interesting way:
 
 ## Can I run CUDA workloads against Mokka?
 
-No. CUDA simulation on CPU is not supported as of now.
+No, by design: Mokka reports GPU state and does not do GPU work.
+[Simulation, not emulation](architecture.md#simulation-not-emulation) explains
+where that line sits, including what the mock `libcuda.so` answers.
 
 ## Do I need a real GPU, or a GPU driver?
 

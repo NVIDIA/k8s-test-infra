@@ -108,12 +108,9 @@ implementation removes its stub automatically. See the
 
 ### Limits
 
-The library answers management calls. It has no data path: nothing computes, and
-no memory is allocated on a device that does not exist. Anything that needs a
-real GPU to *do work* rather than *report state* is out of scope.
-
-CUDA simulation on CPU is not supported as of now. For the other surfaces Mokka
-does not simulate, see
+The library answers management calls and has no data path, because Mokka
+[simulates a GPU node and does not emulate a GPU](../architecture.md#simulation-not-emulation).
+For the surfaces Mokka does not simulate yet, see
 [what is not simulated yet](../faq.md#what-is-not-simulated-yet).
 
 ## The shims

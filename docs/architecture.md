@@ -20,6 +20,47 @@ Same libraries and file footprints, no real kernel module, no GPU data path.
 That is why nvidia-smi can run unmodified, and why module surfaces such as what `lsmod` reads belong in the same story.
 GPU identity and behavior come from config profiles (different chips, counts, topology), with tools to change health and fault state at runtime.
 
+## Simulation, not emulation
+
+Mokka simulates a GPU node; it does not emulate a GPU. Simulating means
+reproducing the state a GPU node reports about itself, so the stack above it
+runs unchanged. Emulating would mean doing the GPU's work on a CPU. Mokka does
+the first and not the second.
+
+**The state a node reports is in scope:** its devices and their identities,
+its topology, its health, and its errors. For example:
+
+- `nvidia-smi` and the device plugin see the GPUs the profile declares, with
+  their model, UUID, PCI address, memory size and NVLink peers.
+- A GPU marked lost with [`nvml-mock-ctl fail`](nvml-mock-ctl.md) is reported
+  lost by `nvidia-smi`, DCGM and the device plugin alike, as on real hardware.
+
+**The GPU's work is out of scope:** no kernel runs, no result is computed, and
+no data moves through device memory, NVLink, InfiniBand or storage. For
+example:
+
+- The mock `libcuda.so` answers `cuInit` and `cudaGetDeviceCount`, so a
+  consumer that checks for a device finds one. A kernel launch returns success
+  and runs nothing, and a copy to or from a device moves no data.
+- `lsmod` lists `nvidia_fs`, the GPUDirect Storage module, so a consumer that
+  checks for it finds it. No read from storage reaches device memory, because
+  there is no device memory.
+
+The consumers Mokka targets (schedulers, device plugins, DRA drivers,
+operators, monitoring and remediation) act on the state a node reports, so
+reproducing that state is enough to run them unchanged. Doing the work would
+mean reimplementing CUDA, its libraries and its data paths on a CPU. That is an
+emulator, and Mokka is not one.
+
+The same line decides what a change can add. A change that makes Mokka report
+state more faithfully is in scope: a new NVML query, a surface from
+[what is not simulated yet](faq.md#what-is-not-simulated-yet), a new failure
+mode. A change that needs a GPU to do work rather than report state is out of
+scope, however it is built: device memory that holds data, a CPU
+implementation of a CUDA library, or a data path between GPUs or from storage
+into one. Work that needs a GPU belongs on
+[real hardware](index.md#use-real-hardware-for).
+
 ## Contract surfaces
 
 Mocking a single interface (for example NVML alone) can prove a GPU can be *allocated*.
