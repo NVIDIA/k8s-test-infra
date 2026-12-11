@@ -173,19 +173,32 @@ func TestAPIRestriction_Refusals(t *testing.T) {
 		dev.SetAPIRestriction(nvml.RESTRICTED_API_SET_APPLICATION_CLOCKS, nvml.EnableState(2)))
 }
 
+// A bad value fails the config load, in the defaults or on one device,
+// instead of silently reading as restricted.
 func TestValidateYAMLConfig_RejectsUnknownAPIRestriction(t *testing.T) {
 	t.Parallel()
+	config := func(defaults, device string) *YAMLConfig {
+		return &YAMLConfig{
+			Version: "1.0",
+			System:  SystemConfig{DriverVersion: "580.95.05", NumDevices: 3},
+			DeviceDefaults: DeviceConfig{
+				APIRestrictions: &APIRestrictionsConfig{ApplicationsClocks: defaults},
+			},
+			Devices: []DeviceOverride{{Index: 2, DeviceConfig: DeviceConfig{
+				APIRestrictions: &APIRestrictionsConfig{ApplicationsClocks: device},
+			}}},
+		}
+	}
 	for _, state := range []string{"", apiRestricted, apiUnrestricted} {
-		cfg := &YAMLConfig{DeviceDefaults: DeviceConfig{APIRestrictions: &APIRestrictionsConfig{ApplicationsClocks: state}}}
-		require.NoError(t, validateAPIRestrictions(cfg), state)
+		require.NoError(t, validateYAMLConfig(config(state, state)), state)
 	}
 
-	cfg := &YAMLConfig{Devices: []DeviceOverride{{Index: 2, DeviceConfig: DeviceConfig{
-		APIRestrictions: &APIRestrictionsConfig{ApplicationsClocks: "open"},
-	}}}}
-	err := validateAPIRestrictions(cfg)
-	require.ErrorContains(t, err, "devices[index=2].api_restrictions.applications_clocks")
+	err := validateYAMLConfig(config("open", apiRestricted))
+	require.ErrorContains(t, err, "device_defaults.api_restrictions.applications_clocks")
 	require.ErrorContains(t, err, `got "open"`)
+
+	err = validateYAMLConfig(config(apiRestricted, "open"))
+	require.ErrorContains(t, err, "devices[index=2].api_restrictions.applications_clocks")
 }
 
 // nvidia-smi -gtt moves the acoustic threshold within the range the minimum
