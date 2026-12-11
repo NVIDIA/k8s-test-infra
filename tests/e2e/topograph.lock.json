@@ -1,0 +1,23 @@
+{
+  "repo": "https://github.com/dsx-ai-factory/topograph",
+  "tag": "v1.3.0",
+  "image": {
+    "repository": "nvcr.io/nvidia/topograph/topograph",
+    "digest": "sha256:84f3cb8df9bf118d4520d6d21a6589c76226f87e10b713e2fa426a31a1143698"
+  },
+  "chart": {
+    "repo": "https://helm.ngc.nvidia.com/nvidia/topograph",
+    "name": "topograph",
+    "version": "1.3.0",
+    "sha256": "56a7265f589ff3de676f1e31a494c40ceae89e6f65bdaf4acda945428140a1a0"
+  },
+  "api": {
+    "group": "topograph.run",
+    "version": "v1alpha1",
+    "kind": "NodeNICTopology",
+    "resource": "nodenictopologies",
+    "valuesKey": "addons.nicTopology",
+    "pluginLabel": "topograph.run/node-metadata-plugin=nic-topology",
+    "lldpdRelease": "1.0.18"
+  }
+}
