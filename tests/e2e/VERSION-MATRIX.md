@@ -26,6 +26,7 @@ explains why.
 | DCGM Exporter (standalone) | 3.3.9-3.6.1 | `nvcr.io/nvidia/k8s/dcgm-exporter:3.3.9-3.6.1-ubuntu22.04` | Last version a manual container spike resolved; not run |
 | DCGM Exporter (GPU Operator operand) | 4.7.0-4.9.0-distroless | from the `gpu-operator` v26.7.3 chart | Pinned by the chart; runs in CI |
 | rdma-core `rdma_topo` | v66.0 | `kernel-boot/rdma_topo` at its commit, checked by SHA-256 and run with the test host's `python3` | **Pinned** in `tests/e2e/rdma-topo.lock.json` + runs in CI (`e2e (gb300)`, `e2e (vrnvl72)`) |
+| Topograph (NIC topology addon) | v1.3.0; lldpd 1.0.18 | image `nvcr.io/nvidia/topograph/topograph:v1.3.0` by digest; chart 1.3.0 from `https://helm.ngc.nvidia.com/nvidia/topograph`, checked by SHA-256 | **Pinned** in `tests/e2e/topograph.lock.json` + runs in CI (`e2e-topograph`) |
 
 GPU Feature Discovery (GFD) is tested only as the GPU Operator's operand. A
 standalone GFD scenario duplicated that coverage without running in CI, and
