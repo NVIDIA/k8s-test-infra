@@ -1,0 +1,4 @@
+kind: Security
+body: |-
+  build: images and binaries are now built with Go 1.27.5 and golang.org/x/net v0.64.0, which fix CPU and memory exhaustion in net/http, HTTP/2, mime/multipart and encoding/json.
+time: 2026-12-11T02:57:58Z
