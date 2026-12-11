@@ -209,7 +209,7 @@ node_exporter metrics are unchanged, and their GPUs keep their PCI addresses
 | D12 | Ports re-created between reconciles | `netdev` requeues; `sys-overlay` reports unlinked ports |
 | | **Delivery to node daemons** | |
 | D13 | Which containers get the simulated surfaces | Opt-in: node daemons with a hostPath `/sys` and a label or selector |
-| D14 | Merging simulated entries into a hostPath `/sys` | Overlay the PCI tree; keep the kernel's virtual devices; one overlay per port |
+| D14 | Merging simulated entries into a hostPath `/sys` | Overlay the PCI tree; bind each of the node's own entries back; one overlay per port |
 | D15 | Simulated RDMA devices in `/sys/class` | Merge `class/infiniband` and `class/infiniband_verbs`; simulated wins a clash, reported |
 | D16 | Loading the RDMA core modules | The agent loads `ib_core` and `ib_uverbs` where missing; a chart value turns it off |
 | D17 | GPU procfs for static Go readers | MEP-0005's hardened hook, narrowed to `/proc/driver` and selected containers |
@@ -498,18 +498,21 @@ the node's own entries must stay live.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **"Ports" mode: overlay Mokka's layer on the PCI tree, bind the kernel's virtual devices back, and add one small overlay per simulated port for its `device` link** | Host netdevs stay on the kernel's sysfs and never go stale; NFD keeps all host labels, node_exporter is unchanged; no agent refresh loop | 4 to 7 mounts plus one per port per consumer; a port re-created after the consumer started has no `device` link until it restarts ([D11](#d11-link-lifecycle-across-agent-restarts)); a port's entry under its PF is static, so `<PF>/net/<if>/operstate` reads `up` after a far-end link down; `realpath class/net/<if>` lands under `devices/virtual`, which tools that skip virtual netdevs filter out |
+| **"Ports" mode: overlay Mokka's layer on the PCI tree, bind each of the node's own top-level entries back, and add one small overlay per simulated port for its `device` link** | Host devices stay on the kernel's sysfs and never go stale; NFD keeps all host labels, node_exporter is unchanged; no agent refresh loop | 3 to 5 mounts, plus one per node entry of `/sys/devices` (8 on Docker Desktop, 14 on a CI runner, 33 on a GB300 node, 37 on a Vera Rubin node, over 100 on an x86 server with Intel uncore PMUs) and one per port, per consumer; a port re-created after the consumer started has no `device` link until it restarts ([D11](#d11-link-lifecycle-across-agent-restarts)); a port's entry under its PF is static, so `<PF>/net/<if>/operstate` reads `up` after a far-end link down; `realpath class/net/<if>` lands under `devices/virtual`, which tools that skip virtual netdevs filter out |
 | One overlay over all of `/sys/devices` | Two mounts | A host netdev deleted and re-created under the same name returns `Stale file handle` |
 | Replace `class/net` with an agent-kept link directory | Follows new ports live | Loses regular files such as `bonding_masters`; needs a netlink watcher |
-| Per-entry bind mounts | Works without overlayfs | Many more mounts, even on a small VM; a refresh loop; new ports unseen until restaged |
+| Per-entry bind mounts for the simulated tree too, with no overlay | Works without overlayfs | Many more mounts, even on a small VM; a refresh loop; new ports unseen until restaged |
 | Overmount the node's own `/sys` | No NRI work | Changes every pod on the node; a static copy misses new links |
 
 Mokka's layer is overlaid on `devices`, `bus/pci/devices` and
 `bus/pci/drivers`, with one entry per simulated port, and on
 `class/infiniband` and `class/infiniband_verbs` where the node has them
-([D15](#d15-simulated-rdma-devices-in-sysclass)). Besides `devices/virtual`,
-the kernel's `devices/system/node` is bound back where the node has one, so
-the NUMA tree a daemon reads matches the one `bus/node` links to. `class/net`
+([D15](#d15-simulated-rdma-devices-in-sysclass)). Every top-level entry of
+the node's `/sys/devices` that the layer does not have, `virtual` included, is
+bound back over the `devices` overlay, so only the simulated root complexes
+sit behind it. The binds are recursive, so the NUMA tree mounted at
+`devices/system/node` shows through `system` and matches the one `bus/node`
+links to. `class/net`
 stays the kernel's: simulated ports are real interfaces there. A consumer
 reaches a simulated RDMA device through its PF,
 `bus/pci/devices/<bdf>/infiniband/<name>`, which is the path Topograph and

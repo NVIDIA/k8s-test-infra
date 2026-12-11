@@ -34,7 +34,9 @@ func hostSysConfig(t *testing.T, selectors string) Config {
 	cfg.BootIDPath = filepath.Join(t.TempDir(), "boot_id")
 	require.NoError(t, os.WriteFile(cfg.BootIDPath, []byte(thisBoot+"\n"), 0o644))
 	cfg.OwnSysfsPath = t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, syslayer.SystemNodeRelPath), 0o755))
+	for _, entry := range []string{"system/node", "virtual/net"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, "devices", entry), 0o755))
+	}
 	return cfg
 }
 
@@ -204,9 +206,9 @@ func TestHostSysGetsTheMergedSys(t *testing.T) {
 	}
 	require.Equal(t, []Mount{
 		overlay("devices", "/sys/devices", "/host/sys/devices"),
-		{Source: "/sys/devices/virtual", Destination: "/host/sys/devices/virtual", Type: "bind",
+		{Source: "/sys/devices/system", Destination: "/host/sys/devices/system", Type: "bind",
 			Options: []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"}},
-		{Source: "/sys/devices/system/node", Destination: "/host/sys/devices/system/node", Type: "bind",
+		{Source: "/sys/devices/virtual", Destination: "/host/sys/devices/virtual", Type: "bind",
 			Options: []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"}},
 		overlay("devices/virtual/net/enp3s0f0np0", "/sys/devices/virtual/net/enp3s0f0np0", "/host/sys/devices/virtual/net/enp3s0f0np0"),
 		overlay("bus/pci/devices", "/sys/bus/pci/devices", "/host/sys/bus/pci/devices"),
@@ -235,21 +237,22 @@ func TestEveryHostSysMountGetsTheMergedSys(t *testing.T) {
 	require.Len(t, destinations, 12)
 }
 
-// The node agent's NUMA simulator mounts its tree over the node's
-// devices/system/node, and the devices overlay does not show that mount, so
-// each hostPath /sys gets the node's tree bound back; bus/node/devices, which
-// links into it, sits outside the overlays. A kernel without NUMA has no tree
-// to bind, and a bind of a missing source would fail the container.
-func TestEveryHostSysMountGetsTheNodesNUMATree(t *testing.T) {
+// Every top-level entry of the node's /sys/devices is bound back over the
+// devices overlay, so a host device the kernel removes and re-creates reads
+// through a bind, not a cached overlay lookup; only the simulated root
+// complexes stay behind the overlay. A node entry named like a simulated root
+// complex stays merged. virtual is bound back even where the layer has it for
+// its ports, and is the only one bound back if either /sys/devices cannot be
+// listed.
+func TestEveryHostEntryOfDevicesIsBoundBack(t *testing.T) {
 	t.Parallel()
-	second := Mount{Source: "/sys", Destination: "/sys", Type: "bind", Options: []string{"rbind", "ro"}}
-	container := Container{Namespace: "default", Mounts: []Mount{hostSys, second},
+	container := Container{Namespace: "default", Mounts: []Mount{hostSys},
 		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
-	numaBinds := func(mounts []Mount) []string {
+	binds := func(mounts []Mount) []string {
 		var dests []string
 		for _, m := range mounts {
-			if m.Source == "/sys/devices/system/node" {
-				require.Equal(t, "bind", m.Type)
+			if m.Type == "bind" && strings.HasPrefix(m.Source, "/sys/devices/") {
+				require.Equal(t, strings.Replace(m.Source, "/sys/", "/host/sys/", 1), m.Destination)
 				dests = append(dests, m.Destination)
 			}
 		}
@@ -257,16 +260,79 @@ func TestEveryHostSysMountGetsTheNodesNUMATree(t *testing.T) {
 	}
 
 	cfg := mergedSysConfig(t)
+	for _, entry := range []string{"platform", "pci0000:00", "pci0003:00", "software"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, "devices", entry), 0o755))
+	}
+	require.NoError(t, os.MkdirAll(filepath.Join(syslayer.Dir(cfg.HostOverlayPath), "devices", "pci0003:00"), 0o755))
 	adjustment, ok := Adjust(cfg, container)
 	require.True(t, ok)
-	require.Equal(t, []string{"/host/sys/devices/system/node", "/sys/devices/system/node"}, numaBinds(adjustment.Mounts))
+	require.Equal(t, []string{
+		"/host/sys/devices/pci0000:00",
+		"/host/sys/devices/platform",
+		"/host/sys/devices/software",
+		"/host/sys/devices/system",
+		"/host/sys/devices/virtual",
+	}, binds(adjustment.Mounts), "every node entry but pci0003:00, which the layer simulates")
 
 	cfg = mergedSysConfig(t)
-	require.NoError(t, os.RemoveAll(filepath.Join(cfg.OwnSysfsPath, syslayer.SystemNodeRelPath)))
+	require.NoError(t, os.RemoveAll(filepath.Join(cfg.OwnSysfsPath, "devices")))
 	adjustment, ok = Adjust(cfg, container)
 	require.True(t, ok)
-	require.Empty(t, numaBinds(adjustment.Mounts), "a kernel without NUMA")
-	require.Len(t, adjustment.Mounts, 10, "the rest of the merged /sys still")
+	require.Equal(t, []string{"/host/sys/devices/virtual"}, binds(adjustment.Mounts), "the node's entries cannot be listed")
+
+	cfg = mergedSysConfig(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, "devices", "pci0000:00"), 0o755))
+	layerDevices := filepath.Join(syslayer.Dir(cfg.HostOverlayPath), "devices")
+	require.NoError(t, os.RemoveAll(layerDevices))
+	require.NoError(t, os.WriteFile(layerDevices, nil, 0o644))
+	adjustment, ok = Adjust(cfg, container)
+	require.True(t, ok)
+	require.Equal(t, []string{"/host/sys/devices/system", "/host/sys/devices/virtual"}, binds(adjustment.Mounts),
+		"the layer's entries cannot be listed: system keeps its bind")
+
+	cfg = mergedSysConfig(t)
+	nodeDevices := filepath.Join(cfg.OwnSysfsPath, "devices")
+	require.NoError(t, os.MkdirAll(filepath.Join(nodeDevices, "pci0000:00"), 0o755))
+	require.NoError(t, os.Chmod(nodeDevices, 0o311))
+	t.Cleanup(func() { _ = os.Chmod(nodeDevices, 0o755) })
+	if _, err := os.ReadDir(nodeDevices); err == nil {
+		t.Log("skipping the unreadable node listing: this user reads a 0311 directory")
+	} else {
+		adjustment, ok = Adjust(cfg, container)
+		require.True(t, ok)
+		require.Equal(t, []string{"/host/sys/devices/system", "/host/sys/devices/virtual"}, binds(adjustment.Mounts),
+			"the node's entries cannot be listed: system keeps its bind")
+	}
+
+	cfg = mergedSysConfig(t)
+	require.NoError(t, os.RemoveAll(filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.VirtualRelPath)))
+	adjustment, ok = Adjust(cfg, container)
+	require.True(t, ok)
+	require.Equal(t, []string{"/host/sys/devices/system", "/host/sys/devices/virtual"}, binds(adjustment.Mounts),
+		"virtual is bound back once where the layer has no virtual of its own")
+}
+
+// The node agent's NUMA simulator mounts its tree at the node's
+// devices/system/node; the bind of system is recursive, so it carries that
+// mount, and there is no separate bind for it.
+func TestTheNUMATreeComesWithTheSystemBind(t *testing.T) {
+	t.Parallel()
+	cfg := mergedSysConfig(t)
+	container := Container{Namespace: "default", Mounts: []Mount{hostSys},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+	adjustment, ok := Adjust(cfg, container)
+	require.True(t, ok)
+	var system []Mount
+	for _, m := range adjustment.Mounts {
+		require.NotEqual(t, "/host/sys/devices/system/node", m.Destination)
+		if m.Destination == "/host/sys/devices/system" {
+			system = append(system, m)
+		}
+	}
+	require.Len(t, system, 1, "system is bound back once")
+	require.Equal(t, "/sys/devices/system", system[0].Source)
+	require.Equal(t, "bind", system[0].Type)
+	require.Contains(t, system[0].Options, "rbind")
 }
 
 // A mount made under a /sys shared with the node (mountPropagation
@@ -307,7 +373,7 @@ func TestMergedSysNeedsTheMarkerAndPortsTheNodesSys(t *testing.T) {
 	cfg.NodeSysfsPath = ""
 	adjustment, ok = Adjust(cfg, container)
 	require.True(t, ok)
-	require.Len(t, adjustment.Mounts, 5, "devices, devices/virtual, devices/system/node, bus/pci/devices and bus/pci/drivers; no port")
+	require.Len(t, adjustment.Mounts, 5, "devices, the system and virtual binds, bus/pci/devices and bus/pci/drivers; no port")
 }
 
 // A marker left from another boot, or by an agent that wrote no boot ID,
@@ -355,7 +421,7 @@ func TestNoPortWithoutItsDeviceLink(t *testing.T) {
 
 	adjustment, ok := Adjust(cfg, container)
 	require.True(t, ok)
-	require.Len(t, adjustment.Mounts, 5, "devices, devices/virtual, devices/system/node, bus/pci/devices and bus/pci/drivers; no port")
+	require.Len(t, adjustment.Mounts, 5, "devices, the system and virtual binds, bus/pci/devices and bus/pci/drivers; no port")
 }
 
 // A port name goes into an overlay's lowerdir= option, where a comma would

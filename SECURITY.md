@@ -114,8 +114,11 @@ the runtime executes as root.
 
 For the same containers, the NRI plugin has the runtime add read-only,
 `nosuid`, `nodev`, `noexec` overlay mounts over parts of the `/sys` they mount,
-whose upper entries come from `/var/lib/nvml-mock/sys-layer`; it skips a
-`/sys` mount shared with the node, where those mounts would reach the node.
+whose upper entries come from `/var/lib/nvml-mock/sys-layer`, and binds each of
+the node's own `/sys/devices` entries back over them with the same options
+(mounts the node has under those entries keep their own options, even where
+the container's `/sys` mount sets `recursiveReadOnly`);
+it skips a `/sys` mount shared with the node, where those mounts would reach the node.
 While the gate is on, and only on nodes whose profile declares NIC slots,
 the NRI sidecar mounts only the node's `/sys/devices/virtual/net`,
 read-only, to check that a port's interface exists. Before the plugin adds any of these
