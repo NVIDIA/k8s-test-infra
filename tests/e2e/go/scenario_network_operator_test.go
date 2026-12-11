@@ -185,17 +185,10 @@ var _ = Describe("Network Operator on simulated NICs", Label("network-operator")
 		// cleanup leaves.
 		originals, err := podSelectorsWithout(values, networkOperatorNFDWorkerLabels)
 		Expect(err).NotTo(HaveOccurred(), "read nri.hostSys.podSelectors of the nvml-mock release")
+		values, err = withPodSelectors(values, originals)
+		Expect(err).NotTo(HaveOccurred(), "drop the worker's selector from the values of the nvml-mock release")
 		DeferCleanup(func(ctx SpecContext) {
 			rejoinNICFreeNode(ctx, h, values, profile, nicFreeNode)
-			if hostLabels == nil {
-				return
-			}
-			// The NFD worker last scanned the NIC node without its NICs. A
-			// later run puts it back on the node's own /sys by waiting for
-			// its scan to change, so leave it a scan that holds them again.
-			waitOnNode(ctx, container, nriSysLayerReady, "the node agent never served the merged /sys")
-			rolloutRestart(ctx, h, networkOperatorNamespace, networkOperatorNFDWorker)
-			waitMergedScan(ctx, h, node, addCounts(hostFeature.nicFunctions(), rendered))
 		})
 		splitNICFreeNode(ctx, h, values, profile, node, nicFreeNode)
 		// Read after the split, which sets the profile again where a run
@@ -208,6 +201,9 @@ var _ = Describe("Network Operator on simulated NICs", Label("network-operator")
 		Expect(rendered).To(Equal(want), "NIC functions of profile %s", profiles[0])
 		AddReportEntry("NIC functions Mokka renders", rendered)
 
+		// Registered after the split's cleanup, so it runs first: the
+		// operator is gone and the selectors are back before the split is
+		// undone.
 		DeferCleanup(func(ctx SpecContext) {
 			removeNetworkOperator(ctx, h, originals)
 		})
@@ -493,8 +489,8 @@ func splitNICFreeNode(ctx context.Context, h *harness.Harness, values []byte, pr
 
 // rejoinNICFreeNode undoes splitNICFreeNode: it removes nicFreeRelease, waits
 // until its node agent has left nicFreeNode, and upgrades nvml-mock with the
-// values it had before the split, the profile under test and the selection
-// of the operator's NFD worker, which a later run puts back itself.
+// values it had before the split, podSelectors included, and the profile
+// under test.
 func rejoinNICFreeNode(ctx context.Context, h *harness.Harness, values []byte, profile, nicFreeNode string) {
 	GinkgoHelper()
 	if err := h.Helm.Uninstall(ctx, nicFreeRelease, nvmlMockNamespace); err != nil {
@@ -513,16 +509,12 @@ func rejoinNICFreeNode(ctx context.Context, h *harness.Harness, values []byte, p
 	Expect(err).NotTo(HaveOccurred(), "drop the hostname pin from the values of the nvml-mock release")
 	valuesFile := filepath.Join(dir, "nvml-mock.values.yaml")
 	Expect(os.WriteFile(valuesFile, values, 0o600)).To(Succeed())
-	hostSys, err := hostSysValues(withSelector(nil, networkOperatorNFDWorkerLabels))
-	Expect(err).NotTo(HaveOccurred(), "encode nri.hostSys values")
-	hostSysFile := filepath.Join(dir, "host-sys.values.json")
-	Expect(os.WriteFile(hostSysFile, hostSys, 0o600)).To(Succeed())
 	Expect(h.Helm.UpgradeInstall(ctx, helm.Release{
 		Name:        "nvml-mock",
 		Chart:       chartDir(),
 		Namespace:   nvmlMockNamespace,
 		HideOutput:  true,
-		ValuesFiles: []string{valuesFile, hostSysFile},
+		ValuesFiles: []string{valuesFile},
 		Set:         map[string]string{"gpu.profile": profile},
 		Wait:        true,
 		Timeout:     config.HelmTimeout(),

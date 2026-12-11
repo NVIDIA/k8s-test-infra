@@ -77,6 +77,26 @@ func podSelectorsWithout(values []byte, labels map[string]string) ([]labelSelect
 	return slices.DeleteFunc(v.NRI.HostSys.PodSelectors, func(s labelSelector) bool { return s.selects(labels) }), nil
 }
 
+// withPodSelectors returns a Mokka release's values, as `helm get values`
+// prints them, with nri.hostSys.podSelectors set to sels where the values
+// set it. Values that don't set it are returned as they are.
+func withPodSelectors(values []byte, sels []labelSelector) ([]byte, error) {
+	var v map[string]any
+	if err := yaml.Unmarshal(values, &v); err != nil {
+		return nil, err
+	}
+	nri, _ := v["nri"].(map[string]any)
+	hostSys, _ := nri["hostSys"].(map[string]any)
+	if _, ok := hostSys["podSelectors"]; !ok {
+		return values, nil
+	}
+	if sels == nil {
+		sels = []labelSelector{}
+	}
+	hostSys["podSelectors"] = sels
+	return yaml.Marshal(v)
+}
+
 // withSelector returns sels with one more selector for pods carrying labels,
 // leaving sels as it is.
 func withSelector(sels []labelSelector, labels map[string]string) []labelSelector {

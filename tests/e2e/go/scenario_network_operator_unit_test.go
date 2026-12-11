@@ -228,3 +228,39 @@ func TestNoteInJobSummaryAppendsAWarning(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "earlier step\n> [!WARNING]\n> first\n\n> [!WARNING]\n> second\n\n", string(got))
 }
+
+func TestWithPodSelectorsReplacesOnlyASetList(t *testing.T) {
+	t.Parallel()
+	values := []byte(`gpu:
+  profile: gb300
+nri:
+  hostSys:
+    podSelectors:
+    - matchLabels:
+        app.kubernetes.io/name: node-inventory
+    - matchLabels:
+        app.kubernetes.io/name: node-feature-discovery
+        role: worker
+`)
+	sels, err := podSelectorsWithout(values, networkOperatorNFDWorkerLabels)
+	require.NoError(t, err)
+	got, err := withPodSelectors(values, sels)
+	require.NoError(t, err)
+	require.YAMLEq(t, `gpu:
+  profile: gb300
+nri:
+  hostSys:
+    podSelectors:
+    - matchLabels:
+        app.kubernetes.io/name: node-inventory
+`, string(got))
+
+	got, err = withPodSelectors(values, nil)
+	require.NoError(t, err)
+	require.YAMLEq(t, "gpu:\n  profile: gb300\nnri:\n  hostSys:\n    podSelectors: []\n", string(got))
+
+	unset := []byte("gpu:\n  profile: gb300\n")
+	got, err = withPodSelectors(unset, nil)
+	require.NoError(t, err)
+	require.Equal(t, unset, got, "values that don't set the list")
+}
