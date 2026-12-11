@@ -168,7 +168,7 @@ func nvmlDeviceGetGridLicensableFeatures_v4(device C.nvmlDevice_t, pGridLicensab
 	return C.NVML_SUCCESS
 }
 
-// nvmlDeviceGetGridLicensableFeatures is the NVML 8 ABI: each feature is its
+// nvmlDeviceGetGridLicensableFeatures is the NVML 9 ABI: each feature is its
 // code, state and license string, 136 bytes to _v4's 284, so the v4 struct
 // would run 444 bytes past an old caller's buffer.
 //

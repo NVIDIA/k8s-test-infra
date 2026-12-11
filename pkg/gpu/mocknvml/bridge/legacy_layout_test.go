@@ -165,7 +165,7 @@ device_defaults:
 	require.Equal(t, uint8(nvml.GRID_LICENSE_EXPIRY_PERMANENT), status)
 }
 
-func TestLegacyGridLicensableFeatures_WritesTheNVML8Struct(t *testing.T) {
+func TestLegacyGridLicensableFeatures_WritesTheNVML9Struct(t *testing.T) {
 	b := newBridgeEngine(t, `version: "1.0"
 system:
   driver_version: "580.65.06"

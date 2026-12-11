@@ -1909,7 +1909,7 @@ typedef struct nvmlLegacyVgpuLicenseInfo_st
     nvmlVgpuLicenseExpiry_t licenseExpiry;
 } nvmlLegacyVgpuLicenseInfo_t;
 
-/* NVML 8: a feature was its code, state and license string. */
+/* NVML 9: a feature was its code, state and license string. */
 typedef struct nvmlLegacyGridLicensableFeature_st
 {
     nvmlGridLicenseFeatureCode_t featureCode;
