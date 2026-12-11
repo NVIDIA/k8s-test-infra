@@ -12,6 +12,7 @@
 # limitations under the License.
 
 DOCKER   ?= docker
+CC       ?= gcc
 MKDIR    ?= mkdir
 
 GOLANG_VERSION ?= 1.27.5
@@ -24,7 +25,7 @@ LIB_REALNAME := $(LIB_NAME).$(LIB_VERSION)
 
 REPO_ROOT := $(shell git rev-parse --show-toplevel)
 
-.PHONY: all clean
+.PHONY: all clean test
 
 all: $(LIB_NAME)
 
@@ -35,5 +36,12 @@ $(LIB_NAME): $(LIB_REALNAME)
 $(LIB_REALNAME):
 	go build -buildmode=c-shared -o $(LIB_REALNAME) ./bridge
 
+driver-smoke: testbin/driver-smoke.c $(LIB_NAME)
+	$(CC) -O2 -Wall -o $@ $< -L. -lcuda -Wl,-rpath,'$$ORIGIN'
+
+# Needs the mock NVML built (make -C pkg/gpu/mocknvml) for the profile checks.
+test: driver-smoke
+	go test -tags integration -v .
+
 clean:
-	rm -f $(LIB_NAME)*
+	rm -f $(LIB_NAME)* driver-smoke

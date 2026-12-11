@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  nvml-mock: the mock `libcuda` answers the CUDA driver API for discovery, contexts and memory, reporting the same GPUs as `nvidia-smi`, so tools that enumerate GPUs through `cuDeviceGet*` or `cuGetProcAddress` find them; device memory is host memory and copies keep their data.
+time: 2026-12-10T16:00:00Z

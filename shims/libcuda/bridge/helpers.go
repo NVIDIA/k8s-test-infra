@@ -75,3 +75,17 @@ func (c *errorStringCache) clear() {
 	}
 	c.m = make(map[engine.CudaError]*C.char)
 }
+
+// interned keeps one C copy of each string handed out by cuGetErrorName and
+// cuGetErrorString: callers hold the pointer and never free it.
+var interned sync.Map
+
+func internCString(s string) *C.char {
+	if v, ok := interned.Load(s); ok {
+		return v.(*C.char)
+	}
+	// Racing first callers may each allocate; the loser's copy of a short
+	// static message leaks once, which is cheaper than a lock on every call.
+	v, _ := interned.LoadOrStore(s, C.CString(s))
+	return v.(*C.char)
+}

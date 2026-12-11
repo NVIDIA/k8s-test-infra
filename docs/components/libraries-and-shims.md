@@ -137,6 +137,7 @@ that inherits them without the corresponding configuration sees the real host.
 | `libmockfs` | `LD_PRELOAD` | `lspci`, topology-aware schedulers and Slurm's `AutoDetect=nvidia` see mock GPUs |
 | `libibmock` | `LD_PRELOAD` | `ibstat`, `ibstatus`, `iblinkinfo`, `ibv_devinfo` see mock InfiniBand HCAs |
 | `nvidia-imex-shim` | `execve` wrapper | `nvidia-imex` starts on a machine with no GPU |
+| `libcuda` | driver library | Programs that call the CUDA driver API find the mock GPUs and move data through them |
 
 ### libmockfs
 
@@ -198,6 +199,36 @@ IMEX gets onto a node.
 
 This one is meant to disappear: it exists only until upstream supports passing
 extra arguments ([#304](https://github.com/NVIDIA/k8s-test-infra/issues/304)).
+
+### libcuda
+
+Builds `libcuda.so`, which the node agent stages beside the mock NVML as
+`libcuda.so.1` under the driver root, so it reaches a container the same way
+`libnvidia-ml.so.1` does. It answers the CUDA driver API calls that discover
+devices and move data:
+
+| Area | Entry points |
+|---|---|
+| Discovery | `cuInit`, `cuDriverGetVersion`, `cuDeviceGet*`, `cuGetProcAddress` |
+| Contexts | `cuCtx*`, `cuDevicePrimaryCtx*` |
+| Memory | `cuMemAlloc`, `cuMemFree`, `cuMemGetInfo`, `cuMemcpy*` |
+| Errors | `cuGetErrorName`, `cuGetErrorString` |
+
+Device names, UUIDs, PCI addresses, memory sizes and the CUDA version come
+from the mock NVML at load time, so CUDA and `nvidia-smi` report the same
+devices for every profile.
+
+Device memory is host memory. A copy to the device and back returns the same
+bytes, which is what a test of a data path needs. Nothing is computed on the
+device: `cudaLaunchKernel` succeeds without running anything. Because the memory
+belongs to the process, it counts against the pod's memory limit.
+
+!!! warning "Programs that link the CUDA runtime statically still fail"
+    The library serves programs that call the driver API directly. A program
+    linked against the static CUDA runtime, which is nvcc's default and covers
+    the NGC samples and PyTorch, asks `cuGetProcAddress` for entry points the
+    mock does not export, such as `cuGetExportTable`, `cuModuleLoad*` and
+    `cuLaunchKernel`, and stops at its first runtime call.
 
 ### How they reach a process
 
