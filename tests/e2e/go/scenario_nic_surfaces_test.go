@@ -103,6 +103,11 @@ const lldpMoveNetNS = "mokka-e2e-lldp-move"
 // although the root file system isn't.
 const lldpAwayMark = "/dev/shm/mokka-e2e-lldp-away"
 
+// lldpArmedMark is the file the spec creates in the node agent's container
+// right before it moves the port. Until then the moved port has no reason to
+// leave lldpd's list, so the sampler takes its absence as a failure.
+const lldpArmedMark = "/dev/shm/mokka-e2e-lldp-armed"
+
 // lldpcliPortGone is what lldpcli prints when a port it listed leaves before
 // it asks lldpd about that port. lldpcli then skips every port after it in
 // that run, so such a read says nothing about the other ports.
@@ -114,8 +119,10 @@ const lldpcliPortGone = "incorrect received message type"
 // and come back, or after two minutes. It creates the file $4 once it has seen
 // the port leave, so the spec moves the port back only after that: a read
 // between two of the sampler's could otherwise see a short absence the
-// sampler missed. A read that hit lldpcliPortGone ($1) is read again.
-const lldpSamplerScript = `sock=$0 gone=$1 moved=$2 others=$3 mark=$4 away=0 end=$(( $(date +%s) + 120 ))
+// sampler missed. The port in $2 missing before the file $5 exists makes it
+// print an "early:" line and exit 2. A read that hit lldpcliPortGone ($1) is
+// read again.
+const lldpSamplerScript = `sock=$0 gone=$1 moved=$2 others=$3 mark=$4 armed=$5 away=0 end=$(( $(date +%s) + 120 ))
 rm -f "$mark"
 while [ "$(date +%s)" -lt "$end" ]; do
   out=$(lldpcli -u "$sock" -f keyvalue show neighbors 2>&1)
@@ -125,7 +132,8 @@ while [ "$(date +%s)" -lt "$end" ]; do
   done
   case "$out" in
     *"lldp.$moved.chassis.name="*) if [ "$away" = 1 ]; then echo back; exit 0; fi ;;
-    *) [ "$away" = 1 ] || : > "$mark"; away=1 ;;
+    *) if [ ! -e "$armed" ]; then echo "early: $moved left before the move: $out" | head -c 300; echo; exit 2; fi
+       [ "$away" = 1 ] || : > "$mark"; away=1 ;;
   esac
   sleep 0.05
 done
@@ -164,11 +172,13 @@ func requireLLDPKeptWhileAPortMoves(ctx context.Context, h *harness.Harness, pro
 		res runner.Result
 		err error
 	}
+	res, err := h.Kube.ExecQuiet(ctx, agent, "rm", "-f", lldpArmedMark)
+	Expect(err).NotTo(HaveOccurred(), "clear %s: %s", lldpArmedMark, res.Combined())
 	sampled := make(chan sample, 1)
 	go func() {
 		defer GinkgoRecover()
 		res, err := h.Kube.ExecQuiet(ctx, agent, "sh", "-c", lldpSamplerScript,
-			netdev.DefaultLLDPSocket, lldpcliPortGone, moved, strings.Join(others, " "), lldpAwayMark)
+			netdev.DefaultLLDPSocket, lldpcliPortGone, moved, strings.Join(others, " "), lldpAwayMark, lldpArmedMark)
 		sampled <- sample{res, err}
 	}()
 	time.Sleep(2 * time.Second) // the sampler's first reads see every port
@@ -176,9 +186,16 @@ func requireLLDPKeptWhileAPortMoves(ctx context.Context, h *harness.Harness, pro
 	DeferCleanup(func(ctx SpecContext) { //nolint:contextcheck // Ginkgo cleanup ctx is intentionally distinct from the outer spec ctx
 		_, _ = runner.RunQuiet(ctx, "docker", "exec", n.Container, "sh", "-c", // best effort: the port may be back already
 			"ip netns exec "+lldpMoveNetNS+" ip link set "+moved+" netns 1; ip netns del "+lldpMoveNetNS+"; ip link set "+moved+" up")
-		_, _ = h.Kube.ExecQuiet(ctx, agent, "rm", "-f", lldpAwayMark) // best effort: the agent may have restarted
+		_, _ = h.Kube.ExecQuiet(ctx, agent, "rm", "-f", lldpAwayMark, lldpArmedMark) // best effort: the agent may have restarted
 	})
-	res, err := runner.Run(ctx, "docker", "exec", n.Container, "sh", "-c",
+	res, err = h.Kube.ExecQuiet(ctx, agent, "sh", "-c", ": > "+lldpArmedMark)
+	Expect(err).NotTo(HaveOccurred(), "arm the sampler: %s", res.Combined())
+	select {
+	case got := <-sampled:
+		Fail(fmt.Sprintf("the sampler stopped before %s moved (%v):\n%s", moved, got.err, got.res.Combined()))
+	default:
+	}
+	res, err = runner.Run(ctx, "docker", "exec", n.Container, "sh", "-c",
 		"ip netns add "+lldpMoveNetNS+" && ip link set "+moved+" netns "+lldpMoveNetNS)
 	Expect(err).NotTo(HaveOccurred(), "move %s out of %s's network namespace: %s", moved, n.Name, res.Combined())
 	Eventually(func() error {
