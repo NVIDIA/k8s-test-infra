@@ -228,6 +228,43 @@ func TestValidateYAMLConfig_RejectsUnknownAPIRestriction(t *testing.T) {
 	require.ErrorContains(t, err, "devices[index=2].api_restrictions.applications_clocks")
 }
 
+// A range no -gtt value fits fails the load rather than every write. An unset
+// bound reads max_operating_c, so a minimum alone can empty the range too.
+func TestValidateYAMLConfig_RejectsEmptyTargetTemperatureRange(t *testing.T) {
+	t.Parallel()
+	config := func(defaults, device *ThermalConfig) *YAMLConfig {
+		return &YAMLConfig{
+			Version:        "1.0",
+			System:         SystemConfig{DriverVersion: "580.95.05", NumDevices: 3},
+			DeviceDefaults: DeviceConfig{Thermal: defaults},
+			Devices:        []DeviceOverride{{Index: 2, DeviceConfig: DeviceConfig{Thermal: device}}},
+		}
+	}
+	valid := []*ThermalConfig{
+		nil,
+		{MaxOperating_C: 87},
+		{MaxOperating_C: 87, TargetTemperatureMin_C: 65, TargetTemperatureMax_C: 88},
+		{MaxOperating_C: 87, TargetTemperatureMin_C: 65},
+		{MaxOperating_C: 87, TargetTemperatureMax_C: 90},
+		{MaxOperating_C: 87, TargetTemperatureMin_C: 70, TargetTemperatureMax_C: 70},
+	}
+	for _, thermal := range valid {
+		require.NoError(t, validateYAMLConfig(config(thermal, thermal)), "%+v", thermal)
+	}
+
+	for name, thermal := range map[string]*ThermalConfig{
+		"min above max":                 {MaxOperating_C: 87, TargetTemperatureMin_C: 90, TargetTemperatureMax_C: 88},
+		"min alone above max_operating": {MaxOperating_C: 87, TargetTemperatureMin_C: 90},
+		"max alone below max_operating": {MaxOperating_C: 87, TargetTemperatureMax_C: 80},
+	} {
+		err := validateYAMLConfig(config(thermal, nil))
+		require.ErrorContains(t, err, "device_defaults.thermal", name)
+
+		err = validateYAMLConfig(config(nil, thermal))
+		require.ErrorContains(t, err, "devices[index=2].thermal", name)
+	}
+}
+
 // nvidia-smi -gtt moves the acoustic threshold within the range the minimum
 // and maximum report. The legacy profile reads the maximum operating
 // temperature until the write, which then wins.

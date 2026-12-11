@@ -320,7 +320,8 @@ device_defaults:
 
 `target_temperature_c` is the acoustic threshold, the `GPU Target Temperature`
 row of `nvidia-smi -q`. The two range keys are the `Supported GPU Target Temp`
-rows. `nvidia-smi -gtt` (`nvmlDeviceSetTemperatureThreshold` with the acoustic
+rows. A range whose minimum ends up above its maximum, once an unset bound
+takes `max_operating_c`, fails the config load. `nvidia-smi -gtt` (`nvmlDeviceSetTemperatureThreshold` with the acoustic
 threshold) moves the target within that range and refuses a value outside it
 with `NVML_ERROR_INVALID_ARGUMENT`. No other threshold can be set. The write is
 recorded in the [runtime override document](#static--held-until-the-config-changes).

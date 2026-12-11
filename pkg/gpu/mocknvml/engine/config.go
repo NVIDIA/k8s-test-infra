@@ -336,6 +336,7 @@ func validateYAMLConfig(config *YAMLConfig) error {
 		validateMIGConfigs,
 		validateGPUOperationModes,
 		validateAPIRestrictions,
+		validateTargetTemperatureRanges,
 		validateBoardIDs,
 		validateFabricCliques,
 		validateCoCo,
@@ -900,6 +901,34 @@ func validateAPIRestrictions(config *YAMLConfig) error {
 	}
 	for _, dev := range config.Devices {
 		if err := check(fmt.Sprintf("devices[index=%d]", dev.Index), dev.APIRestrictions); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateTargetTemperatureRanges rejects a target temperature range whose
+// minimum is above its maximum, once each unset bound falls back to
+// max_operating_c. nvidia-smi -gtt would refuse every value on such a board.
+// A per-device thermal block replaces the defaults' whole, so each block is
+// judged on its own.
+func validateTargetTemperatureRanges(config *YAMLConfig) error {
+	check := func(where string, thermal *ThermalConfig) error {
+		if thermal == nil {
+			return nil
+		}
+		if lo, hi := targetTemperatureRange(thermal); lo > hi {
+			return fmt.Errorf("%s.thermal: target temperature range %d..%d is empty; "+
+				"target_temperature_min_c and target_temperature_max_c default to max_operating_c (%d)",
+				where, lo, hi, thermal.MaxOperating_C)
+		}
+		return nil
+	}
+	if err := check("device_defaults", config.DeviceDefaults.Thermal); err != nil {
+		return err
+	}
+	for _, dev := range config.Devices {
+		if err := check(fmt.Sprintf("devices[index=%d]", dev.Index), dev.Thermal); err != nil {
 			return err
 		}
 	}
