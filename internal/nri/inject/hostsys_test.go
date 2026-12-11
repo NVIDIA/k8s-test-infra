@@ -287,7 +287,22 @@ func TestEveryHostEntryOfDevicesIsBoundBack(t *testing.T) {
 	require.NoError(t, os.WriteFile(layerDevices, nil, 0o644))
 	adjustment, ok = Adjust(cfg, container)
 	require.True(t, ok)
-	require.Equal(t, []string{"/host/sys/devices/virtual"}, binds(adjustment.Mounts), "the layer's entries cannot be listed")
+	require.Equal(t, []string{"/host/sys/devices/system", "/host/sys/devices/virtual"}, binds(adjustment.Mounts),
+		"the layer's entries cannot be listed: system keeps its bind")
+
+	cfg = mergedSysConfig(t)
+	nodeDevices := filepath.Join(cfg.OwnSysfsPath, "devices")
+	require.NoError(t, os.MkdirAll(filepath.Join(nodeDevices, "pci0000:00"), 0o755))
+	require.NoError(t, os.Chmod(nodeDevices, 0o311))
+	t.Cleanup(func() { _ = os.Chmod(nodeDevices, 0o755) })
+	if _, err := os.ReadDir(nodeDevices); err == nil {
+		t.Log("skipping the unreadable node listing: this user reads a 0311 directory")
+	} else {
+		adjustment, ok = Adjust(cfg, container)
+		require.True(t, ok)
+		require.Equal(t, []string{"/host/sys/devices/system", "/host/sys/devices/virtual"}, binds(adjustment.Mounts),
+			"the node's entries cannot be listed: system keeps its bind")
+	}
 
 	cfg = mergedSysConfig(t)
 	require.NoError(t, os.RemoveAll(filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.VirtualRelPath)))

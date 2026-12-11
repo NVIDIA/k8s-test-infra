@@ -293,16 +293,24 @@ func ParsePorts(value string) map[string]string {
 func nodeDevices(cfg Config, layer string) []string {
 	virtual := filepath.Base(syslayer.VirtualRelPath)
 	names := []string{virtual}
+	// Where a listing fails, system still comes back where the node has it,
+	// so the NUMA tree keeps the bind it had before.
+	fallback := func() []string {
+		if _, err := os.Stat(filepath.Join(cfg.OwnSysfsPath, syslayer.DevicesRelPath, "system")); err == nil {
+			return []string{"system", virtual}
+		}
+		return names
+	}
 	entries, err := os.ReadDir(filepath.Join(cfg.OwnSysfsPath, syslayer.DevicesRelPath))
 	if err != nil {
-		zap.L().Warn("cannot list the node's /sys/devices; binding back only its virtual devices", zap.Error(err))
-		return names
+		zap.L().Warn("cannot list the node's /sys/devices; binding back only its system and virtual devices", zap.Error(err))
+		return fallback()
 	}
 	simulated := map[string]bool{}
 	layered, err := os.ReadDir(filepath.Join(layer, syslayer.DevicesRelPath))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		zap.L().Warn("cannot list the layer's /sys/devices; binding back only the node's virtual devices", zap.Error(err))
-		return names
+		zap.L().Warn("cannot list the layer's /sys/devices; binding back only the node's system and virtual devices", zap.Error(err))
+		return fallback()
 	}
 	for _, e := range layered {
 		simulated[e.Name()] = true

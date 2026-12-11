@@ -317,9 +317,14 @@ live simulated port, 2 for `bus/pci`, and up to 2 for the RDMA classes. The
 node's entries include its PCI root complexes, each perf PMU, and `platform`,
 `system` and `virtual`, plus others such as ACPI's `LNXSYSTM:00` and `pnp0` on
 servers: 8 on Docker Desktop (`breakpoint`, `kprobe`,
-`platform`, `software`, `system`, `tracepoint`, `uprobe`, `virtual`), and
-dozens on a server, where each root complex and each uncore PMU unit
-(`uncore_*`) is an entry. The plugin reads the list when it creates the
+`platform`, `software`, `system`, `tracepoint`, `uprobe`, `virtual`), 14 on
+a GitHub-hosted runner, a VM with no PCI root complexes in the list, 33 on a
+GB300 node (12 root complexes) and 37 on a Vera Rubin node (21). An x86
+server with Intel uncore PMUs, one entry per `uncore_*` unit, can pass 100.
+The binds are recursive, private and read-only, and live only in the
+selected container's mount namespace: the node doesn't see them, only
+containers the selectors pick pay for them, and the count stays far under
+the kernel's `fs.mount-max`. The plugin reads the list when it creates the
 container.
 
 Each class overlay needs the node's class directory as its mount point, which
