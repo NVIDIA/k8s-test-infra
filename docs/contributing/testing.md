@@ -54,6 +54,7 @@ make e2e-mig              # MIG partitions through the device plugin
 make e2e-vgpu             # vGPU host and guest
 make e2e-cc               # Confidential Computing (pins h100)
 make e2e-rdma-topo        # rdma_topo alone (gb300, or E2E_PROFILES=vrnvl72; also in make e2e on both)
+make e2e-topograph        # Topograph GPU-to-NIC mapping (gb300, NICs on Ethernet)
 ```
 
 !!! warning "`make e2e` does not run everything"

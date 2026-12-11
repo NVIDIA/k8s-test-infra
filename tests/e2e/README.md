@@ -179,7 +179,25 @@ tests that must not be scoped by `E2E_PROFILES`.
 | MIG | `make e2e-mig` | `mig`, `mig-nvml`, `mig-caps`, `mig-device-plugin`, `mig-allocation`, `mig-runtime` | A MIG-capable board partitioned through `gpu.mig` enumerates its partitions through `nvidia-smi`, stages a capability node for each, and the upstream device plugin in `migStrategy=single` publishes and allocates one `nvidia.com/gpu` per partition; runtime repartitioning through `nvidia-smi mig` is followed. Profiles that cannot partition skip |
 | vGPU host and guest | `make e2e-vgpu` | `vgpu`, `vgpu-host`, `vgpu-guest` | Pinned to `a100`, and needs the GPU Operator rolled out (`tilt up -- --gpu-operator`). A vGPU host lists its configured instances under `nvidia-smi vgpu`; a guest reports a licensed vGPU in `nvidia-smi -q`, and the operator's GFD labels the node `nvidia.com/vgpu.*` from the PCI capability the node agent writes |
 | `rdma_topo` topology | `make e2e` (gb300, vrnvl72), `make e2e-rdma-topo` | `rdma-topo` | rdma-core's `rdma_topo topology`, pinned in `tests/e2e/rdma-topo.lock.json`, runs with the test host's `python3` on a copy of each node's rendered PCI tree. On gb300 it lists one pair per scale-out NIC with its Data Direct function and GPU, and none for any other NIC; it runs in either NIC configuration. On vrnvl72, which has no Data Direct function and whose GPUs sit directly on root ports, it reads the tree as NUMA-based and lists one complex per NUMA node with that node's GPUs and ConnectX-9 functions. It groups only ConnectX NIC functions, and v66.0 doesn't classify the BlueField-4 (`15b3:a2df`), so no complex holds a BlueField-4 function; a release that counts it as a ConnectX NIC fails the spec. Its output is joined by PCI address, after the domain moves the node agent records, to tables taken from each tray's capture (`tests/e2e/go/gb300`, `tests/e2e/go/vrnvl72`), not to Mokka's NIC declaration, so a NIC declared at another slot's address or on another NUMA node fails it. It waits on the `pcibus`, `pci-domains` and `rdma-source` components of `/readyz`, and skips on other profiles and with `NodeNetworkSurfaces` off. It keeps the verified script under `.rdma-topo/` |
+| Topograph GPU-to-NIC mapping | `make e2e-topograph` | `topograph` | The Topograph release pinned in `tests/e2e/topograph.lock.json`, installed unmodified, publishes a correct GPU-to-NIC mapping for gb300 with its ConnectX-8 NICs on Ethernet. The scenario first checks that every NIC surface is up in the node agent's `/readyz`, and that the node agent's `lldpd -v` is the release in the lock, the one Topograph's `lldpcli` speaks (against another, `lldpcli` reports no neighbors and exits 0). Once Topograph is installed, it checks that the broker finds every scale-out NIC function in the node's `/sys` it mounts, so a broker the NRI plugin didn't select for the merged `/sys` fails there. It then joins what Topograph publishes, by PCI address after the domain moves the node agent records, to tables taken from a GB300 tray: each scale-out NIC function's address, slot and switch (`leaf-plane<K>` for function K), and the GPU each slot pairs with. Mokka's NIC declaration isn't consulted, so a NIC declared at another slot's address fails it. It also checks each NIC's interface against the node's live ports, that every scale-out function is a live port, that nothing else is published, and that a port taken down leaves at the next refresh. Needs the setup below |
 | `nvidia-smi topo -m` NIC cells | `make e2e` (gb300, vrnvl72) | `topo-nics` | `nvidia-smi topo -m` in the node agent pod matches the committed `smi-topo-m.txt` of `gb300-ib` and `vr-nvl72`: every GPU and NIC cell, the NIC legend, the legend and NUMA Affinity, with NICs matched by RDMA name. Skips on other profiles and with `NodeNetworkSurfaces` off |
+
+### Topograph setup
+
+The Topograph scenario installs the Topograph release the lock pins: its chart
+from Topograph's Helm repository, checked against the lock's SHA-256, and its
+image by digest. Run nvml-mock on gb300 with the scenario's values added to the
+CI ones:
+
+```bash
+cat tests/e2e/ci/nvml-mock.values.yaml tests/e2e/ci/nvml-mock-topograph.values.yaml \
+  > local/nvml-mock.values.local.yaml
+tilt ci -- --gpu-profile=gb300 --nvmlmock-image=nvml-mock:e2e
+make e2e-topograph
+```
+
+To move to a newer Topograph, change the tag, image digest, chart version and
+checksum, and any renamed API names in the lock together.
 
 ### DRA and multi-node setup
 
@@ -322,12 +340,13 @@ cluster, loads the image onto the nodes, and rolls it out with
 registry keeps this working on fork pull requests with no credentials.
 
 The scenario jobs run in parallel: `e2e`, `e2e-dra`, `e2e-compute-domain`,
-`e2e-gpu-operator`, `e2e-multi-node`, `e2e-nri`, `e2e-nfd`, `e2e-mig` and
-`e2e-vgpu`. Each runs one GPU profile per matrix entry, with `fail-fast: false`
-so one profile's failure does not cancel the others. `e2e-nfd` and `e2e-vgpu`
-are pinned to `a100` and `e2e-mig` runs `h100` and `b200`; `e2e-multi-node` has
-no matrix and uses its own fixed A100/T4 topology; `e2e-compute-domain` runs
-`gb200` on the two-rack cluster.
+`e2e-gpu-operator`, `e2e-multi-node`, `e2e-nri`, `e2e-nfd`, `e2e-mig`,
+`e2e-vgpu` and `e2e-topograph`. Each runs one GPU profile per matrix entry, with
+`fail-fast: false` so one profile's failure does not cancel the others.
+`e2e-nfd` and `e2e-vgpu` are pinned to `a100` and `e2e-mig` runs `h100` and
+`b200`; `e2e-multi-node` has no matrix and uses its own fixed A100/T4 topology;
+`e2e-compute-domain` runs `gb200` on the two-rack cluster; `e2e-topograph` has
+no matrix and runs `gb300` with its NICs on Ethernet.
 
 No job downloads IMEX from NVIDIA inside its cluster: `E2E_IMEX_DOWNLOAD=false`
 turns the `IMEXDownload` gate off in every install. The `prepare-imex` job

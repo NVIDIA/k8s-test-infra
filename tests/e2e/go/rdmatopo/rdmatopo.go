@@ -10,13 +10,9 @@ package rdmatopo
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/download"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/gb300"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/vrnvl72"
 )
@@ -77,7 +74,7 @@ func LoadLock(path string) (Lock, error) {
 // cached copy needs no network.
 func (l Lock) Fetch(ctx context.Context, dir string) (string, error) {
 	path := filepath.Join(dir, "rdma_topo-"+l.Script.SHA256[:12])
-	if body, err := os.ReadFile(path); err == nil && l.checksum(body) == l.Script.SHA256 {
+	if body, err := os.ReadFile(path); err == nil && download.Checksum(body) == l.Script.SHA256 {
 		return path, nil
 	}
 	body, err := l.download(ctx)
@@ -100,30 +97,9 @@ const fetchAttempts = 4
 
 const fetchBackoff = time.Second
 
-var fetchClient = &http.Client{Timeout: time.Minute}
-
 func (l Lock) download(ctx context.Context) ([]byte, error) {
-	var last error
-	for attempt := 1; attempt <= fetchAttempts; attempt++ {
-		body, err := l.get(ctx)
-		if err == nil {
-			if got := l.checksum(body); got != l.Script.SHA256 {
-				// Not transient: another attempt would fetch the same bytes.
-				return nil, fmt.Errorf("rdma_topo from %s has sha256 %s, the lock pins %s", l.Script.URL, got, l.Script.SHA256)
-			}
-			return body, nil
-		}
-		last = err
-		if attempt == fetchAttempts {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(time.Duration(attempt) * l.backoffStep()):
-		}
-	}
-	return nil, fmt.Errorf("download rdma_topo after %d attempts: %w", fetchAttempts, last)
+	f := download.File{Name: "rdma_topo", URL: l.Script.URL, SHA256: l.Script.SHA256}
+	return f.Get(ctx, download.Retry{Attempts: fetchAttempts, Backoff: l.backoffStep()})
 }
 
 func (l Lock) backoffStep() time.Duration {
@@ -131,28 +107,6 @@ func (l Lock) backoffStep() time.Duration {
 		return l.backoff
 	}
 	return fetchBackoff
-}
-
-func (l Lock) get(ctx context.Context) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, l.Script.URL, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := fetchClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	// The body is read in full or abandoned; a failed close changes neither.
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s: %s", l.Script.URL, resp.Status)
-	}
-	return io.ReadAll(resp.Body)
-}
-
-func (l Lock) checksum(body []byte) string {
-	sum := sha256.Sum256(body)
-	return hex.EncodeToString(sum[:])
 }
 
 // Pair is one NIC-GPU pair `rdma_topo topology -j` lists: a ConnectX NIC's
