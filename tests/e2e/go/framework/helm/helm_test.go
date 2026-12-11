@@ -100,3 +100,27 @@ func TestRunHidesReleaseOutputWhenRequested(t *testing.T) {
 	require.Zero(t, loudRuns, "expected quiet release not to use loud runner")
 	require.Equal(t, 1, quietRuns, "expected quiet release to use quiet runner once")
 }
+
+func TestUserValuesReadsTheReleaseValuesAsYAML(t *testing.T) {
+	oldRunQuietCommand := runQuietCommand
+	t.Cleanup(func() { runQuietCommand = oldRunQuietCommand })
+
+	var args []string
+	runQuietCommand = func(_ context.Context, _ string, a ...string) (runner.Result, error) {
+		args = a
+		return runner.Result{Stdout: "gpu:\n  profile: gb300\n"}, nil
+	}
+
+	values, err := New("kind-nvml-mock-e2e").UserValues(t.Context(), "nvml-mock", "mokka")
+	require.NoError(t, err)
+	require.Equal(t, "gpu:\n  profile: gb300\n", string(values))
+	require.Equal(t, []string{
+		"--kube-context", "kind-nvml-mock-e2e",
+		"get", "values", "nvml-mock", "--output", "yaml", "--namespace", "mokka",
+	}, args)
+
+	_, err = New("").UserValues(t.Context(), "nvml-mock", "")
+	require.NoError(t, err)
+	require.Equal(t, []string{"get", "values", "nvml-mock", "--output", "yaml"}, args,
+		"no namespace flag without a namespace")
+}

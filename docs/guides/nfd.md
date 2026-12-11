@@ -185,6 +185,7 @@ $ helm upgrade --install nvml-mock oci://ghcr.io/nvidia/k8s-test-infra/chart/nvm
     --namespace mokka --create-namespace \
     --set gpu.profile=gb300 -f network-operator-nfd.values.yaml \
     --wait --timeout 120s
+$ kubectl -n mokka rollout status daemonset/nvml-mock --timeout=120s
 $ helm repo add nvidia https://helm.ngc.nvidia.com/nvidia
 $ helm install network-operator nvidia/network-operator --version 26.10.0 \
     --namespace nvidia-network-operator --create-namespace \
@@ -206,6 +207,9 @@ Restart the worker the same way after a node switches to a profile with NIC
 slots: a container reads the merged `/sys` only if its node served it when the
 container was created. See the
 [limitations of the merged `/sys`](../components/nri-plugin.md#the-merged-sys).
+Restart it after changing `nri.hostSys.podSelectors` either way: a worker
+dropped from the selectors keeps the merged `/sys`, and the node keeps
+`pci-15b3.present`, until it restarts.
 
 The `e2e-network-operator` scenario
 (`tests/e2e/go/scenario_network_operator_test.go`) checks the label on `gb300`

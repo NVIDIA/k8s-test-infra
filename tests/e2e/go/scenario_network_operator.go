@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 
+	"sigs.k8s.io/yaml"
+
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 )
 
@@ -20,9 +22,6 @@ const (
 	nicVendor = "15b3"
 	// nfdLabelNamespace is the prefix NFD gives the labels it owns by default.
 	nfdLabelNamespace = "feature.node.kubernetes.io/"
-	// hostSysPodSelectorsArg is the node agent flag the Mokka chart renders
-	// nri.hostSys.podSelectors into.
-	hostSysPodSelectorsArg = "--host-sys-pod-selectors="
 )
 
 // labelSelector is a Kubernetes label selector in nri.hostSys.podSelectors.
@@ -48,37 +47,39 @@ func (s labelSelector) selects(labels map[string]string) bool {
 }
 
 // hostSysValues returns Mokka chart values whose nri.hostSys.podSelectors
-// select the pods carrying each of selectors. With none it selects no pod. The
-// values are JSON, which Helm reads as YAML.
-func hostSysValues(selectors ...map[string]string) ([]byte, error) {
-	sels := make([]labelSelector, 0, len(selectors))
-	for _, s := range selectors {
-		sels = append(sels, labelSelector{MatchLabels: s})
+// are sels. An empty list selects no pod. The values are JSON, which Helm
+// reads as YAML.
+func hostSysValues(sels []labelSelector) ([]byte, error) {
+	if sels == nil {
+		sels = []labelSelector{}
 	}
 	return json.Marshal(map[string]any{
 		"nri": map[string]any{"hostSys": map[string]any{"podSelectors": sels}},
 	})
 }
 
-// hostSysArgsSelect reports whether the node agent's args select a pod carrying
-// labels for the merged /sys. The args are what the running node agent was
-// started with, so they show a selection an earlier run left, including one
-// written with fewer labels.
-func hostSysArgsSelect(args []string, labels map[string]string) bool {
-	for _, a := range args {
-		v, ok := strings.CutPrefix(a, hostSysPodSelectorsArg)
-		if !ok {
-			continue
-		}
-		var sels []labelSelector
-		if json.Unmarshal([]byte(v), &sels) != nil {
-			return false
-		}
-		if slices.ContainsFunc(sels, func(s labelSelector) bool { return s.selects(labels) }) {
-			return true
-		}
+// podSelectorsWithout returns the nri.hostSys.podSelectors of a Mokka
+// release's values, as `helm get values` prints them, without those that
+// select a pod carrying labels. A run that stopped before its cleanup leaves
+// such a selector, and the scenario puts back the list from before it.
+func podSelectorsWithout(values []byte, labels map[string]string) ([]labelSelector, error) {
+	var v struct {
+		NRI struct {
+			HostSys struct {
+				PodSelectors []labelSelector `json:"podSelectors"`
+			} `json:"hostSys"`
+		} `json:"nri"`
 	}
-	return false
+	if err := yaml.Unmarshal(values, &v); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(v.NRI.HostSys.PodSelectors, func(s labelSelector) bool { return s.selects(labels) }), nil
+}
+
+// withSelector returns sels with one more selector for pods carrying labels,
+// leaving sels as it is.
+func withSelector(sels []labelSelector, labels map[string]string) []labelSelector {
+	return append(slices.Clone(sels), labelSelector{MatchLabels: labels})
 }
 
 // nicClasses are the PCI classes nvidia-nics-rules matches: Ethernet and
@@ -139,6 +140,17 @@ func renderedNICFunctions(nics nicstate.NICs) map[pciFunction]int {
 		}
 	}
 	return out
+}
+
+// holdsAll reports whether NFD's scan holds every function Mokka renders,
+// each at least as often as it is rendered.
+func holdsAll(scan, rendered map[pciFunction]int) bool {
+	for f, n := range rendered {
+		if scan[f] < n {
+			return false
+		}
+	}
+	return true
 }
 
 // addCounts adds b to a copy of a: NFD's scan must hold the node's own

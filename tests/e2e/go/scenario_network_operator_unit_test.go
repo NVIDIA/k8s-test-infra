@@ -89,9 +89,9 @@ func TestLostLabelsReportsMissingAndChangedNFDLabelsOnly(t *testing.T) {
 	require.Empty(t, lostLabels(before, before))
 }
 
-func TestHostSysValuesSelectPodsByLabels(t *testing.T) {
+func TestHostSysValuesSetTheSelectors(t *testing.T) {
 	t.Parallel()
-	got, err := hostSysValues(networkOperatorNFDWorkerLabels)
+	got, err := hostSysValues(withSelector(nil, networkOperatorNFDWorkerLabels))
 	require.NoError(t, err)
 	require.JSONEq(t, `{"nri":{"hostSys":{"podSelectors":[
 		{"matchLabels":{"app.kubernetes.io/instance":"network-operator","app.kubernetes.io/name":"node-feature-discovery","role":"worker"}}
@@ -99,28 +99,59 @@ func TestHostSysValuesSelectPodsByLabels(t *testing.T) {
 
 	// No selector must still set the list, so --reuse-values drops one an
 	// earlier run left.
-	got, err = hostSysValues()
+	got, err = hostSysValues(nil)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"nri":{"hostSys":{"podSelectors":[]}}}`, string(got))
 }
 
-func TestHostSysArgsSelectMatchesTheRenderedFlag(t *testing.T) {
+func TestPodSelectorsWithoutKeepsTheOthersInOrder(t *testing.T) {
 	t.Parallel()
-	nfd := `--host-sys-pod-selectors=[{"matchLabels":{"app.kubernetes.io/instance":"network-operator","app.kubernetes.io/name":"node-feature-discovery","role":"worker"}}]`
-	other := `--host-sys-pod-selectors=[{"matchLabels":{"app.kubernetes.io/name":"node-inventory"}}]`
-	for name, tc := range map[string]struct {
-		args []string
-		want bool
-	}{
-		"selected among others": {[]string{"--node-name=worker", `--host-sys-pod-selectors=[{"matchLabels":{"app":"x"}},{"matchLabels":{"app.kubernetes.io/instance":"network-operator","app.kubernetes.io/name":"node-feature-discovery","role":"worker"}}]`}, true},
-		"selected alone":        {[]string{nfd}, true},
-		"another pod selected":  {[]string{other}, false},
-		"fewer labels":          {[]string{`--host-sys-pod-selectors=[{"matchLabels":{"app.kubernetes.io/name":"node-feature-discovery","role":"worker"}}]`}, true},
-		"another NFD instance":  {[]string{`--host-sys-pod-selectors=[{"matchLabels":{"app.kubernetes.io/instance":"gpu-operator","app.kubernetes.io/name":"node-feature-discovery"}}]`}, false},
-		"with expressions":      {[]string{`--host-sys-pod-selectors=[{"matchLabels":{"role":"worker"},"matchExpressions":[{"key":"tier","operator":"Exists"}]}]`}, false},
-		"no flag":               {[]string{"--node-name=worker"}, false},
-		"malformed flag":        {[]string{"--host-sys-pod-selectors=[{"}, false},
-	} {
-		require.Equal(t, tc.want, hostSysArgsSelect(tc.args, networkOperatorNFDWorkerLabels), name)
-	}
+	values := []byte(`gpu:
+  profile: gb300
+nri:
+  hostSys:
+    podSelectors:
+    - matchLabels:
+        app.kubernetes.io/name: node-inventory
+    - matchLabels:
+        app.kubernetes.io/name: node-feature-discovery
+        role: worker
+    - matchLabels:
+        tier: probe
+      matchExpressions:
+      - key: zone
+        operator: Exists
+`)
+	got, err := podSelectorsWithout(values, networkOperatorNFDWorkerLabels)
+	require.NoError(t, err)
+	data, err := hostSysValues(got)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"nri":{"hostSys":{"podSelectors":[
+		{"matchLabels":{"app.kubernetes.io/name":"node-inventory"}},
+		{"matchLabels":{"tier":"probe"},"matchExpressions":[{"key":"zone","operator":"Exists"}]}
+	]}}}`, string(data), "a selector with fewer of the worker's labels selects it too")
+
+	all := withSelector(got, networkOperatorNFDWorkerLabels)
+	require.Len(t, all, 3)
+	require.Len(t, got, 2, "withSelector leaves the originals as they are")
+
+	got, err = podSelectorsWithout([]byte("gpu:\n  profile: gb300\n"), networkOperatorNFDWorkerLabels)
+	require.NoError(t, err)
+	require.Empty(t, got, "values without podSelectors")
+
+	_, err = podSelectorsWithout([]byte("nri: ["), networkOperatorNFDWorkerLabels)
+	require.Error(t, err)
+}
+
+func TestHoldsAllNeedsEveryRenderedFunction(t *testing.T) {
+	t.Parallel()
+	rendered := map[pciFunction]int{{Class: "0207", Device: "abc1"}: 2, {Class: "0200", Device: "abc2"}: 1}
+	require.True(t, holdsAll(map[pciFunction]int{
+		{Class: "0207", Device: "abc1"}: 2, {Class: "0200", Device: "abc2"}: 1, {Class: "0200", Device: "abc3"}: 1,
+	}, rendered), "the node's own functions besides Mokka's")
+	require.False(t, holdsAll(map[pciFunction]int{{Class: "0207", Device: "abc1"}: 2}, rendered), "one function missing")
+	require.False(t, holdsAll(map[pciFunction]int{
+		{Class: "0207", Device: "abc1"}: 1, {Class: "0200", Device: "abc2"}: 1,
+	}, rendered), "fewer than rendered")
+	require.False(t, holdsAll(nil, rendered), "an empty scan")
 }
