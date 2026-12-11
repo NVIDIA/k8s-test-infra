@@ -61,8 +61,8 @@ func nvmlShutdown() C.nvmlReturn_t {
 	return toReturn(ret)
 }
 
-// Non-versioned symbol aliases for nvidia-smi compatibility
-// These symbols are required because nvidia-smi looks for unversioned symbols
+// Unversioned entry points for callers that bind the legacy names. Each
+// delegates to a revision with the same signature.
 
 //export nvmlInit
 func nvmlInit() C.nvmlReturn_t {

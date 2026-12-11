@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  nvml-mock: a program built against an older NVML header no longer has its buffer overrun when it calls an unversioned entry point such as nvmlDeviceGetPciInfo, nvmlEventSetWait or nvmlDeviceGetComputeRunningProcesses; each now answers with the struct that header declared.
+time: 2026-12-11T08:31:27Z
+custom:
+  Issue: "1048"

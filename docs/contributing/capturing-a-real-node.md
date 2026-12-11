@@ -261,10 +261,9 @@ MOCK=mock/<node>
    `NOT_SUPPORTED` where a real GPU answers something else, and which are
    missing altogether. Give it the built mock library's symbols
    (`nm -D --defined-only libnvidia-ml.so.1 | awk '{print $3}' | sort`) as
-   `-mock-symbols`; without them the report reads the bridge sources, which do not
-   show the legacy unversioned names the C shim exports, and counts them as
-   missing. `collect -mock` leaves `$MOCK/nvml-symbols.txt` empty, so take them
-   from the library you built:
+   `-mock-symbols`; without them the report reads the bridge sources rather than
+   what the library actually exports. `collect -mock` leaves
+   `$MOCK/nvml-symbols.txt` empty, so take them from the library you built:
 
    ```bash
    go run ./cmd/generate-bridge -symbols "$REAL/nvml-symbols.txt" \

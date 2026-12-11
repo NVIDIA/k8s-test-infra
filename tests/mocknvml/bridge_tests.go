@@ -1299,7 +1299,7 @@ func testEventSetWait(deviceCount int) []testResult {
 }
 
 // testEventSetWaitSymbols checks the wait symbols the library claims. go-nvml
-// only calls v2 (via the unversioned alias), so v1 needs an explicit dlsym.
+// only calls v2, so v1 and the unversioned name need an explicit dlsym.
 func testEventSetWaitSymbols() []testResult {
 	var results []testResult
 

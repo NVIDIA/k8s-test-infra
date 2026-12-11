@@ -197,6 +197,39 @@ func TestGenerateStubWithSignaturePointerParam(t *testing.T) {
 	require.Contains(t, stub, "func nvmlDeviceGetCount_v2(deviceCount *C.uint)", "incorrect pointer param signature in:\n%s", stub)
 }
 
+// go-nvml binds the legacy unversioned entry points under a _v1 Go name; the
+// stub must carry the C name the wrapper links against, since no driver
+// exports the _v1 one.
+func TestParseNVMLFunctionsUsesTheCalledCSymbol(t *testing.T) {
+	t.Parallel()
+	src := `package nvml
+
+import "C"
+
+func nvmlDeviceGetAttributes_v1(nvmlDevice nvmlDevice, Attributes *DeviceAttributes) Return {
+	__ret := C.nvmlDeviceGetAttributes(cnvmlDevice, cAttributes)
+	return (Return)(__ret)
+}
+
+func nvmlDeviceGetAttributes_v2(nvmlDevice nvmlDevice, Attributes *DeviceAttributes) Return {
+	__ret := C.nvmlDeviceGetAttributes_v2(cnvmlDevice, cAttributes)
+	return (Return)(__ret)
+}
+
+func nvmlNoCall() Return {
+	return 0
+}
+
+func helper() {}
+`
+	path := filepath.Join(t.TempDir(), "nvml.go")
+	require.NoError(t, os.WriteFile(path, []byte(src), 0o644))
+
+	got, err := parseNVMLFunctions(path)
+	require.NoError(t, err)
+	require.Equal(t, []string{"nvmlDeviceGetAttributes", "nvmlDeviceGetAttributes_v2", "nvmlNoCall"}, got)
+}
+
 func TestScanBridgeExports(t *testing.T) {
 	dir := t.TempDir()
 
@@ -404,12 +437,12 @@ func TestPrintSymbolReportClassifiesEverySymbol(t *testing.T) {
 	require.Contains(t, out, "nvmlOnlyBridge")
 }
 
-func TestPrintSymbolReportCountsShimAliasesWhenGivenTheBuiltLibrary(t *testing.T) {
+func TestPrintSymbolReportCountsBuiltOnlyExportsWhenGivenTheBuiltLibrary(t *testing.T) {
 	var buf bytes.Buffer
 	printSymbolReport(&buf, []string{"nvmlA", "nvmlLegacy"}, map[string]bool{"nvmlA": true}, nil,
 		map[string]bool{"nvmlA": true, "nvmlLegacy": true})
 	out := buf.String()
-	require.Contains(t, out, "Aliases exported by the C shim: 1")
+	require.Contains(t, out, "Exported by the built library:  1")
 	require.Contains(t, out, "Not exported by the bridge:     0")
 	require.NotContains(t, out, "Note:")
 }

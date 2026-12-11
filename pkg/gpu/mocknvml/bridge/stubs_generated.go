@@ -23,13 +23,8 @@ package main
 */
 import "C"
 
-// 87 stub functions for unimplemented NVML functions.
+// 78 stub functions for unimplemented NVML functions.
 // These return NVML_ERROR_NOT_SUPPORTED (3).
-
-//export nvmlComputeInstanceGetInfo_v1
-func nvmlComputeInstanceGetInfo_v1(computeInstance C.nvmlComputeInstance_t, info *C.nvmlComputeInstanceInfo_t) C.nvmlReturn_t {
-	return stubReturn("nvmlComputeInstanceGetInfo_v1")
-}
 
 //export nvmlDeviceClearCpuAffinity
 func nvmlDeviceClearCpuAffinity(device C.nvmlDevice_t) C.nvmlReturn_t {
@@ -41,39 +36,14 @@ func nvmlDeviceGetAPIRestriction(device C.nvmlDevice_t, apiType C.nvmlRestricted
 	return stubReturn("nvmlDeviceGetAPIRestriction")
 }
 
-//export nvmlDeviceGetAttributes_v1
-func nvmlDeviceGetAttributes_v1(device C.nvmlDevice_t, attributes *C.nvmlDeviceAttributes_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetAttributes_v1")
-}
-
-//export nvmlDeviceGetComputeRunningProcesses_v1
-func nvmlDeviceGetComputeRunningProcesses_v1(device C.nvmlDevice_t, infoCount *C.uint, infos *C.nvmlProcessInfo_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetComputeRunningProcesses_v1")
-}
-
-//export nvmlDeviceGetDriverModel_v1
-func nvmlDeviceGetDriverModel_v1(device C.nvmlDevice_t, current *C.nvmlDriverModel_t, pending *C.nvmlDriverModel_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetDriverModel_v1")
+//export nvmlDeviceGetDriverModel
+func nvmlDeviceGetDriverModel(device C.nvmlDevice_t, current *C.nvmlDriverModel_t, pending *C.nvmlDriverModel_t) C.nvmlReturn_t {
+	return stubReturn("nvmlDeviceGetDriverModel")
 }
 
 //export nvmlDeviceGetDriverModel_v2
 func nvmlDeviceGetDriverModel_v2(device C.nvmlDevice_t, current *C.nvmlDriverModel_t, pending *C.nvmlDriverModel_t) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceGetDriverModel_v2")
-}
-
-//export nvmlDeviceGetGpuInstancePossiblePlacements_v1
-func nvmlDeviceGetGpuInstancePossiblePlacements_v1(device C.nvmlDevice_t, profileId C.uint, placements *C.nvmlGpuInstancePlacement_t, count *C.uint) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetGpuInstancePossiblePlacements_v1")
-}
-
-//export nvmlDeviceGetGraphicsRunningProcesses_v1
-func nvmlDeviceGetGraphicsRunningProcesses_v1(device C.nvmlDevice_t, infoCount *C.uint, infos *C.nvmlProcessInfo_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetGraphicsRunningProcesses_v1")
-}
-
-//export nvmlDeviceGetGridLicensableFeatures_v1
-func nvmlDeviceGetGridLicensableFeatures_v1(device C.nvmlDevice_t, pGridLicensableFeatures *C.nvmlGridLicensableFeatures_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetGridLicensableFeatures_v1")
 }
 
 //export nvmlDeviceGetGridLicensableFeatures_v2
@@ -84,11 +54,6 @@ func nvmlDeviceGetGridLicensableFeatures_v2(device C.nvmlDevice_t, pGridLicensab
 //export nvmlDeviceGetGridLicensableFeatures_v3
 func nvmlDeviceGetGridLicensableFeatures_v3(device C.nvmlDevice_t, pGridLicensableFeatures *C.nvmlGridLicensableFeatures_t) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceGetGridLicensableFeatures_v3")
-}
-
-//export nvmlDeviceGetMPSComputeRunningProcesses_v1
-func nvmlDeviceGetMPSComputeRunningProcesses_v1(device C.nvmlDevice_t, infoCount *C.uint, infos *C.nvmlProcessInfo_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetMPSComputeRunningProcesses_v1")
 }
 
 //export nvmlDeviceGetNvLinkUtilizationControl
@@ -174,11 +139,6 @@ func nvmlDeviceGetVgpuUtilization(device C.nvmlDevice_t, lastSeenTimeStamp C.ulo
 //export nvmlDevicePerfMetricsGetSamples_v1
 func nvmlDevicePerfMetricsGetSamples_v1(device C.nvmlDevice_t, samples *C.nvmlPerfMetricsSamples_v1_t) C.nvmlReturn_t {
 	return stubReturn("nvmlDevicePerfMetricsGetSamples_v1")
-}
-
-//export nvmlDeviceRemoveGpu_v1
-func nvmlDeviceRemoveGpu_v1(pciInfo *C.nvmlPciInfo_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceRemoveGpu_v1")
 }
 
 //export nvmlDeviceSetAPIRestriction
@@ -399,11 +359,6 @@ func nvmlVgpuInstanceGetFBCSessions(vgpuInstance C.nvmlVgpuInstance_t, sessionCo
 //export nvmlVgpuInstanceGetGpuPciId
 func nvmlVgpuInstanceGetGpuPciId(vgpuInstance C.nvmlVgpuInstance_t, vgpuPciId *C.char, length *C.uint) C.nvmlReturn_t {
 	return stubReturn("nvmlVgpuInstanceGetGpuPciId")
-}
-
-//export nvmlVgpuInstanceGetLicenseInfo_v1
-func nvmlVgpuInstanceGetLicenseInfo_v1(vgpuInstance C.nvmlVgpuInstance_t, licenseInfo *C.nvmlVgpuLicenseInfo_t) C.nvmlReturn_t {
-	return stubReturn("nvmlVgpuInstanceGetLicenseInfo_v1")
 }
 
 //export nvmlVgpuInstanceGetLicenseStatus

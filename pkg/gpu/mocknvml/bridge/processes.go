@@ -41,13 +41,53 @@ func lookupProcessDevice(device C.nvmlDevice_t) *engine.ConfigurableDevice {
 }
 
 // runningProcessesExport answers a running-process list query. Its _v2 and _v3
-// revisions share one layout, so every revision past _v1 lands here.
+// revisions share one layout, so every revision past the unversioned one lands
+// here.
 func runningProcessesExport(
 	funcName string,
 	device C.nvmlDevice_t,
 	infoCount *C.uint,
 	infos *C.nvmlProcessInfo_t,
 	list func(*engine.ConfigurableDevice) ([]nvml.ProcessInfo, nvml.Return),
+) C.nvmlReturn_t {
+	return fillRunningProcesses(funcName, device, infoCount, infos, list,
+		func(p nvml.ProcessInfo) C.nvmlProcessInfo_t {
+			return C.nvmlProcessInfo_t{
+				pid:               C.uint(p.Pid),
+				usedGpuMemory:     C.ulonglong(p.UsedGpuMemory),
+				gpuInstanceId:     C.uint(p.GpuInstanceId),
+				computeInstanceId: C.uint(p.ComputeInstanceId),
+			}
+		})
+}
+
+// legacyRunningProcessesExport answers the unversioned list query, whose
+// entries predate the MIG instance ids: 16 bytes each where the later
+// revisions write 24, so an entry of the newer layout overruns the caller's
+// array by a third.
+func legacyRunningProcessesExport(
+	funcName string,
+	device C.nvmlDevice_t,
+	infoCount *C.uint,
+	infos *C.nvmlProcessInfo_v1_t,
+	list func(*engine.ConfigurableDevice) ([]nvml.ProcessInfo, nvml.Return),
+) C.nvmlReturn_t {
+	return fillRunningProcesses(funcName, device, infoCount, infos, list,
+		func(p nvml.ProcessInfo) C.nvmlProcessInfo_v1_t {
+			return C.nvmlProcessInfo_v1_t{
+				pid:           C.uint(p.Pid),
+				usedGpuMemory: C.ulonglong(p.UsedGpuMemory),
+			}
+		})
+}
+
+func fillRunningProcesses[E any](
+	funcName string,
+	device C.nvmlDevice_t,
+	infoCount *C.uint,
+	infos *E,
+	list func(*engine.ConfigurableDevice) ([]nvml.ProcessInfo, nvml.Return),
+	entry func(nvml.ProcessInfo) E,
 ) C.nvmlReturn_t {
 	if ret, ok := bridgeVersionCheck(funcName); !ok {
 		return ret
@@ -78,15 +118,28 @@ func runningProcessesExport(
 	}
 	out := unsafe.Slice(infos, len(procs))
 	for i, p := range procs {
-		out[i] = C.nvmlProcessInfo_t{
-			pid:               C.uint(p.Pid),
-			usedGpuMemory:     C.ulonglong(p.UsedGpuMemory),
-			gpuInstanceId:     C.uint(p.GpuInstanceId),
-			computeInstanceId: C.uint(p.ComputeInstanceId),
-		}
+		out[i] = entry(p)
 	}
 	*infoCount = C.uint(len(procs))
 	return C.NVML_SUCCESS
+}
+
+//export nvmlDeviceGetComputeRunningProcesses
+func nvmlDeviceGetComputeRunningProcesses(device C.nvmlDevice_t, infoCount *C.uint, infos *C.nvmlProcessInfo_v1_t) C.nvmlReturn_t {
+	return legacyRunningProcessesExport("nvmlDeviceGetComputeRunningProcesses", device, infoCount, infos,
+		(*engine.ConfigurableDevice).GetComputeRunningProcesses)
+}
+
+//export nvmlDeviceGetGraphicsRunningProcesses
+func nvmlDeviceGetGraphicsRunningProcesses(device C.nvmlDevice_t, infoCount *C.uint, infos *C.nvmlProcessInfo_v1_t) C.nvmlReturn_t {
+	return legacyRunningProcessesExport("nvmlDeviceGetGraphicsRunningProcesses", device, infoCount, infos,
+		(*engine.ConfigurableDevice).GetGraphicsRunningProcesses)
+}
+
+//export nvmlDeviceGetMPSComputeRunningProcesses
+func nvmlDeviceGetMPSComputeRunningProcesses(device C.nvmlDevice_t, infoCount *C.uint, infos *C.nvmlProcessInfo_v1_t) C.nvmlReturn_t {
+	return legacyRunningProcessesExport("nvmlDeviceGetMPSComputeRunningProcesses", device, infoCount, infos,
+		(*engine.ConfigurableDevice).GetMPSComputeRunningProcesses)
 }
 
 //export nvmlDeviceGetComputeRunningProcesses_v2
