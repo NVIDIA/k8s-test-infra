@@ -79,6 +79,9 @@ type NodeFabric struct {
 	epoch time.Time
 	now   func() time.Time
 
+	p2pStatusSet [p2pCapsCount]bool
+	p2pStatusVal [p2pCapsCount]nvml.GpuP2PStatus
+
 	warnings []string
 }
 
@@ -406,6 +409,7 @@ func BuildNodeFabric(cfg *Config) *NodeFabric {
 	if cfg != nil {
 		yc = cfg.YAMLConfig
 	}
+	applyP2PStatusConfig(f, yc)
 
 	// Resolve per-device BDFs (the join key into the topology blocks).
 	bdfOfDev := make([]string, n)
@@ -845,6 +849,18 @@ func (f *NodeFabric) NvlinkConfiguredBwMode() (uint8, bool) {
 
 // HasPCIeTopology reports whether root-complex / NUMA facts were supplied.
 func (f *NodeFabric) HasPCIeTopology() bool { return f.hasPCIe }
+
+// P2PStatusOverride returns the profile's explicit P2P status override for
+// capIdx, if any. Nil-safe.
+func (f *NodeFabric) P2PStatusOverride(capIdx nvml.GpuP2PCapsIndex) (nvml.GpuP2PStatus, bool) {
+	if f == nil || capIdx < nvml.P2P_CAPS_INDEX_READ || capIdx > nvml.P2P_CAPS_INDEX_UNKNOWN {
+		return nvml.P2P_STATUS_UNKNOWN, false
+	}
+	if !f.p2pStatusSet[capIdx] {
+		return nvml.P2P_STATUS_UNKNOWN, false
+	}
+	return f.p2pStatusVal[capIdx], true
+}
 
 // Switches returns the NVSwitch endpoint list.
 func (f *NodeFabric) Switches() []NVSwitch { return f.switches }

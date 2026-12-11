@@ -339,6 +339,7 @@ func validateYAMLConfig(config *YAMLConfig) error {
 		validateFabricCliques,
 		validateCoCo,
 		validateVGPUConfig,
+		validateP2PStatus,
 	} {
 		if err := validate(config); err != nil {
 			return err
