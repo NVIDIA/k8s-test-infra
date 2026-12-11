@@ -18,6 +18,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"unsafe"
 
@@ -310,4 +311,38 @@ func TestMIGPersistFailed_AnswersTheCallerAndResyncsTheBoard(t *testing.T) {
 
 	require.Equal(t, 3, migPartitionCount(t, dev),
 		"the document is authoritative and still declares three partitions")
+}
+
+// Another process can make the GPU a vGPU host after this one last read the
+// document. Turning MIG on judges that from the document under its lock, so it
+// still refuses, and neither the board nor the document has MIG on.
+func TestMIGSetMode_RefusedOnAHostAnotherProcessRecorded(t *testing.T) {
+	config := strings.Replace(migOffConfig, "  architecture: \"ampere\"\n", `  architecture: "ampere"
+  virtualization:
+    mode: none
+    host_vgpu_mode: sriov
+    vgpu:
+      types:
+        - {id: 474, name: "NVIDIA A100-4C", framebuffer_mib: 4096, max_instances: 10}
+`, 1)
+	overrides := filepath.Join(t.TempDir(), "overrides.yaml")
+	device := bootMIGEngine(t, config, overrides)
+	dev := engine.GetEngine().LookupConfigurableDevice(device)
+	require.NotNil(t, dev)
+	// Reading the config caches the document as it stands, and the store's
+	// TTL keeps this process on that view after the other process writes.
+	require.False(t, dev.IsVgpuHost())
+
+	require.NoError(t, mockctl.SetVirtualizationMode(overrides, 0, engine.VirtualizationModeHostVGPU, dev.BaseConfig()))
+	require.False(t, dev.IsVgpuHost(), "this process must still see no host")
+
+	modeRet, _ := migSetMode(device, nvml.DEVICE_MIG_ENABLE)
+	require.Equal(t, nvml.ERROR_NOT_SUPPORTED, modeRet)
+
+	mode, _, ret := dev.GetMigMode()
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, nvml.DEVICE_MIG_DISABLE, mode, "a refused mutation must not have been applied")
+	doc, err := mockctl.Load(overrides)
+	require.NoError(t, err)
+	require.NotContains(t, doc.Devices["0"], "mig")
 }

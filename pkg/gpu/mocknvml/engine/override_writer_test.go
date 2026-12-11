@@ -332,7 +332,22 @@ func (w *fileOverrideWriter) SetGpuOperationModePending(index int, mode string) 
 	return w.patch(index, map[string]any{"gpu_operation_mode": map[string]any{"pending": mode}})
 }
 
-func (w *fileOverrideWriter) SetVirtualizationMode(index int, mode string) error {
+// Mirrors mockctl.SetVirtualizationMode: MIG is judged from the document it is
+// about to write, merged over the profile, not from the engine's snapshot.
+func (w *fileOverrideWriter) SetVirtualizationMode(index int, mode string, base *DeviceConfig) error {
+	if mode == VirtualizationModeHostVGPU {
+		doc, err := w.load()
+		if err != nil {
+			return err
+		}
+		dev, err := MergeDeviceConfig(base, doc.DeviceConfigOverride(index))
+		if err != nil {
+			return err
+		}
+		if dev.MIGEnabled() {
+			return ErrMIGOnVGPUHost
+		}
+	}
 	return w.patch(index, map[string]any{"virtualization": map[string]any{"mode": mode}})
 }
 

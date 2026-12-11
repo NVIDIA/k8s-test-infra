@@ -270,10 +270,43 @@ func SetGpuOperationModePending(path string, index int, mode string) error {
 
 // SetVirtualizationMode persists the virtualization mode
 // nvmlDeviceSetVirtualizationMode applied.
-func SetVirtualizationMode(path string, index int, mode string) error {
-	return setDeviceFields(path, index, map[string]any{
-		"virtualization": map[string]any{"mode": mode},
+//
+// Becoming a vGPU host is refused with engine.ErrMIGOnVGPUHost when MIG is on,
+// judged under the write's lock from the document merged over base, the
+// device's profile config. MIGTx.VgpuHost holds the mirror check, so of two
+// processes racing to turn on MIG and host mode, the second always refuses.
+func SetVirtualizationMode(path string, index int, mode string, base *engine.DeviceConfig) error {
+	return mutateDevice(path, func(d *Doc) error {
+		if mode == engine.VirtualizationModeHostVGPU {
+			dev, err := d.resolveDevice(index, base)
+			if err != nil {
+				return err
+			}
+			if dev.MIGEnabled() {
+				return engine.ErrMIGOnVGPUHost
+			}
+		}
+		d.SetFields(Target{Index: index}, map[string]any{
+			"virtualization": map[string]any{"mode": mode},
+		})
+		return nil
 	})
+}
+
+// resolveDevice is the config the engine will run device index on, merging
+// the document over base, the device's profile config, the way the engine
+// does. A writer judging its write against the device's state reads it here,
+// under its lock, rather than from the engine's possibly stale view.
+func (d *Doc) resolveDevice(index int, base *engine.DeviceConfig) (*engine.DeviceConfig, error) {
+	if base == nil {
+		base = &engine.DeviceConfig{}
+	}
+	overrides := &engine.ConfigOverrideDoc{All: d.All, Devices: d.Devices}
+	dev, err := engine.MergeDeviceConfig(base, overrides.DeviceConfigOverride(index))
+	if err != nil {
+		return nil, fmt.Errorf("resolving device %d: %w", index, err)
+	}
+	return dev, nil
 }
 
 // SetApplicationsClocksRestriction persists whether only root may change the

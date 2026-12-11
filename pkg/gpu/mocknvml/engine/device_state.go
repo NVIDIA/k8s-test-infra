@@ -86,7 +86,8 @@ func (d *ConfigurableDevice) SetGpuOperationMode(mode nvml.GpuOperationMode) nvm
 // A vGPU guest cannot change the mode the hypervisor gave it. A GPU can become
 // a vGPU host only when its profile declares the vGPU types and host mode a
 // host needs, and never while MIG is on, which the config load refuses on a
-// host too.
+// host too. The writer checks MIG again under its lock, which is what keeps a
+// concurrent nvmlDeviceSetMigMode in another process from slipping in between.
 func (d *ConfigurableDevice) SetVirtualizationMode(mode nvml.GpuVirtualizationMode) nvml.Return {
 	if ret := d.tickFailure(); ret != nvml.SUCCESS {
 		return ret
@@ -107,7 +108,7 @@ func (d *ConfigurableDevice) SetVirtualizationMode(mode nvml.GpuVirtualizationMo
 		return nvml.ERROR_NOT_SUPPORTED
 	}
 	return recordSetterWrite(op,
-		func(w OverrideWriter) error { return w.SetVirtualizationMode(d.PhysicalIndex(), name) })
+		func(w OverrideWriter) error { return w.SetVirtualizationMode(d.PhysicalIndex(), name, d.BaseConfig()) })
 }
 
 // virtualizationModeName is the config name of a mode a GPU may switch itself

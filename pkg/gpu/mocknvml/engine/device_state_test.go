@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"os"
 	"testing"
 
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
@@ -136,6 +137,32 @@ func TestSetVirtualizationMode_NoVgpuHostWithMIGOn(t *testing.T) {
 	enableMIG(t, dev)
 
 	require.Equal(t, nvml.ERROR_NOT_SUPPORTED, dev.SetVirtualizationMode(nvml.GPU_VIRTUALIZATION_MODE_HOST_VGPU))
+}
+
+// Another process can turn MIG on after this one last read the document. The
+// write judges MIG from the document under its lock, so it still refuses, and
+// the document is left without a host.
+func TestSetVirtualizationMode_NoVgpuHostWhenAnotherProcessTurnedMIGOn(t *testing.T) {
+	persistSetterWrites(t)
+	cfg := a100MIGConfig()
+	v := vgpuHostVirtualization(0)
+	v.Mode = "none"
+	cfg.Virtualization = v
+	dev := newTestDeviceWithConfig(t, cfg)
+	// Reading the config caches the document as it stands; the frozen clock
+	// keeps this process on that view after the other process writes.
+	require.False(t, dev.IsVgpuHost())
+
+	path := configOverrides.pathFn()
+	require.NoError(t, os.WriteFile(path,
+		[]byte("devices:\n  \"0\":\n    mig:\n      mode_current: enabled\n      mode_pending: enabled\n"), 0o600))
+
+	require.False(t, dev.migPartitioned(), "this process must still see MIG off")
+
+	require.Equal(t, nvml.ERROR_NOT_SUPPORTED, dev.SetVirtualizationMode(nvml.GPU_VIRTUALIZATION_MODE_HOST_VGPU))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), VirtualizationModeHostVGPU)
 }
 
 // nvidia-smi -acp: applications clocks start restricted, the driver default.

@@ -90,6 +90,12 @@ func (d *ConfigurableDevice) IsVgpuHost() bool {
 	return isVgpuHost(d.cfg().Virtualization)
 }
 
+// IsVgpuHost reports whether a GPU with this config runs the vGPU manager, the
+// same answer ConfigurableDevice.IsVgpuHost gives once the config is in force.
+func (c *DeviceConfig) IsVgpuHost() bool {
+	return isVgpuHost(c.Virtualization)
+}
+
 func isVgpuHost(v *VirtualizationConfig) bool {
 	return v != nil && v.Mode == VirtualizationModeHostVGPU && v.VGPU != nil
 }

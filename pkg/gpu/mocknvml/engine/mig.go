@@ -457,6 +457,11 @@ func (d *ConfigurableDevice) SetMigMode(mode int) (nvml.Return, nvml.Return) {
 	return nvml.SUCCESS, nvml.SUCCESS
 }
 
+// MIGEnabled reports whether a GPU with this config has MIG mode on.
+func (c *DeviceConfig) MIGEnabled() bool {
+	return c.MIG != nil && c.MIG.ModeCurrent == migModeEnabled
+}
+
 // migModeSettable returns the device's MIG state when SetMigMode may switch it
 // to mode, and the error SetMigMode answers otherwise.
 func (d *ConfigurableDevice) migModeSettable(mode int) (*migState, nvml.Return) {

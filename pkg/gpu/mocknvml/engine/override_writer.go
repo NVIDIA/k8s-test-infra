@@ -156,7 +156,12 @@ type OverrideWriter interface {
 
 	// SetVirtualizationMode records the virtualization mode, by its config
 	// name. The rest of the virtualization block is left alone.
-	SetVirtualizationMode(index int, mode string) error
+	//
+	// Becoming a vGPU host is refused with ErrMIGOnVGPUHost when MIG is on,
+	// judged under the write's lock from the document merged over base, the
+	// device's profile config: another process may have turned MIG on since
+	// this one last read the document.
+	SetVirtualizationMode(index int, mode string, base *DeviceConfig) error
 
 	// SetApplicationsClocksRestriction records whether only root may change
 	// the applications clocks.
@@ -232,6 +237,10 @@ func recordSetterWrite(op string, write func(OverrideWriter) error) nvml.Return 
 		if errors.Is(err, ErrCoCoGpusRevoked) {
 			debugLog("[NVML] %s -> INVALID_ARGUMENT: %v\n", op, err)
 			return nvml.ERROR_INVALID_ARGUMENT
+		}
+		if errors.Is(err, ErrMIGOnVGPUHost) {
+			debugLog("[NVML] %s -> NOT_SUPPORTED: %v\n", op, err)
+			return nvml.ERROR_NOT_SUPPORTED
 		}
 		warnLog("[NVML] %s -> NO_PERMISSION: %v\n", op, err)
 		return nvml.ERROR_NO_PERMISSION

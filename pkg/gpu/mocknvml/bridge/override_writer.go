@@ -183,8 +183,8 @@ func (overrideWriter) SetGpuOperationModePending(index int, mode string) error {
 
 // SetVirtualizationMode records the mode nvmlDeviceSetVirtualizationMode
 // applied.
-func (overrideWriter) SetVirtualizationMode(index int, mode string) error {
-	return mockctl.SetVirtualizationMode(engine.ConfigOverridePath(), index, mode)
+func (overrideWriter) SetVirtualizationMode(index int, mode string, base *engine.DeviceConfig) error {
+	return mockctl.SetVirtualizationMode(engine.ConfigOverridePath(), index, mode, base)
 }
 
 // SetApplicationsClocksRestriction records the restriction

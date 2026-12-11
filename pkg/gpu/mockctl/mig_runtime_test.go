@@ -541,3 +541,51 @@ func TestMIGSeedLayout_NoLayoutWritesNothing(t *testing.T) {
 	_, err := os.Stat(path)
 	require.ErrorIs(t, err, os.ErrNotExist, "seeding nothing must not create the document")
 }
+
+// vgpuCapableBase is a profile that may become a vGPU host but is not one yet.
+func vgpuCapableBase() *engine.DeviceConfig {
+	return &engine.DeviceConfig{Virtualization: &engine.VirtualizationConfig{
+		Mode:         "none",
+		HostVGPUMode: "sriov",
+		VGPU:         &engine.VGPUConfig{Types: []engine.VGPUTypeConfig{{ID: 474, Name: "NVIDIA A100-4C"}}},
+	}}
+}
+
+// MIG and vGPU host mode exclude each other, and each writer judges the other
+// from the document it holds under the lock. Whichever records first wins;
+// the second refuses and leaves the document as the first left it.
+func TestMIGAndVgpuHost_TheSecondWriterRefuses(t *testing.T) {
+	t.Parallel()
+
+	t.Run("MIG first", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "overrides.yaml")
+		require.NoError(t, MIGSetMode(path, 0, true))
+
+		err := SetVirtualizationMode(path, 0, engine.VirtualizationModeHostVGPU, vgpuCapableBase())
+		require.ErrorIs(t, err, engine.ErrMIGOnVGPUHost)
+		doc, err := Load(path)
+		require.NoError(t, err)
+		require.NotContains(t, doc.Devices["0"], "virtualization")
+
+		require.NoError(t, SetVirtualizationMode(path, 0, "passthrough", vgpuCapableBase()),
+			"only host mode excludes MIG")
+	})
+
+	t.Run("host first", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "overrides.yaml")
+		require.NoError(t, SetVirtualizationMode(path, 0, engine.VirtualizationModeHostVGPU, vgpuCapableBase()))
+
+		tx, err := BeginMIG(path, 0)
+		require.NoError(t, err)
+		defer tx.Close()
+		host, err := tx.VgpuHost(vgpuCapableBase())
+		require.NoError(t, err)
+		require.True(t, host)
+
+		host, err = tx.VgpuHost(nil)
+		require.NoError(t, err)
+		require.False(t, host, "a mode with no vGPU types behind it is not a host")
+	})
+}

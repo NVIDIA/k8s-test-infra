@@ -89,7 +89,7 @@ func TestDeviceStateSetters_ResolveThroughTheEngine(t *testing.T) {
 
 	require.NoError(t, SetComputeMode(path, 0, "exclusive_process"))
 	require.NoError(t, SetGpuOperationModePending(path, 0, "compute"))
-	require.NoError(t, SetVirtualizationMode(path, 0, "passthrough"))
+	require.NoError(t, SetVirtualizationMode(path, 0, "passthrough", nil))
 	require.NoError(t, SetApplicationsClocksRestriction(path, 0, false))
 	require.NoError(t, SetTargetTemperature(path, 0, 80))
 	require.NoError(t, SetRusdPollMask(path, 0, 0x8000_0000_0000_0001))
