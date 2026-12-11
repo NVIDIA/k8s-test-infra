@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  nvml-mock: evaluate GetP2PStatus per capability index and return NOT_SUPPORTED for PCI on h100, matching hardware.
+time: 2026-12-11T15:22:17Z
+custom:
+  Issue: "1499"

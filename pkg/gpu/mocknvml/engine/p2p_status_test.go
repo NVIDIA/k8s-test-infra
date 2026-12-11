@@ -14,6 +14,7 @@
 package engine
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
@@ -85,4 +86,158 @@ func TestGetP2PStatus_NoNVLink(t *testing.T) {
 	status, ret := cd0.GetP2PStatus(cd1, nvml.P2P_CAPS_INDEX_NVLINK)
 	require.Equal(t, nvml.SUCCESS, ret, "P2PStatus(0,1) no-nvlink ret")
 	require.Equal(t, nvml.P2P_STATUS_NOT_SUPPORTED, status, "P2PStatus(0,1) no-nvlink status")
+}
+
+func TestGetP2PStatus_PerCapabilityOverride(t *testing.T) {
+	t.Parallel()
+
+	yc := &YAMLConfig{
+		Version: "1.0",
+		System:  SystemConfig{DriverVersion: "580.65.06", NumDevices: 2},
+		NVLink: &NVLinkConfig{
+			Version:              4,
+			LinksPerGPU:          18,
+			BandwidthPerLinkMbps: 26562,
+			Switches:             []NVSwitchConfig{{BDF: "0000:05:00.0"}},
+		},
+		P2PStatus: &P2PStatusConfig{
+			Read:    "ok",
+			Write:   "ok",
+			NVLink:  "ok",
+			Atomics: "chipset_not_supported",
+			PCI:     "not_supported",
+			Unknown: "ioh_topology_not_supported",
+		},
+	}
+	require.NoError(t, validateYAMLConfig(yc))
+
+	cd0, cd1 := twoDevices(t, &Config{NumDevices: 2, DriverVersion: "580.65.06", YAMLConfig: yc})
+
+	want := map[nvml.GpuP2PCapsIndex]nvml.GpuP2PStatus{
+		nvml.P2P_CAPS_INDEX_READ:    nvml.P2P_STATUS_OK,
+		nvml.P2P_CAPS_INDEX_WRITE:   nvml.P2P_STATUS_OK,
+		nvml.P2P_CAPS_INDEX_NVLINK:  nvml.P2P_STATUS_OK,
+		nvml.P2P_CAPS_INDEX_ATOMICS: nvml.P2P_STATUS_CHIPSET_NOT_SUPPORTED,
+		nvml.P2P_CAPS_INDEX_PCI:     nvml.P2P_STATUS_NOT_SUPPORTED,
+		nvml.P2P_CAPS_INDEX_UNKNOWN: nvml.P2P_STATUS_IOH_TOPOLOGY_NOT_SUPPORTED,
+	}
+
+	for capIdx, wantStatus := range want {
+		for _, pair := range []struct {
+			name string
+			a, b *ConfigurableDevice
+		}{
+			{"cross", cd0, cd1},
+			{"self", cd0, cd0},
+		} {
+			status, ret := pair.a.GetP2PStatus(pair.b, capIdx)
+			require.Equal(t, nvml.SUCCESS, ret, "%s cap=%d", pair.name, capIdx)
+			require.Equal(t, wantStatus, status, "%s cap=%d", pair.name, capIdx)
+		}
+	}
+
+	_, ret := cd0.GetP2PStatus(cd1, nvml.GpuP2PCapsIndex(99))
+	require.Equal(t, nvml.ERROR_INVALID_ARGUMENT, ret)
+}
+
+func TestGetP2PStatus_SeparateRootComplexes(t *testing.T) {
+	t.Parallel()
+
+	yc := &YAMLConfig{
+		Version: "1.0",
+		System:  SystemConfig{DriverVersion: "580.65.06", NumDevices: 2},
+		Devices: []DeviceOverride{
+			{Index: 0, DeviceConfig: DeviceConfig{PCI: &PCIConfig{BusID: "0000:1A:00.0"}}},
+			{Index: 1, DeviceConfig: DeviceConfig{PCI: &PCIConfig{BusID: "0000:8A:00.0"}}},
+		},
+		NVLink: &NVLinkConfig{
+			Version:              4,
+			LinksPerGPU:          18,
+			BandwidthPerLinkMbps: 26562,
+			Switches:             []NVSwitchConfig{{BDF: "0000:05:00.0"}},
+		},
+		PCIeTopology: &PCIeTopologyConfig{
+			RootComplexes: []RootComplexConfig{
+				{ID: "pci0000:00", NUMANode: 0, Devices: []string{"0000:1A:00.0"}},
+				{ID: "pci0000:80", NUMANode: 1, Devices: []string{"0000:8A:00.0"}},
+			},
+		},
+	}
+	cd0, cd1 := twoDevices(t, &Config{NumDevices: 2, DriverVersion: "580.65.06", YAMLConfig: yc})
+
+	status, ret := cd0.GetP2PStatus(cd1, nvml.P2P_CAPS_INDEX_PCI)
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, nvml.P2P_STATUS_NOT_SUPPORTED, status)
+
+	for _, capIdx := range []nvml.GpuP2PCapsIndex{
+		nvml.P2P_CAPS_INDEX_READ,
+		nvml.P2P_CAPS_INDEX_WRITE,
+		nvml.P2P_CAPS_INDEX_NVLINK,
+		nvml.P2P_CAPS_INDEX_ATOMICS,
+		nvml.P2P_CAPS_INDEX_UNKNOWN,
+	} {
+		status, ret := cd0.GetP2PStatus(cd1, capIdx)
+		require.Equal(t, nvml.SUCCESS, ret)
+		require.Equal(t, nvml.P2P_STATUS_OK, status)
+	}
+}
+
+func TestValidateYAMLConfig_InvalidP2PStatus(t *testing.T) {
+	t.Parallel()
+
+	yc := &YAMLConfig{
+		Version:   "1.0",
+		System:    SystemConfig{DriverVersion: "580.65.06"},
+		P2PStatus: &P2PStatusConfig{PCI: "bogus"},
+	}
+	err := validateYAMLConfig(yc)
+	require.ErrorContains(t, err, "p2p_status.pci")
+}
+
+func TestGetP2PStatus_H100Profile(t *testing.T) {
+	t.Parallel()
+
+	paths := []string{
+		filepath.Join("..", "configs", "mock-nvml-config-h100.yaml"),
+		filepath.Join("..", "..", "..", "..", "deployments", "nvml-mock", "helm", "nvml-mock", "profiles", "h100.yaml"),
+	}
+
+	for _, path := range paths {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			t.Parallel()
+
+			yc, err := LoadYAMLConfig(path)
+			require.NoError(t, err)
+
+			e := NewEngine(&Config{NumDevices: len(yc.Devices), DriverVersion: yc.System.DriverVersion, YAMLConfig: yc})
+			require.Equal(t, nvml.SUCCESS, e.Init())
+			t.Cleanup(func() { _ = e.Shutdown() })
+
+			h0, _ := e.DeviceGetHandleByIndex(0)
+			h1, _ := e.DeviceGetHandleByIndex(1)
+			h4, _ := e.DeviceGetHandleByIndex(4)
+			d0 := e.LookupDevice(h0).(*ConfigurableDevice)
+			d1 := e.LookupDevice(h1).(*ConfigurableDevice)
+			d4 := e.LookupDevice(h4).(*ConfigurableDevice)
+
+			// Self pair, same root complex (0,1), and cross root complex (0,4).
+			for _, peer := range []*ConfigurableDevice{d0, d1, d4} {
+				status, ret := d0.GetP2PStatus(peer, nvml.P2P_CAPS_INDEX_PCI)
+				require.Equal(t, nvml.SUCCESS, ret)
+				require.Equal(t, nvml.P2P_STATUS_NOT_SUPPORTED, status)
+
+				for _, capIdx := range []nvml.GpuP2PCapsIndex{
+					nvml.P2P_CAPS_INDEX_READ,
+					nvml.P2P_CAPS_INDEX_WRITE,
+					nvml.P2P_CAPS_INDEX_NVLINK,
+					nvml.P2P_CAPS_INDEX_ATOMICS,
+					nvml.P2P_CAPS_INDEX_UNKNOWN,
+				} {
+					status, ret := d0.GetP2PStatus(peer, capIdx)
+					require.Equal(t, nvml.SUCCESS, ret)
+					require.Equal(t, nvml.P2P_STATUS_OK, status)
+				}
+			}
+		})
+	}
 }

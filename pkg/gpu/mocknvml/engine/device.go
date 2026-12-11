@@ -1990,21 +1990,12 @@ func (d *ConfigurableDevice) GetTopologyCommonAncestor(other nvml.Device) (nvml.
 // GetP2PStatus reports the peer-to-peer status between this device and
 // another for a given capability index.
 //
-// On NVSwitch fabrics the per-link remote PCI is an opaque switch endpoint (a
-// real GB200 reports FFFFFFFF:FF:FF.0 for every link), so a pair's NVLink
-// connectivity cannot be matched via nvmlDeviceGetNvLinkRemotePciInfo. This
-// getter answers whether P2P over NVLink is OK between the pair instead.
-//
-// NOTE: the 580 nvidia-smi `topo -m` no longer calls this; it derives the NV#
-// matrix from NVML_FI_DEV_NVSWITCH_CONNECTED_LINK_COUNT (field 147, see
-// nvlink_fields.go). This remains implemented for the older binaries and any
-// CUDA/NVML caller that probes P2P capability directly.
-//
-// P2P is OK when the two devices are NVLink-connected in the immutable
-// fabric model (NVLinkCount > 0), which already encodes the switch-fanned
-// all-to-all connectivity (a100 -> NV12, h100/gb200/gb300 -> NV18). A device
-// is trivially OK with itself. Otherwise the pair is not NVLink P2P capable.
-func (d *ConfigurableDevice) GetP2PStatus(other nvml.Device, _ nvml.GpuP2PCapsIndex) (nvml.GpuP2PStatus, nvml.Return) {
+// When the profile declares a p2p_status override for capIdx, that status is
+// returned for both self-pairs and cross-GPU pairs (matching e.g. HGX H100,
+// which reports NOT_SUPPORTED for PCI even on self-pairs). Otherwise, a device
+// is OK with itself, NVLink-connected pairs are OK (except PCI across separate
+// root complexes), and unconnected pairs are NOT_SUPPORTED.
+func (d *ConfigurableDevice) GetP2PStatus(other nvml.Device, capIdx nvml.GpuP2PCapsIndex) (nvml.GpuP2PStatus, nvml.Return) {
 	if ret := d.handleLookupReturn(); ret != nvml.SUCCESS {
 		return nvml.P2P_STATUS_UNKNOWN, ret
 	}
@@ -2012,15 +2003,29 @@ func (d *ConfigurableDevice) GetP2PStatus(other nvml.Device, _ nvml.GpuP2PCapsIn
 	if !ok {
 		return nvml.P2P_STATUS_UNKNOWN, nvml.ERROR_INVALID_ARGUMENT
 	}
-	if o.index == d.index {
-		return nvml.P2P_STATUS_OK, nvml.SUCCESS
+	if capIdx < nvml.P2P_CAPS_INDEX_READ || capIdx > nvml.P2P_CAPS_INDEX_UNKNOWN {
+		return nvml.P2P_STATUS_UNKNOWN, nvml.ERROR_INVALID_ARGUMENT
 	}
-	if d.fabric != nil && d.fabric.NVLinkCount(d.index, o.index) > 0 {
-		debugLog("[NVML] nvmlDeviceGetP2PStatus(%d,%d) -> OK (nvlink)\n", d.index, o.index)
-		return nvml.P2P_STATUS_OK, nvml.SUCCESS
+	if status, ok := d.fabric.P2PStatusOverride(capIdx); ok {
+		debugLog("[NVML] nvmlDeviceGetP2PStatus(%d,%d,cap=%d) -> %d (profile)\n", d.index, o.index, capIdx, status)
+		return status, nvml.SUCCESS
 	}
-	debugLog("[NVML] nvmlDeviceGetP2PStatus(%d,%d) -> NOT_SUPPORTED\n", d.index, o.index)
-	return nvml.P2P_STATUS_NOT_SUPPORTED, nvml.SUCCESS
+	status := d.deriveP2PStatus(o.index, capIdx)
+	debugLog("[NVML] nvmlDeviceGetP2PStatus(%d,%d,cap=%d) -> %d\n", d.index, o.index, capIdx, status)
+	return status, nvml.SUCCESS
+}
+
+func (d *ConfigurableDevice) deriveP2PStatus(peerIndex int, capIdx nvml.GpuP2PCapsIndex) nvml.GpuP2PStatus {
+	if peerIndex == d.index {
+		return nvml.P2P_STATUS_OK
+	}
+	if d.fabric == nil || d.fabric.NVLinkCount(d.index, peerIndex) == 0 {
+		return nvml.P2P_STATUS_NOT_SUPPORTED
+	}
+	if capIdx == nvml.P2P_CAPS_INDEX_PCI && d.fabric.HasPCIeTopology() && d.fabric.TopoLevel(d.index, peerIndex) > nvml.TOPOLOGY_SINGLE {
+		return nvml.P2P_STATUS_NOT_SUPPORTED
+	}
+	return nvml.P2P_STATUS_OK
 }
 
 // GetNvLinkErrorCounter returns the deterministic error counter for a
