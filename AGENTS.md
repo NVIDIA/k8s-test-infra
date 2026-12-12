@@ -66,6 +66,15 @@ body: |-
     <alternatives considered>. <what the tests cover>.
 ```
 
+## Pull requests
+
+Follow `docs/contributing/pull-requests.md`. In particular:
+
+- Fill in every section of `.github/PULL_REQUEST_TEMPLATE.md`. Write **Evidence** only from commands that actually ran in this session, with what they showed. Name anything you could not run, and why.
+- Tick the review depth by the table in that doc. When unsure between two depths, pick the higher one.
+- Fill in **AI assistance** with the tool and model, and list the files that are largely AI-generated.
+- Keep a pull request under 500 changed lines. Split bigger work into a stack, and put the stack map in the first pull request.
+
 ## Agent skill
 
 `skills/mokka/SKILL.md` covers how to use Mokka: installing it, running consumers on it, injecting failures and troubleshooting. Read it directly when a task involves running Mokka on a cluster. It is plain Markdown and needs no particular tool. Claude Code loads it through the `.claude/skills/mokka` link. The skill is written for users and installs published artifacts; when changing Mokka itself, use the Tilt environment in `docs/contributing/local-development.md` instead.
