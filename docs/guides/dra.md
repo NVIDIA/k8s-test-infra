@@ -298,7 +298,8 @@ dranet's container gets the merged `/sys` and Mokka's RDMA device files when
 it is created, and keeps them until it restarts. After any Mokka upgrade,
 such as switching `nics.configurations`, restart dranet once Mokka is ready;
 otherwise it keeps the NICs and RDMA device files from before the upgrade,
-and its claims break:
+and its claims break. Restart it after uninstalling Mokka too, so it stops
+publishing the simulated NICs:
 
 ```bash
 kubectl -n dranet rollout restart daemonset/dranet
