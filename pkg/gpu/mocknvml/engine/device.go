@@ -304,12 +304,8 @@ func (d *ConfigurableDevice) refresh() {
 		return
 	}
 
-	base := d.baseConfig
-	if base == nil {
-		base = &DeviceConfig{}
-	}
 	patch := doc.DeviceConfigOverride(d.index)
-	merged, err := MergeDeviceConfig(base, patch)
+	merged, err := MergeDeviceConfig(d.BaseConfig(), patch)
 	if err != nil {
 		warnLog("[CONFIG-OVERRIDE] device %d: %v (keeping previous config)\n", d.index, err)
 		// A dirty device is still owed its reconcile, and the mark has to be
@@ -554,6 +550,18 @@ func (d *ConfigurableDevice) GetIndex() (int, nvml.Return) {
 // It must not change when a consumer sees only a subset of the devices.
 func (d *ConfigurableDevice) PhysicalIndex() int {
 	return d.index
+}
+
+// BaseConfig is the profile's config for the device, before any override: the
+// base the override document merges over. A writer that has to judge a write
+// against the device's state merges the document it holds under its lock over
+// this, exactly as the engine will once the write lands. Callers must not
+// modify it.
+func (d *ConfigurableDevice) BaseConfig() *DeviceConfig {
+	if d.baseConfig == nil {
+		return &DeviceConfig{}
+	}
+	return d.baseConfig
 }
 
 // GetUUID returns the device UUID. Overrides the embedded dgxa100.Device
@@ -928,14 +936,15 @@ func (d *ConfigurableDevice) GetTemperatureThreshold(thresholdType nvml.Temperat
 	return temp, nvml.SUCCESS
 }
 
-// optionalTemperatureThreshold preserves the legacy max-operating fallback and
-// returns an explicitly configured target for strict profiles.
+// optionalTemperatureThreshold answers the thresholds a profile may leave out.
+// The acoustic thresholds come from acousticThreshold; any other reads the
+// maximum operating temperature, as it did before the profile could omit it.
 func (d *ConfigurableDevice) optionalTemperatureThreshold(thermal *ThermalConfig, thresholdType nvml.TemperatureThresholds) (uint32, nvml.Return) {
 	if ret := d.unsupportedWhenAbsent("nvmlDeviceGetTemperatureThreshold", declaresThreshold(thermal, thresholdType)); ret != nvml.SUCCESS {
 		return 0, ret
 	}
-	if thresholdType == nvml.TEMPERATURE_THRESHOLD_ACOUSTIC_CURR && d.absentNotSupported && thermal.TargetTemperature_C != nil {
-		return uint32(*thermal.TargetTemperature_C), nvml.SUCCESS
+	if celsius, ok := d.acousticThreshold(thermal, thresholdType); ok {
+		return uint32(celsius), nvml.SUCCESS
 	}
 	return uint32(thermal.MaxOperating_C), nvml.SUCCESS
 }

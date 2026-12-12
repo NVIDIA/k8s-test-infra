@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  nvml-mock: `nvidia-smi -c`, `--gom`, `-acp` and `-gtt` now take effect, as do the virtualization-mode, CPU-affinity and RUSD setters; `-gtt` needs the new `thermal.target_temperature_min_c`/`_max_c` range keys, which no shipped profile sets. See [the device-state setters](docs/configuration.md#static--held-until-the-config-changes).
+time: 2026-12-08T22:25:00Z
+custom:
+  Issue: "1039"

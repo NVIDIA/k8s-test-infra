@@ -145,6 +145,33 @@ type OverrideWriter interface {
 	// SetMemoryLimit records the GPU memory limit of one cgroup on one device.
 	// A nil limit clears it.
 	SetMemoryLimit(index int, namespace string, limit *MemoryLimitConfig) error
+
+	// SetComputeMode records the compute mode, by its config name.
+	SetComputeMode(index int, mode string) error
+
+	// SetGpuOperationModePending records the GPU operation mode, by its config
+	// name, that applies after the next GPU reset. The current mode is left
+	// alone, as it is on hardware.
+	SetGpuOperationModePending(index int, mode string) error
+
+	// SetVirtualizationMode records the virtualization mode, by its config
+	// name. The rest of the virtualization block is left alone.
+	//
+	// Becoming a vGPU host is refused with ErrMIGOnVGPUHost when MIG is on,
+	// judged under the write's lock from the document merged over base, the
+	// device's profile config: another process may have turned MIG on since
+	// this one last read the document.
+	SetVirtualizationMode(index int, mode string, base *DeviceConfig) error
+
+	// SetApplicationsClocksRestriction records whether only root may change
+	// the applications clocks.
+	SetApplicationsClocksRestriction(index int, restricted bool) error
+
+	// SetTargetTemperature records the target temperature, in degrees C.
+	SetTargetTemperature(index int, celsius int) error
+
+	// SetRusdPollMask records the read-only user shared data polling mask.
+	SetRusdPollMask(index int, mask uint64) error
 }
 
 // ErrCoCoGpusReady is what a Confidential Compute writer returns when
@@ -210,6 +237,10 @@ func recordSetterWrite(op string, write func(OverrideWriter) error) nvml.Return 
 		if errors.Is(err, ErrCoCoGpusRevoked) {
 			debugLog("[NVML] %s -> INVALID_ARGUMENT: %v\n", op, err)
 			return nvml.ERROR_INVALID_ARGUMENT
+		}
+		if errors.Is(err, ErrMIGOnVGPUHost) {
+			debugLog("[NVML] %s -> NOT_SUPPORTED: %v\n", op, err)
+			return nvml.ERROR_NOT_SUPPORTED
 		}
 		warnLog("[NVML] %s -> NO_PERMISSION: %v\n", op, err)
 		return nvml.ERROR_NO_PERMISSION

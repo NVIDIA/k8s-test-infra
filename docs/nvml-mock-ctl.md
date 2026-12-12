@@ -556,9 +556,10 @@ at a time:
   (no write, no lock), so a reset on a healthy GPU never depends on the overrides
   being writable.
 
-Unlike the CLI, it also applies an ECC mode that `nvidia-smi -e` left pending, as
-a reset does on hardware: the GPU comes back reporting that mode as both current
-and pending. `nvml-mock-ctl reset` drops it with every other override.
+Unlike the CLI, it also applies an ECC mode that `nvidia-smi -e` left pending,
+and a GPU operation mode that `nvidia-smi --gom` left pending, as a reset does
+on hardware: the GPU comes back reporting that mode as both current and
+pending. `nvml-mock-ctl reset` drops them with every other override.
 
 The reset works from an injected consumer container as well as from the nvml-mock
 pod, which is what lets a remediation controller run it where the workload sees

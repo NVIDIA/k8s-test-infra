@@ -102,6 +102,22 @@ func (tx *MIGTx) Close() {
 	}
 }
 
+// VgpuHost reports whether the document, merged over base (the device's
+// profile config), makes the device a vGPU host. It reads the document the
+// transaction holds under its lock, so turning MIG on can refuse a host that
+// another process recorded since this one last read the document;
+// SetVirtualizationMode holds the mirror check.
+func (tx *MIGTx) VgpuHost(base *engine.DeviceConfig) (bool, error) {
+	if tx.doc == nil {
+		return false, nil
+	}
+	dev, err := tx.doc.resolveDevice(tx.index, base)
+	if err != nil {
+		return false, err
+	}
+	return dev.IsVgpuHost(), nil
+}
+
 // Commit writes the accumulated edits, if any changed the document.
 func (tx *MIGTx) Commit() error {
 	if tx.path == "" || !tx.changed {

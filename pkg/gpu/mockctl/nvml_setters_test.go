@@ -79,6 +79,41 @@ func TestDrainSetters_ResolveThroughTheEngine(t *testing.T) {
 	}
 }
 
+// TestDeviceStateSetters_ResolveThroughTheEngine checks every device-state
+// writer emits keys the engine's strict decode accepts, landing where the
+// getters read them. The RUSD mask sets its top bit, which a number in the
+// document would lose to float64 rounding.
+func TestDeviceStateSetters_ResolveThroughTheEngine(t *testing.T) {
+	t.Parallel()
+	path := overridePath(t)
+
+	require.NoError(t, SetComputeMode(path, 0, "exclusive_process"))
+	require.NoError(t, SetGpuOperationModePending(path, 0, "compute"))
+	require.NoError(t, SetVirtualizationMode(path, 0, "passthrough", nil))
+	require.NoError(t, SetApplicationsClocksRestriction(path, 0, false))
+	require.NoError(t, SetTargetTemperature(path, 0, 80))
+	require.NoError(t, SetRusdPollMask(path, 0, 0x8000_0000_0000_0001))
+
+	doc, err := Load(path)
+	require.NoError(t, err)
+	overrides := &engine.ConfigOverrideDoc{All: doc.All, Devices: doc.Devices}
+	base := &engine.DeviceConfig{
+		GPUOperationMode: &engine.GPUOperationModeConfig{Current: "all_on", Pending: "all_on"},
+		Thermal:          &engine.ThermalConfig{MaxOperating_C: 87, TargetTemperature_C: new(83)},
+		Virtualization:   &engine.VirtualizationConfig{Mode: "none"},
+	}
+	merged, err := engine.MergeDeviceConfig(base, overrides.DeviceConfigOverride(0))
+	require.NoError(t, err)
+
+	mask := engine.HexID(0x8000_0000_0000_0001)
+	require.Equal(t, "exclusive_process", merged.ComputeMode)
+	require.Equal(t, &engine.GPUOperationModeConfig{Current: "all_on", Pending: "compute"}, merged.GPUOperationMode)
+	require.Equal(t, "passthrough", merged.Virtualization.Mode)
+	require.Equal(t, &engine.APIRestrictionsConfig{ApplicationsClocks: "unrestricted"}, merged.APIRestrictions)
+	require.Equal(t, &engine.ThermalConfig{MaxOperating_C: 87, TargetTemperature_C: new(83), AppliedTargetTemperature_C: new(80)}, merged.Thermal)
+	require.Equal(t, &mask, merged.RusdPollMask)
+}
+
 func TestSetPowerLimit_FailsWithoutADocumentPath(t *testing.T) {
 	t.Parallel()
 	require.Error(t, SetPowerLimit("", 0, 400_000),

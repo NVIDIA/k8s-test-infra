@@ -23,18 +23,8 @@ package main
 */
 import "C"
 
-// 78 stub functions for unimplemented NVML functions.
+// 69 stub functions for unimplemented NVML functions.
 // These return NVML_ERROR_NOT_SUPPORTED (3).
-
-//export nvmlDeviceClearCpuAffinity
-func nvmlDeviceClearCpuAffinity(device C.nvmlDevice_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceClearCpuAffinity")
-}
-
-//export nvmlDeviceGetAPIRestriction
-func nvmlDeviceGetAPIRestriction(device C.nvmlDevice_t, apiType C.nvmlRestrictedAPI_t, isRestricted *C.nvmlEnableState_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetAPIRestriction")
-}
 
 //export nvmlDeviceGetDriverModel
 func nvmlDeviceGetDriverModel(device C.nvmlDevice_t, current *C.nvmlDriverModel_t, pending *C.nvmlDriverModel_t) C.nvmlReturn_t {
@@ -141,44 +131,14 @@ func nvmlDevicePerfMetricsGetSamples_v1(device C.nvmlDevice_t, samples *C.nvmlPe
 	return stubReturn("nvmlDevicePerfMetricsGetSamples_v1")
 }
 
-//export nvmlDeviceSetAPIRestriction
-func nvmlDeviceSetAPIRestriction(device C.nvmlDevice_t, apiType C.nvmlRestrictedAPI_t, isRestricted C.nvmlEnableState_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceSetAPIRestriction")
-}
-
-//export nvmlDeviceSetComputeMode
-func nvmlDeviceSetComputeMode(device C.nvmlDevice_t, mode C.nvmlComputeMode_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceSetComputeMode")
-}
-
-//export nvmlDeviceSetCpuAffinity
-func nvmlDeviceSetCpuAffinity(device C.nvmlDevice_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceSetCpuAffinity")
-}
-
 //export nvmlDeviceSetDriverModel
 func nvmlDeviceSetDriverModel(device C.nvmlDevice_t, driverModel C.nvmlDriverModel_t, flags C.uint) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceSetDriverModel")
 }
 
-//export nvmlDeviceSetGpuOperationMode
-func nvmlDeviceSetGpuOperationMode(device C.nvmlDevice_t, mode C.nvmlGpuOperationMode_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceSetGpuOperationMode")
-}
-
 //export nvmlDeviceSetNvLinkUtilizationControl
 func nvmlDeviceSetNvLinkUtilizationControl(device C.nvmlDevice_t, link C.uint, counter C.uint, control *C.nvmlNvLinkUtilizationControl_t, reset C.uint) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceSetNvLinkUtilizationControl")
-}
-
-//export nvmlDeviceSetRusdSettings_v1
-func nvmlDeviceSetRusdSettings_v1(device C.nvmlDevice_t, settings *C.nvmlRusdSettings_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceSetRusdSettings_v1")
-}
-
-//export nvmlDeviceSetTemperatureThreshold
-func nvmlDeviceSetTemperatureThreshold(device C.nvmlDevice_t, thresholdType C.nvmlTemperatureThresholds_t, temp *C.int) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceSetTemperatureThreshold")
 }
 
 //export nvmlDeviceSetVgpuCapabilities
@@ -199,11 +159,6 @@ func nvmlDeviceSetVgpuSchedulerState(device C.nvmlDevice_t, pSchedulerState *C.n
 //export nvmlDeviceSetVgpuSchedulerState_v2
 func nvmlDeviceSetVgpuSchedulerState_v2(device C.nvmlDevice_t, pSchedulerState *C.nvmlVgpuSchedulerState_v2_t) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceSetVgpuSchedulerState_v2")
-}
-
-//export nvmlDeviceSetVirtualizationMode
-func nvmlDeviceSetVirtualizationMode(device C.nvmlDevice_t, virtualMode C.nvmlGpuVirtualizationMode_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceSetVirtualizationMode")
 }
 
 //export nvmlDeviceVgpuForceGspUnload
