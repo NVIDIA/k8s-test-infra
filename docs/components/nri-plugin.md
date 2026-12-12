@@ -386,14 +386,48 @@ node's `/dev/infiniband/uverbs0` would otherwise be handed to a pod that
 requested the simulated `mlx5_0`. The bind needs the merged `/sys`, and
 skips a mount shared with the node.
 
-A privileged container's spec lists each of the node's own files under
-`/dev/infiniband`, and the runtime creates them after the mounts. A file the
-simulation also has is left as it is. A file it lacks, such as a real `umad0`
-where the profile renders no MAD class, can't be made in the read-only bind
-and would fail the container. NRI can't remove it from the spec either:
-containerd/nri v0.12.5 drops a plugin's removal of a device the runtime put
-there itself. So that container gets no bind and keeps the node's files, and
-the plugin logs a warning naming them.
+A privileged container, as dranet runs, has each of the node's own files
+under `/dev/infiniband` in its spec, and the runtime creates them after the
+mounts. A file the bind already has is left as it is. A file it lacks, such
+as a real `umad0` where the profile renders no MAD class, can't be made in
+the read-only bind and would fail the container. NRI can't remove it from the
+spec either: containerd/nri v0.12.5 drops a plugin's removal of a device the
+runtime put there itself. So the plugin asks the node agent, over the pod's
+loopback, for a placeholder under each such name, and binds once they're
+there. A placeholder is a character device at 120:129, a number no simulated
+file uses and no `/sys` class entry names; opening it gives `ENXIO`, or
+`EACCES` on a `nodev` mount. The runtime finds the name taken and leaves the
+placeholder, so the container still sees the simulated files only. From the
+e2e on `vrnvl72`, in a privileged pod on a node with its own `umad63`
+(231:63), which the profile doesn't render:
+
+```console
+$ kubectl exec nri-merged-sys-privileged-node -- sh -c \
+    'cd /dev/infiniband && for f in *; do echo "$f $(stat -c %Hr:%Lr "$f")"; done'
+rdma_cm 120:128
+umad63 120:129
+uverbs0 120:192
+uverbs1 120:193
+uverbs10 120:202
+uverbs11 120:203
+uverbs2 120:194
+uverbs3 120:195
+uverbs4 120:196
+uverbs5 120:197
+uverbs6 120:198
+uverbs7 120:199
+uverbs8 120:200
+uverbs9 120:201
+```
+
+The placeholders stay in the agent's directory, and so in every container it
+is bound into, until the agent stops or the node stops simulating RDMA
+devices. Where the agent makes none, the container gets no bind and keeps
+the node's files, and the plugin logs a warning naming them and why: a node
+whose kernel uses major 120 and so stages no device files, an agent that
+can't make device nodes or hasn't rendered them yet, a name that isn't
+a single file name (such as one in a subdirectory), more than 256
+placeholders on the node, or an agent that doesn't answer within 500 ms.
 
 The per-port mounts follow the live ports the node agent lists. The plugin
 adds a port's mount only while the port's interface exists on the node,

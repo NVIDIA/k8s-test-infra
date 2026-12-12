@@ -40,6 +40,7 @@ func TestNumbersKeepTheKernelsMinorsOnALocalMajor(t *testing.T) {
 		add("issm", s)
 		add("uverbs", Verbs(i))
 	}
+	add("placeholder", Placeholder)
 	_, ok = UMAD(MaxMADPorts)
 	require.False(t, ok, "a umad past the layout's room would take an issm's number")
 	_, ok = ISSM(MaxMADPorts)

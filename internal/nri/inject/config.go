@@ -103,6 +103,13 @@ type Config struct {
 	// Its class/infiniband and class/infiniband_verbs exist whenever the
 	// node's do, which says whether each RDMA class can be stacked.
 	OwnSysfsPath string
+	// RDMAPlaceholders asks the node agent for a placeholder under each of
+	// names in its directory of RDMA device files, and returns once it has
+	// them all, or why not. A container whose spec lists one of
+	// the node's own RDMA device files the simulation lacks gets the
+	// simulated files only with them (see serveRDMADeviceFiles). Nil asks
+	// for none, and such a container keeps the node's files.
+	RDMAPlaceholders func(names []string) error
 
 	// ComputeDomain topology — NodeName gives the mock NVML engine's per-node
 	// overlay its lookup key, so every mock GPU reports the node's clique and

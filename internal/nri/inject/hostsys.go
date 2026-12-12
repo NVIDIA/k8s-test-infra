@@ -340,7 +340,11 @@ const nodeRDMADevices = "/dev/infiniband"
 // profile renders no MAD class, can't be made in the read-only bind and would
 // fail the container. NRI can't take it out of the spec either: the runtime
 // drops a plugin's removal of a device it put there itself (containerd/nri
-// v0.12.5). Such a container keeps the node's files, with a warning.
+// v0.12.5). So the plugin asks the node agent for a placeholder under each
+// such name (cfg.RDMAPlaceholders): a device file on rdmadev.Placeholder,
+// which opens no device and no class entry names, so the runtime finds the
+// name taken and the container still sees no device of the node's. Where the
+// agent makes none, the container keeps the node's files, with a warning.
 //
 // The directory is bound, not copied, so a file the agent makes later shows,
 // as long as the directory itself stays; it goes only when the node stops
@@ -365,9 +369,13 @@ func serveRDMADeviceFiles(cfg Config, container Container, adjustment *Adjustmen
 				zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.String("destination", dest))
 			continue
 		}
-		if lacking := devicesNotIn(dir, dest, container.IncomingDevices); len(lacking) > 0 {
+		if lacking, why := placeholdersFor(cfg, dir, dest, container.IncomingDevices); len(lacking) > 0 {
+			paths := make([]string, 0, len(lacking))
+			for _, name := range lacking {
+				paths = append(paths, filepath.Join(dest, name))
+			}
 			zap.L().Warn("not serving RDMA device files to a container whose spec lists device files the simulation lacks; the runtime can't make them in the read-only bind, so the container reads the node's own",
-				zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Strings("devices", lacking))
+				zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Strings("devices", paths), zap.Error(why))
 			continue
 		}
 		adjustment.Mounts = append(adjustment.Mounts, Mount{
@@ -379,7 +387,26 @@ func serveRDMADeviceFiles(cfg Config, container Container, adjustment *Adjustmen
 	}
 }
 
-// devicesNotIn returns the devices under dest that dir has no entry for.
+// placeholdersFor asks the node agent for a placeholder under each device
+// under dest that dir lacks, and returns the ones dir still lacks, below
+// dest, with why.
+func placeholdersFor(cfg Config, dir, dest string, devices []RuntimeDevice) ([]string, error) {
+	lacking := devicesNotIn(dir, dest, devices)
+	if len(lacking) == 0 {
+		return nil, nil
+	}
+	if cfg.RDMAPlaceholders == nil {
+		return lacking, errors.New("no node agent to ask for placeholders")
+	}
+	err := cfg.RDMAPlaceholders(lacking)
+	if lacking = devicesNotIn(dir, dest, devices); len(lacking) > 0 && err == nil {
+		err = errors.New("the node agent made too few placeholders")
+	}
+	return lacking, err
+}
+
+// devicesNotIn returns the devices under dest that dir has no entry for,
+// below dest.
 func devicesNotIn(dir, dest string, devices []RuntimeDevice) []string {
 	var lacking []string
 	for _, d := range devices {
@@ -388,7 +415,7 @@ func devicesNotIn(dir, dest string, devices []RuntimeDevice) []string {
 			continue
 		}
 		if _, err := os.Lstat(filepath.Join(dir, rel)); err != nil {
-			lacking = append(lacking, d.Path)
+			lacking = append(lacking, rel)
 		}
 	}
 	return lacking

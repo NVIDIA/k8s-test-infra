@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -115,6 +116,24 @@ type Simulator struct {
 	// filesReason says why such a node lacks some of its RDMA device files;
 	// empty when it has them all.
 	filesReason atomic.Pointer[string]
+
+	// placeholders are what MakeRDMAPlaceholders made, which every render
+	// of the device files keeps.
+	placeholders placeholders
+}
+
+// placeholders are the placeholders a node on its NIC slots keeps among its
+// RDMA device files, and how to make more. mu orders a request for more
+// against a render of the device files, so neither prunes the other's.
+type placeholders struct {
+	mu sync.Mutex
+	// names are the placeholders asked for since the device files were
+	// last cleared.
+	names map[string]bool
+	// root and mknod are where the device files are staged and what makes
+	// them; mknod is nil while the node stages none.
+	root  string
+	mknod sysfs.Mknod
 }
 
 // stagedShape is what the IB tree holds, in the form its path keeps it: the
@@ -258,7 +277,7 @@ func (s *Simulator) Discard(_ context.Context) error {
 		removeTree(ibRoot(s.host)),
 		// On a node on its NIC slots, the device classes; the devices
 		// themselves are pcibus's.
-		sysfs.ClearNICClasses(s.host.Root),
+		s.clearDeviceFiles(),
 		fsutil.Remove(s.host.RootPath(ibroot.File)),
 		retractTools(s.host),
 		discardShims(s.host),

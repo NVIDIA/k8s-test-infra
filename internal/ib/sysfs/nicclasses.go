@@ -6,6 +6,7 @@ package sysfs
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -86,16 +87,27 @@ func RenderNICClasses(root string, devices []ClassDevice, umad UMAD) error {
 //	issmN     umad.Mode, one per SMI port, with its umad's N, likewise
 //	rdma_cm   0666
 //
+// and, under each name in placeholders that none of those takes, a
+// placeholder: rdmadev.Placeholder, rdmadev.PlaceholderMode (see
+// MakePlaceholders).
+//
 // mknod makes them; a nil mknod makes none, as on a node whose kernel uses
 // rdmadev.Major. Anything else in the directory goes, a file mknod failed to
-// make included, so the directory never holds a placeholder or a file with
+// make included, so the directory never holds an empty file or a file with
 // another number. The directory itself stays, so the NRI plugin still serves
 // it in place of the node's.
-func StageDeviceFiles(root string, devices []ClassDevice, umad UMAD, mknod Mknod) error {
+func StageDeviceFiles(root string, devices []ClassDevice, umad UMAD, mknod Mknod, placeholders []string) error {
 	want := map[string]string{}
 	errs := []error{os.MkdirAll(filepath.Join(root, devDir), 0o755)}
 	if mknod != nil {
-		for rel, f := range deviceFiles(devices, umad) {
+		files := deviceFiles(devices, umad)
+		for _, name := range placeholders {
+			rel := filepath.Join(devDir, name)
+			if _, ok := files[rel]; !ok && rdmadev.ValidPlaceholderName(name) == nil {
+				files[rel] = deviceFile{rdmadev.Placeholder, rdmadev.PlaceholderMode}
+			}
+		}
+		for rel, f := range files {
 			if err := ensureNode(filepath.Join(root, rel), f, mknod); err != nil {
 				errs = append(errs, err)
 				continue
@@ -104,6 +116,37 @@ func StageDeviceFiles(root string, devices []ClassDevice, umad UMAD, mknod Mknod
 		}
 	}
 	errs = append(errs, pruneUnwanted(root, devDir, want))
+	return errors.Join(errs...)
+}
+
+// MakePlaceholders makes, in dev/infiniband under root, a placeholder under
+// each of names that the directory lacks: a character device with
+// rdmadev.Placeholder, which opens no device. A privileged container's
+// runtime creates each of the node's own RDMA device files after the NRI
+// plugin's read-only bind of the directory; a name the bind already holds
+// is left as it is, and one it lacks fails the container. A name the
+// directory already holds, a device file or another placeholder, is left
+// alone. Each name must pass rdmadev.ValidPlaceholderName, and the directory
+// must exist: a node that stages no device files gets none.
+func MakePlaceholders(root string, names []string, mknod Mknod) error {
+	dir := filepath.Join(root, devDir)
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return fmt.Errorf("no RDMA device files are staged in %s", dir)
+	}
+	var errs []error
+	for _, name := range names {
+		if err := rdmadev.ValidPlaceholderName(name); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		full := filepath.Join(dir, name)
+		if _, err := os.Lstat(full); err == nil {
+			continue
+		}
+		if err := mknod(full, rdmadev.Placeholder, rdmadev.PlaceholderMode); err != nil && !errors.Is(err, fs.ErrExist) {
+			errs = append(errs, err)
+		}
+	}
 	return errors.Join(errs...)
 }
 
@@ -162,7 +205,8 @@ func madPorts(devices []ClassDevice) []madPort {
 
 // ensureNode makes full the device file f, leaving one that already is
 // alone. A device file can't change its number in place, so anything else
-// there, such as the empty placeholder an earlier version wrote, goes first.
+// there, such as the empty file an earlier version wrote or a placeholder
+// under a name the simulation now renders, goes first.
 func ensureNode(full string, f deviceFile, mknod Mknod) error {
 	if rdmadev.IsNode(full, f.number, f.mode) {
 		return nil

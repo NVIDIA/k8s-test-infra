@@ -1293,9 +1293,12 @@ tests:
       - contains:
           path: spec.template.spec.initContainers[0].command
           content: --stale-ports-path=/run/nvml-mock-stale/containers
+      - contains:
+          path: spec.template.spec.initContainers[0].command
+          content: --rdma-placeholders-addr=127.0.0.1:9094
       - lengthEqual:
           path: spec.template.spec.initContainers[0].command
-          count: 13
+          count: 14
 
   - it: should pass the IMEX download timeout to the node agent
     set:

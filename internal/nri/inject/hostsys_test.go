@@ -4,8 +4,10 @@
 package inject
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -764,7 +766,7 @@ func TestSelectedContainersGetTheSimulatedRDMADeviceFiles(t *testing.T) {
 	// A privileged container's spec carries each of the node's own device
 	// files, which the runtime makes after the mounts: one the bind has is
 	// left as it is, one it lacks would fail the container in the read-only
-	// bind, so that container keeps the node's.
+	// bind, so without a placeholder for it that container keeps the node's.
 	require.NoError(t, os.WriteFile(filepath.Join(files, "uverbs0"), nil, 0o644))
 	privileged := Container{Namespace: "dranet", Mounts: []Mount{hostSys, devIB},
 		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"},
@@ -792,4 +794,62 @@ func TestSelectedContainersGetTheSimulatedRDMADeviceFiles(t *testing.T) {
 	unselected := Container{Namespace: "dranet", Mounts: []Mount{hostSys, devIB}}
 	adjustment, _ = Adjust(cfg, unselected)
 	require.Empty(t, adjustment.Mounts, "only for a container that gets the merged /sys")
+}
+
+// A privileged container whose spec lists a node device file the
+// simulation lacks gets the bind once the node agent has a placeholder for
+// it: the plugin asks for exactly the lacking names, below the mount, and
+// checks the directory afterwards. An agent that refuses, says yes but
+// makes none, or isn't asked leaves the container the node's files.
+func TestPrivilegedContainersGetPlaceholdersForTheNodesOwnRDMADeviceFiles(t *testing.T) {
+	t.Parallel()
+	devIB := Mount{Source: "/dev/infiniband", Destination: "/dev/infiniband", Type: "bind", Options: []string{"rbind", "rslave", "rw"}}
+	bind := Mount{Destination: "/dev/infiniband", Type: "bind", Options: []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"}}
+	cfg := mergedSysConfig(t)
+	files := filepath.Join(cfg.HostOverlayPath, ibroot.DevRelPath)
+	bind.Source = files
+	require.NoError(t, os.MkdirAll(files, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.HostOverlayPath, ibroot.File), []byte(ibroot.NICSlots+"\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(files, "uverbs0"), nil, 0o644))
+	privileged := Container{Namespace: "dranet", Mounts: []Mount{hostSys, devIB},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"},
+		IncomingDevices: []RuntimeDevice{
+			{Path: "/dev/infiniband/uverbs0", Type: "c", Major: 231, Minor: 192},
+			{Path: "/dev/infiniband/umad0", Type: "c", Major: 231, Minor: 0},
+			{Path: "/dev/infiniband/issm0", Type: "c", Major: 231, Minor: 64},
+			{Path: "/dev/null", Type: "c", Major: 1, Minor: 3},
+		}}
+	served := func(cfg Config) bool {
+		t.Helper()
+		adjustment, ok := Adjust(cfg, privileged)
+		require.True(t, ok)
+		return slices.ContainsFunc(adjustment.Mounts, func(m Mount) bool {
+			return m.Source == bind.Source && m.Destination == bind.Destination && slices.Equal(m.Options, bind.Options)
+		})
+	}
+
+	var asked [][]string
+	cfg.RDMAPlaceholders = func(names []string) error {
+		asked = append(asked, names)
+		for _, name := range names {
+			if err := os.WriteFile(filepath.Join(files, name), nil, 0o600); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	require.True(t, served(cfg), "with placeholders for the node's files, the container gets the bind")
+	require.Equal(t, [][]string{{"umad0", "issm0"}}, asked)
+	require.True(t, served(cfg))
+	require.Len(t, asked, 1, "placeholders already there need no request")
+
+	for _, name := range []string{"umad0", "issm0"} {
+		require.NoError(t, os.Remove(filepath.Join(files, name)))
+	}
+	cfg.RDMAPlaceholders = func([]string) error { return errors.New("this node stages no RDMA device files") }
+	require.False(t, served(cfg), "an agent that refuses leaves the container the node's files")
+	cfg.RDMAPlaceholders = func([]string) error { return nil }
+	require.False(t, served(cfg), "an agent that makes too few leaves the container the node's files")
+	cfg.RDMAPlaceholders = nil
+	require.False(t, served(cfg), "without an agent to ask, the container keeps the node's files")
 }

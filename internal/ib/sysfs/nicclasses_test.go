@@ -6,6 +6,7 @@ package sysfs
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -42,7 +43,7 @@ func TestRenderNICClasses(t *testing.T) {
 	require.NoError(t, RenderNICClasses(root, devices[1:], loaded))
 	require.ElementsMatch(t, []string{"abi_version", "umad0"}, names(t, root, "sys/class/infiniband_mad"))
 
-	require.NoError(t, StageDeviceFiles(root, devices, loaded, fakeMknod))
+	require.NoError(t, StageDeviceFiles(root, devices, loaded, fakeMknod, nil))
 	require.NoError(t, RenderNICClasses(root, nil, loaded))
 	require.NoDirExists(t, filepath.Join(root, "sys/class/infiniband_mad"))
 	require.NoDirExists(t, filepath.Join(root, "dev"), "the device files go with the devices")
@@ -60,14 +61,14 @@ func TestStageDeviceFiles(t *testing.T) {
 		{Name: "mlx5_0", Ports: []ClassPort{{Number: 1, SMI: true}}},
 		{Name: "mlx5_1", Ports: []ClassPort{{Number: 1}}},
 	}
-	require.NoError(t, StageDeviceFiles(root, devices, loaded, fakeMknod))
+	require.NoError(t, StageDeviceFiles(root, devices, loaded, fakeMknod, nil))
 	require.Equal(t, map[string]string{
 		"uverbs0": "120:192 0666", "uverbs1": "120:193 0666",
 		"umad0": "120:0 0660", "umad1": "120:1 0660", "issm0": "120:64 0660",
 		"rdma_cm": "120:128 0666",
 	}, fakeNodes(t, root))
 
-	require.NoError(t, StageDeviceFiles(root, devices[1:], loaded, fakeMknod))
+	require.NoError(t, StageDeviceFiles(root, devices[1:], loaded, fakeMknod, nil))
 	require.Equal(t, map[string]string{"uverbs0": "120:192 0666", "umad0": "120:0 0660", "rdma_cm": "120:128 0666"}, fakeNodes(t, root))
 }
 
@@ -93,7 +94,7 @@ func TestISSMTakesItsPortsUMADNumber(t *testing.T) {
 	require.Equal(t, "1\n", read(t, root, "sys/class/infiniband_mad/issm3/port"))
 	require.Equal(t, "120:67\n", read(t, root, "sys/class/infiniband_mad/issm3/dev"))
 
-	require.NoError(t, StageDeviceFiles(root, devices, loaded, fakeMknod))
+	require.NoError(t, StageDeviceFiles(root, devices, loaded, fakeMknod, nil))
 	require.Equal(t, map[string]string{
 		"uverbs0": "120:192 0666", "uverbs1": "120:193 0666", "uverbs2": "120:194 0666", "uverbs3": "120:195 0666",
 		"umad0": "120:0 0660", "umad1": "120:1 0660", "umad2": "120:2 0660", "umad3": "120:3 0660", "umad4": "120:4 0660",
@@ -109,24 +110,24 @@ func TestStageDeviceFilesWithoutUMAD(t *testing.T) {
 	root := t.TempDir()
 	devices := []ClassDevice{{Name: "mlx5_0", Ports: []ClassPort{{Number: 1, SMI: true}}}}
 	require.NoError(t, RenderNICClasses(root, devices, UMAD{Loaded: true, Mode: 0o600}))
-	require.NoError(t, StageDeviceFiles(root, devices, UMAD{Loaded: true, Mode: 0o600}, fakeMknod))
+	require.NoError(t, StageDeviceFiles(root, devices, UMAD{Loaded: true, Mode: 0o600}, fakeMknod, nil))
 	require.Contains(t, fakeNodes(t, root), "umad0")
 
 	require.NoError(t, RenderNICClasses(root, devices, UMAD{}))
-	require.NoError(t, StageDeviceFiles(root, devices, UMAD{}, fakeMknod))
+	require.NoError(t, StageDeviceFiles(root, devices, UMAD{}, fakeMknod, nil))
 	require.NoDirExists(t, filepath.Join(root, "sys/class/infiniband_mad"))
 	require.Equal(t, map[string]string{"uverbs0": "120:192 0666", "rdma_cm": "120:128 0666"}, fakeNodes(t, root))
 }
 
 // Without mknod, as on a kernel that uses Mokka's major, the directory stays
-// and holds nothing: no placeholder a consumer could take for a device
+// and holds nothing: no empty file a consumer could take for a device
 // file. A file mknod fails to make is left out too, and the error names it.
 func TestNoDeviceFilesWithoutMknod(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	devices := []ClassDevice{{Name: "mlx5_0", Ports: []ClassPort{{Number: 1, SMI: true}}}}
-	require.NoError(t, StageDeviceFiles(root, devices, UMAD{}, fakeMknod))
-	require.NoError(t, StageDeviceFiles(root, devices, UMAD{}, nil))
+	require.NoError(t, StageDeviceFiles(root, devices, UMAD{}, fakeMknod, nil))
+	require.NoError(t, StageDeviceFiles(root, devices, UMAD{}, nil, nil))
 	require.DirExists(t, filepath.Join(root, "dev/infiniband"))
 	require.Empty(t, names(t, root, "dev/infiniband"))
 
@@ -136,15 +137,15 @@ func TestNoDeviceFilesWithoutMknod(t *testing.T) {
 		}
 		return fakeMknod(path, n, mode)
 	}
-	err := StageDeviceFiles(root, devices, UMAD{}, failing)
+	err := StageDeviceFiles(root, devices, UMAD{}, failing, nil)
 	require.ErrorContains(t, err, "refused")
 	require.Equal(t, map[string]string{"uverbs0": "120:192 0666"}, fakeNodes(t, root))
 }
 
-// The empty placeholders an earlier version wrote become device files, and
+// The empty files an earlier version wrote become device files, and
 // a device file that already has its number and mode is kept, as running
 // consumers bind the directory. Making a device needs CAP_MKNOD.
-func TestStageDeviceFilesReplacesPlaceholders(t *testing.T) {
+func TestStageDeviceFilesReplacesEmptyFiles(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() != 0 {
 		t.Skip("mknod needs root")
@@ -154,7 +155,7 @@ func TestStageDeviceFilesReplacesPlaceholders(t *testing.T) {
 	umad := UMAD{Loaded: true, Mode: 0o660}
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "dev/infiniband"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "dev/infiniband/uverbs0"), nil, 0o644))
-	require.NoError(t, StageDeviceFiles(root, devices, umad, rdmadev.Mknod))
+	require.NoError(t, StageDeviceFiles(root, devices, umad, rdmadev.Mknod, nil))
 	for name, n := range map[string]rdmadev.Number{"uverbs0": rdmadev.Verbs(0), "rdma_cm": rdmadev.RDMACM} {
 		require.True(t, rdmadev.IsNode(filepath.Join(root, "dev/infiniband", name), n, 0o666), name)
 	}
@@ -164,8 +165,81 @@ func TestStageDeviceFilesReplacesPlaceholders(t *testing.T) {
 	before := inode(t, filepath.Join(root, "dev/infiniband/uverbs0"))
 	require.NoError(t, StageDeviceFiles(root, devices, umad, func(string, rdmadev.Number, os.FileMode) error {
 		return errors.New("a device file that is right is not made again")
-	}))
+	}, nil))
 	require.Equal(t, before, inode(t, filepath.Join(root, "dev/infiniband/uverbs0")))
+}
+
+// Placeholders stand in for the node's own device files under names the
+// simulation lacks: every render keeps them, a name the simulation renders
+// takes its device file instead, and without mknod they go with the rest.
+func TestStageDeviceFilesKeepsPlaceholders(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	devices := []ClassDevice{{Name: "mlx5_0", Ports: []ClassPort{{Number: 1}}}}
+	require.NoError(t, StageDeviceFiles(root, devices, UMAD{}, fakeMknod, nil))
+	require.NoError(t, MakePlaceholders(root, []string{"umad0", "issm0"}, fakeMknod))
+	require.NoError(t, StageDeviceFiles(root, devices, UMAD{}, fakeMknod, []string{"umad0", "issm0", "../x"}))
+	require.Equal(t, map[string]string{
+		"uverbs0": "120:192 0666", "rdma_cm": "120:128 0666",
+		"umad0": "120:129 0600", "issm0": "120:129 0600",
+	}, fakeNodes(t, root))
+
+	require.NoError(t, StageDeviceFiles(root, devices, UMAD{Loaded: true, Mode: 0o660}, fakeMknod, []string{"umad0", "issm0"}))
+	require.Equal(t, map[string]string{
+		"uverbs0": "120:192 0666", "rdma_cm": "120:128 0666",
+		"umad0": "120:0 0660", "issm0": "120:129 0600",
+	}, fakeNodes(t, root), "a name the simulation renders is its device file")
+
+	require.NoError(t, StageDeviceFiles(root, devices, UMAD{}, fakeMknod, nil))
+	require.Equal(t, map[string]string{"uverbs0": "120:192 0666", "rdma_cm": "120:128 0666"}, fakeNodes(t, root), "a placeholder no longer asked for goes")
+
+	require.NoError(t, StageDeviceFiles(root, devices, UMAD{}, nil, []string{"umad0"}))
+	require.Empty(t, names(t, root, "dev/infiniband"), "without mknod there are no placeholders either")
+}
+
+// MakePlaceholders makes only what the directory lacks, leaves device files
+// and earlier placeholders alone, takes a name made meanwhile as made, and
+// refuses bad names and a node that stages no device files.
+func TestMakePlaceholders(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	require.ErrorContains(t, MakePlaceholders(root, []string{"umad0"}, fakeMknod), "no RDMA device files are staged")
+
+	devices := []ClassDevice{{Name: "mlx5_0", Ports: []ClassPort{{Number: 1}}}}
+	require.NoError(t, StageDeviceFiles(root, devices, UMAD{}, fakeMknod, nil))
+	require.NoError(t, MakePlaceholders(root, []string{"uverbs0", "umad0"}, fakeMknod))
+	require.Equal(t, map[string]string{"uverbs0": "120:192 0666", "rdma_cm": "120:128 0666", "umad0": "120:129 0600"}, fakeNodes(t, root))
+
+	require.NoError(t, MakePlaceholders(root, []string{"umad0"}, func(string, rdmadev.Number, os.FileMode) error {
+		return errors.New("a placeholder that is there is not made again")
+	}))
+	require.NoError(t, MakePlaceholders(root, []string{"issm0"}, func(path string, _ rdmadev.Number, _ os.FileMode) error {
+		return &os.PathError{Op: "mknod", Path: path, Err: fs.ErrExist}
+	}), "a name another writer made meanwhile is made")
+
+	err := MakePlaceholders(root, []string{"../escape", "issm1"}, fakeMknod)
+	require.ErrorContains(t, err, "invalid placeholder name")
+	require.NoFileExists(t, filepath.Join(root, "dev/escape"))
+	require.FileExists(t, filepath.Join(root, "dev/infiniband/issm1"), "the valid names are still made")
+}
+
+// A real placeholder is a character device with rdmadev.Placeholder, and a
+// render keeps it in place, so a container that bound it keeps it.
+// Making a device needs CAP_MKNOD.
+func TestPlaceholdersAreDeviceFiles(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() != 0 {
+		t.Skip("mknod needs root")
+	}
+	root := t.TempDir()
+	devices := []ClassDevice{{Name: "mlx5_0", Ports: []ClassPort{{Number: 1}}}}
+	require.NoError(t, StageDeviceFiles(root, devices, UMAD{}, rdmadev.Mknod, nil))
+	require.NoError(t, MakePlaceholders(root, []string{"umad0"}, rdmadev.Mknod))
+	full := filepath.Join(root, "dev/infiniband/umad0")
+	require.True(t, rdmadev.IsNode(full, rdmadev.Placeholder, rdmadev.PlaceholderMode))
+	before := inode(t, full)
+	require.NoError(t, StageDeviceFiles(root, devices, UMAD{}, rdmadev.Mknod, []string{"umad0"}))
+	require.Equal(t, before, inode(t, full))
 }
 
 // fakeMknod stands in for mknod, which needs root: it writes the number and

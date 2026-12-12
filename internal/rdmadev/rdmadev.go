@@ -45,6 +45,8 @@ const (
 	MaxMADPorts = 64
 	// rdmaCMMinor sits between issm and uverbs, which the layout leaves free.
 	rdmaCMMinor = 128
+	// placeholderMinor is the next free minor after rdma_cm.
+	placeholderMinor = 129
 )
 
 // Number is a character device's major and minor.
@@ -73,6 +75,17 @@ func mad(base uint32, n int) (Number, bool) {
 
 // RDMACM is the number of rdma_cm.
 var RDMACM = Number{Major, rdmaCMMinor}
+
+// Placeholder is the number of every placeholder: a file that stands in
+// for one of the node's own RDMA device files the simulation lacks, so a
+// privileged container's runtime finds the name taken (see package
+// internal/nri/inject). No simulated file uses it and no class entry names
+// it, and, like the others, opening it gives ENXIO (EACCES on a nodev
+// mount).
+var Placeholder = Number{Major, placeholderMinor}
+
+// PlaceholderMode is a placeholder's mode.
+const PlaceholderMode os.FileMode = 0o600
 
 // InUse reports whether the kernel whose /proc/devices is procDevices has a
 // character driver on major: then a simulated device file could open it.
