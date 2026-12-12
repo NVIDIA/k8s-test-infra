@@ -891,8 +891,8 @@ func rdmaDaemon(mounts ...Mount) Container {
 // a cloud VM's own mlx5_0 and uverbs0. Each way the container keeps the
 // node's files counts: a device file the bind can't hold, a node without
 // staged files or whose RDMA devices don't come from its NIC slots, a mount
-// shared with the node, and the node's files in a privileged container's
-// spec outside any hostPath /dev/infiniband. An unprivileged container
+// shared with the node, the node's whole /dev at /dev, and the node's files
+// in a privileged container's spec outside any hostPath /dev/infiniband. An unprivileged container
 // without a hostPath /dev/infiniband sees none of the node's files and keeps
 // the merged /sys.
 func TestNoMergedSysWhereTheContainerKeepsTheNodesRDMADeviceFiles(t *testing.T) {
@@ -925,6 +925,14 @@ func TestNoMergedSysWhereTheContainerKeepsTheNodesRDMADeviceFiles(t *testing.T) 
 		require.True(t, bound)
 		require.True(t, devices)
 		require.Equal(t, allClasses, classes, "with the simulated files, the merged /sys")
+		classes, _, devices = served(t, cfg, rdmaDaemon(
+			Mount{Source: "/dev", Destination: "/host/dev", Type: "bind", Options: []string{"rbind", "rslave"}},
+			Mount{Source: "/", Destination: "/host/root", Type: "bind", Options: []string{"rbind", "rslave"}}))
+		require.True(t, devices, "the node's /dev elsewhere leaves /dev/infiniband the container's")
+		require.Equal(t, allClasses, classes)
+		_, bound, devices = served(t, cfg, rdmaDaemon(Mount{Source: "/dev", Destination: "/dev", Type: "bind", Options: []string{"rbind", "rslave"}}, hostDevIB))
+		require.True(t, bound, "a bind over /dev/infiniband covers the node's /dev below it")
+		require.True(t, devices)
 		classes, bound, devices = served(t, cfg, rdmaDaemon())
 		require.False(t, bound)
 		require.True(t, devices)
@@ -963,6 +971,9 @@ func TestNoMergedSysWhereTheContainerKeepsTheNodesRDMADeviceFiles(t *testing.T) 
 		"one of two mounts shared with the node": func(t *testing.T, _ Config, _ string) Container {
 			shared := Mount{Source: "/dev/infiniband", Destination: "/host/dev/infiniband", Type: "bind", Options: []string{"rbind", "rshared"}}
 			return rdmaDaemon(hostDevIB, shared)
+		},
+		"the node's /dev at /dev": func(t *testing.T, _ Config, _ string) Container {
+			return rdmaDaemon(Mount{Source: "/dev", Destination: "/dev", Type: "bind", Options: []string{"rbind", "rslave"}})
 		},
 		"a privileged container without the hostPath": func(t *testing.T, _ Config, _ string) Container {
 			c := rdmaDaemon()

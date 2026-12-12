@@ -358,8 +358,10 @@ const nodeRDMADevices = "/dev/infiniband"
 // node's RDMA device files: a hostPath /dev/infiniband shared with the node,
 // on a node whose RDMA devices don't come from its NIC slots or without a
 // staged directory, or with a device file in the spec the bind can't hold;
-// or, for a privileged container, the node's device files in its spec
-// outside any hostPath /dev/infiniband. mergeHostSys then serves no merged
+// a hostPath of a parent, such as the node's /dev at /dev, that shows the
+// node's files at /dev/infiniband with no bind over it; or, for a privileged
+// container, the node's device files in its spec outside any hostPath
+// /dev/infiniband. mergeHostSys then serves no merged
 // /sys on a node that simulates RDMA devices. A container that has neither
 // gets neither error nor bind.
 //
@@ -382,15 +384,25 @@ const nodeRDMADevices = "/dev/infiniband"
 // then keeps the old, empty one until it restarts, as with the ports.
 func rdmaDeviceFiles(cfg Config, container Container) ([]Mount, error) {
 	var dests []string
+	var parent string
 	for _, m := range container.Mounts {
-		if filepath.Clean(m.Source) != nodeRDMADevices || m.Type != "bind" {
+		if m.Type != "bind" {
 			continue
 		}
-		dest := filepath.Clean(m.Destination)
+		source, dest := filepath.Clean(m.Source), filepath.Clean(m.Destination)
+		if source != nodeRDMADevices {
+			if showsNodeRDMADevices(source, dest) {
+				parent = source
+			}
+			continue
+		}
 		if sharedWithNode(m) {
 			return nil, fmt.Errorf("%s is a mount shared with the node", dest)
 		}
 		dests = append(dests, dest)
+	}
+	if parent != "" && !slices.Contains(dests, nodeRDMADevices) {
+		return nil, fmt.Errorf("the node's %s shows its RDMA device files at %s", parent, nodeRDMADevices)
 	}
 	if outside := devicesOutside(container.IncomingDevices, dests); len(outside) > 0 {
 		return nil, fmt.Errorf("the spec lists the node's RDMA device files outside a hostPath %s: %s", nodeRDMADevices, strings.Join(outside, ", "))
@@ -419,6 +431,14 @@ func rdmaDeviceFiles(cfg Config, container Container) ([]Mount, error) {
 		})
 	}
 	return binds, nil
+}
+
+// showsNodeRDMADevices says whether a bind of the node's source at dest puts
+// the node's /dev/infiniband at the container's, as a hostPath of the whole
+// /dev mounted at /dev does.
+func showsNodeRDMADevices(source, dest string) bool {
+	rel, err := filepath.Rel(source, nodeRDMADevices)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../") && filepath.Join(dest, rel) == nodeRDMADevices
 }
 
 // devicesOutside returns the devices under the node's /dev/infiniband that
