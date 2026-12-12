@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  nvml-mock: a mock `libcublas` computes `cublasSgemm` on the CPU from the mock GPU's memory, so a GEMM workload gets exact results it can check against a CPU reference.
+time: 2026-12-10T17:00:00Z
