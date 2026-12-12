@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  nvml-mock: NVLink link indices past the board's links (A100 links 12-17) answer ERROR_NOT_SUPPORTED instead of a disabled link, inactive links report their version and far end, and a GPU without NVLink answers ERROR_NOT_SUPPORTED, as hardware does.
+time: 2026-12-07T13:31:14Z
+custom:
+  Issue: "1537"

@@ -259,6 +259,110 @@ func TestConfigurableDevice_GetNvLinkState_WithConfig(t *testing.T) {
 	require.Equal(t, nvml.FEATURE_DISABLED, state, "Expected link 1 DISABLED")
 }
 
+// Each per-link getter answers by where the index falls, as hardware does: a
+// GB200 whose links are all down still reports their version and far end, and
+// an A100 (12 links) on a driver addressing 18 answers NOT_SUPPORTED for
+// links 12-17, state included.
+func TestConfigurableDevice_NvLinkGetters_ByPort(t *testing.T) {
+	t.Parallel()
+	d0 := fabricDevice(t, newFabricEngine(t), 0)
+
+	t.Run("down link keeps its far end", func(t *testing.T) {
+		t.Parallel()
+		st, ret := d0.GetNvLinkState(3)
+		require.Equal(t, nvml.SUCCESS, ret, "GetNvLinkState")
+		require.Equal(t, nvml.FEATURE_DISABLED, st, "GetNvLinkState")
+
+		v, ret := d0.GetNvLinkVersion(3)
+		require.Equal(t, nvml.SUCCESS, ret, "GetNvLinkVersion")
+		require.Equal(t, uint32(nvml.NVLINK_VERSION_5_0), v, "GetNvLinkVersion")
+
+		dt, ret := d0.GetNvLinkRemoteDeviceType(3)
+		require.Equal(t, nvml.SUCCESS, ret, "GetNvLinkRemoteDeviceType")
+		require.Equal(t, nvml.NVLINK_DEVICE_TYPE_SWITCH, dt, "GetNvLinkRemoteDeviceType")
+
+		pci, ret := d0.GetNvLinkRemotePciInfo(3)
+		require.Equal(t, nvml.SUCCESS, ret, "GetNvLinkRemotePciInfo")
+		require.Equal(t, invalidRemotePciBusID, busIDString(pci.BusId[:]), "GetNvLinkRemotePciInfo")
+	})
+
+	t.Run("index the board has no port for", func(t *testing.T) {
+		t.Parallel()
+		// Device 0 declares links 0-3 and the profile no links_per_gpu, so
+		// the board has 4 ports; the 560 driver addresses 18.
+		for _, link := range []int{4, 17} {
+			_, ret := d0.GetNvLinkState(link)
+			require.Equal(t, nvml.ERROR_NOT_SUPPORTED, ret, "GetNvLinkState(%d)", link)
+			_, ret = d0.GetNvLinkVersion(link)
+			require.Equal(t, nvml.ERROR_NOT_SUPPORTED, ret, "GetNvLinkVersion(%d)", link)
+			_, ret = d0.GetNvLinkRemoteDeviceType(link)
+			require.Equal(t, nvml.ERROR_NOT_SUPPORTED, ret, "GetNvLinkRemoteDeviceType(%d)", link)
+			pci, ret := d0.GetNvLinkRemotePciInfo(link)
+			require.Equal(t, nvml.ERROR_NOT_SUPPORTED, ret, "GetNvLinkRemotePciInfo(%d)", link)
+			require.Equal(t, nvml.PciInfo{}, pci, "GetNvLinkRemotePciInfo(%d)", link)
+		}
+	})
+}
+
+// A port links_per_gpu gives the board but the fabric does not declare answers
+// as a down link with no known far end. Not observed on hardware: every board
+// probed declared all its ports.
+func TestConfigurableDevice_NvLinkGetters_UndeclaredPort(t *testing.T) {
+	t.Parallel()
+	e := NewEngine(&Config{
+		NumDevices:    1,
+		DriverVersion: "550.0",
+		YAMLConfig: &YAMLConfig{
+			System: SystemConfig{DriverVersion: "550.0", NumDevices: 1},
+			NVLink: &NVLinkConfig{
+				Version:     4,
+				LinksPerGPU: 6,
+				Links:       []NVLinkLinkConfig{{Link: 0, State: "active"}},
+			},
+		},
+	})
+	require.Equal(t, nvml.SUCCESS, e.Init(), "engine init")
+	t.Cleanup(func() { _ = e.Shutdown() })
+	d := fabricDevice(t, e, 0)
+
+	st, ret := d.GetNvLinkState(5)
+	require.Equal(t, nvml.SUCCESS, ret, "GetNvLinkState")
+	require.Equal(t, nvml.FEATURE_DISABLED, st, "GetNvLinkState")
+	v, ret := d.GetNvLinkVersion(5)
+	require.Equal(t, nvml.SUCCESS, ret, "GetNvLinkVersion")
+	require.Equal(t, uint32(nvml.NVLINK_VERSION_4_0), v, "the node's NVLink version")
+	dt, ret := d.GetNvLinkRemoteDeviceType(5)
+	require.Equal(t, nvml.SUCCESS, ret, "GetNvLinkRemoteDeviceType")
+	require.Equal(t, nvml.NVLINK_DEVICE_TYPE_UNKNOWN, dt, "GetNvLinkRemoteDeviceType")
+	pci, ret := d.GetNvLinkRemotePciInfo(5)
+	require.Equal(t, nvml.SUCCESS, ret, "GetNvLinkRemotePciInfo")
+	require.Equal(t, nvml.PciInfo{}, pci, "GetNvLinkRemotePciInfo")
+
+	_, ret = d.GetNvLinkState(6)
+	require.Equal(t, nvml.ERROR_NOT_SUPPORTED, ret, "first index past links_per_gpu")
+}
+
+// A board without NVLink answers NOT_SUPPORTED for every link index, before
+// checking the index.
+func TestConfigurableDevice_NvLinkGetters_NoNvlink(t *testing.T) {
+	t.Parallel()
+	e := NewEngine(nil)
+	require.Equal(t, nvml.SUCCESS, e.Init(), "engine init")
+	t.Cleanup(func() { _ = e.Shutdown() })
+	d := fabricDevice(t, e, 0)
+
+	for _, link := range []int{0, 99} {
+		_, ret := d.GetNvLinkState(link)
+		require.Equal(t, nvml.ERROR_NOT_SUPPORTED, ret, "GetNvLinkState(%d)", link)
+		_, ret = d.GetNvLinkVersion(link)
+		require.Equal(t, nvml.ERROR_NOT_SUPPORTED, ret, "GetNvLinkVersion(%d)", link)
+		_, ret = d.GetNvLinkRemoteDeviceType(link)
+		require.Equal(t, nvml.ERROR_NOT_SUPPORTED, ret, "GetNvLinkRemoteDeviceType(%d)", link)
+		_, ret = d.GetNvLinkRemotePciInfo(link)
+		require.Equal(t, nvml.ERROR_NOT_SUPPORTED, ret, "GetNvLinkRemotePciInfo(%d)", link)
+	}
+}
+
 func TestConfigurableDevice_GetNvLinkErrorCounter(t *testing.T) {
 	e := NewEngine(nil)
 	_ = e.Init()
@@ -1323,6 +1427,7 @@ func newFabricEngineOnDriver(t *testing.T, driver string) *Engine {
 						{Link: 0, State: "active", RemoteDeviceType: "switch", RemotePCIBusID: "0000:0F:00.0"},
 						{Link: 1, State: "active", RemoteDeviceType: "switch", RemotePCIBusID: "0000:0F:00.0"},
 						{Link: 2, State: "active", RemoteDeviceType: "gpu", RemotePCIBusID: "0000:0B:00.0"},
+						{Link: 3, State: "inactive", RemoteDeviceType: "switch", RemotePCIBusID: "0000:0F:00.0"},
 					}},
 				},
 			},
@@ -1349,9 +1454,10 @@ func fabricDevice(t *testing.T, e *Engine, index int) *ConfigurableDevice {
 }
 
 // An index past the board's links is an invalid argument only where the
-// driver's NVML cannot address it. From 615 NVML addresses 36 links on every
-// board, and a 615 nvidia-smi walks all of them: answering an index the board
-// lacks as an invalid argument is what made its topology matrix fail.
+// driver's NVML cannot address it; below that it is NOT_SUPPORTED. From 615
+// NVML addresses 36 links on every board, and a 615 nvidia-smi walks all of
+// them: answering an index the board lacks as an invalid argument is what made
+// its topology matrix fail.
 func TestConfigurableDevice_NvLinkIndexRangeFollowsTheDriver(t *testing.T) {
 	for _, tc := range []struct {
 		driver string
@@ -1366,9 +1472,8 @@ func TestConfigurableDevice_NvLinkIndexRangeFollowsTheDriver(t *testing.T) {
 		t.Run(tc.driver, func(t *testing.T) {
 			d0 := fabricDevice(t, newFabricEngineOnDriver(t, tc.driver), 0)
 
-			st, ret := d0.GetNvLinkState(tc.bound - 1)
-			require.Equal(t, nvml.SUCCESS, ret, "last index the driver addresses")
-			require.Equal(t, nvml.FEATURE_DISABLED, st, "the board has no link there")
+			_, ret := d0.GetNvLinkState(tc.bound - 1)
+			require.Equal(t, nvml.ERROR_NOT_SUPPORTED, ret, "last index the driver addresses, the board has no port there")
 			_, ret = d0.GetNvLinkState(tc.bound)
 			require.Equal(t, nvml.ERROR_INVALID_ARGUMENT, ret, "first index past the driver's bound")
 			_, ret = d0.GetNvLinkRemoteDeviceType(tc.bound)
@@ -1385,14 +1490,13 @@ func TestConfigurableDevice_NvLinkGetters_PerDevice(t *testing.T) {
 	st, ret := d0.GetNvLinkState(0)
 	require.Equal(t, nvml.SUCCESS, ret, "d0.GetNvLinkState(0) ret")
 	require.Equal(t, nvml.FEATURE_ENABLED, st, "d0.GetNvLinkState(0) state")
-	// Link in range but not configured on device 0.
-	st, ret = d0.GetNvLinkState(7)
-	require.Equal(t, nvml.SUCCESS, ret, "d0.GetNvLinkState(7) ret")
-	require.Equal(t, nvml.FEATURE_DISABLED, st, "d0.GetNvLinkState(7) state")
-	// Device 1 has no links of its own.
-	st, ret = d1.GetNvLinkState(0)
-	require.Equal(t, nvml.SUCCESS, ret, "d1.GetNvLinkState(0) ret")
-	require.Equal(t, nvml.FEATURE_DISABLED, st, "d1.GetNvLinkState(0) state")
+	// Link the driver addresses but device 0's board has no port for.
+	_, ret = d0.GetNvLinkState(7)
+	require.Equal(t, nvml.ERROR_NOT_SUPPORTED, ret, "d0.GetNvLinkState(7) ret")
+	// Device 1 declares no links and the profile no per-GPU link count, so it
+	// reads as a board without NVLink.
+	_, ret = d1.GetNvLinkState(0)
+	require.Equal(t, nvml.ERROR_NOT_SUPPORTED, ret, "d1.GetNvLinkState(0) ret")
 	// Out-of-range link index.
 	_, ret = d0.GetNvLinkState(-1)
 	require.Equal(t, nvml.ERROR_INVALID_ARGUMENT, ret, "d0.GetNvLinkState(-1)")

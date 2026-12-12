@@ -1869,34 +1869,58 @@ func (d *ConfigurableDevice) nvlinkLinkInRange(link int) bool {
 	return link >= 0 && link < d.fabric.LinkBound()
 }
 
+// nvlinkPort resolves a link index the way real NVML gates the per-link
+// getters, in this order:
+//   - a GPU without NVLink answers NOT_SUPPORTED for every index;
+//   - an index the driver cannot address is an INVALID_ARGUMENT;
+//   - an index the driver addresses but the board has no port for (links 12-17
+//     of an A100 on a driver addressing 18, links 18-35 of an 18-link board on
+//     one addressing 36) answers NOT_SUPPORTED;
+//   - any other index is a port of the board, declared in the fabric or not.
+//
+// A port answers whether its link is up or down: hardware still reports the
+// version and far end of a link that is down.
+func (d *ConfigurableDevice) nvlinkPort(link int) (ResolvedLink, bool, nvml.Return) {
+	if !d.fabric.HasNvlink(d.index) {
+		return ResolvedLink{}, false, nvml.ERROR_NOT_SUPPORTED
+	}
+	if !d.nvlinkLinkInRange(link) {
+		return ResolvedLink{}, false, nvml.ERROR_INVALID_ARGUMENT
+	}
+	if link >= d.fabric.BoardLinks(d.index) {
+		return ResolvedLink{}, false, nvml.ERROR_NOT_SUPPORTED
+	}
+	l, ok := d.fabric.Link(d.index, link)
+	return l, ok, nvml.SUCCESS
+}
+
 // GetNvLinkState returns NvLink state for a specific link, derived from
 // the node fabric's resolved per-device links.
 func (d *ConfigurableDevice) GetNvLinkState(link int) (nvml.EnableState, nvml.Return) {
-	if !d.nvlinkLinkInRange(link) {
-		return nvml.FEATURE_DISABLED, nvml.ERROR_INVALID_ARGUMENT
+	l, declared, ret := d.nvlinkPort(link)
+	if ret != nvml.SUCCESS {
+		debugLog("[NVML] nvmlDeviceGetNvLinkState(link=%d) -> %v\n", link, ret)
+		return nvml.FEATURE_DISABLED, ret
 	}
-	if d.fabric != nil {
-		if l, ok := d.fabric.Link(d.index, link); ok && l.Active {
-			debugLog("[NVML] nvmlDeviceGetNvLinkState(link=%d) -> ENABLED\n", link)
-			return nvml.FEATURE_ENABLED, nvml.SUCCESS
-		}
+	if !declared || !l.Active {
+		debugLog("[NVML] nvmlDeviceGetNvLinkState(link=%d) -> DISABLED\n", link)
+		return nvml.FEATURE_DISABLED, nvml.SUCCESS
 	}
-	debugLog("[NVML] nvmlDeviceGetNvLinkState(link=%d) -> DISABLED\n", link)
-	return nvml.FEATURE_DISABLED, nvml.SUCCESS
+	debugLog("[NVML] nvmlDeviceGetNvLinkState(link=%d) -> ENABLED\n", link)
+	return nvml.FEATURE_ENABLED, nvml.SUCCESS
 }
 
-// GetNvLinkVersion returns the NvLink version for a link from the fabric.
+// GetNvLinkVersion returns the NvLink version of a port from the fabric. A
+// port the fabric does not declare reports the node's NVLink version.
 func (d *ConfigurableDevice) GetNvLinkVersion(link int) (uint32, nvml.Return) {
-	if !d.nvlinkLinkInRange(link) {
-		return 0, nvml.ERROR_INVALID_ARGUMENT
+	l, declared, ret := d.nvlinkPort(link)
+	if ret != nvml.SUCCESS {
+		debugLog("[NVML] nvmlDeviceGetNvLinkVersion(link=%d) -> %v\n", link, ret)
+		return 0, ret
 	}
-	version := uint32(0)
-	if d.fabric != nil {
-		if l, ok := d.fabric.Link(d.index, link); ok {
-			version = l.Version
-		} else {
-			version = d.fabric.version
-		}
+	version := d.fabric.version
+	if declared {
+		version = l.Version
 	}
 	enum := nvlinkVersionEnum(version)
 	debugLog("[NVML] nvmlDeviceGetNvLinkVersion(link=%d) -> generation %d, nvmlNvlinkVersion_t %d\n", link, version, enum)
@@ -1942,22 +1966,23 @@ func (d *ConfigurableDevice) GetNvLinkCapability(link int, capability nvml.NvLin
 }
 
 // GetNvLinkRemoteDeviceType returns the kind of device on the far end of a
-// link (GPU, SWITCH for NVSwitch endpoints, or IBMNPU/UNKNOWN otherwise).
+// port (GPU, SWITCH for NVSwitch endpoints, or UNKNOWN otherwise), whether the
+// link is up or down. A port the fabric does not declare has no known far end.
 func (d *ConfigurableDevice) GetNvLinkRemoteDeviceType(link int) (nvml.IntNvLinkDeviceType, nvml.Return) {
-	if !d.nvlinkLinkInRange(link) {
-		return nvml.NVLINK_DEVICE_TYPE_UNKNOWN, nvml.ERROR_INVALID_ARGUMENT
+	l, declared, ret := d.nvlinkPort(link)
+	if ret != nvml.SUCCESS {
+		debugLog("[NVML] nvmlDeviceGetNvLinkRemoteDeviceType(link=%d) -> %v\n", link, ret)
+		return 0, ret
 	}
 	t := nvml.NVLINK_DEVICE_TYPE_UNKNOWN
-	if d.fabric != nil {
-		if l, ok := d.fabric.Link(d.index, link); ok && l.Active {
-			switch l.RemoteKind {
-			case RemoteGPU:
-				t = nvml.NVLINK_DEVICE_TYPE_GPU
-			case RemoteSwitch:
-				t = nvml.NVLINK_DEVICE_TYPE_SWITCH
-			default:
-				// RemoteNone / RemoteCPU have no NVML device-type; leave t as UNKNOWN.
-			}
+	if declared {
+		switch l.RemoteKind {
+		case RemoteGPU:
+			t = nvml.NVLINK_DEVICE_TYPE_GPU
+		case RemoteSwitch:
+			t = nvml.NVLINK_DEVICE_TYPE_SWITCH
+		default:
+			// RemoteNone / RemoteCPU have no NVML device-type; leave t as UNKNOWN.
 		}
 	}
 	debugLog("[NVML] nvmlDeviceGetNvLinkRemoteDeviceType(link=%d) -> %d\n", link, t)
@@ -2119,19 +2144,17 @@ func (d *ConfigurableDevice) ResetNvLinkErrorCounters(link int) nvml.Return {
 	return nvml.SUCCESS
 }
 
-// GetNvLinkRemotePciInfo returns PCI info for the remote device connected
-// via NVLink, derived from the fabric's resolved per-device links.
+// GetNvLinkRemotePciInfo returns PCI info for the remote device on the far end
+// of a port, whether the link is up or down, derived from the fabric's resolved
+// per-device links.
 func (d *ConfigurableDevice) GetNvLinkRemotePciInfo(link int) (nvml.PciInfo, nvml.Return) {
 	pci := nvml.PciInfo{}
-	if !d.nvlinkLinkInRange(link) {
-		return pci, nvml.ERROR_INVALID_ARGUMENT
+	l, declared, ret := d.nvlinkPort(link)
+	if ret != nvml.SUCCESS {
+		debugLog("[NVML] nvmlDeviceGetNvLinkRemotePciInfo(link=%d) -> %v\n", link, ret)
+		return pci, ret
 	}
-	if d.fabric == nil {
-		debugLog("[NVML] nvmlDeviceGetNvLinkRemotePciInfo(link=%d) -> empty\n", link)
-		return pci, nvml.SUCCESS
-	}
-	l, ok := d.fabric.Link(d.index, link)
-	if !ok || l.RemoteBDF == "" {
+	if !declared || l.RemoteBDF == "" {
 		debugLog("[NVML] nvmlDeviceGetNvLinkRemotePciInfo(link=%d) -> empty\n", link)
 		return pci, nvml.SUCCESS
 	}
