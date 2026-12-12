@@ -8,7 +8,9 @@
 // port, so a node daemon finds each simulated interface's PCI function while
 // the node's own entries stay the kernel's live ones. It also holds the
 // simulated RDMA devices' class links, which the plugin stacks over the
-// node's /sys/class/infiniband and infiniband_verbs where the kernel has them.
+// node's /sys/class/infiniband and infiniband_verbs where the kernel has them,
+// and each simulated port's class link into its NIC function's net/<port>,
+// which it stacks over the node's /sys/class/net.
 // A node whose kernel lacks a class gets the module that creates it loaded
 // (ib_core, ib_uverbs), unless the node agent was told not to; a module is
 // never unloaded. The feature, its
@@ -25,7 +27,8 @@
 // Every change to the layer is made in place: a running consumer's overlay
 // keeps serving the old content of an entry that was deleted and created
 // again, so files are rewritten through their inode (fsutil.WriteInPlace) and
-// an entry is removed only when the rendered tree no longer has it.
+// an entry is removed only when the rendered tree no longer has it, or, for a
+// port's device link, when the port is no longer live.
 //
 // Everything here is on only for a node whose profile declares NIC slots,
 // with the NodeNetworkSurfaces gate on. It works in Apply, after the Stage
@@ -399,9 +402,9 @@ func (s *Simulator) retryPending() bool {
 }
 
 // render copies the rendered PCI root complexes, lookup links, driver
-// directories and RDMA class links into the layer, and gives each live port
-// its device link. The links point into the root complexes, so they follow
-// only once those are whole; complete says so.
+// directories and RDMA and port class links into the layer, and gives each
+// live port its device link. The links point into the root complexes, so
+// they follow only once those are whole; complete says so.
 func (s *Simulator) render(layer string) (complete bool, err error) {
 	rendered := func(rel string) string { return filepath.Join(s.host.Root, rel) }
 	isRootComplex := func(name string) bool { return strings.HasPrefix(name, "pci") }
@@ -412,6 +415,7 @@ func (s *Simulator) render(layer string) (complete bool, err error) {
 		syncTree(rendered(pcisysfs.PCIDevicesRelPath), filepath.Join(layer, syslayer.PCIDevicesRelPath), func(string) bool { return true }),
 		syncTree(rendered(pcisysfs.PCIDriversRelPath), filepath.Join(layer, syslayer.PCIDriversRelPath), func(string) bool { return true }),
 		s.linkRDMAClasses(layer),
+		s.linkClassNets(layer),
 		s.linkPorts(layer),
 	)
 }
@@ -470,6 +474,78 @@ func (s *Simulator) linkPorts(layer string) error {
 	errs = append(errs, fsutil.PruneDir(netDir, func(name string) bool { return keep[name] }))
 	return errors.Join(errs...)
 }
+
+// linkClassNets copies the class link of each simulated port the NIC tree
+// renders, sys/class/net/<port> -> ../../devices/<fn>/net/<port>, as the
+// kernel links a physical NIC's netdev rather than a virtual link's
+// devices/virtual/net/<port>, and removes the others. A port keeps its link
+// while it is away, in a pod's network namespace or gone with a stopped
+// agent: the link must be in place when the port's interface comes back, as
+// a consumer's overlay keeps what it looked up, and a container that looked
+// the port up as it returned would keep the kernel's link otherwise. A port
+// whose name a link on the node holds that is not Mokka's gets none, so the
+// node's link shows. A link is copied only once its target is in the layer,
+// so it never leads to nothing.
+func (s *Simulator) linkClassNets(layer string) error {
+	class := syslayer.ClassNetRelPath
+	src := filepath.Join(s.host.Root, "sys", class)
+	dst := filepath.Join(layer, class)
+	entries, err := os.ReadDir(src)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("read the rendered %s: %w", class, err)
+	}
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return err
+	}
+	keep := map[string]bool{}
+	var errs []error
+	for _, e := range entries {
+		port := e.Name()
+		if !s.linksClassNet(src, e) {
+			continue
+		}
+		target, err := classTarget(layer, class, filepath.Join(src, port))
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s/%s: %w", class, port, err))
+			continue
+		}
+		if err := ensureSymlink(target, filepath.Join(dst, port)); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		keep[port] = true
+	}
+	errs = append(errs, fsutil.PruneDir(dst, func(name string) bool { return keep[name] }))
+	return errors.Join(errs...)
+}
+
+// linksClassNet says whether a rendered class/net entry gets a link in the
+// layer: a simulated Ethernet port whose name no node link that isn't Mokka's
+// holds. A class file, such as bonding_masters, stays the node's.
+func (s *Simulator) linksClassNet(src string, e fs.DirEntry) bool {
+	port := e.Name()
+	return !e.Type().IsRegular() && syslayer.ValidPortName(port) &&
+		!isIPoIB(filepath.Join(src, port)) && !s.nodeLinkNotAPort(port)
+}
+
+// nodeLinkNotAPort says whether a link on the node holds a simulated port's
+// name and is not the port.
+func (s *Simulator) nodeLinkNotAPort(port string) bool {
+	if _, err := os.Lstat(s.host.SysPath(syslayer.ClassNetRelPath, port)); err != nil {
+		return false
+	}
+	return syslayer.NotAPort(s.host.SysPath(syslayer.NetRelPath, port))
+}
+
+// isIPoIB says whether a rendered netdev is an InfiniBand port's IPoIB
+// interface (type 32, ARPHRD_INFINIBAND). The node has no such interface, so
+// class/net doesn't list it.
+func isIPoIB(netdev string) bool {
+	typ, err := os.ReadFile(filepath.Join(netdev, "type"))
+	return err == nil && strings.TrimSpace(string(typ)) == arphrdInfiniBand
+}
+
+const arphrdInfiniBand = "32"
 
 // linkRDMAClasses copies the class links of the simulated RDMA devices and
 // their verbs devices that the NIC tree renders beside the PCI functions
@@ -765,7 +841,7 @@ func unlinkedReason(ports []unlinkedPort) string {
 }
 
 func makeTopDirs(layer string) error {
-	for _, rel := range append([]string{syslayer.DevicesRelPath, syslayer.NetRelPath, syslayer.PCIDevicesRelPath, syslayer.PCIDriversRelPath}, syslayer.RDMAClasses...) {
+	for _, rel := range append([]string{syslayer.DevicesRelPath, syslayer.NetRelPath, syslayer.PCIDevicesRelPath, syslayer.PCIDriversRelPath, syslayer.ClassNetRelPath}, syslayer.RDMAClasses...) {
 		if err := os.MkdirAll(filepath.Join(layer, rel), 0o755); err != nil {
 			return err
 		}
@@ -794,7 +870,7 @@ func clearLayer(root string) error {
 		errs = append(errs, err)
 	}
 	none := func(string) bool { return false }
-	for _, rel := range append([]string{syslayer.DevicesRelPath, syslayer.PCIDevicesRelPath, syslayer.PCIDriversRelPath}, syslayer.RDMAClasses...) {
+	for _, rel := range append([]string{syslayer.DevicesRelPath, syslayer.PCIDevicesRelPath, syslayer.PCIDriversRelPath, syslayer.ClassNetRelPath}, syslayer.RDMAClasses...) {
 		errs = append(errs, fsutil.PruneDir(filepath.Join(layer, rel), none))
 	}
 	return errors.Join(errs...)

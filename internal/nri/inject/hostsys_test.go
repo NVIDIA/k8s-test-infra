@@ -523,6 +523,72 @@ func TestTheRDMAClassOnlyWhereTheNodeHasIt(t *testing.T) {
 	require.Contains(t, mounts[1].Options, "lowerdir="+verbs+":/sys/class/infiniband_verbs")
 }
 
+// class/net is stacked over the node's so each simulated port's class link
+// leads into its NIC function, with the node's own links below. It needs a
+// link in the layer, but no port on the node: a port's link must be there
+// before its interface comes back, as after an agent restart. A link of the
+// node's own that took a port's name keeps class/net the node's. Like the
+// rest of the merged /sys, it needs the gate and the agent's marker, which a
+// node without NIC slots never writes.
+func TestClassNetWhereTheLayerHasALink(t *testing.T) {
+	t.Parallel()
+	container := Container{Namespace: "dranet", Mounts: []Mount{hostSys},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+	classNetMounts := func(cfg Config) []Mount {
+		adjustment, ok := Adjust(cfg, container)
+		require.Equal(t, cfg.NodeNetworkSurfaces, ok, "with the gate off the container is not selected")
+		var mounts []Mount
+		for _, m := range adjustment.Mounts {
+			if m.Destination == "/host/sys/class/net" {
+				mounts = append(mounts, m)
+			}
+		}
+		return mounts
+	}
+	setup := func(t *testing.T) Config {
+		t.Helper()
+		cfg := mergedSysConfig(t)
+		require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, syslayer.ClassNetRelPath), 0o755))
+		dir := filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.ClassNetRelPath)
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		return cfg
+	}
+	link := func(t *testing.T, cfg Config) {
+		t.Helper()
+		require.NoError(t, os.Symlink("../../devices/pci0003:00/0003:03:00.0/net/enp3s0f0np0",
+			filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.ClassNetRelPath, "enp3s0f0np0")))
+	}
+
+	cfg := setup(t)
+	require.Empty(t, classNetMounts(cfg), "no class link to add")
+
+	link(t, cfg)
+	require.Equal(t, []Mount{{Source: "overlay", Destination: "/host/sys/class/net", Type: "overlay",
+		Options: []string{"ro", "nosuid", "nodev", "noexec",
+			"lowerdir=" + filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.ClassNetRelPath) + ":/sys/class/net"}}},
+		classNetMounts(cfg), "the ports' links on top, the node's below")
+
+	cfg = setup(t)
+	link(t, cfg)
+	require.NoError(t, os.RemoveAll(filepath.Join(cfg.NodeSysfsPath, syslayer.NetRelPath, "enp3s0f0np0")))
+	require.Len(t, classNetMounts(cfg), 1, "no port is on the node, and its link is there before it is")
+
+	cfg = setup(t)
+	link(t, cfg)
+	require.NoError(t, os.Remove(filepath.Join(cfg.NodeSysfsPath, syslayer.NetRelPath, "enp3s0f0np0", syslayer.AliasName)))
+	require.Empty(t, classNetMounts(cfg), "a link that is not the port holds its name, and the port's link would hide it")
+
+	cfg = setup(t)
+	link(t, cfg)
+	cfg.NodeNetworkSurfaces = false
+	require.Empty(t, classNetMounts(cfg), "the gate is off")
+
+	cfg = setup(t)
+	link(t, cfg)
+	require.NoError(t, os.Remove(syslayer.ReadyPath(cfg.HostOverlayPath)))
+	require.Empty(t, classNetMounts(cfg), "no marker, as on a node without NIC slots")
+}
+
 // A container given per-port mounts records each port's interface index, so
 // the plugin can tell once netdev re-creates the port under it.
 func TestStampsTheServedPortsInterfaceIndexes(t *testing.T) {

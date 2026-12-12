@@ -185,7 +185,7 @@ node_exporter metrics are unchanged, and their GPUs keep their PCI addresses
 | Topograph's API changes while its PR is open | Nothing from Topograph's GPU-to-NIC PR lands on `main` until it merges ([D25](#d25-topograph-on-main)); a lock file pins the commit and API names ([D26](#d26-pinning-topograph)) |
 | A delivery failure blocks a container | The hook always exits 0; overlays are emitted only after a probe ([D14](#d14-merging-simulated-entries-into-a-hostpath-sys)) |
 | Overlayfs leaves changes to a mounted lower layer undefined, and Mokka edits its layer while consumers have it mounted | Files change in place with a single write, never by rename ([D3](#d3-runtime-values-across-a-re-render), [D14](#d14-merging-simulated-entries-into-a-hostpath-sys)); a consumer recovers on restart ([D11](#d11-link-lifecycle-across-agent-restarts)) |
-| A simulated port's entry under its PF (`<PF>/net/<if>`) is static: `operstate` stays `up` after a carrier loss, and `class/net/<if>` resolves under `devices/virtual` | Stated in [D14](#d14-merging-simulated-entries-into-a-hostpath-sys); `class/net/<if>` and netlink show the live tap |
+| A simulated port's entry under its PF (`<PF>/net/<if>`), which `class/net/<if>` leads to, is static: `operstate` stays `up` and `carrier` `1` after a carrier loss, `statistics` read 0 | Stated in [D14](#d14-merging-simulated-entries-into-a-hostpath-sys) and [D15](#d15-simulated-rdma-devices-in-sysclass); netlink and `devices/virtual/net/<if>` show the live tap |
 
 ## Design Details
 
@@ -210,7 +210,7 @@ node_exporter metrics are unchanged, and their GPUs keep their PCI addresses
 | | **Delivery to node daemons** | |
 | D13 | Which containers get the simulated surfaces | Opt-in: node daemons with a hostPath `/sys` and a label or selector |
 | D14 | Merging simulated entries into a hostPath `/sys` | Overlay the PCI tree; bind each of the node's own entries back; one overlay per port |
-| D15 | Simulated RDMA devices in `/sys/class` | Merge `class/infiniband` and `class/infiniband_verbs`; simulated wins a clash, reported |
+| D15 | Simulated RDMA devices in `/sys/class` | Merge `class/infiniband` and `class/infiniband_verbs`; simulated wins a clash, reported; merge `class/net` so each port links into its PF |
 | D16 | Loading the RDMA core modules | The agent loads `ib_core` and `ib_uverbs` where missing; a chart value turns it off |
 | D17 | GPU procfs for static Go readers | MEP-0005's hardened hook, narrowed to `/proc/driver` and selected containers |
 | | **Enablement and health** | |
@@ -513,22 +513,22 @@ the node's own entries must stay live.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **"Ports" mode: overlay Mokka's layer on the PCI tree, bind each of the node's own top-level entries back, and add one small overlay per simulated port for its `device` link** | Host devices stay on the kernel's sysfs and never go stale; NFD keeps all host labels, node_exporter is unchanged; no agent refresh loop | 3 to 5 mounts, plus one per node entry of `/sys/devices` (8 on Docker Desktop, 14 on a CI runner, 33 on a GB300 node, 37 on a Vera Rubin node, over 100 on an x86 server with Intel uncore PMUs) and one per port, per consumer; a port re-created after the consumer started has no `device` link until it restarts ([D11](#d11-link-lifecycle-across-agent-restarts)); a port's entry under its PF is static, so `<PF>/net/<if>/operstate` reads `up` after a carrier loss; `realpath class/net/<if>` lands under `devices/virtual`, which tools that skip virtual netdevs filter out |
+| **"Ports" mode: overlay Mokka's layer on the PCI tree, bind each of the node's own top-level entries back, and add one small overlay per simulated port for its `device` link** | Host devices stay on the kernel's sysfs and never go stale; NFD keeps all host labels; no agent refresh loop | 3 to 6 mounts, plus one per node entry of `/sys/devices` (8 on Docker Desktop, 14 on a CI runner, 33 on a GB300 node, 37 on a Vera Rubin node, over 100 on an x86 server with Intel uncore PMUs) and one per port, per consumer; a port re-created after the consumer started has no `device` link until it restarts ([D11](#d11-link-lifecycle-across-agent-restarts)); a port's entry under its PF, where `class/net/<if>` leads, is static, so its `operstate` reads `up` after a carrier loss; a node link under `class/net` deleted and re-created under the same name reads `Stale file handle` until the consumer restarts ([D15](#d15-simulated-rdma-devices-in-sysclass)) |
 | One overlay over all of `/sys/devices` | Two mounts | A host netdev deleted and re-created under the same name returns `Stale file handle` |
 | Replace `class/net` with an agent-kept link directory | Follows new ports live | Loses regular files such as `bonding_masters`; needs a netlink watcher |
 | Per-entry bind mounts for the simulated tree too, with no overlay | Works without overlayfs | Many more mounts, even on a small VM; a refresh loop; new ports unseen until restaged |
 | Overmount the node's own `/sys` | No NRI work | Changes every pod on the node; a static copy misses new links |
 
 Mokka's layer is overlaid on `devices`, `bus/pci/devices` and
-`bus/pci/drivers`, with one entry per simulated port, and on
-`class/infiniband` and `class/infiniband_verbs` where the node has them
+`bus/pci/drivers`, with one entry per simulated port, on
+`class/infiniband` and `class/infiniband_verbs` where the node has them, and
+on `class/net` where the node has simulated ports
 ([D15](#d15-simulated-rdma-devices-in-sysclass)). Every top-level entry of
 the node's `/sys/devices` that the layer does not have, `virtual` included, is
 bound back over the `devices` overlay, so only the simulated root complexes
 sit behind it. The binds are recursive, so the NUMA tree mounted at
 `devices/system/node` shows through `system` and matches the one `bus/node`
-links to. `class/net`
-stays the kernel's: simulated ports are real interfaces there. A consumer
+links to. A consumer
 reaches a simulated RDMA device through its PF,
 `bus/pci/devices/<bdf>/infiniband/<name>`, which is the path Topograph and
 `rdma_topo` read, or by name in `class/infiniband`.
@@ -559,6 +559,23 @@ its reason, plus a `SysOverlayRDMANameClash` Warning Event. The pod is meant to
 see the simulated node, the host device stays reachable by its PCI path, and
 GitHub's hosted runners and Azure VMs carry a real `mlx5_0` and `uverbs0`.
 `class/infiniband_mad` stays with `ib` and isn't merged into pods.
+
+`class/net` is merged too. The kernel links a tap's `class/net/<if>` into
+`devices/virtual/net/<if>`, and dranet ties an interface to its PCI device
+through that link's target, one level, without reading `device`, so it
+would publish each simulated port as a virtual device with no PCI address,
+`pcieRoot` or NUMA node. In Mokka's layer each
+simulated port's entry is a link into its PF's `net/<if>` in the simulated
+tree, as on a physical NIC, with the node's own links below. The overlay sits
+on the `class/net` directory, not on each port, and the links lead through
+the `devices` overlay. A port keeps its link while it is not on the node, in
+a pod or with the agent down: an overlay keeps what it looked up, so a link
+added once the port is back would lose to the kernel's for a consumer that
+looked the port up as it returned, as dranet does on the netlink event. Such
+a port stays listed, with its static files, while netlink doesn't have it.
+The node's own links stay listed live, but one a pod looked up and the node
+then deleted reads `stale file handle` there, even after a link of the same
+name returns, until the pod restarts.
 
 An overlay needs the class directory to exist on the node, and sysfs refuses
 `mkdir`, so the agent loads the modules that create it
@@ -977,9 +994,10 @@ Backs [D13](#d13-which-containers-get-the-simulated-surfaces),
 [D14](#d14-merging-simulated-entries-into-a-hostpath-sys) and
 [D17](#d17-gpu-procfs-for-static-go-readers).
 
-- In "ports" mode, a pod's `/sys/class/net/<port>` kept the kernel's live
-  attributes and gained a `device` link into the simulated tree, with a few
-  mounts plus one per port against 2 + 21 bind mounts per entry.
+- In "ports" mode, before `class/net` was merged, a pod's
+  `/sys/class/net/<port>` kept the kernel's live attributes and gained a
+  `device` link into the simulated tree, with a few mounts plus one per port
+  against 2 + 21 bind mounts per entry.
 - NFD kept all 53 host labels and added `pci-15b3.present` and
   `rdma.capable`; serving every hostPath `/sys` changed labels on GPU-only
   nodes.

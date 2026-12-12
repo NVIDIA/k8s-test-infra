@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  nvml-mock: a node daemon's merged `/sys` now covers `/sys/class/net` too, so there it is read-only (writes such as to `bonding_masters` fail with `EROFS`), a simulated port a DRA driver moved away stays listed, and a node link deleted and re-created while the daemon runs reads `stale file handle` there until it restarts.
+time: 2026-12-09T19:10:00Z
+custom:
+  Issue: "1569"
