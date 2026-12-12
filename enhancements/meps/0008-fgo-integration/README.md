@@ -1075,7 +1075,7 @@ POST /v1alpha1/racks/state:batchGet
 }
 ```
 
-The response has one entry per requested rack, in request order. Each entry describes the rack in the profile's declarative terms. `rack` holds the rack's name, UID and published generation, the profile's rack shape and the rack's identity. `node` and `software` are the profile's blocks. `nodes` lists the rack's slots as `SGPURack` stores them, each with its bound Node, the Node's assignment generation and its GPUs. A Node's state on the per-Node endpoint is the same document with only its slot. A rack has a GPU fabric only when its profile declares `gpuFabric`. A slot whose binding is being released lists only its Node, marked `releasing`. Two Nodes and one GPU are shown, and most hardware fields are left out:
+The response has one entry per requested rack, in request order. Each entry describes the rack in the profile's declarative terms. `rack` holds the rack's name, UID and published generation, the profile's rack shape and the rack's identity. `node` and `software` are the profile's blocks. `nodes` lists the rack's slots as `SGPURack` stores them, each with its bound Node, the Node's assignment generation and its GPUs. A Node's state on the per-Node endpoint is the same document with only its slot. A rack has a GPU fabric only when its profile declares `gpuFabric`. A slot whose binding is being released lists only its Node, marked `releasing`, at the assignment generation that the release gave the Node. That generation is above the binding's, so the data plane orders the release after the state that listed the Node's GPUs. Two Nodes and one GPU are shown, and most hardware fields are left out:
 
 ```json
 {
