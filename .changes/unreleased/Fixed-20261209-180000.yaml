@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  nvml-mock: when a scale-out port leaves the node, for example into a pod through a DRA driver, or comes back, the node agent changes the running lldpd's interfaces instead of restarting it, so the other ports keep their LLDP neighbors.
+time: 2026-12-09T18:00:00Z
+custom:
+  Issue: "1526"
