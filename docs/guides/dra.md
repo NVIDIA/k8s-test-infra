@@ -296,7 +296,8 @@ GB300 and VR trays no GPU shares a PCIe root with a NIC.
 
 dranet's container gets the merged `/sys` and Mokka's RDMA device files when
 it is created, and keeps them until it restarts. After any Mokka upgrade,
-such as switching `nics.configurations`, restart dranet once Mokka is ready;
+such as switching `nics.configurations`, restart dranet once
+`kubectl -n mokka rollout status ds/nvml-mock` returns;
 otherwise it keeps the NICs from before the upgrade and an empty
 `/dev/infiniband`, and its claims break. Restart it after uninstalling Mokka too, so it stops
 publishing the simulated NICs:
