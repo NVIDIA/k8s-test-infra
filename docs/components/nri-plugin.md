@@ -390,9 +390,9 @@ On a node that simulates RDMA devices, a container that would keep any of
 the node's RDMA device files gets no merged `/sys` and reads the node's own,
 as without Mokka, and the plugin logs a warning with the reason. That covers
 each case below where the bind is skipped, a hostPath of the node's whole
-`/dev` at `/dev`, and a privileged container whose spec lists the node's
-files outside a hostPath `/dev/infiniband`. dranet
-finds a device's name through the simulated function's `infiniband`
+`/dev` at `/dev`, a hostPath of one of the node's device files inside a
+`/dev/infiniband`, and a privileged container whose spec lists the node's
+files outside a hostPath `/dev/infiniband`. dranet finds a device's name through the simulated function's `infiniband`
 directory as well as the RDMA classes, so a merged `/sys` beside the node's
 files would pair a simulated `mlx5_0` with the node's own `uverbs0`.
 

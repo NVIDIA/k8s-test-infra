@@ -359,7 +359,8 @@ const nodeRDMADevices = "/dev/infiniband"
 // on a node whose RDMA devices don't come from its NIC slots or without a
 // staged directory, or with a device file in the spec the bind can't hold;
 // a hostPath of a parent, such as the node's /dev at /dev, that shows the
-// node's files at /dev/infiniband with no bind over it; or, for a privileged
+// node's files at /dev/infiniband with no bind over it; a hostPath of one of
+// the node's device files at or under a /dev/infiniband; or, for a privileged
 // container, the node's device files in its spec outside any hostPath
 // /dev/infiniband. mergeHostSys then serves no merged
 // /sys on a node that simulates RDMA devices. A container that has neither
@@ -385,24 +386,31 @@ const nodeRDMADevices = "/dev/infiniband"
 func rdmaDeviceFiles(cfg Config, container Container) ([]Mount, error) {
 	var dests []string
 	var parent string
+	var files []Mount
 	for _, m := range container.Mounts {
 		if m.Type != "bind" {
 			continue
 		}
 		source, dest := filepath.Clean(m.Source), filepath.Clean(m.Destination)
-		if source != nodeRDMADevices {
-			if showsNodeRDMADevices(source, dest) {
-				parent = source
+		switch {
+		case source == nodeRDMADevices:
+			if sharedWithNode(m) {
+				return nil, fmt.Errorf("%s is a mount shared with the node", dest)
 			}
-			continue
+			dests = append(dests, dest)
+		case under(source, nodeRDMADevices):
+			files = append(files, Mount{Source: source, Destination: dest})
+		case showsNodeRDMADevices(source, dest):
+			parent = source
 		}
-		if sharedWithNode(m) {
-			return nil, fmt.Errorf("%s is a mount shared with the node", dest)
-		}
-		dests = append(dests, dest)
 	}
 	if parent != "" && !slices.Contains(dests, nodeRDMADevices) {
 		return nil, fmt.Errorf("the node's %s shows its RDMA device files at %s", parent, nodeRDMADevices)
+	}
+	for _, f := range files {
+		if under(f.Destination, nodeRDMADevices) || slices.ContainsFunc(dests, func(dest string) bool { return under(f.Destination, dest) }) {
+			return nil, fmt.Errorf("the node's %s is bound at %s", f.Source, f.Destination)
+		}
 	}
 	if outside := devicesOutside(container.IncomingDevices, dests); len(outside) > 0 {
 		return nil, fmt.Errorf("the spec lists the node's RDMA device files outside a hostPath %s: %s", nodeRDMADevices, strings.Join(outside, ", "))
@@ -441,6 +449,11 @@ func showsNodeRDMADevices(source, dest string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../") && filepath.Join(dest, rel) == nodeRDMADevices
 }
 
+// under says whether path lies inside dir, not at dir itself.
+func under(path, dir string) bool {
+	return strings.HasPrefix(path, dir+"/")
+}
+
 // devicesOutside returns the devices under the node's /dev/infiniband that
 // lie under none of dests: a privileged container gets them as the node's
 // own files.
@@ -448,10 +461,10 @@ func devicesOutside(devices []RuntimeDevice, dests []string) []string {
 	var outside []string
 	for _, d := range devices {
 		path := filepath.Clean(d.Path)
-		if !strings.HasPrefix(path, nodeRDMADevices+"/") {
+		if !under(path, nodeRDMADevices) {
 			continue
 		}
-		if !slices.ContainsFunc(dests, func(dest string) bool { return strings.HasPrefix(path, dest+"/") }) {
+		if !slices.ContainsFunc(dests, func(dest string) bool { return under(path, dest) }) {
 			outside = append(outside, path)
 		}
 	}

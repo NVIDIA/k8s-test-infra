@@ -942,6 +942,10 @@ func TestNoMergedSysWhereTheContainerKeepsTheNodesRDMADeviceFiles(t *testing.T) 
 		_, bound, devices = served(t, cfg, privileged)
 		require.True(t, bound, "a node file the simulation has is covered by the bind")
 		require.True(t, devices)
+		_, bound, devices = served(t, cfg, rdmaDaemon(hostDevIB,
+			Mount{Source: "/dev/infiniband/uverbs0", Destination: "/host/uverbs0", Type: "bind", Options: []string{"rbind", "rslave"}}))
+		require.True(t, bound, "a node device file outside /dev/infiniband is not where a consumer looks")
+		require.True(t, devices)
 	})
 
 	skipped := map[string]func(t *testing.T, cfg Config, files string) Container{
@@ -974,6 +978,16 @@ func TestNoMergedSysWhereTheContainerKeepsTheNodesRDMADeviceFiles(t *testing.T) 
 		},
 		"the node's /dev at /dev": func(t *testing.T, _ Config, _ string) Container {
 			return rdmaDaemon(Mount{Source: "/dev", Destination: "/dev", Type: "bind", Options: []string{"rbind", "rslave"}})
+		},
+		"a hostPath of one of the node's device files": func(t *testing.T, _ Config, _ string) Container {
+			return rdmaDaemon(Mount{Source: "/dev/infiniband/uverbs0", Destination: "/dev/infiniband/uverbs0", Type: "bind", Options: []string{"rbind", "rslave"}})
+		},
+		"a node device file over the bind": func(t *testing.T, _ Config, _ string) Container {
+			return rdmaDaemon(hostDevIB, Mount{Source: "/dev/infiniband/uverbs0/", Destination: "/dev/infiniband/uverbs0", Type: "bind", Options: []string{"rbind", "rslave"}})
+		},
+		"a node device file under a bind elsewhere": func(t *testing.T, _ Config, _ string) Container {
+			return rdmaDaemon(Mount{Source: "/dev/infiniband", Destination: "/host/dev/infiniband", Type: "bind", Options: []string{"rbind", "rslave"}},
+				Mount{Source: "/dev/infiniband/uverbs0", Destination: "/host/dev/infiniband/uverbs0", Type: "bind", Options: []string{"rbind", "rslave"}})
 		},
 		"a privileged container without the hostPath": func(t *testing.T, _ Config, _ string) Container {
 			c := rdmaDaemon()
