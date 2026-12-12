@@ -853,3 +853,193 @@ func TestPrivilegedContainersGetPlaceholdersForTheNodesOwnRDMADeviceFiles(t *tes
 	cfg.RDMAPlaceholders = nil
 	require.False(t, served(cfg), "without an agent to ask, the container keeps the node's files")
 }
+
+// hostDevIB is a hostPath volume of the node's /dev/infiniband, as dranet's
+// chart mounts it.
+var hostDevIB = Mount{Source: "/dev/infiniband", Destination: "/dev/infiniband", Type: "bind", Options: []string{"rbind", "rslave", "rw"}}
+
+// rdmaClassNode is a node on its NIC slots that stages the RDMA device files
+// and simulates an RDMA device in each class. It has infiniband and
+// infiniband_verbs but no infiniband_mad, so the layer's MAD class also
+// brings the overlay of /sys/class as a whole. It returns the staged files'
+// directory.
+func rdmaClassNode(t *testing.T) (Config, string) {
+	t.Helper()
+	cfg := mergedSysConfig(t)
+	nodeClass(t, cfg, syslayer.ClassInfinibandRelPath, syslayer.ClassInfinibandVerbsRelPath, "net")
+	simulatedClass(t, cfg, syslayer.ClassInfinibandRelPath, "mlx5_0", "../../devices/pci0003:00/0003:03:00.0/infiniband/mlx5_0")
+	simulatedClass(t, cfg, syslayer.ClassInfinibandVerbsRelPath, "uverbs0", "../../devices/pci0003:00/0003:03:00.0/infiniband_verbs/uverbs0")
+	simulatedClass(t, cfg, syslayer.ClassInfinibandMADRelPath, "umad0", "../../devices/pci0003:00/0003:03:00.0/infiniband_mad/umad0")
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.HostOverlayPath, ibroot.File), []byte(ibroot.NICSlots+"\n"), 0o644))
+	files := filepath.Join(cfg.HostOverlayPath, ibroot.DevRelPath)
+	require.NoError(t, os.MkdirAll(files, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(files, "uverbs0"), nil, 0o644))
+	return cfg, files
+}
+
+// rdmaDaemon is a selected dranet container with a hostPath /sys and mounts.
+func rdmaDaemon(mounts ...Mount) Container {
+	return Container{Namespace: "dranet", Mounts: append([]Mount{hostSys}, mounts...),
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+}
+
+// On a node that simulates RDMA devices, a container that would keep any of
+// the node's RDMA device files gets no merged /sys at all. dranet finds a
+// device's name through the simulated function's infiniband directory or
+// the RDMA classes, then hands a pod rdma_cm and the files the node's class
+// entries name, so with the node's files a simulated mlx5_0 would resolve to
+// a cloud VM's own mlx5_0 and uverbs0. Each way the container keeps the
+// node's files counts: a device file the bind can't hold, a node without
+// staged files or whose RDMA devices don't come from its NIC slots, a mount
+// shared with the node, the node's whole /dev at /dev, and the node's files
+// in a privileged container's spec outside any hostPath /dev/infiniband. An unprivileged container
+// without a hostPath /dev/infiniband sees none of the node's files and keeps
+// the merged /sys.
+func TestNoMergedSysWhereTheContainerKeepsTheNodesRDMADeviceFiles(t *testing.T) {
+	t.Parallel()
+	// served returns the RDMA class mounts the container gets, whether it
+	// gets the device-file bind, and whether it gets the merged devices.
+	served := func(t *testing.T, cfg Config, container Container) (classes []string, bound, devices bool) {
+		t.Helper()
+		adjustment, ok := Adjust(cfg, container)
+		require.True(t, ok)
+		for _, m := range adjustment.Mounts {
+			switch {
+			case m.Destination == "/host/sys/class" || strings.HasPrefix(m.Destination, "/host/sys/class/infiniband"):
+				classes = append(classes, m.Destination)
+			case m.Destination == "/dev/infiniband":
+				bound = true
+			case m.Destination == "/host/sys/devices":
+				devices = true
+			}
+		}
+		return classes, bound, devices
+	}
+	allClasses := []string{"/host/sys/class", "/host/sys/class/infiniband", "/host/sys/class/infiniband_verbs"}
+	nodeUverbs := RuntimeDevice{Path: "/dev/infiniband/uverbs0", Type: "c", Major: 231, Minor: 192}
+
+	t.Run("bound", func(t *testing.T) {
+		t.Parallel()
+		cfg, _ := rdmaClassNode(t)
+		classes, bound, devices := served(t, cfg, rdmaDaemon(hostDevIB))
+		require.True(t, bound)
+		require.True(t, devices)
+		require.Equal(t, allClasses, classes, "with the simulated files, the merged /sys")
+		classes, _, devices = served(t, cfg, rdmaDaemon(
+			Mount{Source: "/dev", Destination: "/host/dev", Type: "bind", Options: []string{"rbind", "rslave"}},
+			Mount{Source: "/", Destination: "/host/root", Type: "bind", Options: []string{"rbind", "rslave"}}))
+		require.True(t, devices, "the node's /dev elsewhere leaves /dev/infiniband the container's")
+		require.Equal(t, allClasses, classes)
+		_, bound, devices = served(t, cfg, rdmaDaemon(Mount{Source: "/dev", Destination: "/dev", Type: "bind", Options: []string{"rbind", "rslave"}}, hostDevIB))
+		require.True(t, bound, "a bind over /dev/infiniband covers the node's /dev below it")
+		require.True(t, devices)
+		classes, bound, devices = served(t, cfg, rdmaDaemon())
+		require.False(t, bound)
+		require.True(t, devices)
+		require.Equal(t, allClasses, classes, "no hostPath /dev/infiniband and no device in the spec: no node file to pair with")
+		privileged := rdmaDaemon(hostDevIB)
+		privileged.IncomingDevices = []RuntimeDevice{nodeUverbs}
+		_, bound, devices = served(t, cfg, privileged)
+		require.True(t, bound, "a node file the simulation has is covered by the bind")
+		require.True(t, devices)
+		_, bound, devices = served(t, cfg, rdmaDaemon(hostDevIB,
+			Mount{Source: "/dev/infiniband/uverbs0", Destination: "/host/uverbs0", Type: "bind", Options: []string{"rbind", "rslave"}}))
+		require.True(t, bound, "a node device file outside /dev/infiniband is not where a consumer looks")
+		require.True(t, devices)
+	})
+
+	skipped := map[string]func(t *testing.T, cfg Config, files string) Container{
+		"a device file the bind lacks": func(_ *testing.T, cfg Config, _ string) Container {
+			c := rdmaDaemon(hostDevIB)
+			c.IncomingDevices = []RuntimeDevice{{Path: "/dev/infiniband/umad1", Type: "c", Major: 231, Minor: 1}}
+			return c
+		},
+		"no staged files": func(t *testing.T, _ Config, files string) Container {
+			require.NoError(t, os.RemoveAll(files))
+			return rdmaDaemon(hostDevIB)
+		},
+		"staged files not a directory": func(t *testing.T, _ Config, files string) Container {
+			require.NoError(t, os.RemoveAll(files))
+			require.NoError(t, os.WriteFile(files, nil, 0o644))
+			return rdmaDaemon(hostDevIB)
+		},
+		"a legacy RDMA source": func(t *testing.T, cfg Config, _ string) Container {
+			require.NoError(t, os.WriteFile(filepath.Join(cfg.HostOverlayPath, ibroot.File), []byte(ibroot.Legacy+"\n"), 0o644))
+			return rdmaDaemon(hostDevIB)
+		},
+		"a mount shared with the node": func(_ *testing.T, _ Config, _ string) Container {
+			shared := hostDevIB
+			shared.Options = []string{"rbind", "rshared"}
+			return rdmaDaemon(shared)
+		},
+		"one of two mounts shared with the node": func(_ *testing.T, _ Config, _ string) Container {
+			shared := Mount{Source: "/dev/infiniband", Destination: "/host/dev/infiniband", Type: "bind", Options: []string{"rbind", "rshared"}}
+			return rdmaDaemon(hostDevIB, shared)
+		},
+		"the node's /dev at /dev": func(_ *testing.T, _ Config, _ string) Container {
+			return rdmaDaemon(Mount{Source: "/dev", Destination: "/dev", Type: "bind", Options: []string{"rbind", "rslave"}})
+		},
+		"a hostPath of one of the node's device files": func(_ *testing.T, _ Config, _ string) Container {
+			return rdmaDaemon(Mount{Source: "/dev/infiniband/uverbs0", Destination: "/dev/infiniband/uverbs0", Type: "bind", Options: []string{"rbind", "rslave"}})
+		},
+		"a node device file over the bind": func(_ *testing.T, _ Config, _ string) Container {
+			return rdmaDaemon(hostDevIB, Mount{Source: "/dev/infiniband/uverbs0/", Destination: "/dev/infiniband/uverbs0", Type: "bind", Options: []string{"rbind", "rslave"}})
+		},
+		"a node device file under a bind elsewhere": func(_ *testing.T, _ Config, _ string) Container {
+			return rdmaDaemon(Mount{Source: "/dev/infiniband", Destination: "/host/dev/infiniband", Type: "bind", Options: []string{"rbind", "rslave"}},
+				Mount{Source: "/dev/infiniband/uverbs0", Destination: "/host/dev/infiniband/uverbs0", Type: "bind", Options: []string{"rbind", "rslave"}})
+		},
+		"a privileged container without the hostPath": func(_ *testing.T, _ Config, _ string) Container {
+			c := rdmaDaemon()
+			c.IncomingDevices = []RuntimeDevice{nodeUverbs}
+			return c
+		},
+		"a privileged container with the hostPath elsewhere": func(_ *testing.T, _ Config, _ string) Container {
+			c := rdmaDaemon(Mount{Source: "/dev/infiniband", Destination: "/host/dev/infiniband", Type: "bind", Options: []string{"rbind", "rslave"}})
+			c.IncomingDevices = []RuntimeDevice{nodeUverbs}
+			return c
+		},
+	}
+	for name, skip := range skipped {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg, files := rdmaClassNode(t)
+			classes, bound, devices := served(t, cfg, skip(t, cfg, files))
+			require.False(t, bound, "the container keeps the node's device files")
+			require.Empty(t, classes, "so it keeps the node's RDMA classes")
+			require.False(t, devices, "and the node's whole /sys, where the simulated functions list their RDMA devices too")
+		})
+	}
+
+	t.Run("a node simulating no RDMA device", func(t *testing.T) {
+		t.Parallel()
+		cfg := mergedSysConfig(t)
+		c := rdmaDaemon(hostDevIB)
+		c.IncomingDevices = []RuntimeDevice{nodeUverbs}
+		_, bound, devices := served(t, cfg, c)
+		require.False(t, bound)
+		require.True(t, devices, "no simulated RDMA device to pair with the node's files")
+	})
+}
+
+// A container that keeps the node's /sys for its RDMA device files is
+// reported with a warning naming why. One on a node that simulates no RDMA
+// device keeps the merged /sys and gets none. Not parallel: the recorder
+// replaces the global logger.
+func TestAWarningNamesWhyTheContainerKeepsTheNodesSys(t *testing.T) {
+	cfg, files := rdmaClassNode(t)
+	require.NoError(t, os.RemoveAll(files))
+	recorder := captureWarnings(t)
+	_, ok := Adjust(cfg, rdmaDaemon(hostDevIB))
+	require.True(t, ok)
+	got := recorder.captured()
+	require.Len(t, got, 1)
+	require.Contains(t, got[0].Message, "it reads the node's /sys")
+	require.Contains(t, got[0].Attrs["error"], "this node has no staged RDMA device files")
+	require.Equal(t, "dranet", got[0].Attrs["namespace"])
+
+	legacy := mergedSysConfig(t)
+	_, ok = Adjust(legacy, rdmaDaemon(hostDevIB))
+	require.True(t, ok)
+	require.Len(t, recorder.captured(), 1, "no simulated RDMA device, no warning")
+}

@@ -97,7 +97,9 @@ loads `ib_core`, `ib_uverbs` and `ib_umad` for this and leaves them loaded;
 `nodeAgent.rdmaModules.load=false` turns that off. Docker Desktop cannot load
 them, so there the NRI plugin stacks the simulated classes over the pod's
 `/sys/class` as a whole and binds the node's own classes back. See
-[the merged `/sys`](components/nri-plugin.md#the-merged-sys).
+[the merged `/sys`](components/nri-plugin.md#the-merged-sys). A daemon that
+would keep any of the node's own RDMA device files reads the node's `/sys`
+instead (see [RDMA device files](components/nri-plugin.md#rdma-device-files)).
 
 Restart those node daemons after a node agent restart or a chart upgrade,
 which re-create the simulated network ports: until then they see the ports

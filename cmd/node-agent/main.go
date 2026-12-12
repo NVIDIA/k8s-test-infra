@@ -408,11 +408,12 @@ const rdmaPlaceholdersComponent = "rdma-placeholders"
 
 // servePlaceholders serves the NRI plugin's placeholder requests on addr
 // until ctx is done. It fails open: without the listener, a privileged RDMA
-// daemon keeps the node's own device files and the rest of the node is
-// served, so a failure is logged and reported on board, not returned.
+// daemon whose spec lists a device file the simulation lacks keeps the
+// node's own /sys and device files, and the rest of the node is served, so
+// a failure is logged and reported on board, not returned.
 func servePlaceholders(ctx context.Context, addr string, makePlaceholders func([]string) error, board *health.Board) {
 	if err := rdmadev.ServePlaceholders(ctx, addr, makePlaceholders); err != nil {
-		zap.L().Warn("not serving RDMA placeholders; privileged RDMA daemons keep the node's own device files", zap.Error(err))
+		zap.L().Warn("not serving RDMA placeholders; privileged RDMA daemons may keep the node's own /sys and device files", zap.Error(err))
 		board.Set(rdmaPlaceholdersComponent, health.Unhealthy("%v", err))
 	}
 }
