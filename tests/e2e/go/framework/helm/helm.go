@@ -37,6 +37,9 @@ type Release struct {
 	Set             map[string]string
 	Wait            bool
 	Timeout         time.Duration
+	// ResetValues upgrades with the chart's defaults and the values given
+	// only, dropping the release's earlier values.
+	ResetValues bool
 }
 
 var (
@@ -92,6 +95,9 @@ func (c *Client) run(ctx context.Context, verb string, rel Release, extra ...str
 	}
 	if rel.ReuseValues {
 		args = append(args, "--reuse-values")
+	}
+	if rel.ResetValues {
+		args = append(args, "--reset-values")
 	}
 	for _, vf := range rel.ValuesFiles {
 		args = append(args, "-f", vf)

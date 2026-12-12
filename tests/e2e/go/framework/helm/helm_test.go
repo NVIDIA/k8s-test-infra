@@ -7,6 +7,7 @@ package helm
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -123,4 +124,22 @@ func TestUserValuesReadsTheReleaseValuesAsYAML(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"get", "values", "nvml-mock", "--output", "yaml"}, args,
 		"no namespace flag without a namespace")
+}
+
+func TestRunResetsValuesOnlyWhenRequested(t *testing.T) {
+	for _, reset := range []bool{true, false} {
+		oldRunCommand := runCommand
+		var args []string
+		runCommand = func(_ context.Context, _ string, a ...string) (runner.Result, error) {
+			args = a
+			return runner.Result{}, nil
+		}
+		err := New("kind-nvml-mock-e2e").UpgradeInstall(t.Context(), Release{
+			Name: "nvml-mock", Chart: "./chart", ResetValues: reset, ValuesFiles: []string{"v.json"},
+		})
+		runCommand = oldRunCommand
+		require.NoError(t, err)
+		require.Equal(t, reset, slices.Contains(args, "--reset-values"), "ResetValues %v: %#v", reset, args)
+		require.NotContains(t, args, "--reuse-values")
+	}
 }

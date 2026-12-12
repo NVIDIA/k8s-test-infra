@@ -69,6 +69,23 @@ tests:
           path: data["config.yaml"]
           pattern: '(?m)^    name: cx8-c8280z$'
 
+  - it: should run vrnvl72's ConnectX-9 NICs on InfiniBand with ib_umad and ib_ipoib
+    set:
+      gpu:
+        profile: vrnvl72
+      nics:
+        configurations:
+          - slots: [nic0, nic1, nic2, nic3, nic4, nic5, nic6, nic7]
+            configuration: ib-xdr-4plane
+        rdma: {umad: true, ipoib: true}
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^nic_configurations:\n- configuration: ib-xdr-4plane\n  slots:\n  - nic0'
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^software:\n  rdma:\n    ipoib: true\n    umad: true$'
+
   - it: should fail on a slot naming an unknown NIC profile, listing the available ones
     set:
       nics:

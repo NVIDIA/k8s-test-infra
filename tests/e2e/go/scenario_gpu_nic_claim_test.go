@@ -107,6 +107,9 @@ var _ = Describe("GPU and nearest NIC in one DRA claim", Label("gpu-nic"), Order
 		h       *harness.Harness
 		profile string
 		node    cluster.Node
+		// values are the nvml-mock release's user values as the scenario
+		// found them, which each leg starts from and the cleanup restores.
+		values []byte
 	)
 
 	BeforeAll(func(ctx SpecContext) {
@@ -117,7 +120,7 @@ var _ = Describe("GPU and nearest NIC in one DRA claim", Label("gpu-nic"), Order
 		profiles := config.SelectedProfileNames()
 		Expect(profiles).To(HaveLen(1), "the scenario checks the profile the cluster runs; set E2E_PROFILES to it")
 		profile = profiles[0]
-		if _, ok := gpuNICConfigurations[profile]; !ok {
+		if _, ok := gpuNICLegValues[profile]; !ok {
 			Skip(fmt.Sprintf("profile %s has no NIC slots; run gb300 or vrnvl72", profile))
 		}
 		assertions.WaitDaemonSetReady(ctx, h.Kube, nvmlMockNamespace, "nvml-mock", config.ReadyTimeout(), config.PollInterval())
@@ -126,12 +129,11 @@ var _ = Describe("GPU and nearest NIC in one DRA claim", Label("gpu-nic"), Order
 		node = gpuNICNode(ctx, h)
 		AddReportEntry("node", fmt.Sprintf("%s (%s)", node.Name, profile))
 
-		values, err := h.Helm.UserValues(ctx, "nvml-mock", nvmlMockNamespace)
+		var err error
+		values, err = h.Helm.UserValues(ctx, "nvml-mock", nvmlMockNamespace)
 		Expect(err).NotTo(HaveOccurred(), "read the values of the nvml-mock release")
-		orig, err := nicConfigurationsOf(values)
-		Expect(err).NotTo(HaveOccurred(), "read nics.configurations of the nvml-mock release")
 		DeferCleanup(func(ctx SpecContext) {
-			setNICConfigurations(ctx, h, orig)
+			setNICValues(ctx, h, values, nil)
 		})
 
 		// Registered first, so an install that fails after Helm made the
@@ -175,12 +177,12 @@ var _ = Describe("GPU and nearest NIC in one DRA claim", Label("gpu-nic"), Order
 			}
 
 			BeforeAll(func(ctx SpecContext) {
-				choices, ok := gpuNICConfigurations[profile][leg.Name]
+				legValues, ok := gpuNICLegValues[profile][leg.Name]
 				if !ok {
 					Skip(fmt.Sprintf("profile %s's NIC profiles declare no configuration whose ports run %s", profile, leg.Technology))
 				}
 				By("running " + profile + "'s NICs on " + leg.Name)
-				setNICConfigurations(ctx, h, choices)
+				setNICValues(ctx, h, values, &legValues)
 				waitOnNode(ctx, node.Container, nriSysLayerReady, "the node agent never served the merged /sys")
 				// dranet's container gets the merged /sys, and the RDMA device
 				// files, as it is created: after any Mokka rollout it must be
@@ -242,7 +244,7 @@ var _ = Describe("GPU and nearest NIC in one DRA claim", Label("gpu-nic"), Order
 				Expect(gpuNUMA).To(Equal(pin), "the GPU request selects NUMA node %d", pin)
 
 				requireOneGPU(ctx, h, ref, a.GPU)
-				requireRDMAFilesOf(ctx, h, ref, node.Container, a.NIC.StringAttribute(dranetDriver+"/rdmaDevice"))
+				requireRDMAFilesOf(ctx, h, ref, node.Container, a.NIC.StringAttribute(dranetDriver+"/rdmaDevice"), leg.Technology)
 				if leg.Name != "ib" {
 					requirePortInPod(ctx, h, ref, node, a.NIC, nics)
 				}
@@ -336,30 +338,37 @@ func installDranet(ctx context.Context, h *harness.Harness) {
 	assertions.WaitDaemonSetReady(ctx, h.Kube, dranetNamespace, dranetDaemonSet, config.ReadyTimeout(), config.PollInterval())
 }
 
-// setNICConfigurations sets nics.configurations of the nvml-mock release,
-// keeping its other values, and waits for the rollout. Helm leaves the
-// DaemonSet alone when the value doesn't change.
-func setNICConfigurations(ctx context.Context, h *harness.Harness, choices []v1alpha1.NICConfigurationChoice) {
+// setNICValues upgrades the nvml-mock release to orig, its user values as
+// the scenario found them, with leg's NIC values over them (none for nil),
+// and waits for the rollout. The upgrade resets the release's values rather
+// than reusing them, so nothing a leg set outlives it. Helm leaves the
+// DaemonSet alone when the values don't change it.
+func setNICValues(ctx context.Context, h *harness.Harness, orig []byte, leg *nicValues) {
 	GinkgoHelper()
-	data, err := nicConfigurationValues(choices)
-	Expect(err).NotTo(HaveOccurred(), "encode nics.configurations")
+	data, err := releaseValuesFor(orig, leg)
+	Expect(err).NotTo(HaveOccurred(), "build the values of nvml-mock")
 	// Not GinkgoT().TempDir(): this also runs as a cleanup, which can't
 	// register one.
 	dir, err := os.MkdirTemp("", "gpu-nic-")
 	Expect(err).NotTo(HaveOccurred())
 	defer func() { _ = os.RemoveAll(dir) }()
-	values := filepath.Join(dir, "nics.values.json")
+	values := filepath.Join(dir, "nvml-mock.values.json")
 	Expect(os.WriteFile(values, data, 0o600)).To(Succeed())
 	Expect(h.Helm.UpgradeInstall(ctx, helm.Release{
 		Name:        "nvml-mock",
 		Chart:       chartDir(),
 		Namespace:   nvmlMockNamespace,
 		HideOutput:  true,
-		ReuseValues: true,
+		ResetValues: true,
 		ValuesFiles: []string{values},
 		Wait:        true,
 		Timeout:     config.HelmTimeout(),
-	})).To(Succeed(), "set nics.configurations of nvml-mock to %s", data)
+	})).To(Succeed(), "set the NIC values of nvml-mock: %s", data)
+	got, err := h.Helm.UserValues(ctx, "nvml-mock", nvmlMockNamespace)
+	Expect(err).NotTo(HaveOccurred(), "read the values of the nvml-mock release")
+	same, err := sameValues(got, data)
+	Expect(err).NotTo(HaveOccurred(), "compare the values of the nvml-mock release")
+	Expect(same).To(BeTrue(), "the values of nvml-mock after the upgrade, which must keep nothing an earlier leg set:\n%s\nwant:\n%s", got, data)
 	assertions.WaitDaemonSetReady(ctx, h.Kube, nvmlMockNamespace, "nvml-mock", config.ReadyTimeout(), config.PollInterval())
 }
 
@@ -491,7 +500,7 @@ func requireOneGPU(ctx context.Context, h *harness.Harness, ref kube.PodRef, gpu
 // requireRDMAFilesOf checks the pod's /dev/infiniband holds the device files
 // of the RDMA device ibdev and rdma_cm, numbered as the node renders them,
 // and nothing else.
-func requireRDMAFilesOf(ctx context.Context, h *harness.Harness, ref kube.PodRef, container, ibdev string) {
+func requireRDMAFilesOf(ctx context.Context, h *harness.Harness, ref kube.PodRef, container, ibdev string, technology v1alpha1.NICTechnology) {
 	GinkgoHelper()
 	Expect(ibdev).NotTo(BeEmpty(), "the claimed NIC publishes no rdmaDevice")
 	res, err := runner.Run(ctx, "docker", "exec", container, "sh", "-c", rdmaFilesScript(renderedClassDir, ibdev))
@@ -499,9 +508,19 @@ func requireRDMAFilesOf(ctx context.Context, h *harness.Harness, ref kube.PodRef
 	rendered := strings.TrimSpace(res.Stdout)
 	// Without this, a renderer that lost the device's ibdev files would leave
 	// rdma_cm alone on both sides, and the check would pass.
-	Expect(rendered).To(MatchRegexp(`(?m)^uverbs\d+ `+strconv.Itoa(rdmadev.Major)+`:\d+$`), "%s on %s renders no uverbs entry", ibdev, container)
+	major := strconv.Itoa(rdmadev.Major)
+	Expect(rendered).To(MatchRegexp(`(?m)^uverbs\d+ `+major+`:\d+$`), "%s on %s renders no uverbs entry", ibdev, container)
+	if technology == v1alpha1.NICTechnologyIB {
+		// The node runs the leg's configuration and RDMA software, not the
+		// Ethernet one at the same addresses.
+		res, err := runner.Run(ctx, "docker", "exec", container, "cat", renderedClassDir+"/infiniband/"+ibdev+"/ports/1/link_layer")
+		Expect(err).NotTo(HaveOccurred(), "read the link layer of %s on %s: %s", ibdev, container, res.Combined())
+		Expect(strings.TrimSpace(res.Stdout)).To(Equal("InfiniBand"), "link layer of %s on %s", ibdev, container)
+		Expect(rendered).To(MatchRegexp(`(?m)^umad\d+ `+major+`:\d+$`), "%s on %s renders no umad entry", ibdev, container)
+		Expect(rendered).To(MatchRegexp(`(?m)^issm\d+ `+major+`:\d+$`), "%s on %s renders no issm entry", ibdev, container)
+	}
 	for _, line := range strings.Split(rendered, "\n") {
-		Expect(line).To(MatchRegexp(`^(uverbs|umad|issm)\d+ `+strconv.Itoa(rdmadev.Major)+`:\d+$`), "rendered RDMA entry of %s on %s", ibdev, container)
+		Expect(line).To(MatchRegexp(`^(uverbs|umad|issm)\d+ `+major+`:\d+$`), "rendered RDMA entry of %s on %s", ibdev, container)
 	}
 	want := sortedLines(rendered + "\nrdma_cm " + rdmadev.RDMACM.String())
 

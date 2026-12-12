@@ -262,6 +262,86 @@ func TestConformance(t *testing.T) {
 	}
 }
 
+// awaitingCapture are the configurations of shipped NIC profiles that no
+// capture shows yet, as profile/configuration, with the issue that tracks
+// the capture. Their profiles record where each value comes from instead. A
+// capture of one becomes a fixture, and its entry goes.
+var awaitingCapture = map[string]string{
+	"cx9-vr/ib-xdr-4plane": "#1583: no VR NVL72 tray captured on InfiniBand",
+}
+
+// TestEveryConfigurationIsCaptured checks that a fixture runs every
+// configuration of every shipped NIC profile, so TestConformance compares it
+// with a capture, except those awaiting one.
+func TestEveryConfigurationIsCaptured(t *testing.T) {
+	t.Parallel()
+	uncaptured, stale := captureGaps(fixtureConfigurations(t), shippedConfigurations(t), awaitingCapture)
+	require.Empty(t, uncaptured, "configurations no fixture runs: add a fixture of a capture, or list them in awaitingCapture")
+	require.Empty(t, stale, "awaitingCapture entries a fixture runs or no shipped profile has")
+}
+
+func TestCaptureGaps(t *testing.T) {
+	t.Parallel()
+	run := map[string]bool{"a/x": true, "b/y": true}
+	shipped := map[string]bool{"a/x": true, "b/y": true, "c/z": true, "d/w": true}
+	uncaptured, stale := captureGaps(run, shipped, map[string]string{"d/w": "", "b/y": "", "e/v": ""})
+	require.Equal(t, []string{"c/z"}, uncaptured, "shipped, run by no fixture, not awaiting a capture")
+	require.Equal(t, []string{"b/y", "e/v"}, stale, "awaiting, but a fixture runs it or no profile ships it")
+}
+
+// captureGaps compares the configurations fixtures run with the shipped ones,
+// as profile/configuration: uncaptured are shipped ones no fixture runs and
+// awaiting doesn't list, stale are awaiting entries a fixture runs or no
+// profile ships. Both are sorted.
+func captureGaps(run, shipped map[string]bool, awaiting map[string]string) (uncaptured, stale []string) {
+	for key := range shipped {
+		if _, ok := awaiting[key]; !run[key] && !ok {
+			uncaptured = append(uncaptured, key)
+		}
+	}
+	for key := range awaiting {
+		if run[key] || !shipped[key] {
+			stale = append(stale, key)
+		}
+	}
+	sort.Strings(uncaptured)
+	sort.Strings(stale)
+	return uncaptured, stale
+}
+
+// fixtureConfigurations are the configurations the fixtures run, as
+// profile/configuration.
+func fixtureConfigurations(t *testing.T) map[string]bool {
+	t.Helper()
+	run := map[string]bool{}
+	for _, fx := range fixtures {
+		for _, in := range resolve(t, load(t, fx)).Instances {
+			run[in.Profile+"/"+in.Configuration] = true
+		}
+	}
+	return run
+}
+
+// shippedConfigurations are the configurations of the chart's NIC profiles,
+// as profile/configuration.
+func shippedConfigurations(t *testing.T) map[string]bool {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(chartNICs, "*.yaml"))
+	require.NoError(t, err)
+	require.NotEmpty(t, paths, "no NIC profile in %s", chartNICs)
+	shipped := map[string]bool{}
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		p, err := declaration.DecodeProfile(data)
+		require.NoError(t, err, path)
+		for _, c := range p.Spec.Configurations {
+			shipped[p.Name+"/"+c.Name] = true
+		}
+	}
+	return shipped
+}
+
 func counts(m map[string]int) string {
 	var out []string
 	for k, v := range m {

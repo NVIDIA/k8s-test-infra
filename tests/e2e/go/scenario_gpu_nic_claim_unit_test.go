@@ -7,6 +7,7 @@ package e2e
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcidomain"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/source"
 	"github.com/NVIDIA/k8s-test-infra/internal/nic/declaration"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/kube"
@@ -236,22 +238,120 @@ func TestGPUNICPortsAway(t *testing.T) {
 	}
 }
 
-func TestGPUNICConfigurationValuesRoundTrip(t *testing.T) {
+func TestGPUNICLegValuesStartFromTheRelease(t *testing.T) {
 	t.Parallel()
-	data, err := nicConfigurationValues(nil)
-	require.NoError(t, err)
-	require.JSONEq(t, `{"nics":{"configurations":[]}}`, string(data), "nil clears the choices rather than keeping them")
+	const release = "gpu:\n  profile: vrnvl72\nnics:\n  rdma: {umadMode: \"666\"}\n  configurations: [{slots: [nic0], configuration: eth-1x200}]\n"
+	decode := func(data []byte, err error) map[string]any {
+		t.Helper()
+		require.NoError(t, err)
+		var v map[string]any
+		require.NoError(t, json.Unmarshal(data, &v))
+		return v
+	}
 
-	choices := gpuNICConfigurations["gb300"]["eth"]
-	data, err = nicConfigurationValues(choices)
-	require.NoError(t, err)
-	got, err := nicConfigurationsOf(data)
-	require.NoError(t, err)
-	require.Equal(t, choices, got)
+	ib := gpuNICLegValues["vrnvl72"]["ib"]
+	got := decode(releaseValuesFor([]byte(release), &ib))
+	require.Equal(t, map[string]any{"profile": "vrnvl72"}, got["gpu"], "the release's other values stay")
+	nics := got["nics"].(map[string]any)
+	require.Equal(t, map[string]any{"umadMode": "666", "umad": true, "ipoib": true}, nics["rdma"],
+		"the leg's RDMA software merges over the release's")
+	require.Len(t, nics["configurations"], 1)
+	require.Equal(t, "ib-xdr-4plane", nics["configurations"].([]any)[0].(map[string]any)["configuration"])
 
-	got, err = nicConfigurationsOf([]byte("gpu:\n  profile: gb300\n"))
+	eth := gpuNICLegValues["vrnvl72"]["eth"]
+	got = decode(releaseValuesFor([]byte(release), &eth))
+	nics = got["nics"].(map[string]any)
+	require.NotContains(t, nics, "configurations", "a leg without choices runs the defaults")
+	require.Equal(t, map[string]any{"umadMode": "666"}, nics["rdma"], "an earlier leg's RDMA software goes")
+
+	got = decode(releaseValuesFor([]byte(release), nil))
+	want := map[string]any{}
+	require.NoError(t, yaml.Unmarshal([]byte(release), &want))
+	require.Equal(t, want, got, "no leg gives the release's values back")
+
+	for _, release := range []string{"", "null\n"} {
+		require.Equal(t, map[string]any{}, decode(releaseValuesFor([]byte(release), nil)), "%q", release)
+		got = decode(releaseValuesFor([]byte(release), &ib))
+		require.Equal(t, map[string]any{"umad": true, "ipoib": true}, got["nics"].(map[string]any)["rdma"], "%q", release)
+	}
+	_, err := releaseValuesFor([]byte("nics: [1]\n"), &eth)
+	require.Error(t, err)
+}
+
+// TestGPUNICLegValuesMatchWhatHelmReturns checks the comparison the scenario
+// makes after each upgrade: helm get values returns the values it was given
+// as YAML with sorted keys, which must match them, and a leaked value must
+// not.
+func TestGPUNICLegValuesMatchWhatHelmReturns(t *testing.T) {
+	t.Parallel()
+	ib := gpuNICLegValues["vrnvl72"]["ib"]
+	data, err := releaseValuesFor([]byte("gpu:\n  profile: vrnvl72\n"), &ib)
 	require.NoError(t, err)
-	require.Empty(t, got)
+	// As helm get values --output yaml prints them: keys sorted.
+	const returned = "gpu:\n  profile: vrnvl72\nnics:\n  configurations:\n  - configuration: ib-xdr-4plane\n    slots: [nic0, nic1, nic2, nic3, nic4, nic5, nic6, nic7]\n  rdma:\n    ipoib: true\n    umad: true\n"
+	same, err := sameValues([]byte(returned), data)
+	require.NoError(t, err)
+	require.True(t, same, "%s", data)
+
+	same, err = sameValues([]byte(returned+"    umadMode: \"666\"\n"), data)
+	require.NoError(t, err)
+	require.False(t, same, "a value the leg didn't set")
+
+	same, err = sameValues([]byte("null\n"), []byte("{}"))
+	require.NoError(t, err)
+	require.True(t, same, "no values are an empty map")
+}
+
+// TestGPUNICLegsRunTheirTechnology renders the chart with each leg's values
+// and checks that the node it declares has NICs to claim on that leg's
+// technology, and umad files and IPoIB sysfs entries on an InfiniBand leg, as gb300
+// has.
+func TestGPUNICLegsRunTheirTechnology(t *testing.T) {
+	t.Parallel()
+	// The NIC functions each leg can claim. On InfiniBand, a PF per
+	// ConnectX NIC: gb300's four ConnectX-8s, vrnvl72's eight ConnectX-9s.
+	// On Ethernet, the BlueFields' network PFs too: gb300's four ConnectX-8s
+	// with a PF per plane and the BlueField-3's two; vrnvl72's eight
+	// ConnectX-9s and the BlueField-4s' four.
+	claimableNICs := map[string]int{"gb300/ib": 4, "gb300/eth": 18, "vrnvl72/ib": 8, "vrnvl72/eth": 12}
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("no helm")
+	}
+	chart := filepath.Join("..", "..", "..", "deployments", "nvml-mock", "helm", "nvml-mock")
+	for _, leg := range gpuNICLegs {
+		for profile, legs := range gpuNICLegValues {
+			v, ok := legs[leg.Name]
+			if !ok {
+				continue
+			}
+			t.Run(profile+"/"+leg.Name, func(t *testing.T) {
+				t.Parallel()
+				data, err := releaseValuesFor([]byte("gpu:\n  profile: "+profile+"\n"), &v)
+				require.NoError(t, err)
+				values := filepath.Join(t.TempDir(), "values.json")
+				require.NoError(t, os.WriteFile(values, data, 0o600))
+				var stderr bytes.Buffer
+				cmd := exec.CommandContext(t.Context(), "helm", "template", "t", chart, "-f", values,
+					"--show-only", "templates/configmap.yaml")
+				cmd.Stderr = &stderr
+				out, err := cmd.Output()
+				require.NoError(t, err, stderr.String())
+				var cm struct {
+					Data map[string]string `json:"data"`
+				}
+				require.NoError(t, yaml.Unmarshal(out, &cm))
+				nics, err := source.ResolveNICs([]byte(cm.Data["config.yaml"]), "node-a")
+				require.NoError(t, err)
+				require.Len(t, simulatedNICAddresses(nics, leg.Technology, nil), claimableNICs[profile+"/"+leg.Name], "NICs to claim")
+				if leg.Technology == v1alpha1.NICTechnologyIB {
+					require.True(t, nics.RDMA.UMAD, "umad and issm files, as on gb300")
+					require.True(t, slices.ContainsFunc(nics.Netdevs, func(n nicstate.Netdev) bool {
+						return n.LinkLayer == nicstate.LinkLayerInfiniBand
+					}), "IPoIB sysfs entries, as on gb300")
+				}
+			})
+		}
+	}
 }
 
 // TestGPUNICConfigurationsMatchNICProfiles reads the chart's GPU and NIC
@@ -260,23 +360,23 @@ func TestGPUNICConfigurationValuesRoundTrip(t *testing.T) {
 // left out is one no NIC profile of the GPU profile can run.
 func TestGPUNICConfigurationsMatchNICProfiles(t *testing.T) {
 	t.Parallel()
-	for gpuProfile, legs := range gpuNICConfigurations {
+	for gpuProfile, legs := range gpuNICLegValues {
 		t.Run(gpuProfile, func(t *testing.T) {
 			t.Parallel()
 			slots, nicProfiles := chartNICSlots(t, gpuProfile)
 			for _, leg := range gpuNICLegs {
-				choices, ok := legs[leg.Name]
+				values, ok := legs[leg.Name]
 				if !ok {
 					for name, p := range nicProfiles {
 						for _, c := range p.Spec.Configurations {
 							require.False(t, runsTechnology(c, leg.Technology),
-								"%s's configuration %s runs %s: add a %s leg for %s to gpuNICConfigurations", name, c.Name, leg.Technology, leg.Name, gpuProfile)
+								"%s's configuration %s runs %s: add a %s leg for %s to gpuNICLegValues", name, c.Name, leg.Technology, leg.Name, gpuProfile)
 						}
 					}
 					continue
 				}
 				found := false
-				for _, c := range slotConfigurations(t, slots, nicProfiles, choices) {
+				for _, c := range slotConfigurations(t, slots, nicProfiles, values.Configurations) {
 					found = found || runsTechnology(c, leg.Technology)
 				}
 				require.True(t, found, "%s leg: no slot of %s runs a %s port", leg.Name, gpuProfile, leg.Technology)

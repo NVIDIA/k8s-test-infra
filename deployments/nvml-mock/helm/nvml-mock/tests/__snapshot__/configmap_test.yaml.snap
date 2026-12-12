@@ -5086,6 +5086,27 @@ should match snapshot with vrnvl72 profile:
                 id: rdma0
                 ports:
                 - p0
+            - functions:
+              - class: "0x020700"
+                function: 0
+                id: pf0
+                pciDevice: network
+                ports:
+                - p0
+                type: network
+              name: ib-xdr-4plane
+              ports:
+              - capMask: "0xa751ec48"
+                id: p0
+                laneSpeed: XDR
+                planes: 4
+                technology: ib
+                width: 4
+              rdmaDevices:
+              - function: pf0
+                id: rdma0
+                ports:
+                - p0
             defaultConfiguration: eth-1x200
             functionTypes:
             - deviceID: "1025"
@@ -5106,6 +5127,8 @@ should match snapshot with vrnvl72 profile:
               vendorOUI: "0x02c9"
             sources:
             - tests/hardware-captures/vr-nvl72/node-a
+            - https://networking-docs.nvidia.com/connectx9hw/port-configurations
+            - tests/hardware-captures/gb300-ib/node-a
             switchPort:
               deviceID: 197c
               vendorID: 15b3

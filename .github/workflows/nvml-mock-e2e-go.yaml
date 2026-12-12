@@ -856,7 +856,7 @@ jobs:
   # and a NIC (dranet, which the scenario installs from its released chart)
   # on one NUMA node. Each leg runs its profile's NICs on InfiniBand and then
   # on Ethernet on one cluster: switching is a Mokka upgrade, cheaper than a
-  # cluster per leg, and vrnvl72 has no InfiniBand configuration to run.
+  # cluster per leg.
   e2e-gpu-nic:
     needs: [build-nvmlmock-image]
     runs-on: ubuntu-latest
