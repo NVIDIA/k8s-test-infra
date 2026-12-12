@@ -30,6 +30,11 @@ type YAMLConfig struct {
 	// pcibus simulator and the engine for NVLink topology, pairwise PCIe
 	// levels, and CPU/NUMA affinity. Optional; absent on PCIe-only profiles.
 	PCIeTopology *PCIeTopologyConfig `json:"pcie_topology,omitempty"`
+
+	// P2PStatus overrides per-capability answers for nvmlDeviceGetP2PStatus.
+	// Optional; when omitted or when a capability is unset, GetP2PStatus
+	// derives the answer from the NVLink and PCIe topology.
+	P2PStatus *P2PStatusConfig `json:"p2p_status,omitempty"`
 }
 
 // SystemConfig contains system-level NVML settings
@@ -1552,6 +1557,21 @@ type RootComplexConfig struct {
 	// list ("0,2,4"). When empty the affinity set is synthesized from the
 	// NUMA node index and CoresPerNUMA.
 	CPUAffinity string `json:"cpu_affinity,omitempty"`
+}
+
+// P2PStatusConfig overrides the nvmlGpuP2PStatus_t answer returned by
+// nvmlDeviceGetP2PStatus for each nvmlGpuP2PCapsIndex_t capability,
+// applying to both self-pairs and cross-GPU pairs.
+// Accepted values: "ok", "chipset_not_supported", "gpu_not_supported",
+// "ioh_topology_not_supported", "disabled_by_regkey", "not_supported",
+// "unknown". Empty leaves that capability to topology-derived defaults.
+type P2PStatusConfig struct {
+	Read    string `json:"read,omitempty"`
+	Write   string `json:"write,omitempty"`
+	NVLink  string `json:"nvlink,omitempty"`
+	Atomics string `json:"atomics,omitempty"`
+	PCI     string `json:"pci,omitempty"`
+	Unknown string `json:"unknown,omitempty"`
 }
 
 // MIGProfileSpec is one row of a board's MIG profile table, transcribed from
