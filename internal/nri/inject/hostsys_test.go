@@ -883,21 +883,23 @@ func rdmaDaemon(mounts ...Mount) Container {
 		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
 }
 
-// A container whose hostPath /dev/infiniband keeps the node's device files
-// gets no simulated RDMA class either: dranet looks a device's files up
-// through /sys/class/infiniband*, then stats them under /dev/infiniband, so a
-// simulated device beside the node's files would resolve to the node's real
-// one, such as a cloud VM's uverbs0. The container then reads the node's RDMA
-// classes and files, as without Mokka, with the rest of the merged /sys. That
-// holds for each way the bind is skipped: a device file the bind can't hold,
-// a node that stages no files or whose RDMA devices don't come from its NIC
-// slots, and a mount shared with the node. A container without a hostPath
-// /dev/infiniband sees no device file to clash with and keeps the classes.
-func TestNoSimulatedRDMAClassWhereTheContainerKeepsTheNodesDeviceFiles(t *testing.T) {
+// On a node that simulates RDMA devices, a container that would keep any of
+// the node's RDMA device files gets no merged /sys at all. dranet finds a
+// device's name through the simulated function's infiniband directory or
+// the RDMA classes, then hands a pod rdma_cm and the files the node's class
+// entries name, so with the node's files a simulated mlx5_0 would resolve to
+// a cloud VM's own mlx5_0 and uverbs0. Each way the container keeps the
+// node's files counts: a device file the bind can't hold, a node without
+// staged files or whose RDMA devices don't come from its NIC slots, a mount
+// shared with the node, and the node's files in a privileged container's
+// spec outside any hostPath /dev/infiniband. An unprivileged container
+// without a hostPath /dev/infiniband sees none of the node's files and keeps
+// the merged /sys.
+func TestNoMergedSysWhereTheContainerKeepsTheNodesRDMADeviceFiles(t *testing.T) {
 	t.Parallel()
 	// served returns the RDMA class mounts the container gets, whether it
-	// gets the device-file bind, and whether it gets the rest of the merge.
-	served := func(t *testing.T, cfg Config, container Container) (classes []string, files, devices bool) {
+	// gets the device-file bind, and whether it gets the merged devices.
+	served := func(t *testing.T, cfg Config, container Container) (classes []string, bound, devices bool) {
 		t.Helper()
 		adjustment, ok := Adjust(cfg, container)
 		require.True(t, ok)
@@ -906,25 +908,32 @@ func TestNoSimulatedRDMAClassWhereTheContainerKeepsTheNodesDeviceFiles(t *testin
 			case m.Destination == "/host/sys/class" || strings.HasPrefix(m.Destination, "/host/sys/class/infiniband"):
 				classes = append(classes, m.Destination)
 			case m.Destination == "/dev/infiniband":
-				files = true
+				bound = true
 			case m.Destination == "/host/sys/devices":
 				devices = true
 			}
 		}
-		return classes, files, devices
+		return classes, bound, devices
 	}
 	allClasses := []string{"/host/sys/class", "/host/sys/class/infiniband", "/host/sys/class/infiniband_verbs"}
+	nodeUverbs := RuntimeDevice{Path: "/dev/infiniband/uverbs0", Type: "c", Major: 231, Minor: 192}
 
 	t.Run("bound", func(t *testing.T) {
 		t.Parallel()
 		cfg, _ := rdmaClassNode(t)
-		classes, files, devices := served(t, cfg, rdmaDaemon(hostDevIB))
-		require.True(t, files)
+		classes, bound, devices := served(t, cfg, rdmaDaemon(hostDevIB))
+		require.True(t, bound)
 		require.True(t, devices)
-		require.Equal(t, allClasses, classes, "with the simulated files, the simulated classes")
-		classes, files, _ = served(t, cfg, rdmaDaemon())
-		require.False(t, files)
-		require.Equal(t, allClasses, classes, "no hostPath /dev/infiniband, no node file to clash with")
+		require.Equal(t, allClasses, classes, "with the simulated files, the merged /sys")
+		classes, bound, devices = served(t, cfg, rdmaDaemon())
+		require.False(t, bound)
+		require.True(t, devices)
+		require.Equal(t, allClasses, classes, "no hostPath /dev/infiniband and no device in the spec: no node file to pair with")
+		privileged := rdmaDaemon(hostDevIB)
+		privileged.IncomingDevices = []RuntimeDevice{nodeUverbs}
+		_, bound, devices = served(t, cfg, privileged)
+		require.True(t, bound, "a node file the simulation has is covered by the bind")
+		require.True(t, devices)
 	})
 
 	skipped := map[string]func(t *testing.T, cfg Config, files string) Container{
@@ -955,24 +964,44 @@ func TestNoSimulatedRDMAClassWhereTheContainerKeepsTheNodesDeviceFiles(t *testin
 			shared := Mount{Source: "/dev/infiniband", Destination: "/host/dev/infiniband", Type: "bind", Options: []string{"rbind", "rshared"}}
 			return rdmaDaemon(hostDevIB, shared)
 		},
+		"a privileged container without the hostPath": func(t *testing.T, _ Config, _ string) Container {
+			c := rdmaDaemon()
+			c.IncomingDevices = []RuntimeDevice{nodeUverbs}
+			return c
+		},
+		"a privileged container with the hostPath elsewhere": func(t *testing.T, _ Config, _ string) Container {
+			c := rdmaDaemon(Mount{Source: "/dev/infiniband", Destination: "/host/dev/infiniband", Type: "bind", Options: []string{"rbind", "rslave"}})
+			c.IncomingDevices = []RuntimeDevice{nodeUverbs}
+			return c
+		},
 	}
 	for name, skip := range skipped {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			cfg, files := rdmaClassNode(t)
-			classes, served, devices := served(t, cfg, skip(t, cfg, files))
-			require.False(t, served, "the container keeps the node's device files")
-			require.Empty(t, classes, "so it keeps the node's RDMA classes too")
-			require.True(t, devices, "and still gets the rest of the merged /sys")
+			classes, bound, devices := served(t, cfg, skip(t, cfg, files))
+			require.False(t, bound, "the container keeps the node's device files")
+			require.Empty(t, classes, "so it keeps the node's RDMA classes")
+			require.False(t, devices, "and the node's whole /sys, where the simulated functions list their RDMA devices too")
 		})
 	}
+
+	t.Run("a node simulating no RDMA device", func(t *testing.T) {
+		t.Parallel()
+		cfg := mergedSysConfig(t)
+		c := rdmaDaemon(hostDevIB)
+		c.IncomingDevices = []RuntimeDevice{nodeUverbs}
+		_, bound, devices := served(t, cfg, c)
+		require.False(t, bound)
+		require.True(t, devices, "no simulated RDMA device to pair with the node's files")
+	})
 }
 
-// A container that loses the simulated RDMA classes is reported with a
-// warning naming why. One on a node with no simulated RDMA class to lose,
-// such as a node on the legacy RDMA source, isn't. Not parallel: the
-// recorder replaces the global logger.
-func TestAWarningNamesWhyTheContainerKeepsTheNodesRDMAClasses(t *testing.T) {
+// A container that keeps the node's /sys for its RDMA device files is
+// reported with a warning naming why. One on a node that simulates no RDMA
+// device keeps the merged /sys and gets none. Not parallel: the recorder
+// replaces the global logger.
+func TestAWarningNamesWhyTheContainerKeepsTheNodesSys(t *testing.T) {
 	cfg, files := rdmaClassNode(t)
 	require.NoError(t, os.RemoveAll(files))
 	recorder := captureWarnings(t)
@@ -980,12 +1009,12 @@ func TestAWarningNamesWhyTheContainerKeepsTheNodesRDMAClasses(t *testing.T) {
 	require.True(t, ok)
 	got := recorder.captured()
 	require.Len(t, got, 1)
-	require.Contains(t, got[0].Message, "not serving the simulated RDMA devices")
-	require.Contains(t, got[0].Attrs["error"], "this node stages no RDMA device files")
+	require.Contains(t, got[0].Message, "it reads the node's /sys")
+	require.Contains(t, got[0].Attrs["error"], "this node has no staged RDMA device files")
 	require.Equal(t, "dranet", got[0].Attrs["namespace"])
 
 	legacy := mergedSysConfig(t)
 	_, ok = Adjust(legacy, rdmaDaemon(hostDevIB))
 	require.True(t, ok)
-	require.Len(t, recorder.captured(), 1, "no simulated RDMA class to lose, no warning")
+	require.Len(t, recorder.captured(), 1, "no simulated RDMA device, no warning")
 }

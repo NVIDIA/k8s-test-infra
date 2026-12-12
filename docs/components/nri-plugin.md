@@ -386,14 +386,14 @@ node's `/dev/infiniband/uverbs0` would otherwise be handed to a pod that
 requested the simulated `mlx5_0`. The bind needs the merged `/sys`, and
 skips a mount shared with the node.
 
-A container whose hostPath `/dev/infiniband` doesn't get the bind, whatever
-the reason, gets no simulated RDMA class either: it reads
-the node's `/sys/class/infiniband`, `infiniband_verbs` and `infiniband_mad`
-with the node's files, as without Mokka, and the rest of the merged `/sys`,
-and the plugin logs a warning with the reason. dranet then finds no RDMA
-device on a simulated NIC, rather than the node's file under a simulated
-device's name. A container without a hostPath `/dev/infiniband` keeps the
-simulated classes.
+On a node that simulates RDMA devices, a container that would keep any of
+the node's RDMA device files gets no merged `/sys` and reads the node's own,
+as without Mokka, and the plugin logs a warning with the reason. That covers
+each case below where the bind is skipped, and a privileged container whose
+spec lists the node's files outside a hostPath `/dev/infiniband`. dranet
+finds a device's name through the simulated function's `infiniband`
+directory as well as the RDMA classes, so a merged `/sys` beside the node's
+files would pair a simulated `mlx5_0` with the node's own `uverbs0`.
 
 A privileged container, as dranet runs, has each of the node's own files
 under `/dev/infiniband` in its spec, and the runtime creates them after the
@@ -431,13 +431,12 @@ uverbs9 120:201
 
 The placeholders stay in the agent's directory, and so in every container it
 is bound into, until the agent stops or the node stops simulating RDMA
-devices. Where the agent makes none, the container gets no bind and keeps
-the node's files and RDMA classes, and the plugin logs a warning naming them
-and why: a node
-whose kernel uses major 120 and so stages no device files, an agent that
-can't make device nodes or hasn't rendered them yet, a name that isn't
-a single file name (such as one in a subdirectory), more than 256
-placeholders on the node, or an agent that doesn't answer within 500 ms.
+devices. Where the agent makes none, the container keeps the node's `/sys`
+and files, as above, and the warning names the files and why: a node whose
+kernel uses major 120 and so stages no device files, an agent that can't
+make device nodes or hasn't rendered them yet, a name that isn't a single
+file name (such as one in a subdirectory), more than 256 placeholders on the
+node, or an agent that doesn't answer within 500 ms.
 
 The per-port mounts follow the live ports the node agent lists. The plugin
 adds a port's mount only while the port's interface exists on the node,

@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  nvml-mock: a node daemon such as dranet that can't get Mokka's RDMA device files at its `/dev/infiniband` no longer sees the simulated RDMA devices in its merged `/sys`, so it can't hand a pod the node's own device; see [RDMA device files](docs/components/nri-plugin.md#rdma-device-files).
+  nvml-mock: a node daemon such as dranet that can't get Mokka's RDMA device files at its `/dev/infiniband` now reads the node's own `/sys`, so it can't hand a pod the node's device under a simulated name; see [RDMA device files](docs/components/nri-plugin.md#rdma-device-files).
 time: 2026-12-12T10:00:00Z
 custom:
   Issue: "1610"
