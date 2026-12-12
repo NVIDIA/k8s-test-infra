@@ -403,8 +403,9 @@ functioning RDMA hardware with the kernel. The taps, by contrast, are genuine
 kernel network interfaces that respond to sysfs and rtnetlink queries, and the
 descriptor the agent holds gives a stand-in switch somewhere to send frames
 from. The kernel deletes a tap when that descriptor closes, so a stopped
-agent leaves no interface behind. They have no underlying PCI device, so Mokka provides the corresponding PCI
-relationship through its simulated sysfs view when consumers require it.
+agent leaves no interface behind. They have no underlying PCI device, so
+Mokka provides the corresponding PCI relationship through its simulated
+sysfs view when consumers require it.
 
 Mokka can also intercept selected userspace RDMA operations through
 `libibmockverbs.so`, allowing tools such as `ibv_devinfo` to query simulated
