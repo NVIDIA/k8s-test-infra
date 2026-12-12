@@ -155,7 +155,7 @@ func startCommand() *cli.Command {
 			&cli.BoolFlag{
 				Name:    "load-rdma-modules",
 				Sources: cli.EnvVars("MOKKA_LOAD_RDMA_MODULES"),
-				Usage:   "load ib_core and ib_uverbs on a node whose kernel lacks /sys/class/infiniband or infiniband_verbs, so selected containers get the simulated RDMA classes (NodeNetworkSurfaces)",
+				Usage:   "load ib_core, ib_uverbs and ib_umad on a node whose kernel lacks /sys/class/infiniband, infiniband_verbs or infiniband_mad, so selected containers get the simulated RDMA classes (NodeNetworkSurfaces)",
 			},
 			&cli.StringFlag{
 				Name:    "stale-ports-path",

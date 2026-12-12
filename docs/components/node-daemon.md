@@ -353,7 +353,8 @@ resolves. Each RDMA device also gets its verbs device, `uverbsN` in
 `sys/class/infiniband_verbs` hold links to them, as the kernel lays them out.
 `ib` renders the other device classes beside them, the `infiniband_mad` class and
 the `umad` and `issm` files only where `software.rdma.umad` loads `ib_umad`,
-with `umadMode`, starts `mock-ib` on these devices and gives each InfiniBand port its LID and the subnet manager's
+with `umadMode`, and the device files in `/var/lib/nvml-mock/dev/infiniband`
+(see [RDMA device files](#rdma-device-files)), starts `mock-ib` on these devices and gives each InfiniBand port its LID and the subnet manager's
 before the daemon starts or restarts. Each RDMA device's `node_desc` is `<node> <device>`, as `rdma-ndd` sets it,
 where `ib_umad` loads, and empty where it doesn't, as the captures show. If
 `pcibus` can't place a device, `ib` leaves it out too and says so under the
@@ -365,6 +366,40 @@ container keeps the `MOCK_IB_ROOT` it started with: one started while the node
 was on its NIC slots finds no RDMA devices once the profile drops them, until
 it restarts, since the overlay root then holds no RDMA classes, as on a node
 that never had slots.
+
+### RDMA device files
+
+On the NIC slots, `ib` makes each RDMA device's files in
+`/var/lib/nvml-mock/dev/infiniband` as real character devices: `uverbsN` per
+device, `umadN` per port and `issmN` per InfiniBand port where `ib_umad`
+loads, and `rdma_cm`. A DRA driver such as dranet, served the merged `/sys`,
+finds them through `/sys/class/infiniband_verbs` and `infiniband_mad` and
+hands a pod that requests the device their numbers (see
+[the NRI plugin](nri-plugin.md#rdma-device-files)).
+
+The kernel numbers these files on major 231 (`uverbsN` 231:192+N, `umadN`
+231:N, `issmN` 231:64+N) and `rdma_cm` on the misc major 10. A node with its
+own RDMA device, such as a cloud VM's Mellanox VF, uses those numbers, so a
+simulated file with one of them would open the node's device. Mokka's files
+take major 120 instead, the first of the range Linux reserves for local and
+experimental use, which no in-tree driver registers and the kernel never
+hands out dynamically, with the kernel's minors (`uverbsN` 120:192+N,
+`umadN` 120:N, `issmN` 120:64+N) and `rdma_cm` at 120:128. The `dev` file of
+each `uverbsN`, `umadN` and `issmN` class entry names the same number, which
+libibverbs checks the file against. Opening one fails with `ENXIO`, as no
+driver owns the number.
+
+| Node | Device files |
+|---|---|
+| Its kernel lists a character driver on major 120 in `/proc/devices` | None; the `ib` component of `/readyz` says why, without failing it |
+| The agent cannot make them (no `CAP_MKNOD`) | Those it could not make are left out, and `/readyz` says which |
+| Otherwise | All of them, `uverbsN` and `rdma_cm` with mode 0666, `umadN` and `issmN` with `umadMode` |
+
+The files live as long as the rest of the class tree: the agent removes them
+when it stops, when the node stops simulating RDMA devices, or with the
+NodeNetworkSurfaces gate off, and makes them again when it starts. An agent
+killed without stopping leaves them until it starts again; they open no
+device. The node's own `/dev` is never touched.
 
 Values that software writes at runtime, such as a LID, a GID or a counter,
 survive a re-render and an agent restart. The renderer records the values it

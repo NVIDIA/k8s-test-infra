@@ -219,9 +219,10 @@ nodeAgent:
     # -- Announce injected Xids through the host kernel log.
     enabled: false
   # With NodeNetworkSurfaces on, a profile that declares NIC slots and NRI,
-  # the node agent loads ib_core and ib_uverbs on a node whose kernel has no
-  # /sys/class/infiniband or infiniband_verbs, such as a cloud VM without
-  # RDMA hardware, so selected containers see the simulated RDMA classes.
+  # the node agent loads ib_core, ib_uverbs and ib_umad on a node whose kernel
+  # has no /sys/class/infiniband, infiniband_verbs or infiniband_mad, such as a
+  # cloud VM without RDMA hardware, so selected containers see the simulated
+  # RDMA classes.
   # It reads the node's /lib/modules and never unloads them: they stay
   # loaded after an uninstall.
   rdmaModules:

@@ -19,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
 	"github.com/NVIDIA/k8s-test-infra/internal/procfshook"
 	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
 )
@@ -149,8 +150,12 @@ func attachProcfsHook(cfg Config, container Container, adjustment *Adjustment) {
 //	<dest>/bus/pci/drivers           Mokka's driver directories over /sys/bus/pci/drivers
 //	<dest>/class/infiniband          Mokka's RDMA class links over the node's, where the kernel has one
 //	<dest>/class/infiniband_verbs    Mokka's verbs class links over the node's, likewise
+//	<dest>/class/infiniband_mad      Mokka's MAD class entries over the node's, likewise
 //	<dest>/class                     Mokka's class directories over the node's, where it lacks an RDMA class
 //	<dest>/class/net                 each simulated port's class link into its NIC function, over the node's
+//
+// and, with any of them, the agent's RDMA device files over the container's
+// hostPath /dev/infiniband (see serveRDMADeviceFiles).
 //
 // The node's own entries are bound back because an overlay caches its
 // lookups: a host device removed and created again under the same name, as a
@@ -164,17 +169,17 @@ func attachProcfsHook(cfg Config, container Container, adjustment *Adjustment) {
 //
 // Each RDMA class overlay needs the node's class directory as its mount
 // point, which exists only once the kernel has loaded ib_core (ib_uverbs for
-// infiniband_verbs); sysfs takes no mkdir, and a missing mount point fails
-// the container. The plugin checks its own /sys, where a class directory
-// exists whenever the node's does, and stacks a class only where the layer
-// has simulated entries in it. A
-// simulated device named like one of the node's hides the node's there; the
-// node agent reports that. Where the node lacks an RDMA class the layer has
-// entries in, as on a kernel without RDMA support such as Docker Desktop's,
-// /sys/class itself is the only mount point: the layer's class directory is
-// stacked over the node's, and each of the node's own classes is bound back
-// as it is, so only the classes the node lacks sit behind that overlay and
-// no node entry goes stale there (see nodeClasses):
+// infiniband_verbs, ib_umad for infiniband_mad); sysfs takes no mkdir, and a
+// missing mount point fails the container. The plugin checks its own /sys,
+// where a class directory exists whenever the node's does, and stacks a class
+// only where the layer has simulated entries in it. A simulated device named
+// like one of the node's hides the node's there; the node agent reports that.
+// Where the node lacks an RDMA class the layer has entries in, as on a kernel
+// without RDMA support such as Docker Desktop's, /sys/class itself is the
+// only mount point: the layer's class directory is stacked over the node's,
+// and each of the node's own classes is bound back as it is, so only the
+// classes the node lacks sit behind that overlay and no node entry goes stale
+// there (see nodeClasses):
 //
 //	<dest>/class                     Mokka's class directories over /sys/class
 //	<dest>/class/<class>             each of the node's own classes, bound back
@@ -204,6 +209,7 @@ func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
 		return
 	}
 	plan := planSysMerge(cfg)
+	merged := false
 	for _, m := range hostSysMounts(cfg, container) {
 		dest := filepath.Clean(m.Destination)
 		if sharedWithNode(m) {
@@ -211,9 +217,13 @@ func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
 				zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.String("destination", dest))
 			continue
 		}
+		merged = true
 		adjustment.Mounts = append(adjustment.Mounts, plan.deviceMounts(dest)...)
 		stampPorts(cfg, plan.ports, adjustment)
 		adjustment.Mounts = append(adjustment.Mounts, plan.classMounts(dest)...)
+	}
+	if merged {
+		serveRDMADeviceFiles(cfg, container, adjustment)
 	}
 	zap.L().Debug("serving the merged /sys to a node daemon",
 		zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Int("ports", len(plan.ports)))
@@ -304,6 +314,84 @@ func (p sysMerge) classMounts(dest string) []Mount {
 		mounts = append(mounts, p.overlay(dest, class))
 	}
 	return mounts
+}
+
+// nodeRDMADevices is the node's directory of RDMA device files. A hostPath
+// volume of it, as dranet's chart mounts, reaches the runtime as a bind
+// mount with this source.
+const nodeRDMADevices = "/dev/infiniband"
+
+// serveRDMADeviceFiles binds the node agent's RDMA device files, read-only,
+// over each hostPath /dev/infiniband of a container that gets the merged
+// /sys, on a node whose RDMA devices come from its NIC slots. A DRA driver
+// such as dranet finds a device's files through the merged /sys/class, then
+// hands the pod the major and minor it stats under /dev/infiniband; with the
+// simulated class entries and the node's own device files, a node with its
+// own RDMA device, such as a cloud VM's uverbs0, would hand a pod that
+// requested a simulated device the node's real one. The container sees the
+// simulated files only, so it never does: their numbers are on a major no
+// real RDMA device has (package rdmadev), and a device with no file there
+// gets none. The runtime creates the pod's device nodes from those numbers,
+// so the node needs no file of its own.
+//
+// A privileged container also gets each of the node's own device files under
+// /dev/infiniband in its spec, which the runtime creates after the mounts. One
+// the bind has is left as it is; one it lacks, such as a real umad0 where the
+// profile renders no MAD class, can't be made in the read-only bind and would
+// fail the container. NRI can't take it out of the spec either: the runtime
+// drops a plugin's removal of a device it put there itself (containerd/nri
+// v0.12.5). Such a container keeps the node's files, with a warning.
+//
+// The directory is bound, not copied, so a file the agent makes later shows,
+// as long as the directory itself stays; it goes only when the node stops
+// simulating RDMA devices or the agent stops, and a container created before
+// then keeps the old, empty one until it restarts, as with the ports.
+func serveRDMADeviceFiles(cfg Config, container Container, adjustment *Adjustment) {
+	if ibroot.Read(cfg.HostOverlayPath) != ibroot.NICSlots {
+		return
+	}
+	dir := filepath.Join(cfg.HostOverlayPath, ibroot.DevRelPath)
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		zap.L().Debug("this node stages no RDMA device files; the container keeps the node's", zap.Error(err))
+		return
+	}
+	for _, m := range container.Mounts {
+		if filepath.Clean(m.Source) != nodeRDMADevices || m.Type != "bind" {
+			continue
+		}
+		dest := filepath.Clean(m.Destination)
+		if sharedWithNode(m) {
+			zap.L().Warn("not serving RDMA device files into a mount shared with the node; the container reads the node's own",
+				zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.String("destination", dest))
+			continue
+		}
+		if lacking := devicesNotIn(dir, dest, container.IncomingDevices); len(lacking) > 0 {
+			zap.L().Warn("not serving RDMA device files to a container whose spec lists device files the simulation lacks; the runtime can't make them in the read-only bind, so the container reads the node's own",
+				zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Strings("devices", lacking))
+			continue
+		}
+		adjustment.Mounts = append(adjustment.Mounts, Mount{
+			Source:      dir,
+			Destination: dest,
+			Type:        "bind",
+			Options:     []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"},
+		})
+	}
+}
+
+// devicesNotIn returns the devices under dest that dir has no entry for.
+func devicesNotIn(dir, dest string, devices []RuntimeDevice) []string {
+	var lacking []string
+	for _, d := range devices {
+		rel, ok := strings.CutPrefix(filepath.Clean(d.Path), dest+"/")
+		if !ok {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(dir, rel)); err != nil {
+			lacking = append(lacking, d.Path)
+		}
+	}
+	return lacking
 }
 
 // HostSysPortsAnnotation records, on a container that got per-port mounts,

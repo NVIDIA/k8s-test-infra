@@ -93,7 +93,7 @@ with NIC slots, a node daemon that mounts the node's `/sys` and carries the
 `nvml-mock.nvidia.com/host-sys` label, or matches `nri.hostSys.podSelectors`,
 finds them under `class/infiniband` and
 `class/infiniband_verbs`. On a host without RDMA hardware, the node agent
-loads `ib_core` and `ib_uverbs` for this and leaves them loaded;
+loads `ib_core`, `ib_uverbs` and `ib_umad` for this and leaves them loaded;
 `nodeAgent.rdmaModules.load=false` turns that off. Docker Desktop cannot load
 them, so there the NRI plugin stacks the simulated classes over the pod's
 `/sys/class` as a whole and binds the node's own classes back. See

@@ -29,6 +29,7 @@ import (
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 	"github.com/NVIDIA/k8s-test-infra/internal/nicsysfs"
 	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
+	"github.com/NVIDIA/k8s-test-infra/internal/rdmadev"
 )
 
 // node is a running node agent's two simulators that write the NIC tree,
@@ -150,7 +151,7 @@ func requireVerbsDevices(t *testing.T, root string, state *agent.State) {
 		require.Equal(t, fn, dev, "%s device link", name)
 		require.Equal(t, d.Name, read(t, filepath.Join(link, "ibdev")))
 		require.Equal(t, "1", read(t, filepath.Join(link, "abi_version")))
-		require.Equal(t, "231:"+strconv.Itoa(192+i), read(t, filepath.Join(link, "dev")))
+		require.Equal(t, rdmadev.Verbs(i).String(), read(t, filepath.Join(link, "dev")), "the number of the device file ib stages")
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	"github.com/NVIDIA/k8s-test-infra/internal/nic/declaration"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+	"github.com/NVIDIA/k8s-test-infra/internal/rdmadev"
 )
 
 // file is one attribute of an entry and its boot value, relative to the
@@ -55,12 +56,13 @@ var (
 
 // verbsFiles are the attributes of verbs device n, which serves d: its RDMA
 // device, the uverbs ABI, and the character device's number, which
-// libibverbs opens by.
+// libibverbs opens by. The number is the one the ib simulator gives
+// /dev/infiniband/uverbsN, on Mokka's own major (see package rdmadev).
 func verbsFiles(n int, d *nicstate.RDMADevice) []file {
 	return []file{
 		{rel: "ibdev", value: d.Name},
 		{rel: "abi_version", value: "1"},
-		{rel: "dev", value: fmt.Sprintf("231:%d", 192+n)},
+		{rel: "dev", value: rdmadev.Verbs(n).String()},
 	}
 }
 

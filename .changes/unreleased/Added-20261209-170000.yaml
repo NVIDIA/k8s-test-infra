@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  node-agent: on NIC-slot profiles, selected node daemons such as dranet find `uverbsN`, `umadN`, `issmN` and `rdma_cm` character devices at their `/dev/infiniband` and hand them to pods that request an RDMA device; see [RDMA device files](docs/components/node-daemon.md#rdma-device-files).
+time: 2026-12-09T17:00:00Z
+custom:
+  Issue: "1436"

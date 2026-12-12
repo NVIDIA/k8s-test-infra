@@ -12,8 +12,11 @@ import (
 
 	"github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
+	"github.com/NVIDIA/k8s-test-infra/internal/ib/sysfs"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 	"github.com/NVIDIA/k8s-test-infra/internal/nicsysfs"
+	"github.com/NVIDIA/k8s-test-infra/internal/rdmadev"
 )
 
 // A port that kept its LID across a re-enumeration may hold the LID the sweep
@@ -81,4 +84,49 @@ func TestSweepPortsSkipsAnUnplacedDevice(t *testing.T) {
 	require.Equal(t, []sweepPort{{device: "mlx5_0", port: 1, lid: 0x7009}, {device: "mlx5_2", port: 1, lid: 0x700b}},
 		sweepPorts(state, []nicstate.RDMADevice{ib("mlx5_0"), ib("mlx5_2")}, true))
 	require.Empty(t, sweepPorts(state, state.NICs.Devices, false))
+}
+
+// The device files take Mokka's major only where the kernel has no driver on
+// it, and fail open: a kernel that has one, or whose /proc/devices can't be
+// read, gets none, and /readyz says why without failing the node. Once the
+// major is free again, the files come back and the reason goes.
+func TestDeviceFilesOnlyWhereTheKernelLeavesTheMajorFree(t *testing.T) {
+	t.Parallel()
+	prefix := t.TempDir()
+	h := host.New(prefix)
+	made := map[string]rdmadev.Number{}
+	s := New(h, Options{Mode: ModeSysfs, Mknod: func(path string, n rdmadev.Number, _ os.FileMode) error {
+		made[filepath.Base(path)] = n
+		return os.WriteFile(path, nil, 0o600)
+	}})
+	devices := []sysfs.ClassDevice{{Name: "mlx5_0", Ports: []sysfs.ClassPort{{Number: 1, InfiniBand: true}}}}
+	files := func() []string {
+		entries, err := os.ReadDir(h.RootPath("dev/infiniband"))
+		require.NoError(t, err)
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		return names
+	}
+
+	s.stageDeviceFiles(h.Root, devices, sysfs.UMAD{})
+	require.Empty(t, files())
+	require.Contains(t, s.Reason(), "no RDMA device files: cannot tell whether the kernel uses character major 120")
+
+	procDevices := filepath.Join(prefix, "proc/devices")
+	require.NoError(t, os.MkdirAll(filepath.Dir(procDevices), 0o755))
+	require.NoError(t, os.WriteFile(procDevices, []byte("Character devices:\n 10 misc\n120 local\n\nBlock devices:\n"), 0o644))
+	s.stageDeviceFiles(h.Root, devices, sysfs.UMAD{})
+	require.Empty(t, files())
+	require.Equal(t, "no RDMA device files: the kernel has a character driver on major 120, which they would take", s.Reason())
+	require.NoError(t, s.leaveNICSlots())
+	require.Empty(t, s.Reason(), "a node that left its NIC slots has no device files to lack")
+	s.stageDeviceFiles(h.Root, devices, sysfs.UMAD{})
+
+	require.NoError(t, os.WriteFile(procDevices, []byte("Character devices:\n 10 misc\n231 infiniband_verbs\n"), 0o644))
+	s.stageDeviceFiles(h.Root, devices, sysfs.UMAD{})
+	require.ElementsMatch(t, []string{"rdma_cm", "uverbs0"}, files())
+	require.Equal(t, map[string]rdmadev.Number{"rdma_cm": rdmadev.RDMACM, "uverbs0": rdmadev.Verbs(0)}, made)
+	require.Empty(t, s.Reason())
 }

@@ -68,6 +68,9 @@ type Options struct {
 	SocketPath string
 	TCPPort    int
 	Fabric     bool
+	// Mknod makes the RDMA device files on a node on its NIC slots. Nil
+	// makes them with rdmadev.Mknod, which needs CAP_MKNOD.
+	Mknod sysfs.Mknod
 }
 
 var (
@@ -109,6 +112,9 @@ type Simulator struct {
 	// reason says why a node on its NIC slots shows fewer RDMA devices than
 	// its state declares; empty when it shows them all.
 	reason atomic.Pointer[string]
+	// filesReason says why such a node lacks some of its RDMA device files;
+	// empty when it has them all.
+	filesReason atomic.Pointer[string]
 }
 
 // stagedShape is what the IB tree holds, in the form its path keeps it: the

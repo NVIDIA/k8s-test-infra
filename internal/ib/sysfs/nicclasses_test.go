@@ -4,17 +4,23 @@
 package sysfs
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/rdmadev"
 )
 
-// One uverbs device file per device, one umad per port and one issm per
-// InfiniBand port; fewer devices take theirs away, and none clears the
-// classes. The verbs class is the NIC renderer's, so it stays untouched.
+// One umad class entry per port and one issm per InfiniBand port, each
+// with the dev file of its device file; fewer devices take theirs away, and
+// none clears the classes and the device files. The verbs class is the NIC
+// renderer's, so it stays untouched.
 func TestRenderNICClasses(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -26,51 +32,150 @@ func TestRenderNICClasses(t *testing.T) {
 	verbs := filepath.Join(root, "sys/class/infiniband_verbs/uverbs0")
 	require.NoError(t, os.MkdirAll(verbs, 0o755))
 	require.NoError(t, RenderNICClasses(root, devices, loaded))
-	names := func(dir string) []string {
-		entries, _ := os.ReadDir(filepath.Join(root, dir))
-		out := make([]string, 0, len(entries))
-		for _, e := range entries {
-			out = append(out, e.Name())
-		}
-		return out
+	require.ElementsMatch(t, []string{"abi_version", "umad0", "umad1", "issm0"}, names(t, root, "sys/class/infiniband_mad"))
+	require.Equal(t, "mlx5_0\n", read(t, root, "sys/class/infiniband_mad/issm0/ibdev"))
+	for file, want := range map[string]string{"umad0": "120:0", "umad1": "120:1", "issm0": "120:64"} {
+		require.Equal(t, want+"\n", read(t, root, "sys/class/infiniband_mad/"+file+"/dev"), "%s names its device file's number", file)
 	}
-	require.ElementsMatch(t, []string{"abi_version", "umad0", "umad1", "issm0"}, names("sys/class/infiniband_mad"))
-	require.ElementsMatch(t, []string{"uverbs0", "uverbs1", "umad0", "umad1", "issm0"}, names("dev/infiniband"))
-	b, err := os.ReadFile(filepath.Join(root, "sys/class/infiniband_mad/issm0/ibdev"))
-	require.NoError(t, err)
-	require.Equal(t, "mlx5_0\n", string(b))
-	for _, f := range []string{"umad0", "issm0"} {
-		fi, err := os.Stat(filepath.Join(root, "dev/infiniband", f))
-		require.NoError(t, err)
-		require.Equal(t, os.FileMode(0o666), fi.Mode().Perm(), "%s takes umadMode", f)
-	}
+	require.DirExists(t, filepath.Join(root, "dev/infiniband"), "the device files' directory, for the NRI plugin to serve")
 
 	require.NoError(t, RenderNICClasses(root, devices[1:], loaded))
-	require.ElementsMatch(t, []string{"abi_version", "umad0"}, names("sys/class/infiniband_mad"))
-	require.ElementsMatch(t, []string{"uverbs0", "umad0"}, names("dev/infiniband"))
+	require.ElementsMatch(t, []string{"abi_version", "umad0"}, names(t, root, "sys/class/infiniband_mad"))
 
+	require.NoError(t, StageDeviceFiles(root, devices, loaded, fakeMknod))
 	require.NoError(t, RenderNICClasses(root, nil, loaded))
-	for _, dir := range NICClassDirs {
-		require.NoDirExists(t, filepath.Join(root, dir))
-	}
+	require.NoDirExists(t, filepath.Join(root, "sys/class/infiniband_mad"))
+	require.NoDirExists(t, filepath.Join(root, "dev"), "the device files go with the devices")
 	require.DirExists(t, verbs)
 }
 
-// Without ib_umad the node has no infiniband_mad class and no umad or issm
-// files, and turning it off takes them away.
-func TestRenderNICClassesWithoutUMAD(t *testing.T) {
+// One uverbs device file per device, one umad per port, one issm per
+// InfiniBand port and rdma_cm, each with the number rdmadev gives it and
+// the mode udev gives it; fewer devices take theirs away.
+func TestStageDeviceFiles(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	loaded := UMAD{Loaded: true, Mode: 0o660}
+	devices := []ClassDevice{
+		{Name: "mlx5_0", Ports: []ClassPort{{Number: 1, InfiniBand: true}}},
+		{Name: "mlx5_1", Ports: []ClassPort{{Number: 1}}},
+	}
+	require.NoError(t, StageDeviceFiles(root, devices, loaded, fakeMknod))
+	require.Equal(t, map[string]string{
+		"uverbs0": "120:192 0666", "uverbs1": "120:193 0666",
+		"umad0": "120:0 0660", "umad1": "120:1 0660", "issm0": "120:64 0660",
+		"rdma_cm": "120:128 0666",
+	}, fakeNodes(t, root))
+
+	require.NoError(t, StageDeviceFiles(root, devices[1:], loaded, fakeMknod))
+	require.Equal(t, map[string]string{"uverbs0": "120:192 0666", "umad0": "120:0 0660", "rdma_cm": "120:128 0666"}, fakeNodes(t, root))
+}
+
+// Without ib_umad there are no umad or issm files, and turning it off takes
+// them away.
+func TestStageDeviceFilesWithoutUMAD(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	devices := []ClassDevice{{Name: "mlx5_0", Ports: []ClassPort{{Number: 1, InfiniBand: true}}}}
 	require.NoError(t, RenderNICClasses(root, devices, UMAD{Loaded: true, Mode: 0o600}))
-	require.FileExists(t, filepath.Join(root, "dev/infiniband/umad0"))
+	require.NoError(t, StageDeviceFiles(root, devices, UMAD{Loaded: true, Mode: 0o600}, fakeMknod))
+	require.Contains(t, fakeNodes(t, root), "umad0")
 
 	require.NoError(t, RenderNICClasses(root, devices, UMAD{}))
+	require.NoError(t, StageDeviceFiles(root, devices, UMAD{}, fakeMknod))
 	require.NoDirExists(t, filepath.Join(root, "sys/class/infiniband_mad"))
-	entries, err := os.ReadDir(filepath.Join(root, "dev/infiniband"))
+	require.Equal(t, map[string]string{"uverbs0": "120:192 0666", "rdma_cm": "120:128 0666"}, fakeNodes(t, root))
+}
+
+// Without mknod, as on a kernel that uses Mokka's major, the directory stays
+// and holds nothing: no placeholder a consumer could take for a device
+// file. A file mknod fails to make is left out too, and the error names it.
+func TestNoDeviceFilesWithoutMknod(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	devices := []ClassDevice{{Name: "mlx5_0", Ports: []ClassPort{{Number: 1, InfiniBand: true}}}}
+	require.NoError(t, StageDeviceFiles(root, devices, UMAD{}, fakeMknod))
+	require.NoError(t, StageDeviceFiles(root, devices, UMAD{}, nil))
+	require.DirExists(t, filepath.Join(root, "dev/infiniband"))
+	require.Empty(t, names(t, root, "dev/infiniband"))
+
+	failing := func(path string, n rdmadev.Number, mode os.FileMode) error {
+		if filepath.Base(path) == "rdma_cm" {
+			return errors.New("refused")
+		}
+		return fakeMknod(path, n, mode)
+	}
+	err := StageDeviceFiles(root, devices, UMAD{}, failing)
+	require.ErrorContains(t, err, "refused")
+	require.Equal(t, map[string]string{"uverbs0": "120:192 0666"}, fakeNodes(t, root))
+}
+
+// The empty placeholders an earlier version wrote become device files, and
+// a device file that already has its number and mode is kept, as running
+// consumers bind the directory. Making a device needs CAP_MKNOD.
+func TestStageDeviceFilesReplacesPlaceholders(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() != 0 {
+		t.Skip("mknod needs root")
+	}
+	root := t.TempDir()
+	devices := []ClassDevice{{Name: "mlx5_0", Ports: []ClassPort{{Number: 1, InfiniBand: true}}}}
+	umad := UMAD{Loaded: true, Mode: 0o660}
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "dev/infiniband"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "dev/infiniband/uverbs0"), nil, 0o644))
+	require.NoError(t, StageDeviceFiles(root, devices, umad, rdmadev.Mknod))
+	for name, n := range map[string]rdmadev.Number{"uverbs0": rdmadev.Verbs(0), "rdma_cm": rdmadev.RDMACM} {
+		require.True(t, rdmadev.IsNode(filepath.Join(root, "dev/infiniband", name), n, 0o666), name)
+	}
+	issm, _ := rdmadev.ISSM(0)
+	require.True(t, rdmadev.IsNode(filepath.Join(root, "dev/infiniband/issm0"), issm, 0o660))
+
+	before := inode(t, filepath.Join(root, "dev/infiniband/uverbs0"))
+	require.NoError(t, StageDeviceFiles(root, devices, umad, func(string, rdmadev.Number, os.FileMode) error {
+		return errors.New("a device file that is right is not made again")
+	}))
+	require.Equal(t, before, inode(t, filepath.Join(root, "dev/infiniband/uverbs0")))
+}
+
+// fakeMknod stands in for mknod, which needs root: it writes the number and
+// mode into a regular file.
+func fakeMknod(path string, n rdmadev.Number, mode os.FileMode) error {
+	return os.WriteFile(path, []byte(fmt.Sprintf("%s %04o", n, mode.Perm())), 0o600)
+}
+
+// fakeNodes reads back what fakeMknod made in dev/infiniband.
+func fakeNodes(t *testing.T, root string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, name := range names(t, root, "dev/infiniband") {
+		out[name] = read(t, root, filepath.Join("dev/infiniband", name))
+	}
+	return out
+}
+
+func names(t *testing.T, root, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(root, dir))
 	require.NoError(t, err)
-	require.Len(t, entries, 1)
-	require.Equal(t, "uverbs0", entries[0].Name())
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.Name())
+	}
+	return out
+}
+
+func read(t *testing.T, root, rel string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(root, rel))
+	require.NoError(t, err)
+	return string(b)
+}
+
+func inode(t *testing.T, path string) uint64 {
+	t.Helper()
+	fi, err := os.Lstat(path)
+	require.NoError(t, err)
+	return fi.Sys().(*syscall.Stat_t).Ino
 }
 
 // A port without a port_guid file, as the kernel has it, takes its GUID from

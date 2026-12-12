@@ -91,7 +91,7 @@ and a static Go reader can't see the GPU UUIDs in `/proc/driver/nvidia`.
   and `/run/nvml-mock` stay after an uninstall, as for every other simulator;
   these include the simulated `/sys` layer
   ([D14](#d14-merging-simulated-entries-into-a-hostpath-sys)) and `lldpd`'s
-  generated config. The `ib_core` and `ib_uverbs` kernel modules the agent may
+  generated config. The `ib_core`, `ib_uverbs` and `ib_umad` kernel modules the agent may
   load also stay loaded ([D16](#d16-loading-the-rdma-core-modules)).
 - No failure in the NIC surfaces blocks GPUs or fails a container (fail open).
 
@@ -210,8 +210,8 @@ node_exporter metrics are unchanged, and their GPUs keep their PCI addresses
 | | **Delivery to node daemons** | |
 | D13 | Which containers get the simulated surfaces | Opt-in: node daemons with a hostPath `/sys` and a label or selector |
 | D14 | Merging simulated entries into a hostPath `/sys` | Overlay the PCI tree; bind each of the node's own entries back; one overlay per port |
-| D15 | Simulated RDMA devices in `/sys/class` | Merge `class/infiniband` and `class/infiniband_verbs`; simulated wins a clash, reported; merge `class/net` so each port links into its PF; where the node lacks a class, overlay `/sys/class` and bind the node's classes back |
-| D16 | Loading the RDMA core modules | The agent loads `ib_core` and `ib_uverbs` where missing; a chart value turns it off |
+| D15 | Simulated RDMA devices in `/sys/class` | Merge `class/infiniband`, `class/infiniband_verbs` and `class/infiniband_mad`; simulated wins a clash, reported; merge `class/net` so each port links into its PF; where the node lacks a class, overlay `/sys/class` and bind the node's classes back |
+| D16 | Loading the RDMA core modules | The agent loads `ib_core`, `ib_uverbs` and `ib_umad` where missing; a chart value turns it off |
 | D17 | GPU procfs for static Go readers | MEP-0005's hardened hook, narrowed to `/proc/driver` and selected containers |
 | | **Enablement and health** | |
 | D18 | How the network surfaces are enabled | On for every profile with NIC slots; the beta gate `NodeNetworkSurfaces` turns them off |
@@ -228,6 +228,8 @@ node_exporter metrics are unchanged, and their GPUs keep their PCI addresses
 | D28 | What CI checks on `vrnvl72` | `nvidia-smi topo -m` against the capture, `rdma_topo topology` NUMA groups, and each NIC's RDMA device, netdev and LLDP neighbor |
 | | **The agent image** | |
 | D29 | rdma-core in the agent image | rdma-core 55.0 built from source on bookworm |
+| | **RDMA device files** | |
+| D30 | RDMA device files | Real character devices on major 120 in the agent's directory; bound over a selected container's `/dev/infiniband` |
 
 ### Rendering the NIC tree
 
@@ -550,7 +552,7 @@ a ConnectX card), or none, and reaches the simulated ones only by PCI path.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **Merge `class/infiniband` and `class/infiniband_verbs` into the pod's view; the simulated entry wins a name clash, which is reported** | A pod sees the same RDMA devices as a direct reader of the rendered tree; tools that start from `class/infiniband` work | Two more overlays; the renderer must write the class links |
+| **Merge `class/infiniband`, `class/infiniband_verbs` and `class/infiniband_mad` into the pod's view; the simulated entry wins a name clash, which is reported** | A pod sees the same RDMA devices as a direct reader of the rendered tree; tools that start from `class/infiniband` work | Up to three more overlays; the renderer must write the class links |
 | Keep `/sys/class` the node's; document the PCI path | No work | Pods see the host's RDMA devices, or none, under the class names |
 | Number simulated devices after the host's | No clash | Stops matching the capture |
 
@@ -558,7 +560,9 @@ A clash is a note, not a degradation: `sys-overlay` stays `ok: true` with the cl
 its reason, plus a `SysOverlayRDMANameClash` Warning Event. The pod is meant to
 see the simulated node, the host device stays reachable by its PCI path, and
 GitHub's hosted runners and Azure VMs carry a real `mlx5_0` and `uverbs0`.
-`class/infiniband_mad` stays with `ib` and isn't merged into pods.
+`class/infiniband_mad` is merged the same way, as `ib` renders it: a DRA
+driver such as dranet finds a device's `umadN` and `issmN` there
+([D30](#d30-rdma-device-files)).
 
 `class/net` is merged too. The kernel links a tap's `class/net/<if>` into
 `devices/virtual/net/<if>`, and dranet ties an interface to its PCI device
@@ -594,14 +598,15 @@ and why.
 
 #### D16. Loading the RDMA core modules
 
-`/sys/class/infiniband` and `/sys/class/infiniband_verbs` exist only once the
-kernel has loaded `ib_core` and `ib_uverbs`. GitHub's hosted runners have them
+`/sys/class/infiniband`, `/sys/class/infiniband_verbs` and
+`/sys/class/infiniband_mad` exist only once the kernel has loaded `ib_core`,
+`ib_uverbs` and `ib_umad`. GitHub's hosted runners have them
 (Azure attaches a Mellanox VF); most Linux hosts without RDMA hardware don't.
 The modules need no hardware.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **The node agent loads `ib_core` and `ib_uverbs` where the kernel lacks the class directories, and never unloads them; a chart value turns it off** | Full class view on any stock Linux host with no setup; the same result on CI and dev hosts | Mokka changes the host kernel's state, and the modules stay after uninstall (documented): other software may use them, and an idle module costs nothing |
+| **The node agent loads `ib_core`, `ib_uverbs` and `ib_umad` where the kernel lacks the class directories, and never unloads them; a chart value turns it off** | Full class view on any stock Linux host with no setup; the same result on CI and dev hosts | Mokka changes the host kernel's state, and the modules stay after uninstall (documented): other software may use them, and an idle module costs nothing |
 | Document a manual `modprobe` | Mokka never touches the kernel | Every user must know and run it; most won't, and fidelity silently drops |
 
 The agent loads them before it reports ready, on a node with the network
@@ -829,6 +834,30 @@ not only on `vrnvl72`, and a build check fails when any bundled object needs a
 glibc newer than 2.35. Dropping Debian's `rdma-core` also drops udev's
 hardware database, so `lspci` in the node pod prints some Mellanox names as
 `Device [15b3:xxxx]`; IDs, addresses and drivers are unchanged.
+
+### RDMA device files
+
+#### D30. RDMA device files
+
+A DRA driver such as dranet hands a pod that requests an RDMA device the
+device's `/dev/infiniband/uverbsN`, `umadN`, `issmN` and `rdma_cm`: it finds
+their names through `class/infiniband_verbs` and `class/infiniband_mad`,
+stats each file under its hostPath `/dev/infiniband`, and passes the major
+and minor to the runtime, which accepts only character devices. A node with
+its own RDMA device, such as a GitHub runner's Mellanox VF, has `uverbs0` at
+231:192, and a simulated class entry wins a name clash in the merged `/sys`
+([D15](#d15-simulated-rdma-devices-in-sysclass)).
+
+| Option | Pros | Cons |
+|---|---|---|
+| **The agent makes them in its own `/var/lib/nvml-mock/dev/infiniband`, on major 120 (Linux's local and experimental range) with the kernel's minors, and the NRI plugin binds that directory over a selected container's hostPath `/dev/infiniband`** | A pod never gets a node device: no real RDMA device has the number, and the node's files are hidden in the driver's view; the node's `/dev` is untouched | `dev` numbers differ from a real node's 231 (counted as by design in the conformance causes); a container created before an agent restart keeps an empty directory; the RDMA shared device plugin, whose host paths the runtime resolves on the node, isn't served |
+| The kernel's numbers, in the node's `/dev/infiniband` | Matches the capture; serves device plugins too | On a node with its own RDMA device, the name and number are taken: a pod that requests a simulated device gets the real one |
+| Major 231 with minors the node doesn't use, from `/sys/dev/char` | Matches the capture's major | A device the node adds later can take the minor |
+
+The agent makes them only where `/proc/devices` lists no character driver on
+major 120, and fails open: the `ib` component of `/readyz` says why a node
+has none. The files go with the rest of the class tree, when the agent stops
+or the node stops simulating RDMA devices.
 
 ### Test plan
 

@@ -510,14 +510,14 @@ interfaces where consumers require kernel-visible objects; and a generic
 topology interface for cluster-wide consumers such as Topograph. Together they
 preserve Mokka's ability to run on ordinary CPU infrastructure, including
 Docker Desktop + Kind, with no custom kernel modules. The only modules Mokka
-loads are the stock `ib_core` and `ib_uverbs`, which a node's kernel needs
-before the simulated RDMA classes can be merged into its `/sys`.
+loads are the stock `ib_core`, `ib_uverbs` and `ib_umad`, which a node's
+kernel needs before the simulated RDMA classes can be merged into its `/sys`.
 
 The Helm value `nodeAgent.rdmaModules.load` defaults to `true`. It applies
 only where NRI is enabled and the node gets the merged `/sys`, that is, with
 the `NodeNetworkSurfaces` gate on (its default) and a profile that declares
-NIC slots. A default install there loads `ib_core` and `ib_uverbs` on each
-node that lacks them, and they stay loaded after Mokka is uninstalled. Set it
+NIC slots. A default install there loads `ib_core`, `ib_uverbs` and, where
+the profile renders the MAD class, `ib_umad` on each node that lacks them, and they stay loaded after Mokka is uninstalled. Set it
 to `false` to leave the node's modules alone; on a node that lacks them,
 selected containers then get the simulated RDMA classes through an overlay
 of `/sys/class` instead. See

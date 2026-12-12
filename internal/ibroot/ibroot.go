@@ -26,6 +26,11 @@ const (
 // File records the node's RDMA source, under the overlay root.
 const File = "rdma-source"
 
+// DevRelPath is the RDMA device files' directory under the class tree:
+// uverbsN, umadN, issmN and rdma_cm, character devices on a node on its NIC
+// slots (see package rdmadev).
+const DevRelPath = "dev/infiniband"
+
 // LegacyRelPath is the legacy tree's directory under the overlay root.
 const LegacyRelPath = "ib"
 

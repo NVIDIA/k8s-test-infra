@@ -10,6 +10,7 @@ import (
 
 	"github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+	"github.com/NVIDIA/k8s-test-infra/internal/rdmadev"
 )
 
 // A port's rate and a netdev's speed are its width times the lane rate the
@@ -62,4 +63,13 @@ func valueOf(t *testing.T, files []file, rel string) string {
 	}
 	require.Failf(t, "no file", "%s", rel)
 	return ""
+}
+
+// A verbs device's dev file names the number of the uverbsN device file the
+// ib simulator stages for it, which libibverbs checks the file against.
+func TestVerbsDevIsTheStagedDeviceFilesNumber(t *testing.T) {
+	t.Parallel()
+	dev := &nicstate.RDMADevice{Name: "mlx5_3"}
+	require.Equal(t, rdmadev.Verbs(3).String(), valueOf(t, verbsFiles(3, dev), "dev"))
+	require.Equal(t, "mlx5_3", valueOf(t, verbsFiles(3, dev), "ibdev"))
 }
