@@ -629,12 +629,7 @@ type draClaimObj struct {
 	Status struct {
 		Allocation *struct {
 			Devices struct {
-				Results []struct {
-					Request string `json:"request"`
-					Driver  string `json:"driver"`
-					Pool    string `json:"pool"`
-					Device  string `json:"device"`
-				} `json:"results"`
+				Results []DRAAllocatedDevice `json:"results"`
 			} `json:"devices"`
 		} `json:"allocation"`
 	} `json:"status"`
@@ -645,17 +640,30 @@ type draClaimObj struct {
 // allocated the claim yet. A device chosen for a subrequest of a
 // prioritized-list request reports its request as "<request>/<subrequest>".
 func (cl draClaimObj) allocatedDevices(request string) ([]draDeviceRef, bool) {
+	results, ok := cl.results(request)
+	if !ok {
+		return nil, false
+	}
+	refs := make([]draDeviceRef, 0, len(results))
+	for _, r := range results {
+		refs = append(refs, draDeviceRef{r.Driver, r.Pool, r.Device})
+	}
+	return refs, true
+}
+
+// results is allocatedDevices with each device's request.
+func (cl draClaimObj) results(request string) ([]DRAAllocatedDevice, bool) {
 	if cl.Status.Allocation == nil {
 		return nil, false
 	}
-	var refs []draDeviceRef
+	var out []DRAAllocatedDevice
 	for _, r := range cl.Status.Allocation.Devices.Results {
 		if request != "" && r.Request != request && !strings.HasPrefix(r.Request, request+"/") {
 			continue
 		}
-		refs = append(refs, draDeviceRef{r.Driver, r.Pool, r.Device})
+		out = append(out, r)
 	}
-	return refs, true
+	return out, true
 }
 
 type draSliceList struct {
@@ -801,11 +809,137 @@ func (l draSliceList) topologyOf(driver string) []DRADeviceTopology {
 	return devices
 }
 
-// draAttributes is a ResourceSlice device's attribute map; only string and
-// int values are read.
-type draAttributes map[string]struct {
-	String *string `json:"string"`
-	Int    *int64  `json:"int"`
+// DRAAttribute is one attribute value of a published device.
+type DRAAttribute struct {
+	String *string `json:"string,omitempty"`
+	Int    *int64  `json:"int,omitempty"`
+	Bool   *bool   `json:"bool,omitempty"`
+}
+
+// draAttributes is a ResourceSlice device's attribute map.
+type draAttributes map[string]DRAAttribute
+
+// DRADevice is one device a ResourceSlice publishes. Its attributes are keyed
+// by qualified name, as CEL reads them: one a driver publishes without a
+// domain is in the driver's, so dra.net/ifName and
+// resource.kubernetes.io/numaNode are looked up alike.
+type DRADevice struct {
+	Driver, Node, Pool, Name string
+	Attributes               map[string]DRAAttribute
+}
+
+// IntAttribute is the integer attribute name, and false when the device has
+// none.
+func (d DRADevice) IntAttribute(name string) (int64, bool) {
+	a, ok := d.Attributes[name]
+	if !ok || a.Int == nil {
+		return 0, false
+	}
+	return *a.Int, true
+}
+
+// StringAttribute is the string attribute name; empty when the device has
+// none.
+func (d DRADevice) StringAttribute(name string) string {
+	if a, ok := d.Attributes[name]; ok && a.String != nil {
+		return *a.String
+	}
+	return ""
+}
+
+// Is reports whether a names d. A device name is unique only within its
+// pool, so driver and pool must match too.
+func (d DRADevice) Is(a DRAAllocatedDevice) bool {
+	return d.Driver == a.Driver && d.Pool == a.Pool && d.Name == a.Device
+}
+
+// ResourceSliceDevices returns every published device, of every driver and
+// node. It reads the API server's preferred resource.k8s.io version, as
+// DRAAllocatedGPUUUIDs does.
+func (c *Client) ResourceSliceDevices(ctx context.Context) ([]DRADevice, error) {
+	var published draSliceList
+	if err := c.getJSON(ctx, &published, "resourceslices.resource.k8s.io"); err != nil {
+		return nil, err
+	}
+	return published.devices(), nil
+}
+
+// ParseResourceSliceDevices reads the devices of a ResourceSlice list in JSON,
+// in either the v1beta1 or the v1 device shape.
+func ParseResourceSliceDevices(data []byte) ([]DRADevice, error) {
+	var l draSliceList
+	if err := json.Unmarshal(data, &l); err != nil {
+		return nil, err
+	}
+	return l.devices(), nil
+}
+
+func (l draSliceList) devices() []DRADevice {
+	var out []DRADevice
+	for _, it := range l.Items {
+		for _, d := range it.Spec.Devices {
+			attrs := d.Attributes
+			if attrs == nil {
+				attrs = d.Basic.Attributes
+			}
+			q := make(map[string]DRAAttribute, len(attrs))
+			for k, v := range attrs {
+				if !strings.Contains(k, "/") {
+					k = it.Spec.Driver + "/" + k
+				}
+				q[k] = v
+			}
+			out = append(out, DRADevice{
+				Driver: it.Spec.Driver, Node: it.Spec.NodeName, Pool: it.Spec.Pool.Name,
+				Name: d.Name, Attributes: q,
+			})
+		}
+	}
+	return out
+}
+
+// DRAAllocatedDevice is one device a ResourceClaim was allocated, and the
+// request it was allocated for.
+type DRAAllocatedDevice struct {
+	Request string `json:"request"`
+	Driver  string `json:"driver"`
+	Pool    string `json:"pool"`
+	Device  string `json:"device"`
+}
+
+// DRAClaim is one ResourceClaim a pod's container uses.
+type DRAClaim struct {
+	// Name is the ResourceClaim's name, generated for a template claim.
+	Name string
+	// Allocated is false while the scheduler has not allocated the claim.
+	Allocated bool
+	// Devices are the claim's allocated devices, narrowed to the request
+	// the container names, if it names one.
+	Devices []DRAAllocatedDevice
+}
+
+// DRAPodClaims returns the ResourceClaims one container of the pod uses, as
+// DRAAllocatedGPUUUIDs resolves them; an empty ref.Container selects the
+// first. It errors while a template claim has no generated ResourceClaim.
+func (c *Client) DRAPodClaims(ctx context.Context, ref PodRef) ([]DRAClaim, error) {
+	var p draPodObj
+	if err := c.getJSON(ctx, &p, "pod", "-n", ref.Namespace, ref.Pod); err != nil {
+		return nil, err
+	}
+	uses, err := p.claimUses(ref.Container)
+	if err != nil {
+		return nil, fmt.Errorf("pod %s/%s: %w", ref.Namespace, ref.Pod, err)
+	}
+	out := make([]DRAClaim, 0, len(uses))
+	for _, use := range uses {
+		var claim draClaimObj
+		if err := c.getJSON(ctx, &claim, "resourceclaims.resource.k8s.io", "-n", ref.Namespace, use.claim); err != nil {
+			return nil, err
+		}
+		results, ok := claim.results(use.request)
+		out = append(out, DRAClaim{Name: use.claim, Allocated: ok, Devices: results})
+	}
+	return out, nil
 }
 
 // DescribePod returns `kubectl describe pod` output (failure classification,

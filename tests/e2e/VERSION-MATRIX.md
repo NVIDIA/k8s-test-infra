@@ -8,7 +8,8 @@ Tested component versions for the mock GPU E2E test suite.
 Helm chart CI installs is pinned: the GPU Operator
 (`local/gpu-operator/gpu_operator.tiltfile`), Node Feature Discovery
 (`nfdVersion` in `scenario_nfd_test.go`), the Network Operator
-(`networkOperatorVersion` in `scenario_network_operator_test.go`) and the DRA driver (`local/dra/dra.tiltfile`). The
+(`networkOperatorVersion` in `scenario_network_operator_test.go`), dranet
+(`dranetVersion` in `scenario_gpu_nic_claim_test.go`) and the DRA driver (`local/dra/dra.tiltfile`). The
 Operator's operands carry no pin of their own; their versions are that chart's
 defaults.
 
@@ -20,7 +21,8 @@ explains why.
 |---|---|---|---|
 | NVIDIA Device Plugin (standalone) | v0.18.2 | `nvcr.io/nvidia/k8s-device-plugin:v0.18.2` | **Pinned** + runs in CI (`e2e-nri` ×6 profiles, `e2e-multi-node`) |
 | NVIDIA Device Plugin (GPU Operator operand) | v0.20.2 | from the `gpu-operator` v26.7.3 chart | Pinned by the chart; runs in CI |
-| DRA Driver (GPU) | 0.5.0 | `nvidia/dra-driver-nvidia-gpu` (Helm) | **Pinned** + runs in CI |
+| DRA Driver (GPU) | 0.5.0 | `nvidia/dra-driver-nvidia-gpu` (Helm) | **Pinned** + runs in CI (`e2e-dra`, `e2e-compute-domain`, `e2e-gpu-nic`) |
+| dranet | v1.5.0 | `oci://registry.k8s.io/networking/charts/dranet` (Helm), `registry.k8s.io/networking/dranet:v1.5.0`; chart unchanged, values in `tests/e2e/go/assets/dranet-values.yaml` | **Pinned** + runs in CI (`e2e-gpu-nic`, gb300 and vrnvl72) |
 | Node Feature Discovery | v0.19.0 | `nfd/node-feature-discovery` (Helm) | **Pinned** + runs in CI |
 | GPU Operator | v26.7.3 | `nvidia/gpu-operator` (Helm) | **Pinned** + runs in CI |
 | NVIDIA Network Operator | 26.10.0 | `nvidia/network-operator` (Helm), chart defaults | **Pinned** + runs in CI (`e2e-network-operator`, gb300 and vrnvl72) |
@@ -44,6 +46,7 @@ was removed after
 - **rdma_topo** (`scenario_rdma_topo_test.go`): rdma-core's script lists each GB300 NIC with its Data Direct function and GPU from the node's rendered PCI tree (`e2e (gb300)`), and each vrnvl72 NUMA node with its GPUs and ConnectX-9 NICs (`e2e (vrnvl72)`)
 - **Node Feature Discovery** (Helm chart): derives the PCI vendor label from the feature file nvml-mock writes, not nvml-mock itself (`e2e-nfd`)
 - **NVIDIA Network Operator** (Helm chart, defaults): its NFD worker, selected for the merged `/sys` with `nri.hostSys.podSelectors`, finds the simulated NIC functions in its PCI scan, and the chart's NodeFeatureRule labels the node `pci-15b3.present`. A NicClusterPolicy with the SR-IOV device plugin and no driver container runs the plugin on that node and not on the `a100` node without NICs, and dropping the node's NIC slots removes it (`e2e-network-operator`, gb300 and vrnvl72). The plugin advertises no device: [placement only](../../docs/guides/nfd.md#place-the-operators-components-on-nic-nodes)
+- **dranet** (Helm chart, own namespace, with the merged `/sys` through its `podLabels` and a `/sys` hostPath): one ResourceClaim takes a GPU from the GPU DRA driver and a simulated NIC from dranet on the same NUMA node; the pod gets the NIC's RDMA device files and, on Ethernet, its port, which comes back to the node when the pod goes. The same claim on `pcieRoot` stays pending (`e2e-gpu-nic`, gb300 on InfiniBand and Ethernet, vrnvl72 on Ethernet)
 - **GPU Operator** (Helm chart + values overlay): its own device plugin, GFD, dcgm-exporter and validator operands (`e2e-gpu-operator`, 6 profiles) — see the overlay section below
 - **vGPU** (`scenario_vgpu_test.go`): the stock `nvidia-smi` reads a vGPU host's types and running instances, and a licensed vGPU guest (`e2e-vgpu`, a100). The job installs the GPU Operator, whose GFD operand labels the guest node `nvidia.com/vgpu.*` from the PCI capability.
 

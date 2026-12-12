@@ -751,7 +751,7 @@ image-load:
 # scope with E2E_PROFILES / E2E_GINKGO_FLAGS. Examples:
 #   make e2e                       # gb200
 #   make e2e E2E_PROFILES=a100     # fast inner loop, single profile
-#   make e2e E2E_GINKGO_FLAGS='--label-filter="(nvidia-smi || nvlink) && !dra && !gpu-operator && !multi-node && !nri && !nfd && !network-operator && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok"'
+#   make e2e E2E_GINKGO_FLAGS='--label-filter="(nvidia-smi || nvlink) && !dra && !gpu-operator && !multi-node && !nri && !nfd && !network-operator && !gpu-nic && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok"'
 #   make e2e-dra                   # DRA scenario
 #   make e2e-compute-domain        # ComputeDomains through the DRA driver (two-rack cluster)
 #   make e2e-gpu-operator          # GPU Operator scenario
@@ -759,6 +759,7 @@ image-load:
 #   make e2e-nri                   # NRI injection scenario
 #   make e2e-nfd                   # NFD label-provenance scenario
 #   make e2e-network-operator      # Network Operator's NFD labels NIC nodes; the operator places its SR-IOV device plugin on them only (gb300 or vrnvl72)
+#   make e2e-gpu-nic               # one DRA claim takes a GPU and a NIC on its NUMA node through dranet (gb300 or vrnvl72)
 #   make e2e-mig                   # MIG scenario, device plugin in migStrategy=single
 #   make e2e-vgpu                  # vGPU host and guest scenario
 #   make e2e-cc                    # Confidential Computing scenario (h100)
@@ -778,10 +779,10 @@ image-load:
 # ---------------------------------------------------------------------------
 GINKGO ?= $(GO_CMD) run github.com/onsi/ginkgo/v2/ginkgo
 E2E_TIMEOUT ?= 90m
-E2E_DEFAULT_LABEL_FILTER ?= !dra && !gpu-operator && !multi-node && !nri && !nfd && !network-operator && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok
+E2E_DEFAULT_LABEL_FILTER ?= !dra && !gpu-operator && !multi-node && !nri && !nfd && !network-operator && !gpu-nic && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok
 E2E_GINKGO_FLAGS ?= --label-filter='$(E2E_DEFAULT_LABEL_FILTER)'
 
-.PHONY: e2e e2e-dra e2e-compute-domain e2e-gpu-operator e2e-multi-node e2e-nri e2e-nfd e2e-network-operator e2e-numa e2e-mig e2e-vgpu e2e-cc e2e-rdma-topo
+.PHONY: e2e e2e-dra e2e-compute-domain e2e-gpu-operator e2e-multi-node e2e-nri e2e-nfd e2e-network-operator e2e-gpu-nic e2e-numa e2e-mig e2e-vgpu e2e-cc e2e-rdma-topo
 
 # `set -o pipefail` is inline on purpose; do not drop it as redundant with
 # .SHELLFLAGS. GNU Make ignores .SHELLFLAGS before 3.82 and macOS ships 3.81,
@@ -831,6 +832,13 @@ e2e-nfd: ## e2e — NFD label-provenance scenario (pinned to a100)
 # without NICs.
 e2e-network-operator: ## e2e — the Network Operator labels NIC nodes from the merged /sys and places its SR-IOV device plugin there only (E2E_PROFILES, default gb300)
 	$(MAKE) e2e E2E_PROFILES=$(or $(E2E_PROFILES),gb300) E2E_GINKGO_FLAGS='--label-filter=network-operator'
+
+# Needs the GPU DRA driver (`tilt ci -- --dra`); the scenario installs dranet
+# itself. Set E2E_PROFILES to the profile the cluster runs: gb300 (the
+# default) or vrnvl72. It runs the profile's NICs on InfiniBand and on
+# Ethernet in turn, and skips a leg the profile's NICs can't run.
+e2e-gpu-nic: ## e2e — one DRA claim takes a GPU and a NIC on the GPU's NUMA node through dranet (E2E_PROFILES, default gb300)
+	$(MAKE) e2e E2E_PROFILES=$(or $(E2E_PROFILES),gb300) E2E_GINKGO_FLAGS='--label-filter=gpu-nic'
 
 # NUMA uses one explicit two-zone fixture; CPU counts come from the worker.
 e2e-numa: ## e2e — real NFD publishes NUMA resources and tracks allocation
