@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  releases: each GitHub release carries an SPDX SBOM for every published image (one per platform for the control plane), a `checksums.txt` over them, and signed build provenance in `provenance.intoto.jsonl` that `gh attestation verify` checks.
+time: 2026-12-03T22:23:45Z

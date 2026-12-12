@@ -244,6 +244,18 @@ with the digests that are final, mark the rest as pending, and finish with
 `gh release edit --notes-file` once `verify-release` passes. Never invent a
 digest.
 
+Publishing the release starts `Release Assets`, which attaches each image's
+SPDX SBOM, `checksums.txt` and `provenance.intoto.jsonl`. Check the run and
+the assets:
+
+```bash
+gh run list -R NVIDIA/k8s-test-infra --workflow release-assets.yaml --branch vX.Y.Z
+gh release view vX.Y.Z -R NVIDIA/k8s-test-infra --json assets --jq '.assets[].name'
+```
+
+The run fails, and uploads nothing, if an image is not published yet. Rerun
+it once every publish run has succeeded: `gh run rerun <id>`.
+
 ## Phase 6: After the release
 
 - Merge the stacked chart bump PR soon after the tag.
