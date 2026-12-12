@@ -234,6 +234,7 @@ type Controller struct {
 	waitForCacheSync func(context.Context) bool
 	snapshot         *informerCache
 	runtimePolicies  *runtimePolicyView
+	rackStates       *rackStateView
 
 	reconcileInventory  func(context.Context, string) error
 	reconcileGroup      func(context.Context, allocate.RackGroupKey) error
@@ -273,7 +274,11 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 	if err := runtimePolicyInformer.AddIndexers(runtimePolicyIndexers()); err != nil {
 		return nil, fmt.Errorf("add runtime policy indexes: %w", err)
 	}
-	nodeInformer, err := newFilteredNodeInformer(nodes)
+	nodeInformer, err := newFilteredNodeInformer(nodes, eligibleNodeSelector())
+	if err != nil {
+		return nil, err
+	}
+	recordedNodeInformer, err := newFilteredNodeInformer(nodes, recordedNodeSelector())
 	if err != nil {
 		return nil, err
 	}
@@ -310,6 +315,11 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 		cachesSynced:    make(chan struct{}),
 		snapshot:        snapshot,
 		runtimePolicies: runtimePolicies,
+		rackStates: &rackStateView{
+			racks:   rackInformer.GetIndexer(),
+			runtime: runtimePolicies,
+			nodes:   []cache.Store{nodeInformer.GetStore(), recordedNodeInformer.GetStore()},
+		},
 	}
 	// Test environments use short-lived controller instances and only a few inventories,
 	// so per-name locks and results intentionally live for the controller's lifetime.
@@ -528,7 +538,7 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 	router.observeRackStatus = statusReconciler.ObserveRackStatus
 	router.forgetRackStatus = statusReconciler.ForgetRackStatus
 	controller.informers = []cache.SharedIndexInformer{
-		profileInformer, inventoryInformer, rackInformer, nodeInformer, runtimePolicyInformer,
+		profileInformer, inventoryInformer, rackInformer, nodeInformer, recordedNodeInformer, runtimePolicyInformer,
 	}
 	controller.leaderHandlers = []handlerSpec{
 		{
@@ -929,9 +939,9 @@ func (s *resultStore) get(name string, uid types.UID) sgpuinventory.Result {
 	return result
 }
 
-func newFilteredNodeInformer(nodes corev1client.NodeInterface) (cache.SharedIndexInformer, error) {
+func newFilteredNodeInformer(nodes corev1client.NodeInterface, selector string) (cache.SharedIndexInformer, error) {
 	informer := cache.NewSharedIndexInformer(
-		newFilteredNodeListWatch(nodes),
+		newFilteredNodeListWatch(nodes, selector),
 		&corev1.Node{},
 		0,
 		cache.Indexers{},
@@ -970,8 +980,21 @@ type nodeListerWatcher interface {
 	Watch(context.Context, metav1.ListOptions) (watch.Interface, error)
 }
 
-func newFilteredNodeListWatch(nodes nodeListerWatcher) *cache.ListWatch {
-	selector := labels.SelectorFromSet(labels.Set{allocate.EligibleNodeLabel: "true"}).String()
+// eligibleNodeSelector selects the Nodes Mokka may assign.
+func eligibleNodeSelector() string {
+	return labels.SelectorFromSet(labels.Set{allocate.EligibleNodeLabel: "true"}).String()
+}
+
+// recordedNodeSelector selects the Nodes that carry an assignment annotation
+// but not mokka.nvidia.com/sgpu-node=true. A bound Node that loses that label
+// stays bound until its release ends, and the release's tombstone reaches the
+// cache through this watch. No Node matches both selectors, so a Node whose
+// label changes moves from one watch to the other.
+func recordedNodeSelector() string {
+	return sgpumetadata.AssignmentRecordedLabel + "=true," + allocate.EligibleNodeLabel + "!=true"
+}
+
+func newFilteredNodeListWatch(nodes nodeListerWatcher, selector string) *cache.ListWatch {
 	return &cache.ListWatch{
 		ListWithContextFunc: func(ctx context.Context, options metav1.ListOptions) (runtime.Object, error) {
 			options.LabelSelector = selector
