@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  node-agent: simulated `uverbsN`, `umadN` and `issmN` `dev` files read major 120, which Linux reserves for local use, instead of 231, and the agent also loads `ib_umad` where a profile renders the MAD class and the node lacks it.
+  node-agent: simulated RDMA device files' `dev` read major 120, which Linux reserves for local use, instead of 231, and the agent also loads `ib_umad` where a profile renders the MAD class and the node lacks it.
 time: 2026-12-09T17:01:00Z
 custom:
   Issue: "1436"

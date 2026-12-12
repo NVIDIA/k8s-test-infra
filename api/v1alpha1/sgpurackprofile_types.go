@@ -694,8 +694,8 @@ type SGPUSoftware struct {
 // and its driver produce.
 type RDMASoftware struct {
 	// +optional
-	// UMAD reports whether ib_umad loads: umad and issm files and the
-	// infiniband_mad class exist.
+	// UMAD reports whether ib_umad loads: umad files, issm files on
+	// InfiniBand ports without planes, and the infiniband_mad class exist.
 	UMAD bool `json:"umad,omitempty"`
 
 	// +optional

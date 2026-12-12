@@ -371,8 +371,11 @@ that never had slots.
 
 On the NIC slots, `ib` makes each RDMA device's files in
 `/var/lib/nvml-mock/dev/infiniband` as real character devices: `uverbsN` per
-device, `umadN` per port and `issmN` per InfiniBand port where `ib_umad`
-loads, and `rdma_cm`. A DRA driver such as dranet, served the merged `/sys`,
+device, `umadN` per port and `issmN` per InfiniBand port without planes
+where `ib_umad` loads, and `rdma_cm`. A port's `issmN` takes its `umadN`'s N,
+as in the kernel. A port with planes has none: its planes hold the
+subnet-management interface, as the GB300 InfiniBand capture shows (assumed
+for later NICs until captured). A DRA driver such as dranet, served the merged `/sys`,
 finds them through `/sys/class/infiniband_verbs` and `infiniband_mad` and
 hands a pod that requests the device their numbers (see
 [the NRI plugin](nri-plugin.md#rdma-device-files)).

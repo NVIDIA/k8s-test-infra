@@ -510,6 +510,10 @@ func requireRDMAFilesOf(ctx context.Context, h *harness.Harness, ref kube.PodRef
 	// rdma_cm alone on both sides, and the check would pass.
 	major := strconv.Itoa(rdmadev.Major)
 	Expect(rendered).To(MatchRegexp(`(?m)^uverbs\d+ `+major+`:\d+$`), "%s on %s renders no uverbs entry", ibdev, container)
+	// A RoCE port has no subnet-management interface, and an InfiniBand port
+	// with planes has none of its own; both profiles' InfiniBand ports have
+	// planes, so no leg renders an issm.
+	Expect(rendered).NotTo(MatchRegexp(`(?m)^issm\d+ `), "%s on %s renders an issm entry", ibdev, container)
 	if technology == v1alpha1.NICTechnologyIB {
 		// The node runs the leg's configuration and RDMA software, not the
 		// Ethernet one at the same addresses.
@@ -517,10 +521,9 @@ func requireRDMAFilesOf(ctx context.Context, h *harness.Harness, ref kube.PodRef
 		Expect(err).NotTo(HaveOccurred(), "read the link layer of %s on %s: %s", ibdev, container, res.Combined())
 		Expect(strings.TrimSpace(res.Stdout)).To(Equal("InfiniBand"), "link layer of %s on %s", ibdev, container)
 		Expect(rendered).To(MatchRegexp(`(?m)^umad\d+ `+major+`:\d+$`), "%s on %s renders no umad entry", ibdev, container)
-		Expect(rendered).To(MatchRegexp(`(?m)^issm\d+ `+major+`:\d+$`), "%s on %s renders no issm entry", ibdev, container)
 	}
 	for _, line := range strings.Split(rendered, "\n") {
-		Expect(line).To(MatchRegexp(`^(uverbs|umad|issm)\d+ `+major+`:\d+$`), "rendered RDMA entry of %s on %s", ibdev, container)
+		Expect(line).To(MatchRegexp(`^(uverbs|umad)\d+ `+major+`:\d+$`), "rendered RDMA entry of %s on %s", ibdev, container)
 	}
 	want := sortedLines(rendered + "\nrdma_cm " + rdmadev.RDMACM.String())
 

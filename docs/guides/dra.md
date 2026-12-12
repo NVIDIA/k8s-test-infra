@@ -278,7 +278,7 @@ kubectl get resourceclaim "$claim" -o jsonpath='{range .status.allocation.device
 # gpu gpu-0
 # nic pci-0000-03-00-0
 kubectl exec gpu-nic -- ls /dev/infiniband
-# issm0  rdma_cm  umad0  uverbs0
+# rdma_cm  umad0  uverbs0
 ```
 
 That is `gb300` on InfiniBand: `gpu-0` and the HCA `mlx5_0` at `0000:03:00.0`

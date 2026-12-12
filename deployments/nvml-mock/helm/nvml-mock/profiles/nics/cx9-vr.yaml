@@ -57,8 +57,10 @@ spec:
     #   assumed unchanged on InfiniBand.
     # - The rest, such as LIDs and LMC at boot, GUIDs and IPoIB names, follow
     #   the generation rules the GB300 InfiniBand capture checks.
-    # umad, issm and IPoIB depend on the node's image (software.rdma). The
-    # VR capture's image loads neither ib_umad nor ib_ipoib; a GB300
+    # umad and IPoIB depend on the node's image (software.rdma). A port with
+    # planes gets no issm: the GB300 ConnectX-8 capture shows none on such
+    # ports, assumed the same on ConnectX-9 until a VR InfiniBand capture.
+    # The VR capture's image loads neither ib_umad nor ib_ipoib; a GB300
     # InfiniBand image loads both.
     - name: ib-xdr-4plane
       ports:

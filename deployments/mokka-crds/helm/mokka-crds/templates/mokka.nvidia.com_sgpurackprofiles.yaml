@@ -971,8 +971,8 @@ spec:
                         type: boolean
                       umad:
                         description: |-
-                          UMAD reports whether ib_umad loads: umad and issm files and the
-                          infiniband_mad class exist.
+                          UMAD reports whether ib_umad loads: umad files, issm files on
+                          InfiniBand ports without planes, and the infiniband_mad class exist.
                         type: boolean
                       umadMode:
                         description: |-

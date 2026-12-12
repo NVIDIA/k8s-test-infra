@@ -188,7 +188,10 @@ func TestRDMADevicesOnTheirNICsServeIBAndTheDaemon(t *testing.T) {
 			state := gb300State(t, cfg)
 			n := boot(t.TempDir(), true)
 			n.reconcile(t, state, true)
-			requireNodeServesIB(t, n, state)
+			ibPorts := requireNodeServesIB(t, n, state)
+			if name == "ib-default" {
+				require.Positive(t, ibPorts, "gb300's default runs InfiniBand")
+			}
 		})
 	}
 }
@@ -198,14 +201,13 @@ func TestRDMADevicesOnTheirNICsServeIBAndTheDaemon(t *testing.T) {
 // with the LID the subnet manager sweep gave them and the port GUID from
 // GID 0, RoCE ports with none, the device classes ib renders for them, and a
 // legacy root that shows the same devices to the agent container's tools.
-func requireNodeServesIB(t *testing.T, n *node, state *agent.State) {
+func requireNodeServesIB(t *testing.T, n *node, state *agent.State) (ibPorts int) {
 	t.Helper()
 	root := n.h.Root
 
 	ports, err := ibsysfs.Scan(root)
 	require.NoError(t, err)
 	require.Len(t, ports, len(state.NICs.Devices))
-	ibPorts := 0
 	for _, p := range ports {
 		d := state.NICs.Devices[slices.IndexFunc(state.NICs.Devices, func(d nicstateDevice) bool { return d.Name == p.CAName })]
 		require.NotEmpty(t, p.PortGUID, p.CAName)
@@ -213,6 +215,7 @@ func requireNodeServesIB(t *testing.T, n *node, state *agent.State) {
 		require.NotEmpty(t, p.DefaultGID, p.CAName)
 		if d.Ports[0].Technology == v1alpha1.NICTechnologyIB {
 			ibPorts++
+			require.NotZero(t, d.Ports[0].Planes, "%s is a multi-plane port", p.CAName)
 			require.NotZero(t, p.LID, "%s has no LID after the SM sweep", p.CAName)
 			require.Equal(t, strings.ReplaceAll(d.NodeGUID, ":", ""), strings.ReplaceAll(p.PortGUID, ":", ""))
 		} else {
@@ -238,7 +241,9 @@ func requireNodeServesIB(t *testing.T, n *node, state *agent.State) {
 		}
 	}
 	require.Equal(t, len(state.NICs.Devices), umad)
-	require.Equal(t, ibPorts, issm)
+	// A multi-plane port has no subnet-management interface of its own,
+	// so ib_umad gives it no issm.
+	require.Zero(t, issm)
 	// The agent container's tools read the legacy root, which shows
 	// the same devices.
 	legacy := n.h.RootPath(ibroot.LegacyRelPath)
@@ -254,6 +259,7 @@ func requireNodeServesIB(t *testing.T, n *node, state *agent.State) {
 		require.NoError(t, err)
 		require.NotZero(t, fi.Mode()&fs.ModeSymlink, e)
 	}
+	return ibPorts
 }
 
 // A value a run-time writer set stays across a config change, an agent
@@ -703,7 +709,7 @@ func TestTeardownTakesTheSourceRecord(t *testing.T) {
 }
 
 // The node image decides whether ib_umad loads: gb300's does, so each device
-// gets its umad and issm entries and rdma-ndd's node_desc; vrnvl72's doesn't,
+// gets its umad entries and rdma-ndd's node_desc; vrnvl72's doesn't,
 // so the node has no infiniband_mad class and every node_desc is empty, as the
 // captures show.
 func TestUMADFollowsTheNodeImage(t *testing.T) {
@@ -762,9 +768,9 @@ func vrInfiniBandDocuments(t *testing.T) map[string]func() []byte {
 
 // TestVRNVL72RendersInfiniBand renders vrnvl72's ConnectX-9 NICs on
 // InfiniBand: an InfiniBand RDMA device per NIC at 800 Gb/sec (4X XDR), a
-// umad file per port and an issm file per InfiniBand port, and an IPoIB
-// sysfs entry (type 32) per InfiniBand port, while the BlueField-4's ports
-// stay Ethernet.
+// umad file per port and no issm file, as a multi-plane port has no
+// subnet-management interface of its own, and an IPoIB sysfs entry (type 32)
+// per InfiniBand port, while the BlueField-4's ports stay Ethernet.
 func TestVRNVL72RendersInfiniBand(t *testing.T) {
 	for source, doc := range vrInfiniBandDocuments(t) {
 		t.Run(source, func(t *testing.T) {
@@ -788,6 +794,7 @@ func TestVRNVL72RendersInfiniBand(t *testing.T) {
 					continue
 				}
 				ibPorts++
+				require.NotZero(t, d.Ports[0].Planes, "%s is a multi-plane port", d.Name)
 				require.Equal(t, "InfiniBand", read(t, filepath.Join(port, "link_layer")), d.Name)
 				require.Equal(t, "800 Gb/sec (4X XDR)", read(t, filepath.Join(port, "rate")), d.Name)
 				require.Equal(t, "0xa751ec48", read(t, filepath.Join(port, "cap_mask")), d.Name)

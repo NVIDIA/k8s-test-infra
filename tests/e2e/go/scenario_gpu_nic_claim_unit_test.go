@@ -344,10 +344,19 @@ func TestGPUNICLegsRunTheirTechnology(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, simulatedNICAddresses(nics, leg.Technology, nil), claimableNICs[profile+"/"+leg.Name], "NICs to claim")
 				if leg.Technology == v1alpha1.NICTechnologyIB {
-					require.True(t, nics.RDMA.UMAD, "umad and issm files, as on gb300")
+					require.True(t, nics.RDMA.UMAD, "umad files, as on gb300")
 					require.True(t, slices.ContainsFunc(nics.Netdevs, func(n nicstate.Netdev) bool {
 						return n.LinkLayer == nicstate.LinkLayerInfiniBand
 					}), "IPoIB sysfs entries, as on gb300")
+					// The e2e requires no issm on these legs, which holds only
+					// while every InfiniBand port has planes.
+					for _, d := range nics.Devices {
+						for _, p := range d.Ports {
+							if p.Technology == v1alpha1.NICTechnologyIB {
+								require.NotZero(t, p.Planes, "%s port %d: an InfiniBand port without planes renders an issm", d.Name, p.Number)
+							}
+						}
+					}
 				}
 			})
 		}

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  node-agent: multi-plane InfiniBand ports, such as `gb300`'s, no longer get `issmN` files, as real ones have none, and an InfiniBand port without planes now numbers its `issmN` with its `umadN`'s N, as the kernel does.
+time: 2026-12-09T20:00:00Z
+custom:
+  Issue: "1585"
