@@ -25,6 +25,7 @@ explains why.
 | GPU Operator | v26.7.3 | `nvidia/gpu-operator` (Helm) | **Pinned** + runs in CI |
 | NVIDIA Network Operator | 26.10.0 | `nvidia/network-operator` (Helm), chart defaults | **Pinned** + runs in CI (`e2e-network-operator`, gb300 and vrnvl72) |
 | Node Feature Discovery (Network Operator's) | `network-operator-v26.10.0` | `nvcr.io/nvidia/mellanox/node-feature-discovery`, from the `network-operator` 26.10.0 chart | Pinned by the chart; runs in CI |
+| SR-IOV Network Device Plugin (Network Operator operand) | `network-operator-v26.10.0` | `nvcr.io/nvidia/mellanox/sriov-network-device-plugin`, pinned in the scenario's NicClusterPolicy | **Pinned**; runs in CI |
 | DCGM | 3.3.9 | `nvcr.io/nvidia/cloud-native/dcgm:3.3.9-1-ubuntu22.04` | Last version a manual container spike resolved; not run |
 | DCGM Exporter (standalone) | 3.3.9-3.6.1 | `nvcr.io/nvidia/k8s/dcgm-exporter:3.3.9-3.6.1-ubuntu22.04` | Last version a manual container spike resolved; not run |
 | DCGM Exporter (GPU Operator operand) | 4.7.0-4.9.0-distroless | from the `gpu-operator` v26.7.3 chart | Pinned by the chart; runs in CI |
@@ -42,7 +43,7 @@ was removed after
 - **DRA Driver** (Helm chart): discovers mock GPUs via NVML, publishes ResourceSlices, and schedules a pod with a ResourceClaim (`e2e-dra`, 6 profiles)
 - **rdma_topo** (`scenario_rdma_topo_test.go`): rdma-core's script lists each GB300 NIC with its Data Direct function and GPU from the node's rendered PCI tree (`e2e (gb300)`), and each vrnvl72 NUMA node with its GPUs and ConnectX-9 NICs (`e2e (vrnvl72)`)
 - **Node Feature Discovery** (Helm chart): derives the PCI vendor label from the feature file nvml-mock writes, not nvml-mock itself (`e2e-nfd`)
-- **NVIDIA Network Operator** (Helm chart, defaults): its NFD worker, selected for the merged `/sys` with `nri.hostSys.podSelectors`, finds the simulated NIC functions in its PCI scan, and the chart's NodeFeatureRule labels the node `pci-15b3.present` (`e2e-network-operator`, gb300 and vrnvl72). No NicClusterPolicy is applied
+- **NVIDIA Network Operator** (Helm chart, defaults): its NFD worker, selected for the merged `/sys` with `nri.hostSys.podSelectors`, finds the simulated NIC functions in its PCI scan, and the chart's NodeFeatureRule labels the node `pci-15b3.present`. A NicClusterPolicy with the SR-IOV device plugin and no driver container runs the plugin on that node and not on the `a100` node without NICs, and dropping the node's NIC slots removes it (`e2e-network-operator`, gb300 and vrnvl72). The plugin advertises no device: [placement only](../../docs/guides/nfd.md#place-the-operators-components-on-nic-nodes)
 - **GPU Operator** (Helm chart + values overlay): its own device plugin, GFD, dcgm-exporter and validator operands (`e2e-gpu-operator`, 6 profiles) — see the overlay section below
 - **vGPU** (`scenario_vgpu_test.go`): the stock `nvidia-smi` reads a vGPU host's types and running instances, and a licensed vGPU guest (`e2e-vgpu`, a100). The job installs the GPU Operator, whose GFD operand labels the guest node `nvidia.com/vgpu.*` from the PCI capability.
 

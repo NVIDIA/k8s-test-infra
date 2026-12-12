@@ -211,9 +211,73 @@ Restart it after changing `nri.hostSys.podSelectors` either way: a worker
 dropped from the selectors keeps the merged `/sys`, and the node keeps
 `pci-15b3.present`, until it restarts.
 
+### Place the operator's components on NIC nodes
+
+To see the operator choose between nodes, give nodes different profiles: one
+Mokka release per node, each with its own `nodeSelector`, the selection value
+above and its own `gpu.profile`. A node whose profile has no NIC slots, such as
+`a100`, gets no `pci-15b3.present`. This needs two workers: recreate Step 1's
+cluster with a second `- role: worker` in its Kind config, and Kind names them
+`mokka-nfd-worker` and `mokka-nfd-worker2`. Here the first gets `gb300` and
+the second `a100`, in place of Step 1's `nvml-mock` release, which runs on
+every node:
+
+```console
+$ helm uninstall nvml-mock --namespace mokka --wait
+$ helm upgrade --install nvml-mock-gb300 oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock \
+    --namespace mokka --create-namespace -f network-operator-nfd.values.yaml \
+    --set gpu.profile=gb300 --set 'nodeSelector.kubernetes\.io/hostname=mokka-nfd-worker' \
+    --wait --timeout 120s
+$ helm upgrade --install nvml-mock-a100 oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock \
+    --namespace mokka -f network-operator-nfd.values.yaml \
+    --set gpu.profile=a100 --set 'nodeSelector.kubernetes\.io/hostname=mokka-nfd-worker2' \
+    --wait --timeout 120s
+```
+
+Then install the operator as above and apply a NicClusterPolicy. This one
+deploys the SR-IOV device plugin and no driver container:
+
+```console
+$ kubectl apply -f - <<EOF
+apiVersion: mellanox.com/v1alpha1
+kind: NicClusterPolicy
+metadata:
+  name: nic-cluster-policy
+spec:
+  sriovDevicePlugin:
+    image: sriov-network-device-plugin
+    repository: nvcr.io/nvidia/mellanox
+    version: network-operator-v26.10.0
+    config: |
+      {"resourceList":[{"resourcePrefix":"nvidia.com","resourceName":"hostdev","selectors":{"vendors":["15b3"]}}]}
+EOF
+$ kubectl get nodes -L feature.node.kubernetes.io/pci-15b3.present,network.nvidia.com/operator.mofed.wait
+$ kubectl -n nvidia-network-operator get daemonset network-operator-sriov-device-plugin -o wide
+```
+
+With no driver container, the operator labels a node
+`network.nvidia.com/operator.mofed.wait=false` only when it has
+`pci-15b3.present`. The plugin's DaemonSet selects on both labels, so its pod
+runs on `mokka-nfd-worker` only, and the policy reports `ready` within about a minute.
+The plugin scans its own `/sys`, which Mokka does not serve it, and finds no
+NVIDIA NIC there: it advertises no `nvidia.com/hostdev`. This shows where the
+operator places its components, not that they can use the simulated NICs.
+
+Switch `mokka-nfd-worker` to a profile without NIC slots, and the label,
+`mofed.wait` and the plugin pod leave the node at NFD's next scan, within
+about a minute, with no NFD restart:
+
+```console
+$ helm upgrade nvml-mock-gb300 oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock \
+    --namespace mokka --reuse-values --set gpu.profile=a100 --wait --timeout 120s
+```
+
 The `e2e-network-operator` scenario
-(`tests/e2e/go/scenario_network_operator_test.go`) checks the label on `gb300`
-and `vrnvl72`, with the operator pinned to 26.10.0.
+(`tests/e2e/go/scenario_network_operator_test.go`) checks the label, the
+placement and the removal with the operator pinned to 26.10.0, on `gb300` and
+on `vrnvl72`, against a node running `a100`. Where the host has an NVIDIA NIC
+of its own, as some GitHub-hosted runners do, every node gets the label from
+its own `/sys`, and the placement and removal checks are skipped.
 
 ## Troubleshooting
 

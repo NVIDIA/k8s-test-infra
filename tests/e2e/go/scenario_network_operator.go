@@ -6,6 +6,7 @@
 package e2e
 
 import (
+	"cmp"
 	"encoding/json"
 	"maps"
 	"slices"
@@ -74,6 +75,26 @@ func podSelectorsWithout(values []byte, labels map[string]string) ([]labelSelect
 		return nil, err
 	}
 	return slices.DeleteFunc(v.NRI.HostSys.PodSelectors, func(s labelSelector) bool { return s.selects(labels) }), nil
+}
+
+// withPodSelectors returns a Mokka release's values, as `helm get values`
+// prints them, with nri.hostSys.podSelectors set to sels where the values
+// set it. Values that don't set it are returned as they are.
+func withPodSelectors(values []byte, sels []labelSelector) ([]byte, error) {
+	var v map[string]any
+	if err := yaml.Unmarshal(values, &v); err != nil {
+		return nil, err
+	}
+	nri, _ := v["nri"].(map[string]any)
+	hostSys, _ := nri["hostSys"].(map[string]any)
+	if _, ok := hostSys["podSelectors"]; !ok {
+		return values, nil
+	}
+	if sels == nil {
+		sels = []labelSelector{}
+	}
+	hostSys["podSelectors"] = sels
+	return yaml.Marshal(v)
 }
 
 // withSelector returns sels with one more selector for pods carrying labels,
@@ -190,4 +211,91 @@ func lostLabels(before, after map[string]string) []string {
 	}
 	slices.Sort(lost)
 	return lost
+}
+
+// podList is the part of a pod list the scenario reads.
+type podList struct {
+	Items []struct {
+		Metadata struct {
+			Name            string           `json:"name"`
+			OwnerReferences []ownerReference `json:"ownerReferences"`
+		} `json:"metadata"`
+		Spec struct {
+			NodeName string `json:"nodeName"`
+		} `json:"spec"`
+		Status struct {
+			ContainerStatuses []struct {
+				RestartCount int `json:"restartCount"`
+			} `json:"containerStatuses"`
+		} `json:"status"`
+	} `json:"items"`
+}
+
+// ownerReference names the object that owns a pod.
+type ownerReference struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
+// daemonPod is a pod of a DaemonSet: its name, its node and how often its
+// containers restarted. A pod the DaemonSet replaces gets a new name.
+type daemonPod struct {
+	Name     string
+	Node     string
+	Restarts int
+}
+
+// ofDaemonSet returns the pods the DaemonSet named ds owns, sorted by node
+// and name.
+func (l podList) ofDaemonSet(ds string) []daemonPod {
+	var out []daemonPod
+	for _, p := range l.Items {
+		owner := ownerReference{Kind: "DaemonSet", Name: ds}
+		if !slices.Contains(p.Metadata.OwnerReferences, owner) {
+			continue
+		}
+		dp := daemonPod{Name: p.Metadata.Name, Node: p.Spec.NodeName}
+		for _, c := range p.Status.ContainerStatuses {
+			dp.Restarts += c.RestartCount
+		}
+		out = append(out, dp)
+	}
+	slices.SortFunc(out, func(a, b daemonPod) int {
+		return cmp.Or(cmp.Compare(a.Node, b.Node), cmp.Compare(a.Name, b.Name))
+	})
+	return out
+}
+
+// podNodes lists the nodes of pods in order, once each. A pod not yet
+// scheduled has no node and is left out.
+func podNodes(pods []daemonPod) []string {
+	var out []string
+	for _, p := range pods {
+		if p.Node != "" && !slices.Contains(out, p.Node) {
+			out = append(out, p.Node)
+		}
+	}
+	return out
+}
+
+// hostnameKey is the node label a split pins each Mokka release to.
+const hostnameKey = "kubernetes.io/hostname"
+
+// unpinned returns release values without a nodeSelector on hostnameKey, so
+// the release runs on every worker again. A run stopped after the split
+// leaves that pin in the values the next run starts from.
+func unpinned(values []byte) ([]byte, error) {
+	var v map[string]any
+	if err := yaml.Unmarshal(values, &v); err != nil {
+		return nil, err
+	}
+	sel, ok := v["nodeSelector"].(map[string]any)
+	if !ok {
+		return values, nil
+	}
+	delete(sel, hostnameKey)
+	if len(sel) == 0 {
+		delete(v, "nodeSelector")
+	}
+	return yaml.Marshal(v)
 }
