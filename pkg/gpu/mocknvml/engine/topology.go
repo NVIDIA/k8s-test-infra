@@ -921,9 +921,21 @@ func (f *NodeFabric) CPUs(dev int) []int {
 	return f.cpusOf[dev]
 }
 
+// BoardLinkCount returns the total number of NVLink ports on a device,
+// including inactive links, bounded by the driver's LinkBound. This backs
+// NVML_FI_DEV_NVLINK_LINK_COUNT (field 91), which reports the board's port
+// count even when one or more links are down so consumers iterate 0..count-1
+// to probe per-link state.
+func (f *NodeFabric) BoardLinkCount(dev int) int {
+	if f == nil || dev < 0 || dev >= f.numDevices {
+		return 0
+	}
+	return min(max(f.NumLinks(dev), f.nvlinkDeclaredLinks), f.LinkBound())
+}
+
 // ActiveLinkCount returns the number of active NVLinks on a device. This
-// backs NVML_FI_DEV_NVLINK_LINK_COUNT, which nvidia-smi queries first to
-// decide how many links to enumerate for `nvlink -s/-c/-e`.
+// gates low-power threshold support (supportsNvlinkLowPower and
+// fiNvlinkPowerThreshold*).
 func (f *NodeFabric) ActiveLinkCount(dev int) int {
 	if dev < 0 || dev >= f.numDevices {
 		return 0
