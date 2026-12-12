@@ -12,9 +12,12 @@ import (
 	"slices"
 	"strings"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/yaml"
 
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+	"github.com/NVIDIA/k8s-test-infra/internal/nri/inject"
 )
 
 const (
@@ -25,26 +28,17 @@ const (
 	nfdLabelNamespace = "feature.node.kubernetes.io/"
 )
 
-// labelSelector is a Kubernetes label selector in nri.hostSys.podSelectors.
-// The scenario sets matchLabels only.
-type labelSelector struct {
-	MatchLabels      map[string]string `json:"matchLabels,omitempty"`
-	MatchExpressions []json.RawMessage `json:"matchExpressions,omitempty"`
-}
+// labelSelector is one entry of nri.hostSys.podSelectors, kept as the JSON
+// the release holds, so putting the list back changes no entry.
+type labelSelector = json.RawMessage
 
-// selects reports whether s selects a pod carrying labels: every label it
-// matches is on the pod with that value. A selector with expressions is not
-// read, and the scenario never writes one.
-func (s labelSelector) selects(labels map[string]string) bool {
-	if len(s.MatchExpressions) > 0 {
-		return false
-	}
-	for k, v := range s.MatchLabels {
-		if got, ok := labels[k]; !ok || got != v {
-			return false
-		}
-	}
-	return true
+// selects reports whether the NRI plugin applies s to a pod carrying
+// podLabels. It reads s with the plugin's own parser, so a selector the
+// plugin ignores, such as one without a positive term, selects nothing here
+// either.
+func selects(s labelSelector, podLabels map[string]string) bool {
+	parsed, err := inject.ParseHostSysPodSelectors("[" + string(s) + "]")
+	return err == nil && len(parsed) == 1 && parsed[0].Matches(labels.Set(podLabels))
 }
 
 // hostSysValues returns Mokka chart values whose nri.hostSys.podSelectors
@@ -61,9 +55,9 @@ func hostSysValues(sels []labelSelector) ([]byte, error) {
 
 // podSelectorsWithout returns the nri.hostSys.podSelectors of a Mokka
 // release's values, as `helm get values` prints them, without those that
-// select a pod carrying labels. A run that stopped before its cleanup leaves
+// select a pod carrying podLabels. A run that stopped before its cleanup leaves
 // such a selector, and the scenario puts back the list from before it.
-func podSelectorsWithout(values []byte, labels map[string]string) ([]labelSelector, error) {
+func podSelectorsWithout(values []byte, podLabels map[string]string) ([]labelSelector, error) {
 	var v struct {
 		NRI struct {
 			HostSys struct {
@@ -74,7 +68,7 @@ func podSelectorsWithout(values []byte, labels map[string]string) ([]labelSelect
 	if err := yaml.Unmarshal(values, &v); err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(v.NRI.HostSys.PodSelectors, func(s labelSelector) bool { return s.selects(labels) }), nil
+	return slices.DeleteFunc(v.NRI.HostSys.PodSelectors, func(s labelSelector) bool { return selects(s, podLabels) }), nil
 }
 
 // withPodSelectors returns a Mokka release's values, as `helm get values`
@@ -97,10 +91,14 @@ func withPodSelectors(values []byte, sels []labelSelector) ([]byte, error) {
 	return yaml.Marshal(v)
 }
 
-// withSelector returns sels with one more selector for pods carrying labels,
+// withSelector returns sels with one more selector for pods carrying podLabels,
 // leaving sels as it is.
-func withSelector(sels []labelSelector, labels map[string]string) []labelSelector {
-	return append(slices.Clone(sels), labelSelector{MatchLabels: labels})
+func withSelector(sels []labelSelector, podLabels map[string]string) []labelSelector {
+	sel, err := json.Marshal(metav1.LabelSelector{MatchLabels: podLabels})
+	if err != nil {
+		panic(err) // a map of strings always encodes
+	}
+	return append(slices.Clone(sels), sel)
 }
 
 // nicClasses are the PCI classes nvidia-nics-rules matches: Ethernet and

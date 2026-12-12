@@ -123,6 +123,21 @@ nri:
       matchExpressions:
       - key: zone
         operator: Exists
+    - matchExpressions:
+      - key: role
+        operator: In
+        values: [worker, master]
+      - key: app.kubernetes.io/name
+        operator: Exists
+    - matchExpressions:
+      - key: role
+        operator: NotIn
+        values: [master]
+    - matchLabels:
+        role: worker
+      matchExpresions:
+      - key: zone
+        operator: Exists
 `)
 	got, err := podSelectorsWithout(values, networkOperatorNFDWorkerLabels)
 	require.NoError(t, err)
@@ -130,12 +145,15 @@ nri:
 	require.NoError(t, err)
 	require.JSONEq(t, `{"nri":{"hostSys":{"podSelectors":[
 		{"matchLabels":{"app.kubernetes.io/name":"node-inventory"}},
-		{"matchLabels":{"tier":"probe"},"matchExpressions":[{"key":"zone","operator":"Exists"}]}
-	]}}}`, string(data), "a selector with fewer of the worker's labels selects it too")
+		{"matchLabels":{"tier":"probe"},"matchExpressions":[{"key":"zone","operator":"Exists"}]},
+		{"matchExpressions":[{"key":"role","operator":"NotIn","values":["master"]}]},
+		{"matchLabels":{"role":"worker"},"matchExpresions":[{"key":"zone","operator":"Exists"}]}
+	]}}}`, string(data), "a selector with fewer of the worker's labels or with expressions that match it selects it too; "+
+		"one the plugin ignores, without a positive term or with a misspelt field, selects nothing and stays as it is")
 
 	all := withSelector(got, networkOperatorNFDWorkerLabels)
-	require.Len(t, all, 3)
-	require.Len(t, got, 2, "withSelector leaves the originals as they are")
+	require.Len(t, all, 5)
+	require.Len(t, got, 4, "withSelector leaves the originals as they are")
 
 	got, err = podSelectorsWithout([]byte("gpu:\n  profile: gb300\n"), networkOperatorNFDWorkerLabels)
 	require.NoError(t, err)
