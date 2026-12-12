@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,9 +22,15 @@ import (
 // $VR_CALLS and answer from files under $VR_FIXTURES. A missing fixture file
 // is a lookup that fails, the way the real tool fails on an unknown ref.
 var verifyReleaseStubs = map[string]string{
+	// gh api <path>: the response recorded for that exact path, query included.
 	// gh run list ... --workflow <file> ...: the runs recorded for that file.
 	"gh": `#!/bin/sh
 printf 'gh %s\n' "$*" >> "$VR_CALLS"
+if [ "$1" = api ]; then
+  f="$VR_FIXTURES/gh-api/$(printf '%s' "$2" | tr '/?=' '___')"
+  [ -f "$f" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+  exec cat "$f"
+fi
 while [ $# -gt 0 ]; do
   [ "$1" = --workflow ] && workflow=$2
   shift
@@ -115,7 +122,22 @@ func prependManifest(t *testing.T, index, digest, platformOS, arch string) strin
 	return string(out)
 }
 
+// workflowList renders what the GitHub contents API returns for a directory:
+// one entry per file, in the API's name order.
+func workflowList(t *testing.T, names ...string) string {
+	t.Helper()
+
+	entries := make([]map[string]string, 0, len(names))
+	for _, name := range names {
+		entries = append(entries, map[string]string{"name": name, "path": ".github/workflows/" + name, "type": "file"})
+	}
+	out, err := json.Marshal(entries)
+	require.NoError(t, err)
+	return string(out)
+}
+
 type verifyReleaseFixture struct {
+	ghAPI      map[string]string // gh api path -> response body; absent is a 404
 	runs       map[string]string // workflow file -> gh run list JSON
 	images     map[string]string // image ref -> imagetools JSON; absent does not resolve
 	charts     map[string]string // chart name -> helm show chart YAML
@@ -136,18 +158,26 @@ func TestVerifyRelease(t *testing.T) {
 	const (
 		nvml     = "ghcr.io/nvidia/nvml-mock"
 		cp       = "ghcr.io/nvidia/mokka-control-plane"
+		kwok     = "ghcr.io/nvidia/mokka-kwok"
 		nvmlDig  = "sha256:nvmlindex"
 		cpDig    = "sha256:cpindex"
 		cpAmd64  = "sha256:cpamd64"
 		cpArm64  = "sha256:cparm64"
 		identity = "https://github.com/NVIDIA/k8s-test-infra/.github/workflows/"
 		issuer   = "--certificate-oidc-issuer https://token.actions.githubusercontent.com "
+		// The workflow files in the v0.5.0 tree, read at the tag itself: the
+		// checkout or main may already carry a workflow the release predates.
+		tagWorkflows = "repos/NVIDIA/k8s-test-infra/contents/.github/workflows?ref=refs/tags/v0.5.0"
 	)
+	// v0.8.0 and earlier have no mokka-kwok-publish.yaml and publish no KWOK image.
+	preKWOKWorkflows := []string{"golang.yaml", "helm-publish.yaml", "mokka-control-plane-publish.yaml", "nvml-mock-publish.yaml"}
+	withKWOKWorkflows := []string{"golang.yaml", "helm-publish.yaml", "mokka-control-plane-publish.yaml", "mokka-kwok-publish.yaml", "nvml-mock-publish.yaml"}
 
 	base := func(t *testing.T) verifyReleaseFixture {
 		nvmlIndex := imageIndex(t, nvmlDig, map[string]string{"amd64": "sha256:nvmlamd64", "arm64": "sha256:nvmlarm64"})
 		cpIndex := imageIndex(t, cpDig, map[string]string{"amd64": cpAmd64, "arm64": cpArm64})
 		return verifyReleaseFixture{
+			ghAPI: map[string]string{tagWorkflows: workflowList(t, withKWOKWorkflows...)},
 			runs: map[string]string{
 				// The newest run decides, whatever the array order. This fixture lists
 				// it last and the "publish run failed" case lists it first, as gh does,
@@ -155,6 +185,7 @@ func TestVerifyRelease(t *testing.T) {
 				"nvml-mock-publish.yaml":           `[{"conclusion":"success","createdAt":"2026-10-14T10:00:00Z","databaseId":101}]`,
 				"mokka-control-plane-publish.yaml": `[{"conclusion":"failure","createdAt":"2026-10-14T09:00:00Z","databaseId":200},{"conclusion":"success","createdAt":"2026-10-14T10:00:00Z","databaseId":201}]`,
 				"helm-publish.yaml":                `[{"conclusion":"success","createdAt":"2026-10-14T10:00:00Z","databaseId":301}]`,
+				"mokka-kwok-publish.yaml":          `[{"conclusion":"success","createdAt":"2026-10-14T10:00:00Z","databaseId":401}]`,
 			},
 			images: map[string]string{
 				nvml + ":0.5.0":  nvmlIndex,
@@ -164,6 +195,9 @@ func TestVerifyRelease(t *testing.T) {
 				cp + ":0.5":      cpIndex,
 				// main builds move it; a mismatch here must not fail the release.
 				cp + ":latest": imageIndex(t, "sha256:cpmain", map[string]string{"amd64": "sha256:a", "arm64": "sha256:b"}),
+				// The KWOK workflow tags X.Y.Z only; latest follows main builds.
+				kwok + ":0.5.0":  imageIndex(t, "sha256:kwokindex", map[string]string{"amd64": "sha256:kwokamd64", "arm64": "sha256:kwokarm64"}),
+				kwok + ":latest": imageIndex(t, "sha256:kwokmain", map[string]string{"amd64": "sha256:c", "arm64": "sha256:d"}),
 			},
 			charts: map[string]string{
 				"nvml-mock":  "apiVersion: v2\nappVersion: 0.5.0\nkubeVersion: '>= 1.28.0-0'\nname: nvml-mock\nversion: 0.5.0\n",
@@ -184,7 +218,7 @@ func TestVerifyRelease(t *testing.T) {
 	attest := func(w, ref string) string {
 		return "cosign verify-attestation --type spdxjson --certificate-identity " + identity + w + "@refs/tags/v0.5.0 " + issuer + ref
 	}
-	allCalls := []string{
+	baseCalls := []string{
 		"docker buildx version",
 		runList("nvml-mock-publish.yaml"),
 		runList("mokka-control-plane-publish.yaml"),
@@ -203,9 +237,18 @@ func TestVerifyRelease(t *testing.T) {
 		attest("nvml-mock-publish.yaml", nvml+":0.5.0"),
 		attest("mokka-control-plane-publish.yaml", cp+"@"+cpAmd64),
 		attest("mokka-control-plane-publish.yaml", cp+"@"+cpArm64),
+		"gh api " + tagWorkflows,
 	}
+	// The KWOK image is signed and attested on its index, like nvml-mock, and
+	// has no X.Y tag to compare.
+	allCalls := append(slices.Clone(baseCalls),
+		runList("mokka-kwok-publish.yaml"),
+		inspect(kwok+":0.5.0"),
+		verify("mokka-kwok-publish.yaml", kwok+":0.5.0"),
+		attest("mokka-kwok-publish.yaml", kwok+":0.5.0"),
+	)
 
-	allOK := []string{
+	baseOK := []string{
 		"ok: publish run nvml-mock-publish.yaml for v0.5.0 succeeded (run 101)",
 		"ok: publish run mokka-control-plane-publish.yaml for v0.5.0 succeeded (run 201)",
 		"ok: publish run helm-publish.yaml for v0.5.0 succeeded (run 301)",
@@ -224,6 +267,15 @@ func TestVerifyRelease(t *testing.T) {
 		"ok: cosign verify-attestation spdxjson ghcr.io/nvidia/mokka-control-plane@sha256:cpamd64 (linux/amd64)",
 		"ok: cosign verify-attestation spdxjson ghcr.io/nvidia/mokka-control-plane@sha256:cparm64 (linux/arm64)",
 	}
+	const (
+		kwokListed   = "ok: v0.5.0 has .github/workflows/mokka-kwok-publish.yaml, so ghcr.io/nvidia/mokka-kwok is checked"
+		kwokUnlisted = "ok: v0.5.0 has no .github/workflows/mokka-kwok-publish.yaml, so ghcr.io/nvidia/mokka-kwok is not checked"
+		kwokRun      = "ok: publish run mokka-kwok-publish.yaml for v0.5.0 succeeded (run 401)"
+		kwokIndex    = "ok: ghcr.io/nvidia/mokka-kwok:0.5.0 lists linux/amd64 and linux/arm64 (sha256:kwokindex)"
+		kwokSigned   = "ok: cosign verify ghcr.io/nvidia/mokka-kwok:0.5.0, signed by mokka-kwok-publish.yaml"
+		kwokSBOM     = "ok: cosign verify-attestation spdxjson ghcr.io/nvidia/mokka-kwok:0.5.0"
+	)
+	allOK := append(slices.Clone(baseOK), kwokListed, kwokRun, kwokIndex, kwokSigned, kwokSBOM)
 	// report is the expected stdout: allOK with each line named in fail
 	// replaced by its FAIL line, then the summary.
 	report := func(fail map[string]string, summary string) string {
@@ -250,13 +302,74 @@ func TestVerifyRelease(t *testing.T) {
 		{
 			name:   "all pass",
 			args:   []string{"0.5.0"},
-			stdout: report(nil, "summary: 17 of 17 checks passed for v0.5.0"),
+			stdout: report(nil, "summary: 22 of 22 checks passed for v0.5.0"),
 			calls:  allCalls,
 		},
 		{name: "v-prefixed version", args: []string{"v0.5.0"}, exitCode: 2, usage: true},
 		{name: "prerelease version", args: []string{"0.5.0-rc1"}, exitCode: 2, usage: true},
 		{name: "no version", exitCode: 2, usage: true},
 		{name: "two versions", args: []string{"0.5.0", "0.5.1"}, exitCode: 2, usage: true},
+		{
+			// v0.8.0 and earlier: no KWOK workflow in the tag, so nothing of the
+			// KWOK image is looked up, and its absence fails nothing.
+			name: "tag predates the KWOK workflow",
+			args: []string{"0.5.0"},
+			mutate: func(t *testing.T, f *verifyReleaseFixture) {
+				f.ghAPI[tagWorkflows] = workflowList(t, preKWOKWorkflows...)
+				delete(f.runs, "mokka-kwok-publish.yaml")
+				delete(f.images, kwok+":0.5.0")
+				f.cosignFail = append(f.cosignFail, "verify "+kwok+":0.5.0", "verify-attestation "+kwok+":0.5.0")
+			},
+			stdout: strings.Join(append(slices.Clone(baseOK), kwokUnlisted, "summary: 18 of 18 checks passed for v0.5.0"), "\n") + "\n",
+			calls:  baseCalls,
+		},
+		{
+			// The tag has the workflow, so a missing KWOK image fails the release.
+			name: "KWOK image not published",
+			args: []string{"0.5.0"},
+			mutate: func(_ *testing.T, f *verifyReleaseFixture) {
+				f.runs["mokka-kwok-publish.yaml"] = `[]`
+				delete(f.images, kwok+":0.5.0")
+				f.cosignFail = append(f.cosignFail, "verify "+kwok+":0.5.0", "verify-attestation "+kwok+":0.5.0")
+			},
+			exitCode: 1,
+			stdout: report(map[string]string{
+				kwokRun:    "FAIL: publish run mokka-kwok-publish.yaml for v0.5.0: success vs no run",
+				kwokIndex:  "FAIL: ghcr.io/nvidia/mokka-kwok:0.5.0 platforms: linux/amd64 linux/arm64 vs does not resolve",
+				kwokSigned: "FAIL: cosign verify ghcr.io/nvidia/mokka-kwok:0.5.0: signature from mokka-kwok-publish.yaml@refs/tags/v0.5.0 vs verification failed",
+				kwokSBOM:   "FAIL: cosign verify-attestation spdxjson ghcr.io/nvidia/mokka-kwok:0.5.0: SBOM attestation from mokka-kwok-publish.yaml@refs/tags/v0.5.0 vs verification failed",
+			}, "summary: 4 of 22 checks failed for v0.5.0"),
+			stderr: "ERROR: ghcr.io/nvidia/mokka-kwok:0.5.0: not found",
+			calls:  allCalls,
+		},
+		{
+			// A lookup that fails must not drop the KWOK checks.
+			name: "tag workflow list lookup fails",
+			args: []string{"0.5.0"},
+			mutate: func(_ *testing.T, f *verifyReleaseFixture) {
+				delete(f.ghAPI, tagWorkflows)
+			},
+			exitCode: 1,
+			stdout: report(map[string]string{
+				kwokListed: "FAIL: workflow files in v0.5.0: a file list vs gh api failed",
+			}, "summary: 1 of 22 checks failed for v0.5.0"),
+			stderr: "gh: Not Found (HTTP 404)",
+			calls:  allCalls,
+		},
+		{
+			// Neither can an answer that is not a file list. An empty object
+			// lists no files, so read as a list it would skip the KWOK checks.
+			name: "tag workflow list unreadable",
+			args: []string{"0.5.0"},
+			mutate: func(_ *testing.T, f *verifyReleaseFixture) {
+				f.ghAPI[tagWorkflows] = `{}`
+			},
+			exitCode: 1,
+			stdout: report(map[string]string{
+				kwokListed: "FAIL: workflow files in v0.5.0: a file list vs unreadable output",
+			}, "summary: 1 of 22 checks failed for v0.5.0"),
+			calls: allCalls,
+		},
 		{
 			name: "publish run failed",
 			args: []string{"0.5.0"},
@@ -266,7 +379,7 @@ func TestVerifyRelease(t *testing.T) {
 			exitCode: 1,
 			stdout: report(map[string]string{
 				"ok: publish run helm-publish.yaml for v0.5.0 succeeded (run 301)": "FAIL: publish run helm-publish.yaml for v0.5.0: success vs failure (run 301)",
-			}, "summary: 1 of 17 checks failed for v0.5.0"),
+			}, "summary: 1 of 22 checks failed for v0.5.0"),
 			calls: allCalls,
 		},
 		{
@@ -280,7 +393,7 @@ func TestVerifyRelease(t *testing.T) {
 			exitCode: 1,
 			stdout: report(map[string]string{
 				"ok: publish run mokka-control-plane-publish.yaml for v0.5.0 succeeded (run 201)": "FAIL: publish run mokka-control-plane-publish.yaml for v0.5.0: success vs no run",
-			}, "summary: 1 of 17 checks failed for v0.5.0"),
+			}, "summary: 1 of 22 checks failed for v0.5.0"),
 			calls: allCalls,
 		},
 		{
@@ -297,7 +410,7 @@ func TestVerifyRelease(t *testing.T) {
 			stdout: report(map[string]string{
 				"ok: ghcr.io/nvidia/mokka-control-plane:0.5.0 lists linux/amd64 and linux/arm64 (sha256:cpindex)":        "FAIL: ghcr.io/nvidia/mokka-control-plane:0.5.0 platforms: linux/amd64 linux/arm64 vs linux/amd64",
 				"ok: cosign verify-attestation spdxjson ghcr.io/nvidia/mokka-control-plane@sha256:cparm64 (linux/arm64)": "FAIL: cosign verify-attestation spdxjson ghcr.io/nvidia/mokka-control-plane:0.5.0 (linux/arm64): a linux/arm64 digest vs none in the index",
-			}, "summary: 2 of 17 checks failed for v0.5.0"),
+			}, "summary: 2 of 22 checks failed for v0.5.0"),
 			calls: withoutCall(allCalls, attest("mokka-control-plane-publish.yaml", cp+"@"+cpArm64)),
 		},
 		{
@@ -311,7 +424,7 @@ func TestVerifyRelease(t *testing.T) {
 				f.images[cp+":0.5.0"] = index
 				f.images[cp+":0.5"] = index
 			},
-			stdout: report(nil, "summary: 17 of 17 checks passed for v0.5.0"),
+			stdout: report(nil, "summary: 22 of 22 checks passed for v0.5.0"),
 			calls:  allCalls,
 		},
 		{
@@ -323,7 +436,7 @@ func TestVerifyRelease(t *testing.T) {
 			exitCode: 1,
 			stdout: report(map[string]string{
 				"ok: ghcr.io/nvidia/mokka-control-plane:0.5 has the digest of 0.5.0": "FAIL: ghcr.io/nvidia/mokka-control-plane:0.5 digest: sha256:cpindex vs sha256:cpstale",
-			}, "summary: 1 of 17 checks failed for v0.5.0"),
+			}, "summary: 1 of 22 checks failed for v0.5.0"),
 			calls: allCalls,
 		},
 		{
@@ -335,7 +448,7 @@ func TestVerifyRelease(t *testing.T) {
 			exitCode: 1,
 			stdout: report(map[string]string{
 				"ok: ghcr.io/nvidia/nvml-mock:0.5 has the digest of 0.5.0": "FAIL: ghcr.io/nvidia/nvml-mock:0.5 digest: sha256:nvmlindex vs does not resolve",
-			}, "summary: 1 of 17 checks failed for v0.5.0"),
+			}, "summary: 1 of 22 checks failed for v0.5.0"),
 			stderr: "ERROR: ghcr.io/nvidia/nvml-mock:0.5: not found",
 			calls:  allCalls,
 		},
@@ -348,7 +461,7 @@ func TestVerifyRelease(t *testing.T) {
 			exitCode: 1,
 			stdout: report(map[string]string{
 				"ok: ghcr.io/nvidia/nvml-mock:latest has the digest of 0.5.0": "FAIL: ghcr.io/nvidia/nvml-mock:latest digest: sha256:nvmlindex vs sha256:nvmlold",
-			}, "summary: 1 of 17 checks failed for v0.5.0"),
+			}, "summary: 1 of 22 checks failed for v0.5.0"),
 			calls: allCalls,
 		},
 		{
@@ -365,7 +478,7 @@ func TestVerifyRelease(t *testing.T) {
 				"ok: ghcr.io/nvidia/nvml-mock:latest has the digest of 0.5.0":                             "FAIL: ghcr.io/nvidia/nvml-mock:latest digest: the digest of 0.5.0 vs 0.5.0 does not resolve",
 				"ok: cosign verify ghcr.io/nvidia/nvml-mock:0.5.0, signed by nvml-mock-publish.yaml":      "FAIL: cosign verify ghcr.io/nvidia/nvml-mock:0.5.0: signature from nvml-mock-publish.yaml@refs/tags/v0.5.0 vs verification failed",
 				"ok: cosign verify-attestation spdxjson ghcr.io/nvidia/nvml-mock:0.5.0":                   "FAIL: cosign verify-attestation spdxjson ghcr.io/nvidia/nvml-mock:0.5.0: SBOM attestation from nvml-mock-publish.yaml@refs/tags/v0.5.0 vs verification failed",
-			}, "summary: 5 of 17 checks failed for v0.5.0"),
+			}, "summary: 5 of 22 checks failed for v0.5.0"),
 			stderr: "ERROR: ghcr.io/nvidia/nvml-mock:0.5.0: not found",
 			calls:  allCalls,
 		},
@@ -380,7 +493,7 @@ func TestVerifyRelease(t *testing.T) {
 			exitCode: 1,
 			stdout: report(map[string]string{
 				"ok: chart nvml-mock 0.5.0 has version and appVersion 0.5.0 (sha256:chart-nvml-mock)": "FAIL: chart nvml-mock 0.5.0 version/appVersion: 0.5.0/0.5.0 vs 0.5.0/550.163.01",
-			}, "summary: 1 of 17 checks failed for v0.5.0"),
+			}, "summary: 1 of 22 checks failed for v0.5.0"),
 			calls: allCalls,
 		},
 		{
@@ -392,7 +505,7 @@ func TestVerifyRelease(t *testing.T) {
 			exitCode: 1,
 			stdout: report(map[string]string{
 				"ok: chart mokka-crds 0.5.0 has version and appVersion 0.5.0 (sha256:chart-mokka-crds)": "FAIL: chart mokka-crds 0.5.0 version/appVersion: 0.5.0/0.5.0 vs 0.5.0-dev/0.5.0",
-			}, "summary: 1 of 17 checks failed for v0.5.0"),
+			}, "summary: 1 of 22 checks failed for v0.5.0"),
 			calls: allCalls,
 		},
 		{
@@ -404,7 +517,7 @@ func TestVerifyRelease(t *testing.T) {
 			exitCode: 1,
 			stdout: report(map[string]string{
 				"ok: chart mokka-crds 0.5.0 has version and appVersion 0.5.0 (sha256:chart-mokka-crds)": "FAIL: chart mokka-crds 0.5.0 version/appVersion: 0.5.0/0.5.0 vs helm show chart failed",
-			}, "summary: 1 of 17 checks failed for v0.5.0"),
+			}, "summary: 1 of 22 checks failed for v0.5.0"),
 			stderr: "Error: oci://ghcr.io/nvidia/k8s-test-infra/chart/mokka-crds: not found",
 			calls:  allCalls,
 		},
@@ -417,7 +530,7 @@ func TestVerifyRelease(t *testing.T) {
 			exitCode: 1,
 			stdout: report(map[string]string{
 				"ok: cosign verify ghcr.io/nvidia/k8s-test-infra/chart/mokka-crds:0.5.0, signed by helm-publish.yaml": "FAIL: cosign verify ghcr.io/nvidia/k8s-test-infra/chart/mokka-crds:0.5.0: signature from helm-publish.yaml@refs/tags/v0.5.0 vs verification failed",
-			}, "summary: 1 of 17 checks failed for v0.5.0"),
+			}, "summary: 1 of 22 checks failed for v0.5.0"),
 			stderr: "Error: no matching signatures: none of the expected identities matched",
 			calls:  allCalls,
 		},
@@ -430,7 +543,7 @@ func TestVerifyRelease(t *testing.T) {
 			exitCode: 1,
 			stdout: report(map[string]string{
 				"ok: cosign verify-attestation spdxjson ghcr.io/nvidia/mokka-control-plane@sha256:cpamd64 (linux/amd64)": "FAIL: cosign verify-attestation spdxjson ghcr.io/nvidia/mokka-control-plane@sha256:cpamd64 (linux/amd64): SBOM attestation from mokka-control-plane-publish.yaml@refs/tags/v0.5.0 vs verification failed",
-			}, "summary: 1 of 17 checks failed for v0.5.0"),
+			}, "summary: 1 of 22 checks failed for v0.5.0"),
 			stderr: "Error: no matching signatures: none of the expected identities matched",
 			calls:  allCalls,
 		},
@@ -473,6 +586,9 @@ func runVerifyRelease(t *testing.T, script string, args []string, fx verifyRelea
 	write := func(dir, name, body string) {
 		require.NoError(t, os.MkdirAll(filepath.Join(fixtures, dir), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(fixtures, dir, name), []byte(body), 0o644))
+	}
+	for path, body := range fx.ghAPI {
+		write("gh-api", strings.NewReplacer("/", "_", "?", "_", "=", "_").Replace(path), body)
 	}
 	for w, body := range fx.runs {
 		write("gh", w, body)

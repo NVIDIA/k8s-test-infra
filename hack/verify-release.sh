@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 NVIDIA CORPORATION
 
-# Verify what a release published: the publish runs for its tag, both images
-# and their X.Y tags, nvml-mock's latest tag, both charts' version and
-# appVersion, and every signature and SBOM attestation. mokka-control-plane's
-# latest tag follows main builds, so it is not compared. Read-only: it never
-# pushes, tags or writes anything remote.
+# Verify what a release published: the publish runs for its tag, the
+# nvml-mock and mokka-control-plane images and their X.Y tags, nvml-mock's
+# latest tag, both charts' version and appVersion, the mokka-kwok image when
+# the tag has its publish workflow, and every signature and SBOM attestation.
+# The latest tags of mokka-control-plane and mokka-kwok follow main builds, so
+# they are not compared. Read-only: it never pushes, tags or writes anything
+# remote.
 #
 # Usage: hack/verify-release.sh X.Y.Z
 #   make verify-release RELEASE_VERSION=0.5.0
@@ -45,6 +47,8 @@ REPO=NVIDIA/k8s-test-infra
 ISSUER=https://token.actions.githubusercontent.com
 NVML=ghcr.io/nvidia/nvml-mock
 CP=ghcr.io/nvidia/mokka-control-plane
+KWOK=ghcr.io/nvidia/mokka-kwok
+KWOK_WORKFLOW=mokka-kwok-publish.yaml
 CHARTS=ghcr.io/nvidia/k8s-test-infra/chart
 
 # The template is explicit because BSD mktemp ignores TMPDIR without one.
@@ -104,12 +108,13 @@ platform_digest() {
 
 # 1. Publish runs. Looked up by workflow file, not display name: the names
 # changed between releases (v0.4.1 ran "control-plane Publish").
-for workflow in nvml-mock-publish.yaml mokka-control-plane-publish.yaml helm-publish.yaml; do
-  what="publish run $workflow for $TAG"
-  if ! gh run list --repo "$REPO" --workflow "$workflow" --branch "$TAG" --json conclusion,databaseId,createdAt > "$out" 2> "$err"; then
-    tool_error "gh run list --workflow $workflow"
+# check_run <workflow>
+check_run() {
+  local what="publish run $1 for $TAG" latest run conclusion
+  if ! gh run list --repo "$REPO" --workflow "$1" --branch "$TAG" --json conclusion,databaseId,createdAt > "$out" 2> "$err"; then
+    tool_error "gh run list --workflow $1"
     fail "$what" success "gh run list failed"
-    continue
+    return
   fi
   latest=$(jq -r 'sort_by(.createdAt) | last | if . == null then empty else "\(.databaseId) \(.conclusion)" end' "$out")
   run=${latest%% *}
@@ -121,6 +126,9 @@ for workflow in nvml-mock-publish.yaml mokka-control-plane-publish.yaml helm-pub
   else
     fail "$what" success "${conclusion:-no conclusion yet} (run $run)"
   fi
+}
+for workflow in nvml-mock-publish.yaml mokka-control-plane-publish.yaml helm-publish.yaml; do
+  check_run "$workflow"
 done
 
 # 2. Both images resolve to a multi-arch index with linux/amd64 and linux/arm64.
@@ -227,6 +235,33 @@ for arch in amd64 arm64; do
     fail "cosign verify-attestation spdxjson $CP:$V (linux/$arch)" "a linux/$arch digest" "none in the index"
   fi
 done
+
+# 7. The KWOK image, from releases whose tag has its publish workflow; older
+# tags publish none. The workflow list is read at the tag, not from this
+# checkout or main, which can be ahead of it. A lookup that fails, or that
+# does not return a file list, keeps the checks rather than skip them. The
+# workflow tags X.Y.Z only, and signs and attests the index, like nvml-mock.
+check_kwok=yes
+what="workflow files in $TAG"
+if ! gh api "repos/$REPO/contents/.github/workflows?ref=refs/tags/$TAG" > "$out" 2> "$err"; then
+  tool_error "gh api repos/$REPO/contents/.github/workflows"
+  fail "$what" "a file list" "gh api failed"
+else
+  case $(jq -r --arg f "$KWOK_WORKFLOW" 'if type == "array" then any(.[]; .name == $f) else "unreadable" end' "$out" 2> /dev/null) in
+    true) ok "$TAG has .github/workflows/$KWOK_WORKFLOW, so $KWOK is checked" ;;
+    false)
+      check_kwok=no
+      ok "$TAG has no .github/workflows/$KWOK_WORKFLOW, so $KWOK is not checked"
+      ;;
+    *) fail "$what" "a file list" "unreadable output" ;;
+  esac
+fi
+if [ "$check_kwok" = yes ]; then
+  check_run "$KWOK_WORKFLOW"
+  check_platforms "$KWOK:$V"
+  verify "$KWOK:$V" "$KWOK_WORKFLOW"
+  attest "$KWOK:$V" "$KWOK_WORKFLOW"
+fi
 
 if [ "$failed" -eq 0 ]; then
   echo "summary: $checks of $checks checks passed for $TAG"
