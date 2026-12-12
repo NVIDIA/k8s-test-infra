@@ -4,6 +4,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -35,6 +36,14 @@ type RackStateRequest struct {
 	MinPublishedGeneration int64
 }
 
+// RackStateResult is one rack's answer in a batch: its state, or an error.
+// ErrRackNotReady and ErrRackNotFound describe the rack; any other error is a
+// failure of the replica, which a retry doesn't fix.
+type RackStateResult struct {
+	State rackstate.RackState
+	Err   error
+}
+
 // RackState compiles the requested rack's state from this replica's caches;
 // the leader and a standby serve alike. It serves the rack only while the
 // cache holds it at or above the requested published generation, with every
@@ -42,13 +51,45 @@ type RackStateRequest struct {
 // ErrRackNotReady, or ErrRackNotFound for a rack it caches under no such name
 // and UID.
 func (c *Controller) RackState(request RackStateRequest) (rackstate.RackState, error) {
-	if request.Name == "" || request.UID == "" {
-		return rackstate.RackState{}, errors.New("rack state requires an exact rack name and UID")
+	batch, err := c.rackStateBatch([]RackStateRequest{request})
+	if err != nil {
+		return rackstate.RackState{}, err
+	}
+	return batch.compile(request)
+}
+
+// RackStates answers each request as RackState does, in request order. The
+// racks of a batch often share an inventory, a profile and runtime policies,
+// so it looks each of them up once. It stops with ctx's error when ctx ends.
+func (c *Controller) RackStates(ctx context.Context, requests []RackStateRequest) ([]RackStateResult, error) {
+	batch, err := c.rackStateBatch(requests)
+	if err != nil {
+		return nil, err
+	}
+
+	results := make([]RackStateResult, len(requests))
+	for i, request := range requests {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		results[i].State, results[i].Err = batch.compile(request)
+	}
+
+	return results, nil
+}
+
+// rackStateBatch checks the requests and the caches, and starts a batch that
+// compiles the requested racks.
+func (c *Controller) rackStateBatch(requests []RackStateRequest) (*rackStateBatch, error) {
+	for _, request := range requests {
+		if request.Name == "" || request.UID == "" {
+			return nil, errors.New("rack state requires an exact rack name and UID")
+		}
 	}
 	if c == nil || !c.CacheReady() || c.rackStates == nil {
-		return rackstate.RackState{}, fmt.Errorf("%w: %w", ErrRackNotReady, ErrCacheNotReady)
+		return nil, fmt.Errorf("%w: %w", ErrRackNotReady, ErrCacheNotReady)
 	}
-	return c.rackStates.compile(request)
+	return c.rackStates.batch(), nil
 }
 
 // rackStateView compiles rack states from a replica's informer caches. It
@@ -62,8 +103,29 @@ type rackStateView struct {
 	nodes []cache.Store
 }
 
-func (v *rackStateView) compile(request RackStateRequest) (rackstate.RackState, error) {
-	rack, err := v.rack(request)
+// batch starts a batch with nothing looked up yet, so every batch reads the
+// caches as they are when it starts.
+func (v *rackStateView) batch() *rackStateBatch {
+	return &rackStateBatch{
+		view:        v,
+		inventories: map[string]*mokkav1alpha1.SGPUInventory{},
+		profiles:    map[string]*mokkav1alpha1.SGPURackProfile{},
+		policies:    map[string][]*mokkav1alpha1.SGPURuntimePolicy{},
+	}
+}
+
+// rackStateBatch compiles the racks of one batch. It keeps what it looked up
+// by name, a nil entry for an object the cache lacks included, so the racks
+// that share an inventory, a profile or runtime policies look each up once.
+type rackStateBatch struct {
+	view        *rackStateView
+	inventories map[string]*mokkav1alpha1.SGPUInventory
+	profiles    map[string]*mokkav1alpha1.SGPURackProfile
+	policies    map[string][]*mokkav1alpha1.SGPURuntimePolicy
+}
+
+func (b *rackStateBatch) compile(request RackStateRequest) (rackstate.RackState, error) {
+	rack, err := b.view.rack(request)
 	if err != nil {
 		return rackstate.RackState{}, err
 	}
@@ -74,7 +136,7 @@ func (v *rackStateView) compile(request RackStateRequest) (rackstate.RackState, 
 			ErrRackNotReady, rack.Name, request.MinPublishedGeneration)
 	}
 
-	input, err := v.input(rack)
+	input, err := b.input(rack)
 	if err != nil {
 		return rackstate.RackState{}, err
 	}
@@ -109,16 +171,16 @@ func (v *rackStateView) rack(request RackStateRequest) (*mokkav1alpha1.SGPURack,
 
 // input gathers what the rack's state is compiled from. An inventory or
 // profile missing from the cache stays nil, and the compiler refuses it.
-func (v *rackStateView) input(rack *mokkav1alpha1.SGPURack) (rackstate.Input, error) {
-	inventory, err := v.runtime.inventories.Get(rack.Spec.InventoryRef.Name)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return rackstate.Input{}, fmt.Errorf("get inventory %q from cache: %w", rack.Spec.InventoryRef.Name, err)
+func (b *rackStateBatch) input(rack *mokkav1alpha1.SGPURack) (rackstate.Input, error) {
+	inventory, err := lookUpOnce(b.inventories, rack.Spec.InventoryRef.Name, b.view.inventory)
+	if err != nil {
+		return rackstate.Input{}, err
 	}
-	profile, err := v.runtime.profiles.Get(rack.Spec.ProfileRef.Name)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return rackstate.Input{}, fmt.Errorf("get profile %q from cache: %w", rack.Spec.ProfileRef.Name, err)
+	profile, err := lookUpOnce(b.profiles, rack.Spec.ProfileRef.Name, b.view.profile)
+	if err != nil {
+		return rackstate.Input{}, err
 	}
-	policies, err := v.runtime.targeting(rack.Spec.InventoryRef.Name)
+	policies, err := lookUpOnce(b.policies, rack.Spec.InventoryRef.Name, b.view.runtime.targeting)
 	if err != nil {
 		return rackstate.Input{}, err
 	}
@@ -129,7 +191,7 @@ func (v *rackStateView) input(rack *mokkav1alpha1.SGPURack) (rackstate.Input, er
 		if ref == nil {
 			continue
 		}
-		assignment, found, err := v.nodeAssignment(ref)
+		assignment, found, err := b.view.nodeAssignment(ref)
 		if err != nil {
 			return rackstate.Input{}, err
 		}
@@ -141,6 +203,41 @@ func (v *rackStateView) input(rack *mokkav1alpha1.SGPURack) (rackstate.Input, er
 	return rackstate.Input{
 		Rack: rack, Inventory: inventory, Profile: profile, Policies: policies, Assignments: assignments,
 	}, nil
+}
+
+// lookUpOnce returns what the batch looked up under name before, or looks it
+// up and keeps it.
+func lookUpOnce[T any](found map[string]T, name string, lookUp func(string) (T, error)) (T, error) {
+	if value, looked := found[name]; looked {
+		return value, nil
+	}
+
+	value, err := lookUp(name)
+	if err != nil {
+		var none T
+		return none, err
+	}
+	found[name] = value
+
+	return value, nil
+}
+
+// inventory returns the cached inventory, or nil when the cache lacks it.
+func (v *rackStateView) inventory(name string) (*mokkav1alpha1.SGPUInventory, error) {
+	inventory, err := v.runtime.inventories.Get(name)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("get inventory %q from cache: %w", name, err)
+	}
+	return inventory, nil
+}
+
+// profile returns the cached profile, or nil when the cache lacks it.
+func (v *rackStateView) profile(name string) (*mokkav1alpha1.SGPURackProfile, error) {
+	profile, err := v.runtime.profiles.Get(name)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("get profile %q from cache: %w", name, err)
+	}
+	return profile, nil
 }
 
 // nodeAssignment returns the newest assignment annotation that a cached copy

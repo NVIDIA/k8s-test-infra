@@ -11,65 +11,35 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 	"go.uber.org/zap"
-
-	"github.com/NVIDIA/k8s-test-infra/internal/health"
 )
 
-// Server bounds ReadHeaderTimeout so a client that opens a connection and
-// dribbles headers cannot hold a handler slot indefinitely.
+// Server serves the control plane's HTTP API. It bounds ReadHeaderTimeout so
+// a client that opens a connection and dribbles headers cannot hold a handler
+// slot indefinitely.
 type Server struct {
-	cfg    Config
-	logger *zap.Logger
-	http   *http.Server
+	cfg  ServerConfig
+	http *http.Server
 }
 
-// NewServer does not bind a listener; call Run or RunListener for that.
-func NewServer(cfg Config, logger *zap.Logger) *Server {
-	return NewServerWithReadiness(cfg, logger, func() bool { return true })
-}
-
-// NewServerWithReadiness gates /readyz on controller service readiness.
-func NewServerWithReadiness(cfg Config, logger *zap.Logger, ready func() bool) *Server {
-	if ready == nil {
-		ready = func() bool { return false }
-	}
-	router := chi.NewRouter()
-	router.Use(middleware.RequestID)
-	router.Use(middleware.Recoverer)
-
-	router.Get("/healthz", health.Handler(health.OK))
-	router.Get("/readyz", health.Handler(func() health.Probe {
-		if ready() {
-			return health.OK()
-		}
-		return health.Unhealthy("controller is not ready")
-	}))
-
+// NewServer serves handler, usually NewRouter's, on cfg.ListenAddr. It does
+// not bind a listener; call Run or RunListener for that.
+func NewServer(cfg ServerConfig, handler http.Handler) *Server {
 	return &Server{
-		cfg:    cfg,
-		logger: logger,
+		cfg: cfg,
 		http: &http.Server{
-			Addr:              cfg.Server.ListenAddr,
-			Handler:           router,
+			Addr:              cfg.ListenAddr,
+			Handler:           handler,
 			ReadHeaderTimeout: 5 * time.Second,
 		},
 	}
 }
 
-// Router exposes the routing surface for tests that drive it through httptest
-// without binding a real listener.
-func (s *Server) Router() http.Handler {
-	return s.http.Handler
-}
-
-// Run binds cfg.Server.ListenAddr and delegates to RunListener.
+// Run binds cfg.ListenAddr and delegates to RunListener.
 func (s *Server) Run(ctx context.Context) error {
-	listener, err := net.Listen("tcp", s.cfg.Server.ListenAddr)
+	listener, err := net.Listen("tcp", s.cfg.ListenAddr)
 	if err != nil {
-		return fmt.Errorf("listen on %s: %w", s.cfg.Server.ListenAddr, err)
+		return fmt.Errorf("listen on %s: %w", s.cfg.ListenAddr, err)
 	}
 	return s.RunListener(ctx, listener)
 }
@@ -80,7 +50,7 @@ func (s *Server) Run(ctx context.Context) error {
 func (s *Server) RunListener(ctx context.Context, listener net.Listener) error {
 	serveErr := make(chan error, 1)
 	go func() {
-		s.logger.Info("http server listening", zap.String("addr", listener.Addr().String()))
+		zap.L().Info("http server listening", zap.String("addr", listener.Addr().String()))
 		if err := s.http.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serveErr <- err
 			return
@@ -95,11 +65,11 @@ func (s *Server) RunListener(ctx context.Context, listener net.Listener) error {
 		}
 		return nil
 	case <-ctx.Done():
-		s.logger.Info("shutdown signal received; draining http server", zap.Duration("timeout", s.cfg.Server.ShutdownTimeout))
+		zap.L().Info("shutdown signal received; draining http server", zap.Duration("timeout", s.cfg.ShutdownTimeout))
 		// context.WithoutCancel preserves ctx values (e.g. tracing IDs) while
 		// dropping the cancellation that just fired — otherwise Shutdown
 		// would return before the drain gets a chance to start.
-		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.Server.ShutdownTimeout)
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.ShutdownTimeout)
 		defer cancel()
 		if err := s.http.Shutdown(shutdownCtx); err != nil {
 			return fmt.Errorf("http shutdown: %w", err)

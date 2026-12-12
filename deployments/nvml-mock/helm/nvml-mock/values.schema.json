@@ -885,6 +885,22 @@
             "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
           }
         },
+        "rackAPI": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxConcurrentBatches": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Rack state batches one control-plane replica serves at once, passed to --rack-api-max-concurrent-batches."
+            },
+            "maxRacksPerBatch": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Racks one rack state request may name, passed to --rack-api-max-racks-per-batch."
+            }
+          }
+        },
         "shutdownTimeout": {
           "type": "string",
           "pattern": "^[0-9]+(ns|us|ms|s|m|h)$",
