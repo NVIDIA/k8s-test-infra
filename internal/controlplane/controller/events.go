@@ -669,13 +669,16 @@ func (r *eventRouter) rackUpdate(oldObject, newObject any) {
 	zap.L().Debug("Received informer event", eventFields("SGPURack", "update", newRack)...)
 	written := r.observeRackStatus != nil && r.observeRackStatus(newRack)
 	if rackUnchanged(oldRack, newRack) {
-		// A published state the leader did not write may come from a previous
-		// leader that was still writing from older caches, and no revision
-		// shows an older accepted-policy set; or the record was lost. Only the
-		// rack's status reconcile publishes the current state again: informers
-		// never resync.
-		if !written && !equality.Semantic.DeepEqual(oldRack.Status.Published, newRack.Status.Published) {
-			r.queues.addStatus(statusKey{kind: statusRack, name: newRack.Name, uid: newRack.UID})
+		if !equality.Semantic.DeepEqual(oldRack.Status.Published, newRack.Status.Published) {
+			r.routePendingProjections(newRack)
+			// A published state the leader did not write may come from a
+			// previous leader that was still writing from older caches, and no
+			// revision shows an older accepted-policy set; or the record was
+			// lost. Only the rack's status reconcile publishes the current state
+			// again: informers never resync.
+			if !written {
+				r.queues.addStatus(statusKey{kind: statusRack, name: newRack.Name, uid: newRack.UID})
+			}
 		}
 		return
 	}
@@ -825,6 +828,25 @@ func (r *eventRouter) routeRackCurrent(rack *mokkav1alpha1.SGPURack, reconcile b
 	r.queues.addStatus(statusKey{kind: statusRack, name: rack.Name, uid: rack.UID})
 }
 
+// routePendingProjections queues projection for each binding whose Node does
+// not publish it yet. A Node publishes its binding only once the rack's
+// published state covers that binding, so a newer publication can unblock it.
+func (r *eventRouter) routePendingProjections(rack *mokkav1alpha1.SGPURack) {
+	if !rackOwnedByReference(rack) {
+		return
+	}
+	for _, slot := range rack.Spec.Nodes {
+		if slot.NodeRef == nil {
+			continue
+		}
+		if record, exists := r.nodes.GetByName(slot.NodeRef.Name); exists &&
+			sgpuprojection.MatchesBinding(record.Node(), rack, &slot) {
+			continue
+		}
+		r.queues.projections.Add(projectionKey{mode: projectionApply, rackName: rack.Name, nodeIndex: slot.Index})
+	}
+}
+
 func rackOwnedByReference(rack *mokkav1alpha1.SGPURack) bool {
 	_, owned := rackOwnerGroup(rack)
 	return owned && rack.OwnerMatchesInventoryRef()
@@ -900,9 +922,10 @@ func (r *eventRouter) boundRacks(name string, uid types.UID) []*mokkav1alpha1.SG
 
 func cleanupFor(rack *mokkav1alpha1.SGPURack, slot mokkav1alpha1.SGPURackNode, reason sgpurelease.Reason) sgpurelease.Cleanup {
 	return sgpurelease.Cleanup{
-		RackName: rack.Name,
-		RackUID:  rack.UID,
-		Reason:   reason,
+		RackName:             rack.Name,
+		RackUID:              rack.UID,
+		AssignmentGeneration: slot.NodeRef.AssignmentGeneration,
+		Reason:               reason,
 		Binding: allocate.Binding{
 			Coordinate: allocate.Coordinate{
 				Group: allocate.RackGroupKey{

@@ -431,7 +431,9 @@ func TestReconcileGroupIndexesLargeBindingSetOnce(t *testing.T) {
 				map[string]string{"pool": "gpu"},
 			)
 			nodes[nodeIndex] = node
-			rack.Spec.Nodes[rackNodeIndex].NodeRef = &mokkav1alpha1.SGPUNodeReference{Name: node.Name, UID: node.UID}
+			rack.Spec.Nodes[rackNodeIndex].NodeRef = &mokkav1alpha1.SGPUNodeReference{
+				Name: node.Name, UID: node.UID, AssignmentGeneration: 1,
+			}
 		}
 		objects = append(objects, rack)
 	}
