@@ -1035,21 +1035,50 @@ generation: a reader uses only those policies, so a stale policy-cache entry
 cannot reintroduce a deleted policy. A policy revision becomes effective for a
 rack only when the leader publishes it in this manifest.
 
-The leader updates `status.published` whenever the rack assignment, rendered
-profile/default inputs, or accepted-policy set or content changes. A deletion
-that promotes a same-level challenger or exposes a less-specific value
-therefore advances the generation just like an addition or update. A profile
-or policy change requires one status update per affected rack; it does not
-rewrite assignment annotations or create a Kubernetes object or persisted
-payload per Node.
+The leader updates `status.published` whenever the rack assignment, inventory
+revision, rendered profile/default inputs, or accepted-policy set or content
+changes. A deletion that promotes a same-level challenger or exposes a
+less-specific value therefore advances the generation just like an addition or
+update. Policy conflicts are settled across the inventory, and rack counts and
+profile shapes bound the GPUs a target selects, so an inventory or profile edit
+can change the accepted policies of racks it does not re-render; an inventory
+edit advances every rack of the inventory. An inventory, profile or policy
+change requires one status update per affected rack; it does not rewrite
+assignment annotations or create a Kubernetes object or persisted payload per
+Node.
 
 The leader obtains the current rack and increments its persisted generation in
 a status update guarded by the rack's Kubernetes `resourceVersion`. After a
 leader change, the new leader continues from that stored value rather than
 from replica-local state. A conflicting write is reread and retried, never
-replaced with a locally chosen counter. A recreated rack has a new rack UID and
-may restart its rack generation, because assignment ordering across racks is
-provided by the Node-scoped fence.
+replaced with a locally chosen counter. If the rack's stored dependency
+manifest names a newer revision of an input than the leader's caches hold, the
+leader keeps it and retries after its caches catch up. A policy that only one
+of the two manifests lists has no revision to compare, so a previous leader
+that is still writing can publish an older accepted-policy set. The leader
+therefore reconciles a rack again whenever another writer changes its
+published state, and publishes the current set under the next generation. A
+recreated rack has a new rack UID and may restart its rack generation, because
+assignment ordering across racks is provided by the Node-scoped fence.
+
+A rack that keeps its UID but loses its published state, for example after a
+rollback to a release that rewrites the rack status without it, is handled
+like a recreated rack. The leader sees the loss on a bound Node whose
+assignment annotation matches its binding, with the same assignment
+generation, rack UID, and coordinates, when the annotation's minimum is above
+the rack's persisted published generation. A rack with no published state
+counts as generation 0. Normal publication never produces this, because only
+the second phase below writes a minimum, after the rack's published state is
+settled, and publication never lowers the generation. The leader checks
+before it writes a rack's published state, because a plain restart at 1
+would hide the loss on every Node whose minimum is 1. When it sees the loss,
+it gives every bound Node the next assignment generation with the two-phase
+publication below, whose first phase publishes the rack again starting at
+generation 1. The new bindings no longer match the old annotations, so the
+restarted rack does not look lost. Agents order the restarted state by the
+higher assignment generation, so they never take it for the lost state.
+Replicas return retry/not-ready for a Node until its new annotation is
+written.
 
 Assignment changes use two-phase publication because a rack binding and its
 Node projection cannot be changed in one Kubernetes transaction:

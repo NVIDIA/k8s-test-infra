@@ -28,6 +28,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/allocate"
 	sgpuinventory "github.com/NVIDIA/k8s-test-infra/internal/sgpu/inventory"
 	sgpuprojection "github.com/NVIDIA/k8s-test-infra/internal/sgpu/projection"
+	sgpupublication "github.com/NVIDIA/k8s-test-infra/internal/sgpu/publication"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/rackrender"
 )
 
@@ -54,6 +55,13 @@ const (
 	ReasonDuplicateBindings     = "DuplicateBindings"
 )
 
+// ErrManifestBehind means a rack's published state records a newer revision
+// of an input than the manifest: another writer published it from caches that
+// were ahead of this one's. It lasts until the caches catch up, so callers
+// retry then instead of publishing the older revision under a newer
+// generation.
+var ErrManifestBehind = errors.New("published state records newer inputs than the manifest")
+
 // InventoryInput is one immutable informer and reconciliation snapshot.
 type InventoryInput struct {
 	Inventory  *mokkav1alpha1.SGPUInventory
@@ -70,6 +78,9 @@ type RackInput struct {
 	Racks      []*mokkav1alpha1.SGPURack
 	Nodes      []*corev1.Node
 	Projection []sgpuprojection.Outcome
+	// Manifest lists the inputs of the rack's runtime state. It is nil while
+	// they are stale, which keeps the published state as it is.
+	Manifest *sgpupublication.Manifest
 }
 
 // InventoryStatusWriter is the narrow live-client surface for inventory status.
@@ -148,10 +159,13 @@ func (r *Reconciler) ReconcileInventory(ctx context.Context, input InventoryInpu
 
 // ReconcileRack updates one exact rack instance's aggregate status.
 //
-//nolint:cyclop // Retry, deletion, recreation, and no-op paths are intentionally distinct.
+//nolint:cyclop // Retry, deletion, recreation, lagging-cache, and no-op paths are intentionally distinct.
 func (r *Reconciler) ReconcileRack(ctx context.Context, input RackInput) (bool, error) {
 	if input.Rack == nil || input.Rack.Name == "" || input.Rack.UID == "" {
 		return false, errors.New("rack status requires exact name and UID")
+	}
+	if manifestBehind(input) {
+		return false, fmt.Errorf("update rack %q status: %w", input.Rack.Name, ErrManifestBehind)
 	}
 	now := r.now()
 	desired := ComputeRack(input, now)
@@ -175,6 +189,14 @@ func (r *Reconciler) ReconcileRack(ctx context.Context, input RackInput) (bool, 
 		current := input
 		current.Rack = input.Rack.DeepCopy()
 		current.Rack.Status = latest.Status
+		if latest.Generation != input.Rack.Generation {
+			// The manifest lists a rack spec the API has moved past; the newer
+			// spec's own event publishes its manifest.
+			current.Manifest = nil
+		}
+		if manifestBehind(current) {
+			return ErrManifestBehind
+		}
 		desired := ComputeRack(current, now)
 		if equality.Semantic.DeepEqual(latest.Status, desired) {
 			r.clearPendingRackStatus(input.Rack.Name, input.Rack.UID)
@@ -183,6 +205,8 @@ func (r *Reconciler) ReconcileRack(ctx context.Context, input RackInput) (bool, 
 		candidate := latest.DeepCopy()
 		candidate.Status = desired
 		r.rememberPendingRackStatus(input.Rack.Name, input.Rack.UID, desired)
+		// The update carries the resourceVersion of the rack it was computed
+		// from, so a conflict rereads and continues from the stored generation.
 		if _, err := r.racks.UpdateStatus(ctx, candidate, metav1.UpdateOptions{}); apierrors.IsNotFound(err) {
 			r.clearPendingRackStatus(input.Rack.Name, input.Rack.UID)
 			return nil
@@ -190,6 +214,14 @@ func (r *Reconciler) ReconcileRack(ctx context.Context, input RackInput) (bool, 
 			return err
 		}
 		changed = true
+		if record := desired.Published; record != nil &&
+			(latest.Status.Published == nil || latest.Status.Published.Generation != record.Generation) {
+			zap.L().Debug("Published rack state",
+				zap.String("rack", input.Rack.Name),
+				zap.Int64("generation", record.Generation),
+				zap.Int64("rackSpecGeneration", record.RackSpecGeneration),
+			)
+		}
 		// Racks are controller-owned and numerous; their user-facing state
 		// surfaces through inventory conditions, so rack transitions are Debug.
 		for _, transition := range conditionTransitions(latest.Status.Conditions, desired.Conditions) {
@@ -238,20 +270,25 @@ func (r *Reconciler) rememberPendingRackStatus(
 }
 
 // ObserveRackStatus records that the informer has advanced past a pending
-// status write, making its cached status safe for future no-op decisions.
-func (r *Reconciler) ObserveRackStatus(rack *mokkav1alpha1.SGPURack) {
+// status write, making its cached status safe for future no-op decisions. It
+// reports whether the status is that pending write: false for another
+// writer's status, and also for a write of this reconciler that is no longer
+// pending.
+func (r *Reconciler) ObserveRackStatus(rack *mokkav1alpha1.SGPURack) bool {
 	if rack == nil {
-		return
+		return false
 	}
 	r.pendingRackMu.Lock()
 	defer r.pendingRackMu.Unlock()
 	pending, exists := r.pendingRackStatuses[rack.Name]
 	if !exists {
-		return
+		return false
 	}
-	if pending.uid != rack.UID || equality.Semantic.DeepEqual(pending.status, rack.Status) {
+	written := pending.uid == rack.UID && equality.Semantic.DeepEqual(pending.status, rack.Status)
+	if written || pending.uid != rack.UID {
 		delete(r.pendingRackStatuses, rack.Name)
 	}
+	return written
 }
 
 // ForgetRackStatus releases pending status state for an informer-observed deletion.
@@ -427,9 +464,7 @@ func ComputeRack(input RackInput, now metav1.Time) mokkav1alpha1.SGPURackStatus 
 		return mokkav1alpha1.SGPURackStatus{}
 	}
 	rack := input.Rack
-	// The published record is not computed here, but it is kept: the status
-	// update would otherwise erase it and let the published generation restart.
-	result := mokkav1alpha1.SGPURackStatus{ObservedGeneration: rack.Generation, Published: rack.Status.Published.DeepCopy()}
+	result := mokkav1alpha1.SGPURackStatus{ObservedGeneration: rack.Generation, Published: published(input)}
 	liveNodes := make(map[types.UID]*corev1.Node, len(input.Nodes))
 	for _, node := range input.Nodes {
 		if node != nil && node.UID != "" {
@@ -493,6 +528,23 @@ func ComputeRack(input RackInput, now metav1.Time) mokkav1alpha1.SGPURackStatus 
 		now,
 	)
 	return result
+}
+
+// published returns the rack's published state for the input's manifest. It
+// continues from the rack's own published generation, so a status update
+// never restarts or repeats the generation while that record exists. A rack
+// whose record was lost, for example by a rollback to a release that rewrites
+// the rack status without it, starts again at 1.
+func published(input RackInput) *mokkav1alpha1.SGPURackPublication {
+	if input.Manifest == nil {
+		return input.Rack.Status.Published.DeepCopy()
+	}
+
+	return input.Manifest.Next(input.Rack.Status.Published)
+}
+
+func manifestBehind(input RackInput) bool {
+	return input.Manifest != nil && input.Manifest.Behind(input.Rack.Status.Published)
 }
 
 //nolint:cyclop // The API's four conditions intentionally summarize independent controller phases.
