@@ -103,6 +103,12 @@ Do not edit `CHANGELOG.md`. Record the entry as a fragment with
 `make changelog` and commit it with your change; see
 [Changelog entries](https://nvidia.github.io/k8s-test-infra/contributing/pull-requests/#changelog-entries).
 
+## Releases
+
+Maintainers fold the changelog fragments into `CHANGELOG.md` when they cut a
+release. [RELEASE.md](RELEASE.md) describes how a release is made, what it
+publishes, and how to verify it.
+
 ## Testing
 
 ### Unit Tests
