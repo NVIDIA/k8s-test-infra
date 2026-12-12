@@ -294,6 +294,17 @@ pod, and gives it back to the node when the pod goes. A claim that matches
 `resource.kubernetes.io/pcieRoot` instead stays `Pending`: on the captured
 GB300 and VR trays no GPU shares a PCIe root with a NIC.
 
+dranet's container gets the merged `/sys` and Mokka's RDMA device files when
+it is created, and keeps them until it restarts. After any Mokka upgrade,
+such as switching `nics.configurations`, restart dranet once Mokka is ready;
+otherwise it keeps the NICs and RDMA device files from before the upgrade,
+and its claims break:
+
+```bash
+kubectl -n dranet rollout restart daemonset/dranet
+kubectl -n dranet rollout status daemonset/dranet
+```
+
 On a node with an NVIDIA NIC of its own, such as some cloud VMs, dranet
 publishes that NIC too. Limit the `nic` request to Mokka's NICs, for example
 with `device.attributes["dra.net"].pciAddress in [...]` listing the addresses

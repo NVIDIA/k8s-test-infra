@@ -394,15 +394,16 @@ whether it performs discovery, allocation, or execution.
 | Interface | Proposed mechanism | What it enables | Where it works |
 |---|---|---|---|
 | **Device nodes** | Create character-device nodes under `/dev/infiniband/` with non-conflicting device numbers | Device-node discovery and allocation through CDI and kubelet | Anywhere |
-| **Linux network interfaces** | Create a veth pair per Ethernet port: the node end carries the declared name and MAC, and the far end sits in a network namespace only the agent holds, where the switch would be | Network-interface discovery through sysfs and rtnetlink | Anywhere |
+| **Linux network interfaces** | Create a tap per Ethernet port in the node's network namespace, carrying the declared name and MAC, whose file descriptor the agent holds where the switch would be | Network-interface discovery through sysfs and rtnetlink | Anywhere |
 | **RDMA userspace and kernel interfaces** | Mock userspace verbs responses through `libibmockverbs.so`; the host's RDMA subsystem where the kernel supports it | Device queries such as `ibv_devinfo`; on suitable hosts, some discovery and allocation workflows | Mock verbs: anywhere. Kernel RDMA subsystem: not on Mac with Docker Desktop |
 
 Mokka creates `/dev/infiniband/*` character-device nodes for consumers that
 inspect or allocate them, but creating these nodes does not register
-functioning RDMA hardware with the kernel. The veth node ends, by contrast,
-are genuine kernel network interfaces that respond to sysfs and rtnetlink
-queries, and the far ends give a stand-in switch somewhere to send frames from.
-They have no underlying PCI device, so Mokka provides the corresponding PCI
+functioning RDMA hardware with the kernel. The taps, by contrast, are genuine
+kernel network interfaces that respond to sysfs and rtnetlink queries, and the
+descriptor the agent holds gives a stand-in switch somewhere to send frames
+from. The kernel deletes a tap when that descriptor closes, so a stopped
+agent leaves no interface behind. They have no underlying PCI device, so Mokka provides the corresponding PCI
 relationship through its simulated sysfs view when consumers require it.
 
 Mokka can also intercept selected userspace RDMA operations through
@@ -505,7 +506,7 @@ Docker Desktop.
 
 We propose NRI-mounted filesystem views, combined with complementary
 mechanisms rather than competing alternatives: mock libraries for NVML and
-supported userspace RDMA interfaces; character-device nodes and veth network
+supported userspace RDMA interfaces; character-device nodes and tap network
 interfaces where consumers require kernel-visible objects; and a generic
 topology interface for cluster-wide consumers such as Topograph. Together they
 preserve Mokka's ability to run on ordinary CPU infrastructure, including
