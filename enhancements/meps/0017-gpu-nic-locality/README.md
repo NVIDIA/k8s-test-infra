@@ -873,8 +873,9 @@ added.
 | No bind for such a container | Nothing new | dranet reads the simulated `/sys` and the node's files: no files for a simulated device, or a real one where a name matches |
 | Remove the device from the spec in containerd/nri | No placeholders | Needs an upstream change and a containerd release |
 
-Where the agent makes no placeholder, the container falls back to no bind,
-with a warning.
+Where the agent makes no placeholder, the container falls back to no bind
+and the node's own RDMA classes, with a warning, so dranet finds no simulated
+device whose files are the node's.
 
 ### Test plan
 

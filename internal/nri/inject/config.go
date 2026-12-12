@@ -107,7 +107,7 @@ type Config struct {
 	// names in its directory of RDMA device files, and returns once it has
 	// them all, or why not. A container whose spec lists one of
 	// the node's own RDMA device files the simulation lacks gets the
-	// simulated files only with them (see serveRDMADeviceFiles). Nil asks
+	// simulated files only with them (see rdmaDeviceFiles). Nil asks
 	// for none, and such a container keeps the node's files.
 	RDMAPlaceholders func(names []string) error
 

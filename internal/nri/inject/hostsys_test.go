@@ -853,3 +853,108 @@ func TestPrivilegedContainersGetPlaceholdersForTheNodesOwnRDMADeviceFiles(t *tes
 	cfg.RDMAPlaceholders = nil
 	require.False(t, served(cfg), "without an agent to ask, the container keeps the node's files")
 }
+
+// A container whose hostPath /dev/infiniband keeps the node's device files
+// gets no simulated RDMA class either: dranet looks a device's files up
+// through /sys/class/infiniband*, then stats them under /dev/infiniband, so a
+// simulated device beside the node's files would resolve to the node's real
+// one, such as a cloud VM's uverbs0. The container then reads the node's RDMA
+// classes and files, as without Mokka, with the rest of the merged /sys. That
+// holds for each way the bind is skipped: a device file the bind can't hold,
+// a node that stages no files or whose RDMA devices don't come from its NIC
+// slots, and a mount shared with the node. A container without a hostPath
+// /dev/infiniband sees no device file to clash with and keeps the classes.
+func TestNoSimulatedRDMAClassWhereTheContainerKeepsTheNodesDeviceFiles(t *testing.T) {
+	t.Parallel()
+	devIB := Mount{Source: "/dev/infiniband", Destination: "/dev/infiniband", Type: "bind", Options: []string{"rbind", "rslave", "rw"}}
+	// node has infiniband and infiniband_verbs but no infiniband_mad, so the
+	// layer's MAD class also brings the overlay of /sys/class as a whole.
+	node := func(t *testing.T) (Config, string) {
+		t.Helper()
+		cfg := mergedSysConfig(t)
+		nodeClass(t, cfg, syslayer.ClassInfinibandRelPath, syslayer.ClassInfinibandVerbsRelPath, "net")
+		simulatedClass(t, cfg, syslayer.ClassInfinibandRelPath, "mlx5_0", "../../devices/pci0003:00/0003:03:00.0/infiniband/mlx5_0")
+		simulatedClass(t, cfg, syslayer.ClassInfinibandVerbsRelPath, "uverbs0", "../../devices/pci0003:00/0003:03:00.0/infiniband_verbs/uverbs0")
+		simulatedClass(t, cfg, syslayer.ClassInfinibandMADRelPath, "umad0", "../../devices/pci0003:00/0003:03:00.0/infiniband_mad/umad0")
+		require.NoError(t, os.WriteFile(filepath.Join(cfg.HostOverlayPath, ibroot.File), []byte(ibroot.NICSlots+"\n"), 0o644))
+		files := filepath.Join(cfg.HostOverlayPath, ibroot.DevRelPath)
+		require.NoError(t, os.MkdirAll(files, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(files, "uverbs0"), nil, 0o644))
+		return cfg, files
+	}
+	dranet := func(mounts ...Mount) Container {
+		return Container{Namespace: "dranet", Mounts: append([]Mount{hostSys}, mounts...),
+			PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+	}
+	// served returns the RDMA class mounts the container gets, whether it
+	// gets the device-file bind, and whether it gets the rest of the merge.
+	served := func(t *testing.T, cfg Config, container Container) (classes []string, files, devices bool) {
+		t.Helper()
+		adjustment, ok := Adjust(cfg, container)
+		require.True(t, ok)
+		for _, m := range adjustment.Mounts {
+			switch {
+			case m.Destination == "/host/sys/class" || strings.HasPrefix(m.Destination, "/host/sys/class/infiniband"):
+				classes = append(classes, m.Destination)
+			case m.Destination == "/dev/infiniband":
+				files = true
+			case m.Destination == "/host/sys/devices":
+				devices = true
+			}
+		}
+		return classes, files, devices
+	}
+	allClasses := []string{"/host/sys/class", "/host/sys/class/infiniband", "/host/sys/class/infiniband_verbs"}
+
+	t.Run("bound", func(t *testing.T) {
+		t.Parallel()
+		cfg, _ := node(t)
+		classes, files, devices := served(t, cfg, dranet(devIB))
+		require.True(t, files)
+		require.True(t, devices)
+		require.Equal(t, allClasses, classes, "with the simulated files, the simulated classes")
+		classes, files, _ = served(t, cfg, dranet())
+		require.False(t, files)
+		require.Equal(t, allClasses, classes, "no hostPath /dev/infiniband, no node file to clash with")
+	})
+
+	skipped := map[string]func(t *testing.T, cfg Config, files string) Container{
+		"a device file the bind lacks": func(t *testing.T, cfg Config, _ string) Container {
+			c := dranet(devIB)
+			c.IncomingDevices = []RuntimeDevice{{Path: "/dev/infiniband/umad1", Type: "c", Major: 231, Minor: 1}}
+			return c
+		},
+		"no staged files": func(t *testing.T, _ Config, files string) Container {
+			require.NoError(t, os.RemoveAll(files))
+			return dranet(devIB)
+		},
+		"staged files not a directory": func(t *testing.T, _ Config, files string) Container {
+			require.NoError(t, os.RemoveAll(files))
+			require.NoError(t, os.WriteFile(files, nil, 0o644))
+			return dranet(devIB)
+		},
+		"a legacy RDMA source": func(t *testing.T, cfg Config, _ string) Container {
+			require.NoError(t, os.WriteFile(filepath.Join(cfg.HostOverlayPath, ibroot.File), []byte(ibroot.Legacy+"\n"), 0o644))
+			return dranet(devIB)
+		},
+		"a mount shared with the node": func(t *testing.T, _ Config, _ string) Container {
+			shared := devIB
+			shared.Options = []string{"rbind", "rshared"}
+			return dranet(shared)
+		},
+		"one of two mounts shared with the node": func(t *testing.T, _ Config, _ string) Container {
+			shared := Mount{Source: "/dev/infiniband", Destination: "/host/dev/infiniband", Type: "bind", Options: []string{"rbind", "rshared"}}
+			return dranet(devIB, shared)
+		},
+	}
+	for name, skip := range skipped {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg, files := node(t)
+			classes, served, devices := served(t, cfg, skip(t, cfg, files))
+			require.False(t, served, "the container keeps the node's device files")
+			require.Empty(t, classes, "so it keeps the node's RDMA classes too")
+			require.True(t, devices, "and still gets the rest of the merged /sys")
+		})
+	}
+}
