@@ -28,15 +28,15 @@ const (
 	nfdLabelNamespace = "feature.node.kubernetes.io/"
 )
 
-// labelSelector is one entry of nri.hostSys.podSelectors, kept as the JSON
+// podSelectorJSON is one entry of nri.hostSys.podSelectors, kept as the JSON
 // the release holds, so putting the list back changes no entry.
-type labelSelector = json.RawMessage
+type podSelectorJSON = json.RawMessage
 
 // selects reports whether the NRI plugin applies s to a pod carrying
 // podLabels. It reads s with the plugin's own parser, so a selector the
 // plugin ignores, such as one without a positive term, selects nothing here
 // either.
-func selects(s labelSelector, podLabels map[string]string) bool {
+func selects(s podSelectorJSON, podLabels map[string]string) bool {
 	parsed, err := inject.ParseHostSysPodSelectors("[" + string(s) + "]")
 	return err == nil && len(parsed) == 1 && parsed[0].Matches(labels.Set(podLabels))
 }
@@ -44,9 +44,9 @@ func selects(s labelSelector, podLabels map[string]string) bool {
 // hostSysValues returns Mokka chart values whose nri.hostSys.podSelectors
 // are sels. An empty list selects no pod. The values are JSON, which Helm
 // reads as YAML.
-func hostSysValues(sels []labelSelector) ([]byte, error) {
+func hostSysValues(sels []podSelectorJSON) ([]byte, error) {
 	if sels == nil {
-		sels = []labelSelector{}
+		sels = []podSelectorJSON{}
 	}
 	return json.Marshal(map[string]any{
 		"nri": map[string]any{"hostSys": map[string]any{"podSelectors": sels}},
@@ -57,24 +57,24 @@ func hostSysValues(sels []labelSelector) ([]byte, error) {
 // release's values, as `helm get values` prints them, without those that
 // select a pod carrying podLabels. A run that stopped before its cleanup leaves
 // such a selector, and the scenario puts back the list from before it.
-func podSelectorsWithout(values []byte, podLabels map[string]string) ([]labelSelector, error) {
+func podSelectorsWithout(values []byte, podLabels map[string]string) ([]podSelectorJSON, error) {
 	var v struct {
 		NRI struct {
 			HostSys struct {
-				PodSelectors []labelSelector `json:"podSelectors"`
+				PodSelectors []podSelectorJSON `json:"podSelectors"`
 			} `json:"hostSys"`
 		} `json:"nri"`
 	}
 	if err := yaml.Unmarshal(values, &v); err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(v.NRI.HostSys.PodSelectors, func(s labelSelector) bool { return selects(s, podLabels) }), nil
+	return slices.DeleteFunc(v.NRI.HostSys.PodSelectors, func(s podSelectorJSON) bool { return selects(s, podLabels) }), nil
 }
 
 // withPodSelectors returns a Mokka release's values, as `helm get values`
 // prints them, with nri.hostSys.podSelectors set to sels where the values
 // set it. Values that don't set it are returned as they are.
-func withPodSelectors(values []byte, sels []labelSelector) ([]byte, error) {
+func withPodSelectors(values []byte, sels []podSelectorJSON) ([]byte, error) {
 	var v map[string]any
 	if err := yaml.Unmarshal(values, &v); err != nil {
 		return nil, err
@@ -85,7 +85,7 @@ func withPodSelectors(values []byte, sels []labelSelector) ([]byte, error) {
 		return values, nil
 	}
 	if sels == nil {
-		sels = []labelSelector{}
+		sels = []podSelectorJSON{}
 	}
 	hostSys["podSelectors"] = sels
 	return yaml.Marshal(v)
@@ -93,7 +93,7 @@ func withPodSelectors(values []byte, sels []labelSelector) ([]byte, error) {
 
 // withSelector returns sels with one more selector for pods carrying podLabels,
 // leaving sels as it is.
-func withSelector(sels []labelSelector, podLabels map[string]string) []labelSelector {
+func withSelector(sels []podSelectorJSON, podLabels map[string]string) []podSelectorJSON {
 	sel, err := json.Marshal(metav1.LabelSelector{MatchLabels: podLabels})
 	if err != nil {
 		panic(err) // a map of strings always encodes
