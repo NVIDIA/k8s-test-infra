@@ -126,9 +126,9 @@ The node agent turns `State.NICs` into four things:
    ports, the NIC's PCIe switch ports, network PFs, Data Direct functions in
    the GPUs' PCI domains, binary VPD with the `V3` key that pairs them, RDMA
    device directories on their PFs, netdev `device` links and class links.
-2. **One veth per Ethernet port** in the node's network namespace, named
-   after the declared netdev, with its far end in a namespace the agent holds.
-3. **LLDP frames** that the agent writes on each far end, so the node's own
+2. **One tap per Ethernet port** in the node's network namespace, named
+   after the declared netdev, whose file descriptor the agent holds.
+3. **LLDP frames** that the agent writes to each tap's descriptor, so the node's own
    `lldpd` (1.0.18, shipped in the agent image) lists one neighbor per port.
 4. **Delivery** of the merged `/sys` and of `/proc/driver` to selected
    containers through the NRI plugin.
@@ -185,7 +185,7 @@ node_exporter metrics are unchanged, and their GPUs keep their PCI addresses
 | Topograph's API changes while its PR is open | Nothing from Topograph's GPU-to-NIC PR lands on `main` until it merges ([D25](#d25-topograph-on-main)); a lock file pins the commit and API names ([D26](#d26-pinning-topograph)) |
 | A delivery failure blocks a container | The hook always exits 0; overlays are emitted only after a probe ([D14](#d14-merging-simulated-entries-into-a-hostpath-sys)) |
 | Overlayfs leaves changes to a mounted lower layer undefined, and Mokka edits its layer while consumers have it mounted | Files change in place with a single write, never by rename ([D3](#d3-runtime-values-across-a-re-render), [D14](#d14-merging-simulated-entries-into-a-hostpath-sys)); a consumer recovers on restart ([D11](#d11-link-lifecycle-across-agent-restarts)) |
-| A simulated port's entry under its PF (`<PF>/net/<if>`) is static: `operstate` stays `up` after a far-end link down, and `class/net/<if>` resolves under `devices/virtual` | Stated in [D14](#d14-merging-simulated-entries-into-a-hostpath-sys); `class/net/<if>` and netlink show the live veth |
+| A simulated port's entry under its PF (`<PF>/net/<if>`) is static: `operstate` stays `up` after a carrier loss, and `class/net/<if>` resolves under `devices/virtual` | Stated in [D14](#d14-merging-simulated-entries-into-a-hostpath-sys); `class/net/<if>` and netlink show the live tap |
 
 ## Design Details
 
@@ -200,9 +200,9 @@ node_exporter metrics are unchanged, and their GPUs keep their PCI addresses
 | D4 | Front-end NICs (e.g. BlueField-3/4) | Rendered as devices, no LLDP neighbor |
 | D5 | PCI addresses on a host that uses the same domain | Captured addresses; on nodes with the network surfaces, move each declared domain the host uses to the lowest free one |
 | | **Ethernet ports and LLDP** | |
-| D6 | Ethernet port mechanism | A veth pair per port |
+| D6 | Ethernet port mechanism | A tap per port, held by the agent |
 | D7 | Who owns the node's network objects | A node-agent simulator, `netdev` |
-| D8 | Who sends the switch side of LLDP | The node agent, over `AF_PACKET` |
+| D8 | Who sends the switch side of LLDP | The node agent, through each tap's descriptor |
 | D9 | The node's `lldpd` | 1.0.18 in the agent image, Mokka-owned socket |
 | D10 | Stand-in switch names | A per-port peer field in `State.NICs`; one leaf per plane, shared by all nodes |
 | D11 | Link lifecycle across agent restarts | Ports die with the agent and come back when it starts |
@@ -344,22 +344,39 @@ ConnectX card. The e2e applies the recorded moves to its fixed address tables
 #### D6. Ethernet port mechanism
 
 Topograph enumerates `class/net`, and drops any NIC without an LLDP neighbor.
+dranet publishes the node's links as devices, and its default filter drops
+every link of type `veth`, to hide pods' interfaces.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **A veth pair per port; the node end carries the declared name and MAC, the far end sits in an agent-held namespace** | Delivers frames, so LLDP works; real carrier and netlink events; a far-end link down is a cable pull | Mokka creates kernel objects; Multus macvlan or ipvlan on them could reach other pods on the node |
+| **A tap per port, with the declared name, MAC and Mokka's alias; the agent holds its file descriptor for the port's life** | Delivers frames, so LLDP works; real carrier and netlink events, and a carrier change is a cable pull; netlink reports type `tuntap`, which dranet's default filter keeps; the kernel deletes the tap when the descriptor closes, in whichever namespace it is | Mokka creates kernel objects; Multus macvlan or ipvlan on them could reach other pods on the node; the agent reads what each port transmits |
+| A veth pair per port, the far end in an agent-held namespace | Delivers frames; real carrier and netlink events | dranet's default filter drops every port, so a GPU-and-NIC claim on Ethernet needs users to change dranet's configuration |
 | A `dummy` link per port | Simple; real netlink link | Doesn't deliver frames: no LLDP |
 | Files only, no kernel link | No kernel objects | Netlink consumers (the RDMA plugin's `LinkByName`, dranet) find nothing |
 
+The descriptor is the tap's far end: what the agent writes to it the port
+receives, and what the port transmits the agent reads from it and drops, so
+nothing piles up in the tap's queue. A read that finds the tap deleted, as
+when the namespace it was moved into goes, tells the agent to create the port
+again. A tap moved into another namespace keeps its name, MAC and alias but
+arrives down, and the kernel refuses frames to it until it is set up there;
+the agent takes that as the port's state, not a fault. A new tap's
+operational state reads `unknown`, and dranet publishes it as
+`dra.net/state`, so the agent turns the carrier off and on once after
+creating it, which makes it `up` and keeps it `up` across moves. The agent
+recognises its ports by the alias, by the type, and by the descriptors it
+holds: a link with the alias that it doesn't hold, such as a veth left by an
+agent from before taps, is replaced.
+
 #### D7. Who owns the node's network objects
 
-The veths, the far-end namespace, the LLDP frames, `lldpd` and the live-ports
+The taps, the LLDP frames, `lldpd` and the live-ports
 file are the first network objects and the first third-party daemon Mokka
 creates.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **A new simulator, `netdev`, owns the veths, the far-end namespace, the frame sender, `lldpd` and the live-ports file** | One owner for objects with a lifecycle (create, delete, link down for faults in M4, move into a pod in M3); fits the agent's `Simulator` and `Daemon` interfaces; `pcibus` stays a file renderer | One more simulator; it and `pcibus` must take interface names from the same `State.NICs` |
+| **A new simulator, `netdev`, owns the taps, the frame sender, `lldpd` and the live-ports file** | One owner for objects with a lifecycle (create, delete, link down for faults in M4, move into a pod in M3); fits the agent's `Simulator` and `Daemon` interfaces; `pcibus` stays a file renderer | One more simulator; it and `pcibus` must take interface names from the same `State.NICs` |
 | `pcibus` | No new simulator | One simulator both renders files and owns live kernel objects and a daemon |
 | `ib` | Already runs a daemon | `ib` is InfiniBand-specific; Ethernet ports aren't RDMA devices |
 
@@ -369,26 +386,24 @@ reports ready when every scale-out port has a neighbor
 ([D21](#d21-health-reporting)). `pcibus` renders the netdevs' entries in
 Mokka's own tree, with their `device` and class links; `netdev` owns the live
 interfaces that `ip link` and netlink show. The live-ports file
-(`network/ports` under the agent's host path) lists each port whose veth
-exists, with its function and peer; it is the contract with the NRI plugin and
+(`network/ports` under the agent's host path) lists each port whose tap
+is in the node's network namespace, with its function and peer; it is the contract with the NRI plugin and
 changes in place with a single write.
 
 #### D8. Who sends the switch side of LLDP
 
 | Option | Pros | Cons |
 |---|---|---|
-| **The node agent writes the switch's frames on each far end over `AF_PACKET`, every 30 s, TTL 120** | One `lldpd` per node and no new component; names are data, so they follow a fabric revision without restarts | Mokka builds the frames, so their fidelity rests on a comparison with a real or emulated switch; the agent owns teardown |
+| **The node agent writes the switch's frames to each tap's descriptor, every 30 s, TTL 120, and at once when a port comes up in the node's namespace** | One `lldpd` per node and no new component; names are data, so they follow a fabric revision without restarts | Mokka builds the frames, so their fidelity rests on a comparison with a real or emulated switch; the agent owns teardown |
 | One `lldpd` per stand-in switch in its own namespace | Frames from a real implementation; teardown by construction | A daemon per switch on every node, scale tests included; renaming means restarting |
 | A fake `lldpd` socket | No links needed | The socket speaks `lldpd`'s internal format, which changes between releases |
 | Emulated switches (containerlab and similar) | Real switch software | Heavy; cross-node wiring; belongs with the data path |
 | A Topograph switch source without LLDP | No Mokka work | Skips the path real clusters use |
 
-The far ends live in one namespace that the agent holds only by a file
-descriptor. A node's own `lldpd` can't see them, and SIGKILL, a crash or an
-uninstall leave no links, because the kernel removes them with the namespace.
-Far ends in the node's own namespace fail next to a node's own `lldpd`: it
-sends on them, Mokka's socket lists the node as a second neighbor, and
-Topograph rejects every port.
+A tap's far end is its descriptor, not a link, so a node's own `lldpd` can't
+send on it, and SIGKILL, a crash or an uninstall leave no links, because the
+kernel deletes each tap when its descriptor closes. A port in a pod hears its
+switch at the next announcement after the pod sets it up.
 
 #### D9. The node's `lldpd`
 
@@ -431,13 +446,13 @@ plane names.
 #### D11. Link lifecycle across agent restarts
 
 A consumer's per-port overlay ([D14](#d14-merging-simulated-entries-into-a-hostpath-sys))
-is bound to the kernel's directory for that veth, so it only survives while
-the veth does.
+is bound to the kernel's directory for that tap, so it only survives while
+the tap does.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **Ports die with the agent: the kernel removes them with the agent-held namespace, and the agent re-creates them on start. A clean stop sends TTL 0; `lldpd` and the frame sender restart with the agent** | No links or processes are ever left behind, SIGKILL included; no RBAC change; no restart-vs-uninstall logic | A running consumer loses all its `device` links when the agent restarts or is upgraded, until the consumer restarts; a consumer created while the agent is down isn't served |
-| Ports persist: far ends in a pinned namespace, node ends tagged with Mokka's alias; on start the agent adopts what matches | Same interface indexes and `device` links across restarts | The agent must tell a restart from an uninstall by reading its own DaemonSet on SIGTERM, which needs RBAC `get daemonsets`; after a SIGKILL during an uninstall, links stay until the next install |
+| **Ports die with the agent: the kernel deletes each tap when the agent's descriptor closes, and the agent re-creates them on start. A clean stop sends TTL 0; `lldpd` and the frame sender restart with the agent** | No links or processes are ever left behind, SIGKILL included; no RBAC change; no restart-vs-uninstall logic | A running consumer loses all its `device` links when the agent restarts or is upgraded, until the consumer restarts; a consumer created while the agent is down isn't served |
+| Ports persist: persistent taps tagged with Mokka's alias; on start the agent adopts what matches | Same interface indexes and `device` links across restarts | The agent must tell a restart from an uninstall by reading its own DaemonSet on SIGTERM, which needs RBAC `get daemonsets`; after a SIGKILL during an uninstall, links stay until the next install |
 
 The simpler lifecycle fits short-lived test clusters, and its cost is made
 visible:
@@ -493,12 +508,12 @@ fails the probe.
 
 #### D14. Merging simulated entries into a hostPath `/sys`
 
-A veth's kernel entry is `devices/virtual/net/<if>` with no `device` link, and
+A tap's kernel entry is `devices/virtual/net/<if>` with no `device` link, and
 the node's own entries must stay live.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **"Ports" mode: overlay Mokka's layer on the PCI tree, bind each of the node's own top-level entries back, and add one small overlay per simulated port for its `device` link** | Host devices stay on the kernel's sysfs and never go stale; NFD keeps all host labels, node_exporter is unchanged; no agent refresh loop | 3 to 5 mounts, plus one per node entry of `/sys/devices` (8 on Docker Desktop, 14 on a CI runner, 33 on a GB300 node, 37 on a Vera Rubin node, over 100 on an x86 server with Intel uncore PMUs) and one per port, per consumer; a port re-created after the consumer started has no `device` link until it restarts ([D11](#d11-link-lifecycle-across-agent-restarts)); a port's entry under its PF is static, so `<PF>/net/<if>/operstate` reads `up` after a far-end link down; `realpath class/net/<if>` lands under `devices/virtual`, which tools that skip virtual netdevs filter out |
+| **"Ports" mode: overlay Mokka's layer on the PCI tree, bind each of the node's own top-level entries back, and add one small overlay per simulated port for its `device` link** | Host devices stay on the kernel's sysfs and never go stale; NFD keeps all host labels, node_exporter is unchanged; no agent refresh loop | 3 to 5 mounts, plus one per node entry of `/sys/devices` (8 on Docker Desktop, 14 on a CI runner, 33 on a GB300 node, 37 on a Vera Rubin node, over 100 on an x86 server with Intel uncore PMUs) and one per port, per consumer; a port re-created after the consumer started has no `device` link until it restarts ([D11](#d11-link-lifecycle-across-agent-restarts)); a port's entry under its PF is static, so `<PF>/net/<if>/operstate` reads `up` after a carrier loss; `realpath class/net/<if>` lands under `devices/virtual`, which tools that skip virtual netdevs filter out |
 | One overlay over all of `/sys/devices` | Two mounts | A host netdev deleted and re-created under the same name returns `Stale file handle` |
 | Replace `class/net` with an agent-kept link directory | Follows new ports live | Loses regular files such as `bonding_masters`; needs a netlink watcher |
 | Per-entry bind mounts for the simulated tree too, with no overlay | Works without overlayfs | Many more mounts, even on a small VM; a refresh loop; new ports unseen until restaged |
@@ -520,7 +535,7 @@ reaches a simulated RDMA device through its PF,
 
 The agent emits overlays only after probing that the kernel accepts sysfs as
 an overlay lower layer, and treats an interface as a simulated port only while
-its veth exists and carries `netdev`'s alias. It changes layer files in place,
+its tap exists and carries `netdev`'s alias. It changes layer files in place,
 not by rename, keeps the layer when it stops and updates it in place on the
 next start, because an overlay over sysfs keeps serving the old content of a
 lower entry that was deleted and re-created. It empties the layer only when
@@ -601,7 +616,7 @@ adjustment.
 | An alpha gate, off by default | Nothing new runs unless asked | The Topograph team must know to turn it on; no measured cost justifies it ([Appendix A](#lldp-over-veth)) |
 | A chart value per profile | Fine-grained | Several switches for one behaviour; not how Mokka stages features |
 
-"All of it" is the NIC tree, veths, `lldpd`, hostPath delivery, the procfs
+"All of it" is the NIC tree, taps, `lldpd`, hostPath delivery, the procfs
 hook and the domain move. One field decides which nodes get them
 ([D19](#d19-one-rule-for-which-nodes-get-the-surfaces)), and GPU-only nodes
 don't change ([D20](#d20-gpu-only-nodes)).
@@ -793,11 +808,11 @@ hardware database, so `lspci` in the node pod prints some Mellanox names as
   crosswise `V3` pairing and every profile with NIC slots.
 - Agent tests: on a GPU-only profile, the node is the same with the gate on or
   off ([D20](#d20-gpu-only-nodes)).
-- Linux unit tests: ports and `lldpd` go away when the agent's namespace and
+- Linux unit tests: ports and `lldpd` go away when the agent's descriptors and
   process do, SIGKILL included
   ([D11](#d11-link-lifecycle-across-agent-restarts)). That an uninstall leaves
-  no links, namespaces or processes rests on the prototype
-  ([Appendix A](#lldp-over-veth)).
+  no links, namespaces or processes rests on the prototypes
+  ([Appendix A](#lldp-over-veth), [taps](#ethernet-ports-as-taps)).
 - The `rdma_topo` e2e on `gb300` (gate on, x86 GitHub-hosted runner whose
   host uses domain 0000): once `pcibus`, `pci-domains` and `rdma-source` are
   up, it runs `rdma_topo` on a copy of the node's rendered tree and checks
@@ -834,8 +849,8 @@ Local runs on Docker Desktop fail until Topograph handles a regular file in
 
 Moving from ports that die with the agent to persistent ones
 ([D11](#d11-link-lifecycle-across-agent-restarts)) would change only the
-agent's port code: pin the namespace, adopt by alias, and add the DaemonSet
-check and its RBAC. The live-ports file, the delivery and the frame sender
+agent's port code: make the taps persistent (`TUNSETPERSIST`), adopt them by
+name and alias, and add the DaemonSet check and its RBAC. The live-ports file, the delivery and the frame sender
 stay as they are.
 
 ### rdma-core 56 or later
@@ -872,7 +887,7 @@ Each decision lists its alternatives. Approaches rejected for M1 as a whole:
 
 ## Appendix A: Validation
 
-Seven throwaway prototypes tested the chosen options; their code is not
+Eight throwaway prototypes tested the chosen options; their code is not
 published. Unless noted, they ran on temporary Kind clusters (Kind v0.31.0,
 node image v1.35.0, containerd 2.2.0, runc 1.2.9) on Docker Desktop, arm64,
 kernel 6.12.65, with unmodified Topograph from
@@ -899,6 +914,25 @@ Backs [D6](#d6-ethernet-port-mechanism), [D8](#d8-who-sends-the-switch-side-of-l
   link down, and expired after the 120 s TTL when frames stopped.
 - `lldpcli` and `lldpd` 1.0.18 and 1.0.19 interoperate; 1.0.16 and 1.0.23 work
   with neither.
+
+### Ethernet ports as taps
+
+Backs [D6](#d6-ethernet-port-mechanism), [D8](#d8-who-sends-the-switch-side-of-lldp)
+and [D11](#d11-link-lifecycle-across-agent-restarts). Run on kernel 6.12 with
+`lldpd` 1.0.18 and `vishvananda/netlink` 1.3.1, dranet 1.5.0's version.
+
+- A tap took the declared name, MAC and alias; netlink reported type `tuntap`,
+  which dranet's default filter keeps; `lldpd` listed the switch from frames
+  written to the descriptor.
+- A new tap read operstate `unknown`; a carrier off and on made it `up` about
+  a second later, and it stayed `up` across namespace moves.
+- A move into another namespace took the tap down and kept its name, index,
+  MAC and alias; writes failed with `EIO` until it was set up there, then
+  arrived there.
+- Closing the descriptor deleted the tap, also from another namespace and
+  after a SIGKILL; `lldpd` dropped the port within a second.
+- Four taps cost four descriptors and 0.03 % of a core in the prototype,
+  which checked each tap every 5 s; the agent checks every second.
 
 ### NIC PCI tree, Data Direct and VPD
 

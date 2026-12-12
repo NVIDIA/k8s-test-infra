@@ -16,6 +16,8 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/netdev"
+	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/assertions"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/config"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/harness"
@@ -67,6 +69,68 @@ func requireNICSurfaces(ctx context.Context, h *harness.Harness, profileName str
 		GinkgoWriter.Printf("NIC surfaces on %s: RDMA devices %v, netdevs %v, LLDP neighbors %v\n",
 			n.Name, got.RDMA, got.Netdevs, got.Neighbors)
 	}
+}
+
+// tapPortsScript prints, for each interface in a Kind node's network
+// namespace with the alias in $1, its name, its operstate and the link type
+// `ip -d link` shows.
+const tapPortsScript = `for d in /sys/class/net/*; do
+  [ "$(cat "$d/ifalias" 2>/dev/null)" = "$1" ] || continue
+  i=${d##*/}
+  printf '%s %s %s\n' "$i" "$(cat "$d/operstate" 2>/dev/null || echo missing)" \
+    "$(ip -d -o link show "$i" 2>/dev/null | grep -o 'tun type [a-z]*' | tr ' ' '-' || true)"
+done`
+
+// requireTapPorts checks, on every simulated node of a profile with Ethernet
+// ports, gb300 and vrnvl72 among them, that the node has one link with
+// Mokka's alias per Ethernet port the profile declares, and that each is a
+// tap, which dranet's default filter keeps where it drops veths, with
+// operstate up, as a real port reads and dranet publishes as dra.net/state.
+func requireTapPorts(ctx context.Context, h *harness.Harness, profileName string) {
+	GinkgoHelper()
+	if !config.NodeNetworkSurfaces() {
+		Skip("the NodeNetworkSurfaces gate is off, so the node has no Ethernet ports")
+	}
+	declared := 0
+	for _, nd := range renderedNICs(ctx, h, profileName).Netdevs {
+		if nd.LinkLayer == nicstate.LinkLayerEthernet {
+			declared++
+		}
+	}
+	if declared == 0 {
+		Skip("profile " + profileName + " declares no Ethernet ports")
+	}
+	for _, n := range sgpuNodes(ctx, h) {
+		Eventually(func() ([]string, error) {
+			res, err := runner.RunQuiet(ctx, "docker", "exec", n.Container, "sh", "-c", tapPortsScript, "sh", syslayer.PortAlias)
+			if err != nil {
+				return nil, fmt.Errorf("read the ports on %s: %w: %s", n.Name, err, res.Combined())
+			}
+			return tapPortProblems(res.Stdout, declared), nil
+		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
+			Should(BeEmpty(), "Ethernet ports on node %s are taps with operstate up", n.Name)
+		GinkgoWriter.Printf("Ethernet ports on %s: %d taps, operstate up\n", n.Name, declared)
+	}
+}
+
+// tapPortProblems lists what keeps tapPortsScript's output from showing
+// declared ports, each a tap with operstate up.
+func tapPortProblems(out string, declared int) []string {
+	var lines, problems []string
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) != declared {
+		problems = append(problems, fmt.Sprintf("%d links with Mokka's alias, want %d: %q", len(lines), declared, out))
+	}
+	for _, l := range lines {
+		if f := strings.Fields(l); len(f) != 3 || f[1] != "up" || f[2] != "tun-type-tap" {
+			problems = append(problems, "not a tap with operstate up: "+l)
+		}
+	}
+	return problems
 }
 
 // renderedNICSurfaces reads, in the node agent's container on a node, the
