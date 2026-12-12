@@ -119,6 +119,20 @@ func (c *Client) run(ctx context.Context, verb string, rel Release, extra ...str
 	return err
 }
 
+// UserValues returns, as YAML, the values a release was installed or last
+// upgraded with, without the chart's defaults.
+func (c *Client) UserValues(ctx context.Context, name, namespace string) ([]byte, error) {
+	args := append(c.base(), "get", "values", name, "--output", "yaml")
+	if namespace != "" {
+		args = append(args, "--namespace", namespace)
+	}
+	res, err := runQuietCommand(ctx, "helm", args...)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(res.Stdout), nil
+}
+
 // Uninstall removes a release.
 func (c *Client) Uninstall(ctx context.Context, name, namespace string) error {
 	args := append(c.base(), "uninstall", name)
