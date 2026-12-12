@@ -309,6 +309,8 @@ the node's own `/sys`. Such a container keeps the node's `/sys` and still gets
 | Overlay, one per simulated port | `devices/virtual/net/<port>` | The kernel's entry for the port plus a `device` link to its NIC function |
 | Overlay, where the node's kernel has one | `class/infiniband` | The simulated RDMA devices beside the node's own. A simulated device named like one of the node's, such as `mlx5_0` on a node with its own ConnectX, takes its place |
 | Overlay, where the node's kernel has one | `class/infiniband_verbs` | The simulated verbs devices (`uverbsN`) beside the node's own, the same way; `abi_version` stays the kernel's |
+| Overlay, where the node's kernel lacks an RDMA class the simulated devices need | `class` | The simulated RDMA classes the node lacks, with their class files such as `infiniband_verbs/abi_version`, beside the node's own classes |
+| Bind, one per class of the node, with the `class` overlay only | `class/<class>`, such as `class/net` and `class/block` | The node's own classes, live, so none of their entries goes stale behind the `class` overlay. A class that gets an overlay of its own, such as `class/net` where the node has simulated ports, gets no bind: the runtime takes one mount per destination |
 | Overlay, where the node has simulated ports | `class/net` | Each simulated port as a link into its NIC function, `../../devices/<root complex>/…/<function>/net/<port>`, as on a physical NIC, in place of the kernel's link into `devices/virtual/net`. Files read through it are the simulated netdev's static ones, such as `address`, `phys_port_name` and an `operstate` of `up`, with no `ifindex`; netlink and `devices/virtual/net/<port>` show the live link. The node's own links, `bonding_masters` and links created after the container started show through below |
 
 Only the simulated root complexes stay behind the `devices` overlay. A host
@@ -316,7 +318,9 @@ entry named like one of them, which the node agent avoids by moving the
 simulated PCI domain, stays merged with it. The number of mounts per hostPath
 `/sys` is 1 for `devices`, one per entry of the node's `/sys/devices`, one per
 live simulated port, 2 for `bus/pci`, 1 for `class/net` where the node has
-simulated ports, and up to 2 for the RDMA classes. The
+simulated ports, and up to 2 for the RDMA classes, or, on a node that lacks
+one of them, 1 for `class` plus one per other class of the node (36 besides
+`net` on Docker Desktop). The
 node's entries include its PCI root complexes, each perf PMU, and `platform`,
 `system` and `virtual`, plus others such as ACPI's `LNXSYSTM:00` and `pnp0` on
 servers: 8 on Docker Desktop (`breakpoint`, `kprobe`,
@@ -342,9 +346,13 @@ loaded, such as one started before that value was turned back on, gets the
 class overlays only once it restarts.
 
 Where the modules cannot be loaded, such as on Docker Desktop, or with that
-value off, the plugin leaves the class overlay out, and selected containers
-reach the simulated devices through their PCI functions, under
-`bus/pci/devices/<address>/infiniband` and `infiniband_verbs`.
+value off, `/sys/class` itself is the only mount point. The plugin stacks
+Mokka's class directory over it, so the classes the node lacks appear, and
+binds each of the node's own classes back over that overlay, as for
+`devices`, so they stay live. The node agent then also puts the class files
+of each class the node lacks into the layer, such as
+`infiniband_verbs/abi_version`, without which libibverbs lists no device;
+where the node has the class, they stay the kernel's.
 `class/infiniband_mad` stays the node's.
 
 The per-port mounts follow the live ports the node agent lists. The plugin
@@ -391,7 +399,7 @@ The node agent reports the merged `/sys` as the `sys-overlay` component of its
 | `ok: true`, no reason | The node serves the merged `/sys` to selected containers |
 | `ok: true`, reason `off: …` | The node serves none, because its profile declares no NIC slots or the gate is off |
 | `ok: true`, reason `off: the node has no /sys/bus/pci/devices` (or `drivers`) | The node serves none, because its `/sys` has no PCI bus, as in some microVMs, so the `bus/pci` overlays would have no mount point |
-| `ok: true`, reason `the node's kernel has no /sys/class/infiniband … (…)` | The node serves the merged `/sys` without the named class overlays, which would have no mount point. The parentheses say why the agent did not load the module: `loading RDMA modules is off`, or modprobe's error. The agent tries each module once per start |
+| `ok: true`, reason `the node's kernel has no /sys/class/infiniband … (…)` | The named classes have no mount point of their own, so selected containers get them through the overlay of `/sys/class`. The parentheses say why the agent did not load the module: `loading RDMA modules is off`, or modprobe's error. The agent tries each module once per start |
 | `ok: true`, reason `selected containers see simulated RDMA devices in place of the node's own …` | The node has RDMA devices with the same names as simulated ones, such as a cloud VM whose own NIC is `mlx5_0`. Selected containers see the simulated ones there, which is what they are selected for, and the node's own through their PCI functions. A Warning Event `SysOverlayRDMANameClash` names them when they change |
 | `ok: false`, reason `no device link for …` | The named ports are listed as live but have no `device` link, each with why: its interface is not on the node yet, the interface with its name is not Mokka's, or the rendered tree lacks its NIC function. A Warning Event `SysOverlayPortUnlinked` names them, and the agent tries again at growing intervals; a port netdev re-creates is linked once its interface is back |
 | `ok: false`, reason `incomplete: …` | The node serves the merged `/sys` without some entries, such as a lookup link it failed to write. A Warning Event `SysOverlayIncomplete` says which, and the agent tries again at growing intervals |

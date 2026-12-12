@@ -210,7 +210,7 @@ node_exporter metrics are unchanged, and their GPUs keep their PCI addresses
 | | **Delivery to node daemons** | |
 | D13 | Which containers get the simulated surfaces | Opt-in: node daemons with a hostPath `/sys` and a label or selector |
 | D14 | Merging simulated entries into a hostPath `/sys` | Overlay the PCI tree; bind each of the node's own entries back; one overlay per port |
-| D15 | Simulated RDMA devices in `/sys/class` | Merge `class/infiniband` and `class/infiniband_verbs`; simulated wins a clash, reported; merge `class/net` so each port links into its PF |
+| D15 | Simulated RDMA devices in `/sys/class` | Merge `class/infiniband` and `class/infiniband_verbs`; simulated wins a clash, reported; merge `class/net` so each port links into its PF; where the node lacks a class, overlay `/sys/class` and bind the node's classes back |
 | D16 | Loading the RDMA core modules | The agent loads `ib_core` and `ib_uverbs` where missing; a chart value turns it off |
 | D17 | GPU procfs for static Go readers | MEP-0005's hardened hook, narrowed to `/proc/driver` and selected containers |
 | | **Enablement and health** | |
@@ -580,8 +580,17 @@ name returns, until the pod restarts.
 An overlay needs the class directory to exist on the node, and sysfs refuses
 `mkdir`, so the agent loads the modules that create it
 ([D16](#d16-loading-the-rdma-core-modules)). Where the directory is still
-missing, the NRI plugin adds no overlay, and `sys-overlay` reads `ok: true`
-with a note that pods reach the simulated RDMA devices by their PCI path.
+missing, as on Docker Desktop, whose kernel has no RDMA support, `/sys/class`
+is the only mount point:
+
+| Option | Pros | Cons |
+|---|---|---|
+| **Overlay the layer's `class` over `/sys/class` and bind each of the node's own classes back over it, as for `devices` ([D14](#d14-merging-simulated-entries-into-a-hostpath-sys)); the layer also carries the class files of a class the node lacks, such as `infiniband_verbs/abi_version`** | dranet finds the classes on any host, and so does libibverbs where the kernel has no RDMA netlink to list devices by, as on Docker Desktop; only the missing classes sit behind the overlay, so no node entry goes stale | One bind per class of the node without an overlay of its own (36 besides `net` on Docker Desktop), only on such a node |
+| Overlay `/sys/class` without the binds | Two mounts | Every node class behind the overlay: a link deleted and re-created reads `Stale file handle` |
+| No class overlay; pods reach the devices by their PCI path | No mounts | dranet and libibverbs find no RDMA class, so no device files and no verbs devices |
+
+`sys-overlay` reads `ok: true` with a note that names the missing classes
+and why.
 
 #### D16. Loading the RDMA core modules
 
@@ -601,7 +610,9 @@ mounts the node's `/lib/modules` into it read-only. The chart value
 `nodeAgent.rdmaModules.load` (default `true`) turns loading off; it applies
 only where the NRI plugin serves a merged `/sys`. If loading fails (no RDMA in
 the kernel, as on Docker Desktop, or modules blocked), the agent fails open:
-`sys-overlay`'s note says which class is missing and why.
+selected containers get the class through the overlay of `/sys/class`
+([D15](#d15-simulated-rdma-devices-in-sysclass)), and `sys-overlay`'s note
+says which class is missing and why.
 
 #### D17. GPU procfs for static Go readers
 

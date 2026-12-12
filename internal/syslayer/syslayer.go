@@ -18,7 +18,11 @@
 //	class/infiniband/<device>    the simulated RDMA devices' class links, into devices/,
 //	                             over /sys/class/infiniband where the node has one
 //	class/infiniband_verbs/<uverbsN>  their verbs devices' class links, likewise, over
-//	                             /sys/class/infiniband_verbs where the node has one
+//	                             /sys/class/infiniband_verbs where the node has one,
+//	                             and its abi_version where it has none
+//	class/                       over /sys/class itself where the node lacks an RDMA
+//	                             class the layer has entries in, with each of the
+//	                             node's own classes bound back
 //	class/net/<port>             each simulated port's class link into its NIC
 //	                             function's net/<port>, over /sys/class/net
 //	ready                        the node's boot ID, written once the kernel has accepted
@@ -57,6 +61,10 @@ const (
 	// PCIDriversRelPath is stacked over /sys/bus/pci/drivers, where each
 	// function's driver link points.
 	PCIDriversRelPath = "bus/pci/drivers"
+	// ClassRelPath holds the class directories. It is stacked over
+	// /sys/class as a whole only where the node lacks an RDMA class the
+	// layer has entries in, which then has no mount point of its own.
+	ClassRelPath = "class"
 	// ClassInfinibandRelPath holds the simulated RDMA devices' class links.
 	// It is stacked over /sys/class/infiniband only where the node has that
 	// directory: the kernel creates it when ib_core loads, sysfs takes no

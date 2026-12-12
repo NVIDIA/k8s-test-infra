@@ -519,8 +519,8 @@ the `NodeNetworkSurfaces` gate on (its default) and a profile that declares
 NIC slots. A default install there loads `ib_core` and `ib_uverbs` on each
 node that lacks them, and they stay loaded after Mokka is uninstalled. Set it
 to `false` to leave the node's modules alone; on a node that lacks them,
-selected containers then reach the simulated RDMA devices only through their
-PCI functions. See
+selected containers then get the simulated RDMA classes through an overlay
+of `/sys/class` instead. See
 [the merged `/sys`](../../../docs/components/nri-plugin.md#the-merged-sys).
 
 The trade-off is that Mokka does not simulate the kernel's RDMA subsystem per

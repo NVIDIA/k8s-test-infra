@@ -875,7 +875,7 @@ func TestNotesANodeWithoutTheRDMAClass(t *testing.T) {
 	sim := f.simulator(true)
 
 	require.NoError(t, sim.Apply(t.Context(), nicNode()))
-	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband (loading RDMA modules is off); selected containers reach those simulated RDMA devices by their PCI functions"}, component(sim))
+	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband (loading RDMA modules is off); selected containers get the simulated classes through an overlay of /sys/class"}, component(sim))
 
 	f.nodeRDMA()
 	require.NoError(t, sim.Apply(t.Context(), nicNode()))
@@ -899,9 +899,11 @@ func TestNoRDMAClassLinkOutsideTheSimulatedDevices(t *testing.T) {
 	require.FileExists(t, syslayer.ReadyPath(f.host.Root), "the root complexes are whole, so the layer serves without it")
 }
 
-// The verbs devices follow the same rule in their own class. The class's
-// abi_version is the kernel's, so the node's shows through and is no clash;
-// a node with ib_core but without ib_uverbs has no verbs class to stack over.
+// The verbs devices follow the same rule in their own class. A node with
+// ib_core but without ib_uverbs has no verbs class to stack over, so the
+// layer carries the rendered abi_version, without which libibverbs lists no
+// device. Once the node has the class, its abi_version is the kernel's and
+// shows through, and is no clash.
 func TestServesTheSimulatedVerbsClass(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -917,11 +919,13 @@ func TestServesTheSimulatedVerbsClass(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "../../devices/"+nicPath+"/infiniband_verbs/uverbs0", target)
 	require.Equal(t, "mlx5_0\n", read(t, filepath.Join(link, "ibdev")))
-	require.NoFileExists(t, f.layer(filepath.Join(syslayer.ClassInfinibandVerbsRelPath, "abi_version")), "the class file stays the kernel's")
-	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband_verbs (loading RDMA modules is off); selected containers reach those simulated RDMA devices by their PCI functions"}, component(sim))
+	abi := f.layer(filepath.Join(syslayer.ClassInfinibandVerbsRelPath, "abi_version"))
+	require.Equal(t, "6\n", read(t, abi), "a node without the class gets the rendered class file")
+	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband_verbs (loading RDMA modules is off); selected containers get the simulated classes through an overlay of /sys/class"}, component(sim))
 
 	f.nodeVerbs("uverbs1", "uverbs7")
 	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	require.NoFileExists(t, abi, "the class file is the kernel's once the node has the class")
 	require.Equal(t, health.Probe{OK: true, Reason: "selected containers see simulated RDMA devices in place of the node's own uverbs1"}, component(sim),
 		"only a device's name clashes, not the class file both have")
 }
@@ -934,7 +938,7 @@ func TestNotesEachRDMAClassTheNodeLacks(t *testing.T) {
 	sim := f.simulator(true)
 
 	require.NoError(t, sim.Apply(t.Context(), nicNode()))
-	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband or /sys/class/infiniband_verbs (loading RDMA modules is off); selected containers reach those simulated RDMA devices by their PCI functions"}, component(sim))
+	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband or /sys/class/infiniband_verbs (loading RDMA modules is off); selected containers get the simulated classes through an overlay of /sys/class"}, component(sim))
 }
 
 // A degraded surface leads with what is missing and keeps the notes after it.
@@ -1052,7 +1056,7 @@ func TestAFailedModuleLoadKeepsTheNote(t *testing.T) {
 	sim := f.simulator(true)
 
 	require.NoError(t, sim.Apply(t.Context(), nicNode()))
-	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband_verbs (modprobe ib_uverbs: exit status 1: modprobe: FATAL: Module ib_uverbs not found); selected containers reach those simulated RDMA devices by their PCI functions"}, component(sim))
+	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband_verbs (modprobe ib_uverbs: exit status 1: modprobe: FATAL: Module ib_uverbs not found); selected containers get the simulated classes through an overlay of /sys/class"}, component(sim))
 	require.FileExists(t, syslayer.ReadyPath(f.host.Root), "a failed load does not withdraw the layer")
 
 	require.NoError(t, sim.Apply(t.Context(), nicNode()))
@@ -1073,7 +1077,7 @@ func TestAModuleLoadedWithoutItsClassKeepsTheNote(t *testing.T) {
 
 	require.NoError(t, sim.Apply(t.Context(), nicNode()))
 	require.Equal(t, []string{"ib_core", "ib_uverbs"}, l.loaded)
-	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband_verbs (ib_uverbs loaded without it); selected containers reach those simulated RDMA devices by their PCI functions"}, component(sim))
+	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband_verbs (ib_uverbs loaded without it); selected containers get the simulated classes through an overlay of /sys/class"}, component(sim))
 }
 
 // Docker Desktop's kernel has no RDMA support: ib_core is not there to load,
@@ -1089,7 +1093,7 @@ func TestAKernelWithoutRDMAGivesOneReason(t *testing.T) {
 
 	require.NoError(t, sim.Apply(t.Context(), nicNode()))
 	require.Equal(t, []string{"ib_core"}, l.loaded)
-	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband or /sys/class/infiniband_verbs (modprobe ib_core: exit status 1: modprobe: FATAL: Module ib_core not found in directory /lib/modules/6.10.14-linuxkit); selected containers reach those simulated RDMA devices by their PCI functions"}, component(sim))
+	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband or /sys/class/infiniband_verbs (modprobe ib_core: exit status 1: modprobe: FATAL: Module ib_core not found in directory /lib/modules/6.10.14-linuxkit); selected containers get the simulated classes through an overlay of /sys/class"}, component(sim))
 }
 
 // With the gate off, or on a profile without NIC slots, the node agent loads
