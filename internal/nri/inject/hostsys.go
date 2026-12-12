@@ -384,25 +384,24 @@ const nodeRDMADevices = "/dev/infiniband"
 // simulating RDMA devices or the agent stops, and a container created before
 // then keeps the old, empty one until it restarts, as with the ports.
 func rdmaDeviceFiles(cfg Config, container Container) ([]Mount, error) {
-	var dests []string
-	var parent string
-	var files []Mount
-	for _, m := range container.Mounts {
-		if m.Type != "bind" {
-			continue
-		}
-		source, dest := filepath.Clean(m.Source), filepath.Clean(m.Destination)
-		switch {
-		case source == nodeRDMADevices:
-			if sharedWithNode(m) {
-				return nil, fmt.Errorf("%s is a mount shared with the node", dest)
-			}
-			dests = append(dests, dest)
-		case under(source, nodeRDMADevices):
-			files = append(files, Mount{Source: source, Destination: dest})
-		case showsNodeRDMADevices(source, dest):
-			parent = source
-		}
+	dests, err := rdmaDeviceDests(container)
+	if err != nil || len(dests) == 0 {
+		return nil, err
+	}
+	dir, err := stagedRDMADeviceDir(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return stagedRDMABinds(cfg, dir, dests, container.IncomingDevices)
+}
+
+// rdmaDeviceDests returns where the container mounts the node's
+// /dev/infiniband, or an error if the container would keep any of the node's
+// RDMA device files however the plugin binds those.
+func rdmaDeviceDests(container Container) ([]string, error) {
+	dests, parent, files, err := rdmaMounts(container.Mounts)
+	if err != nil {
+		return nil, err
 	}
 	if parent != "" && !slices.Contains(dests, nodeRDMADevices) {
 		return nil, fmt.Errorf("the node's %s shows its RDMA device files at %s", parent, nodeRDMADevices)
@@ -415,16 +414,39 @@ func rdmaDeviceFiles(cfg Config, container Container) ([]Mount, error) {
 	if outside := devicesOutside(container.IncomingDevices, dests); len(outside) > 0 {
 		return nil, fmt.Errorf("the spec lists the node's RDMA device files outside a hostPath %s: %s", nodeRDMADevices, strings.Join(outside, ", "))
 	}
-	if len(dests) == 0 {
-		return nil, nil
+	return dests, nil
+}
+
+// rdmaMounts sorts the container's binds of the node's paths: the dests of
+// its /dev/infiniband, a parent shown at /dev/infiniband, and the files
+// inside it. A /dev/infiniband shared with the node is an error.
+func rdmaMounts(mounts []Mount) (dests []string, parent string, files []Mount, err error) {
+	for _, m := range mounts {
+		if m.Type != "bind" {
+			continue
+		}
+		source, dest := filepath.Clean(m.Source), filepath.Clean(m.Destination)
+		switch {
+		case source == nodeRDMADevices:
+			if sharedWithNode(m) {
+				return nil, "", nil, fmt.Errorf("%s is a mount shared with the node", dest)
+			}
+			dests = append(dests, dest)
+		case under(source, nodeRDMADevices):
+			files = append(files, Mount{Source: source, Destination: dest})
+		case showsNodeRDMADevices(source, dest):
+			parent = source
+		}
 	}
-	dir, err := stagedRDMADeviceDir(cfg)
-	if err != nil {
-		return nil, err
-	}
+	return dests, parent, files, nil
+}
+
+// stagedRDMABinds binds the staged directory at each dest, once the node
+// agent has a placeholder for every device file in the spec it lacks.
+func stagedRDMABinds(cfg Config, dir string, dests []string, devices []RuntimeDevice) ([]Mount, error) {
 	binds := make([]Mount, 0, len(dests))
 	for _, dest := range dests {
-		if lacking, why := placeholdersFor(cfg, dir, dest, container.IncomingDevices); len(lacking) > 0 {
+		if lacking, why := placeholdersFor(cfg, dir, dest, devices); len(lacking) > 0 {
 			paths := make([]string, 0, len(lacking))
 			for _, name := range lacking {
 				paths = append(paths, filepath.Join(dest, name))

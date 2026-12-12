@@ -949,7 +949,7 @@ func TestNoMergedSysWhereTheContainerKeepsTheNodesRDMADeviceFiles(t *testing.T) 
 	})
 
 	skipped := map[string]func(t *testing.T, cfg Config, files string) Container{
-		"a device file the bind lacks": func(t *testing.T, cfg Config, _ string) Container {
+		"a device file the bind lacks": func(_ *testing.T, cfg Config, _ string) Container {
 			c := rdmaDaemon(hostDevIB)
 			c.IncomingDevices = []RuntimeDevice{{Path: "/dev/infiniband/umad1", Type: "c", Major: 231, Minor: 1}}
 			return c
@@ -967,34 +967,34 @@ func TestNoMergedSysWhereTheContainerKeepsTheNodesRDMADeviceFiles(t *testing.T) 
 			require.NoError(t, os.WriteFile(filepath.Join(cfg.HostOverlayPath, ibroot.File), []byte(ibroot.Legacy+"\n"), 0o644))
 			return rdmaDaemon(hostDevIB)
 		},
-		"a mount shared with the node": func(t *testing.T, _ Config, _ string) Container {
+		"a mount shared with the node": func(_ *testing.T, _ Config, _ string) Container {
 			shared := hostDevIB
 			shared.Options = []string{"rbind", "rshared"}
 			return rdmaDaemon(shared)
 		},
-		"one of two mounts shared with the node": func(t *testing.T, _ Config, _ string) Container {
+		"one of two mounts shared with the node": func(_ *testing.T, _ Config, _ string) Container {
 			shared := Mount{Source: "/dev/infiniband", Destination: "/host/dev/infiniband", Type: "bind", Options: []string{"rbind", "rshared"}}
 			return rdmaDaemon(hostDevIB, shared)
 		},
-		"the node's /dev at /dev": func(t *testing.T, _ Config, _ string) Container {
+		"the node's /dev at /dev": func(_ *testing.T, _ Config, _ string) Container {
 			return rdmaDaemon(Mount{Source: "/dev", Destination: "/dev", Type: "bind", Options: []string{"rbind", "rslave"}})
 		},
-		"a hostPath of one of the node's device files": func(t *testing.T, _ Config, _ string) Container {
+		"a hostPath of one of the node's device files": func(_ *testing.T, _ Config, _ string) Container {
 			return rdmaDaemon(Mount{Source: "/dev/infiniband/uverbs0", Destination: "/dev/infiniband/uverbs0", Type: "bind", Options: []string{"rbind", "rslave"}})
 		},
-		"a node device file over the bind": func(t *testing.T, _ Config, _ string) Container {
+		"a node device file over the bind": func(_ *testing.T, _ Config, _ string) Container {
 			return rdmaDaemon(hostDevIB, Mount{Source: "/dev/infiniband/uverbs0/", Destination: "/dev/infiniband/uverbs0", Type: "bind", Options: []string{"rbind", "rslave"}})
 		},
-		"a node device file under a bind elsewhere": func(t *testing.T, _ Config, _ string) Container {
+		"a node device file under a bind elsewhere": func(_ *testing.T, _ Config, _ string) Container {
 			return rdmaDaemon(Mount{Source: "/dev/infiniband", Destination: "/host/dev/infiniband", Type: "bind", Options: []string{"rbind", "rslave"}},
 				Mount{Source: "/dev/infiniband/uverbs0", Destination: "/host/dev/infiniband/uverbs0", Type: "bind", Options: []string{"rbind", "rslave"}})
 		},
-		"a privileged container without the hostPath": func(t *testing.T, _ Config, _ string) Container {
+		"a privileged container without the hostPath": func(_ *testing.T, _ Config, _ string) Container {
 			c := rdmaDaemon()
 			c.IncomingDevices = []RuntimeDevice{nodeUverbs}
 			return c
 		},
-		"a privileged container with the hostPath elsewhere": func(t *testing.T, _ Config, _ string) Container {
+		"a privileged container with the hostPath elsewhere": func(_ *testing.T, _ Config, _ string) Container {
 			c := rdmaDaemon(Mount{Source: "/dev/infiniband", Destination: "/host/dev/infiniband", Type: "bind", Options: []string{"rbind", "rslave"}})
 			c.IncomingDevices = []RuntimeDevice{nodeUverbs}
 			return c
