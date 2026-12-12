@@ -45,7 +45,7 @@ jobs:
 
           # Strip only the list marker and any trailing comment: logins contain hyphens.
           approvers=$(awk '/^approvers:/{f=1;next} /^[^[:space:]]/{f=0} f{sub(/^[[:space:]]*-[[:space:]]*/, ""); sub(/[[:space:]]*(#.*)?$/, ""); if ($0 != "") print}' OWNERS)
-          if echo "$approvers" | grep -Fxq "$PR_AUTHOR"; then
+          if grep -Fxq "$PR_AUTHOR" <<< "$approvers"; then
             echo "CHANGELOG.md change authorized for $PR_AUTHOR."
             exit 0
           fi
@@ -61,7 +61,9 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           # AM, not all changes: deleting or moving a fragment does not record an entry.
-          if git diff --name-only --diff-filter=AM "origin/$BASE_REF...HEAD" | grep -qE '^\.changes/unreleased/[^/]+\.yaml$'; then
+          # grep reads from a process substitution, not a pipe: grep -q exits on the
+          # first match, and under pipefail the writer's SIGPIPE would fail the check.
+          if grep -qE '^\.changes/unreleased/[^/]+\.yaml$' < <(git diff --name-only --diff-filter=AM "origin/$BASE_REF...HEAD"); then
             echo "Changelog fragment added."
           else
             echo "::error::No changelog fragment found. Run 'make changelog KIND=<kind> BODY=\"...\"', or add the 'skip-changelog' label if this change needs no entry."
