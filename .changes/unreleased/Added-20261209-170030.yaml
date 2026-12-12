@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  nvml-mock: a selected node daemon's merged `/sys` now also lists the simulated `umadN` and `issmN` under `/sys/class/infiniband_mad`, where dranet and libibumad find a device's MAD files; see [The merged `/sys`](docs/components/nri-plugin.md#the-merged-sys).
+  nvml-mock: a selected node daemon's merged `/sys` now also lists the simulated `umadN` (and `issmN` on InfiniBand ports without planes) under `/sys/class/infiniband_mad`, where dranet and libibumad find a device's MAD files; see [The merged `/sys`](docs/components/nri-plugin.md#the-merged-sys).
 time: 2026-12-09T17:00:30Z
 custom:
   Issue: "1436"
