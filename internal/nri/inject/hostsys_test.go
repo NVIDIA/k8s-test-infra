@@ -949,7 +949,7 @@ func TestNoMergedSysWhereTheContainerKeepsTheNodesRDMADeviceFiles(t *testing.T) 
 	})
 
 	skipped := map[string]func(t *testing.T, cfg Config, files string) Container{
-		"a device file the bind lacks": func(_ *testing.T, cfg Config, _ string) Container {
+		"a device file the bind lacks": func(_ *testing.T, _ Config, _ string) Container {
 			c := rdmaDaemon(hostDevIB)
 			c.IncomingDevices = []RuntimeDevice{{Path: "/dev/infiniband/umad1", Type: "c", Major: 231, Minor: 1}}
 			return c
