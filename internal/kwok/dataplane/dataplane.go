@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
@@ -80,17 +81,22 @@ func New(cfg Config) (*Replica, error) {
 		return nil, fmt.Errorf("create Kubernetes client: %w", err)
 	}
 
-	var domains metadata.Interface
+	var domains *domainChannels
 	if cfg.ComputeDomains {
-		domains, err = metadata.NewForConfig(restConfig)
+		domainMeta, err := metadata.NewForConfig(restConfig)
 		if err != nil {
 			return nil, fmt.Errorf("create ComputeDomain metadata client: %w", err)
 		}
+		client, err := dynamic.NewForConfig(restConfig)
+		if err != nil {
+			return nil, fmt.Errorf("create ComputeDomain client: %w", err)
+		}
+		domains = newDomainChannels(domainMeta, newDaemonReports(client, kube.CoreV1(), cfg.DriverNamespace))
 	}
 	return newReplica(mokka, kube, cfg, domains)
 }
 
-func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config, domainMeta metadata.Interface) (*Replica, error) {
+func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config, domains *domainChannels) (*Replica, error) {
 	racks := mokkainformers.NewFilteredSGPURackInformer(mokka, 0, cache.Indexers{
 		rackUIDIndex: func(obj any) ([]string, error) {
 			rack, err := meta.Accessor(obj)
@@ -128,7 +134,8 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 			nodeResources.slices.driver = c.GPUDriver
 		}
 		if c.ComputeDomains {
-			nodeResources.slices.domains = newDomainChannels(domainMeta, pods.claims)
+			nodeResources.slices.domains = domains
+			domains.claims = pods.claims
 			nodeResources.slices.domains.retry = func(name string, delay time.Duration) { nodeResources.queue.AddAfter(labelTarget{name: name}, delay) }
 			pods.notifyNode = nodeResources.enqueueName
 		}
@@ -194,6 +201,7 @@ func (r *Replica) Run(ctx context.Context) error {
 	if r.features.ComputeDomains {
 		group.Go(func() error { return r.nodeResources.watchSlices(ctx, r.kube, domainSliceKey) })
 		group.Go(func() error { return r.nodeResources.watchDomains(ctx) })
+		group.Go(func() error { return r.nodeResources.slices.domains.reports.run(ctx, r.nodeResources.enqueueName) })
 	}
 	if r.claimWatch != nil {
 		group.Go(func() error {
@@ -242,7 +250,7 @@ func (r *Replica) Readiness() health.Probe {
 	if !r.claimsSynced() {
 		return health.Unhealthy("waiting for ResourceClaim cache")
 	}
-	if r.features.ComputeDomains && !r.nodeResources.slices.domains.watch.HasSynced() {
+	if r.features.ComputeDomains && !r.nodeResources.slices.domains.hasSynced() {
 		return health.Unhealthy("waiting for ComputeDomain cache")
 	}
 	return health.OK()
