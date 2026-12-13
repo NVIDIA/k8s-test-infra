@@ -13,11 +13,13 @@ import (
 	"go.uber.org/zap"
 	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -40,6 +42,7 @@ const rackUIDIndex = "rackUID"
 
 // Replica serves the racks the control plane assigns to one shard.
 type Replica struct {
+	claimWatch    *cache.Reflector
 	kube          kubernetes.Interface
 	features      Features
 	prerequisites atomic.Value
@@ -105,7 +108,13 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 	podWatch := cache.NewReflectorWithOptions(cache.ToListWatcherWithWatchListSemantics(lw, kube), &corev1.Pod{}, pods, cache.ReflectorOptions{Name: "bound Pods"})
 	nodeResources := newNodeResourcePublisher(kube, racks)
 	nodeResources.dra = c.GPUPublishing == "DRA"
+	var claimWatch *cache.Reflector
 	if nodeResources.dra {
+		pods.claims = &shardClaims{pods: pods, client: kube.ResourceV1(), driver: c.GPUDriver, locations: make(map[cache.ObjectName]sets.Set[string])}
+		claims := kube.ResourceV1().ResourceClaims(metav1.NamespaceAll)
+		lw := &cache.ListWatch{ListWithContextFunc: func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) { return claims.List(ctx, o) }, WatchFuncWithContext: claims.Watch}
+		claimWatch = cache.NewReflectorWithOptions(cache.ToListWatcherWithWatchListSemantics(lw, kube), &resourcev1.ResourceClaim{}, pods.claims, cache.ReflectorOptions{Name: "allocated ResourceClaims"})
+
 		nodeResources.slices = &gpuSlices{client: kube.ResourceV1().ResourceSlices(), driver: c.GPUDriver}
 	}
 	views := newRackViews(pods, nodeResources.queue.Add)
@@ -116,6 +125,7 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 	}
 
 	allocator := &rackAllocator{
+		claims:  pods.claims,
 		slices:  nodeResources.slices,
 		dra:     nodeResources.dra,
 		records: mokka.MokkaV1alpha1().SGPURackAllocations(),
@@ -134,7 +144,8 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 		return nil, err
 	}
 	replica := &Replica{
-		kube: kube, features: c.Features,
+		claimWatch: claimWatch,
+		kube:       kube, features: c.Features,
 		shard: c.Shard, rackEvents: rackEvents, fetcher: fetcher,
 		events:        kube.CoreV1().Events(metav1.NamespaceAll),
 		allocator:     allocator,
@@ -164,6 +175,14 @@ func (r *Replica) Run(ctx context.Context) error {
 	if r.nodeResources.slices != nil {
 		group.Go(func() error { return r.nodeResources.watchSlices(ctx, r.kube) })
 	}
+	if r.claimWatch != nil {
+		group.Go(func() error {
+			if cache.WaitForCacheSync(ctx.Done(), r.rackEvents.HasSynced) && r.fetcher.waitInitialReads(ctx) {
+				r.claimWatch.RunWithContext(ctx)
+			}
+			return nil
+		})
+	}
 	group.Go(func() error { return r.nodeResources.run(ctx) })
 	group.Go(func() error { return r.fetcher.run(ctx) })
 	group.Go(func() error { r.racks.RunWithContext(ctx); return nil })
@@ -182,7 +201,7 @@ func (r *Replica) Run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-		if cache.WaitForCacheSync(ctx.Done(), r.pods.hasSynced) {
+		if cache.WaitForCacheSync(ctx.Done(), r.pods.hasSynced, r.claimsSynced) {
 			zap.L().Info("Rack and Pod caches synced", zap.String("shard", r.shard), zap.Int("racks", len(r.racks.GetStore().ListKeys())),
 				zap.Int("boundPods", r.pods.podCount()))
 			r.allocator.run(ctx)
@@ -200,5 +219,10 @@ func (r *Replica) Readiness() health.Probe {
 	if !r.rackEvents.HasSynced() || !r.pods.hasSynced() {
 		return health.Unhealthy("waiting for rack and pod caches")
 	}
+	if !r.claimsSynced() {
+		return health.Unhealthy("waiting for ResourceClaim cache")
+	}
 	return health.OK()
 }
+
+func (r *Replica) claimsSynced() bool { return r.pods.claims == nil || r.pods.claims.hasSynced() }
