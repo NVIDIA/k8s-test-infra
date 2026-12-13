@@ -64,8 +64,8 @@ type Mutations interface {
 }
 
 // ErrRackCacheStale requests a rate-limited retry when reconciliation finds
-// an owned live rack missing from the informer cache.
-var ErrRackCacheStale = errors.New("owned rack is missing from the informer cache")
+// that the cached rack is missing or its spec has changed in the API.
+var ErrRackCacheStale = errors.New("rack informer cache is stale")
 
 // ProfileIssue identifies an unresolved or invalid group profile.
 type ProfileIssue struct {
@@ -1061,7 +1061,8 @@ func (r *Reconciler) mutateRack(
 				return apierrors.NewConflict(mokkav1alpha1.Resource("sgpuracks"), base.Name, errors.New("rack UID changed"))
 			}
 			if !equality.Semantic.DeepEqual(latest.Spec, base.Spec) {
-				return apierrors.NewConflict(mokkav1alpha1.Resource("sgpuracks"), base.Name, errors.New("rack spec changed concurrently"))
+				conflict := apierrors.NewConflict(mokkav1alpha1.Resource("sgpuracks"), base.Name, errors.New("rack spec changed concurrently"))
+				return fmt.Errorf("%w: %w", ErrRackCacheStale, conflict)
 			}
 		}
 		first = false
@@ -1598,11 +1599,11 @@ func sortResult(result *Result) {
 	})
 }
 
-// retryOnConflict retries API conflicts. Ownership conflicts also wrap an API
-// conflict, but they return at once so status can report them.
+// A stale plan needs a new reconciliation. An ownership conflict needs a status update.
+// Neither can be repaired by retrying the same mutation.
 func retryOnConflict(operation func() error) error {
 	return retry.OnError(retry.DefaultRetry, func(err error) bool {
 		_, ownership := errors.AsType[*OwnershipConflictError](err)
-		return !ownership && apierrors.IsConflict(err)
+		return !ownership && !errors.Is(err, ErrRackCacheStale) && apierrors.IsConflict(err)
 	}, operation)
 }

@@ -1158,6 +1158,7 @@ func TestCleanupAcknowledgementSurvivesConflictAndStaleCache(t *testing.T) {
 	_, err = reconciler.Reconcile(ctx, inventory.Name)
 	require.Error(t, err)
 	require.True(t, apierrors.IsConflict(err))
+	require.ErrorIs(t, err, ErrRackCacheStale)
 	require.True(t, gate.Ready(sgpurelease.Cleanup{}), "a stale-cache conflict must not discard the acknowledgement")
 	h.sync(t)
 	reconciler = NewReconciler(
