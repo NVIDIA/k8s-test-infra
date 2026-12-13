@@ -244,6 +244,7 @@ var _ = Describe("GPU and nearest NIC in one DRA claim", Label("gpu-nic"), Order
 				Expect(gpuNUMA).To(Equal(pin), "the GPU request selects NUMA node %d", pin)
 
 				requireOneGPU(ctx, h, ref, a.GPU)
+				requireNVIDIASMIShows(ctx, h, ref, a.GPU)
 				requireRDMAFilesOf(ctx, h, ref, node.Container, a.NIC.StringAttribute(dranetDriver+"/rdmaDevice"), leg.Technology)
 				if leg.Name != "ib" {
 					requirePortInPod(ctx, h, ref, node, a.NIC, nics)
@@ -495,6 +496,22 @@ func requireOneGPU(ctx context.Context, h *harness.Harness, ref kube.PodRef, gpu
 	}
 	Expect(got).To(HaveLen(1), "GPU device nodes in %s, allocated %s", ref.Pod, describeDevice(gpu))
 	AddReportEntry("GPU device nodes in "+ref.Pod, got)
+}
+
+// requireNVIDIASMIShows checks nvidia-smi -L in the pod lists the claimed GPU
+// and no other. It fails when NRI left the container unmodified: the GPU
+// driver's CDI spec still mounts the mock library and nvidia-smi, which then
+// list the library's built-in GPUs, not the node's.
+func requireNVIDIASMIShows(ctx context.Context, h *harness.Harness, ref kube.PodRef, gpu kube.DRADevice) {
+	GinkgoHelper()
+	uuid := gpu.StringAttribute(draGPUDriver + "/uuid")
+	Expect(uuid).NotTo(BeEmpty(), "%s publishes no uuid", describeDevice(gpu))
+	res, err := h.Kube.ExecSh(ctx, ref, "nvidia-smi -L")
+	Expect(err).NotTo(HaveOccurred(), "nvidia-smi -L in %s: %s", ref.Pod, res.Combined())
+	listed := strings.Split(strings.TrimSpace(res.Stdout), "\n")
+	Expect(listed).To(HaveLen(1), "nvidia-smi -L in %s, which claimed %s", ref.Pod, describeDevice(gpu))
+	Expect(listed[0]).To(HaveSuffix("(UUID: "+uuid+")"), "nvidia-smi -L in %s, which claimed %s", ref.Pod, describeDevice(gpu))
+	AddReportEntry("nvidia-smi -L in "+ref.Pod, listed[0])
 }
 
 // requireRDMAFilesOf checks the pod's /dev/infiniband holds the device files
