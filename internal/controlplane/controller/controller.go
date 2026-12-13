@@ -294,6 +294,11 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 	projection := sgpuprojection.NewController(snapshot, nodes)
 	if options.KWOKEnabled {
 		projection.EnableKWOKRelease(mokkaClient.MokkaV1alpha1().SGPURacks(), nodes)
+
+		records := mokkaClient.MokkaV1alpha1().SGPURackAllocations()
+		projection.WaitForKWOKCleanup = func(ctx context.Context, rack *mokkav1alpha1.SGPURack, needed sgpurelease.Cleanup) error {
+			return checkKWOKCleanup(ctx, records, rack, needed)
+		}
 	}
 	allocation := sgpuinventory.NewAllocationCache(snapshot)
 	rackReconciler := sgpuinventory.NewReconcilerWithAllocationCache(
@@ -500,6 +505,10 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 				return retryErr
 			})
 			resumeSupersededAssignment(outcome)
+			if errors.Is(err, sgpurelease.ErrCleanupPending) {
+				controller.queues.projections.AddAfter(key, 2*time.Second)
+				return nil
+			}
 			if err == nil && outcome.State == sgpuprojection.StateCleaned {
 				// Retiring or shrinking racks resumes in the inventory reconcile; a
 				// released binding only needs its group reallocated.

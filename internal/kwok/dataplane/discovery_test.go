@@ -97,29 +97,10 @@ func TestPublishRequiresExactKWOKBinding(t *testing.T) {
 	require.NoError(t, p.reconcile(t.Context(), target))
 	require.Equal(t, "40960", applied[metadata.GPUMemoryLabel])
 
-	// Release does not require a compiled rack response, even on a fresh replica.
-	delete(views.nodes, node.UID)
+	// Release belongs to the allocation worker, even with a stale publisher item.
 	rack.Status.Published.ReleasingNodes = map[types.UID]int64{node.UID: 3}
 	require.NoError(t, racks.GetStore().Update(rack))
-	applied = nil
-	require.ErrorIs(t, p.reconcile(t.Context(), target), errWaitingForAssignment)
-	restored := node.DeepCopy()
-	restored.Annotations[metadata.AssignmentAnnotation], err = assignment.EncodeTombstone(node.UID, 3)
-	require.NoError(t, err)
-	restored.Labels[metadata.GPUCountLabel] = "8"
-	restored.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: FieldManager, Operation: metav1.ManagedFieldsOperationApply, APIVersion: "v1", FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:nvidia.com/gpu.count":{}}}}`)}}
-	_, err = kube.CoreV1().Nodes().Update(t.Context(), restored, metav1.UpdateOptions{})
-	require.NoError(t, err)
 	kube.ClearActions()
 	require.NoError(t, p.reconcile(t.Context(), target))
-	require.Len(t, kube.Actions(), 2)
-	require.Equal(t, "patch", kube.Actions()[1].GetVerb())
-	require.Empty(t, applied)
-	restored.UID = "replacement"
-	_, err = kube.CoreV1().Nodes().Update(t.Context(), restored, metav1.UpdateOptions{})
-	require.NoError(t, err)
-	kube.ClearActions()
-	require.NoError(t, p.reconcile(t.Context(), target))
-	require.Len(t, kube.Actions(), 1)
-	require.Equal(t, "get", kube.Actions()[0].GetVerb())
+	require.Empty(t, kube.Actions())
 }
