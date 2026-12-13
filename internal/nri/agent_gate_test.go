@@ -4,6 +4,7 @@
 package nri
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -99,6 +100,7 @@ func TestAgentRestartSuspendsAdjustments(t *testing.T) {
 	cfg.AgentStagedURL = server.URL + "/stagedz"
 	cfg.StagingLockPath = lockPath
 	plugin := NewPlugin(cfg)
+	plugin.stagingWait = 20 * time.Millisecond // the wave below outlasts it
 	plugin.health.setRegistered(true)
 	pod := &api.PodSandbox{
 		Name:        "test",
@@ -129,6 +131,87 @@ func TestAgentRestartSuspendsAdjustments(t *testing.T) {
 	require.Nil(t, adjust(), "a dead or restarting agent must leave new containers unmodified")
 	agentReady.Store(true)
 	require.NotNil(t, adjust(), "adjustments resume only after restaging")
+}
+
+// A container created during a short staging wave, as when dranet moves a
+// claimed port into the pod and the agent restages, waits for the wave and is
+// adjusted; one created during a wave that outlasts the wait fails open,
+// without waiting longer. Not parallel: it swaps the global logger.
+func TestContainerWaitsForAShortStagingWave(t *testing.T) {
+	core, logs := observer.New(zapcore.WarnLevel)
+	t.Cleanup(zap.ReplaceGlobals(zap.New(core)))
+
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(server.Close)
+	lockPath := filepath.Join(t.TempDir(), staginggate.FileName)
+	cfg := DefaultConfig()
+	cfg.AgentStagedURL = server.URL + "/stagedz"
+	cfg.StagingLockPath = lockPath
+	plugin := NewPlugin(cfg)
+	plugin.stagingWait = 200 * time.Millisecond
+	pod := &api.PodSandbox{
+		Name:        "gpu-nic",
+		Namespace:   "default",
+		Annotations: map[string]string{cfg.Inject.DeviceAnnotation: "true"},
+	}
+	container := &api.Container{Name: "app"}
+
+	wave, err := staginggate.Exclusive(t.Context(), lockPath)
+	require.NoError(t, err)
+	released := make(chan error, 1)
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		released <- wave.Close()
+	}()
+	start := time.Now()
+	adjustment, _, err := plugin.CreateContainer(t.Context(), pod, container)
+	require.NoError(t, err)
+	require.NotNil(t, adjustment, "a container created during a short wave must be adjusted once it ends")
+	require.GreaterOrEqual(t, time.Since(start), 40*time.Millisecond, "decided while the wave held the lock")
+	require.NoError(t, <-released)
+	gateSkips := func() *observer.ObservedLogs {
+		return logs.FilterMessage("node agent tree unavailable; leaving container unmodified")
+	}
+	require.Zero(t, gateSkips().Len(), "a container that waited is not left unmocked")
+
+	wave, err = staginggate.Exclusive(t.Context(), lockPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = wave.Close() })
+	start = time.Now()
+	adjustment, _, err = plugin.CreateContainer(t.Context(), pod, container)
+	waited := time.Since(start)
+	require.NoError(t, err)
+	require.Nil(t, adjustment, "a wave that outlasts the wait fails open")
+	require.GreaterOrEqual(t, waited, plugin.stagingWait)
+	require.Less(t, waited, plugin.stagingWait+500*time.Millisecond, "waited past the bound")
+	require.Equal(t, 1, gateSkips().Len())
+	require.Equal(t, "node agent is still staging after the wait", gateSkips().All()[0].ContextMap()["reason"])
+
+	// Readiness never waits: a probe during the wave reports it at once.
+	plugin.health.setRegistered(true)
+	start = time.Now()
+	require.Equal(t, "not injecting new containers: node agent is staging", plugin.Readiness().Reason)
+	require.Less(t, time.Since(start), plugin.stagingWait)
+}
+
+// The wait leaves the decision at least half of what is left of the runtime's
+// request.
+func TestWaitForStagingFitsTheRuntimeRequest(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := waitForStaging(t.Context(), time.Second)
+	defer cancel()
+	deadline, ok := ctx.Deadline()
+	require.True(t, ok)
+	require.InDelta(t, time.Second, time.Until(deadline), float64(100*time.Millisecond), "no runtime deadline: the whole wait")
+
+	request, cancelRequest := context.WithTimeout(t.Context(), time.Second)
+	defer cancelRequest()
+	ctx, cancel = waitForStaging(request, time.Second)
+	defer cancel()
+	deadline, ok = ctx.Deadline()
+	require.True(t, ok)
+	require.InDelta(t, 500*time.Millisecond, time.Until(deadline), float64(100*time.Millisecond), "half of a shorter request")
 }
 
 // The ComputeDomain daemon is adjusted while the node agent stages: NRI would

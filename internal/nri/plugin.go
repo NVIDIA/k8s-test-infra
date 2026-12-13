@@ -43,6 +43,9 @@ type Plugin struct {
 	// with the node's ports every staleInterval.
 	served        servedPorts
 	staleInterval time.Duration
+	// stagingWait is how long a container decision waits for a staging
+	// wave to finish before it fails open.
+	stagingWait time.Duration
 }
 
 // NewPlugin returns a Plugin that will register as cfg describes.
@@ -57,6 +60,7 @@ func NewPlugin(cfg Config) *Plugin {
 		board:         board,
 		agentClient:   &http.Client{Timeout: agentCheckTimeout},
 		staleInterval: staleCheckInterval,
+		stagingWait:   stagingWait,
 	}
 }
 
@@ -83,7 +87,7 @@ func (p *Plugin) injectionReadiness() health.Probe {
 	if probe := p.health.readiness(); !probe.OK {
 		return probe
 	}
-	lock, reason := p.agentAccess(context.Background())
+	lock, reason := p.agentAccess(context.Background(), 0)
 	if reason != "" {
 		return health.Unhealthy("not injecting new containers: %s", reason)
 	}
@@ -99,20 +103,44 @@ func (p *Plugin) injectionReadiness() health.Probe {
 // this much extra latency per container while the agent is frozen.
 const agentCheckTimeout = 500 * time.Millisecond
 
+// stagingWait bounds how long a container decision waits for a staging wave
+// to finish. The agent restages the whole tree when a port moves into a pod,
+// as dranet does while it creates the pod's containers; on gb300 in Kind the
+// wave holds the lock for about a quarter of a second. Without a wait, the pod
+// that took the port is the one left unmocked. The bound keeps the decision, with its two agentCheckTimeout
+// requests after the wait, inside containerd's default 2 s
+// plugin_request_timeout; waitForStaging also halves what is left of a
+// shorter one.
+const stagingWait = time.Second
+
+// waitForStaging bounds the wait for a staging wave: at most wait, and at most
+// half of what is left of the runtime's request, so the decision still
+// answers in time.
+func waitForStaging(ctx context.Context, wait time.Duration) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = min(wait, time.Until(deadline)/2)
+	}
+	return context.WithTimeout(ctx, wait)
+}
+
 // agentAccess holds a shared staging lock until the caller has decided its
-// adjustment, or says why the node agent's tree cannot be used right now. The
-// agent takes the exclusive side before any Stage or teardown mutation, and
-// its /stagedz endpoint tells a live staged agent from a stopped one, whose
-// lock file outlives it.
-func (p *Plugin) agentAccess(ctx context.Context) (lock *staginggate.Lock, reason string) {
+// adjustment, or says why the node agent's tree cannot be used right now. It
+// waits up to wait for a staging wave in progress to finish. The agent takes
+// the exclusive side before any Stage or teardown mutation, and its /stagedz
+// endpoint tells a live staged agent from a stopped one, whose lock file
+// outlives it.
+func (p *Plugin) agentAccess(ctx context.Context, wait time.Duration) (lock *staginggate.Lock, reason string) {
 	if p.cfg.AgentStagedURL == "" {
 		return nil, ""
 	}
-	lock, acquired, err := staginggate.Shared(p.cfg.StagingLockPath)
+	lock, acquired, err := p.sharedStagingLock(ctx, wait)
 	if err != nil {
 		return nil, fmt.Sprintf("staging lock unavailable: %v", err)
 	}
 	if !acquired {
+		if wait > 0 {
+			return nil, "node agent is still staging after the wait"
+		}
 		return nil, "node agent is staging"
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.cfg.AgentStagedURL, nil)
@@ -133,6 +161,23 @@ func (p *Plugin) agentAccess(ctx context.Context) (lock *staginggate.Lock, reaso
 		return nil, "node agent has not staged the driver tree"
 	}
 	return lock, ""
+}
+
+// sharedStagingLock takes the shared side of the staging lock, waiting up to
+// wait for a staging wave in progress to finish; without a wait it never
+// blocks.
+func (p *Plugin) sharedStagingLock(ctx context.Context, wait time.Duration) (*staginggate.Lock, bool, error) {
+	if wait <= 0 {
+		return staginggate.Shared(p.cfg.StagingLockPath)
+	}
+	waitCtx, cancel := waitForStaging(ctx, wait)
+	defer cancel()
+	start := time.Now()
+	lock, acquired, err := staginggate.SharedWithin(waitCtx, p.cfg.StagingLockPath)
+	if waited := time.Since(start); acquired && waited > time.Millisecond {
+		zap.L().Debug("waited for the node agent to stage", zap.Duration("waited", waited))
+	}
+	return lock, acquired, err
 }
 
 // takePluginLock takes the plugin's lifetime lock once its file exists. The
@@ -327,7 +372,7 @@ func (p *Plugin) createContainer(ctx context.Context, pod *api.PodSandbox, conta
 	}
 
 	if inject.Gated(p.cfg.Inject, candidate) {
-		lock, reason := p.agentAccess(ctx)
+		lock, reason := p.agentAccess(ctx, p.stagingWait)
 		if reason != "" {
 			// Fail open, as the plugin does everywhere else: blocking creation
 			// behind the agent would stall every new pod on the node. The warning

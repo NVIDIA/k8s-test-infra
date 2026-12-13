@@ -590,9 +590,15 @@ whether the tree is staged. `/stagedz` follows the agent's Stage wave only, so
 a failed Apply, such as a failed write of the NFD feature file, does not close
 it. In `cdi` mode, Stage also withdraws the plugin's CDI spec until Apply
 republishes it, so a container created in between gets raw device nodes from
-the new tree rather than a spec naming nodes a smaller profile removed. While
-the agent is restarting, restaging or not yet staged, the plugin
-leaves the container unmodified, logs a warning naming its namespace, pod and
+the new tree rather than a spec naming nodes a smaller profile removed.
+
+A container created while the agent restages waits for the wave to finish, up
+to one second and never past half of what is left of containerd's
+`plugin_request_timeout`. A port that dranet moves into a pod makes the agent
+restage just as that pod's containers are created, and without the wait that
+pod would be the one left unmocked. `/readyz` never waits. While the agent is
+restarting or not yet staged, or a wave outlasts the wait, the plugin leaves
+the container unmodified, logs a warning naming its namespace, pod and
 container, and fails `/readyz` with the reason. Containers the plugin skips
 anyway, such as those in an excluded namespace, are not reported.
 

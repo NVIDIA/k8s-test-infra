@@ -71,6 +71,44 @@ func TestExclusiveGivesUpWhenContextEnds(t *testing.T) {
 	require.Nil(t, lock)
 }
 
+// A staging wave that ends within the wait hands the lock to the waiting
+// decision; one that outlasts it leaves the decision without the lock.
+func TestSharedWithinWaitsForStaging(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), FileName)
+	exclusive, err := Exclusive(t.Context(), path)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	shared, acquired, err := SharedWithin(ctx, path)
+	require.NoError(t, err)
+	require.False(t, acquired, "a wave longer than the wait leaves NRI to fail open")
+	require.Nil(t, shared)
+	require.GreaterOrEqual(t, time.Since(start), 30*time.Millisecond, "gave up before the wait ended")
+
+	released := make(chan error, 1)
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		released <- exclusive.Close()
+	}()
+	start = time.Now()
+	shared, acquired, err = SharedWithin(t.Context(), path)
+	require.NoError(t, err)
+	require.True(t, acquired, "a wave that ends within the wait must hand NRI the lock")
+	require.GreaterOrEqual(t, time.Since(start), 40*time.Millisecond, "took the lock while staging held it")
+	require.NoError(t, <-released)
+
+	// The shared lock it returns keeps the next wave out, like Shared's.
+	ctx, cancel = context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	_, err = Exclusive(ctx, path)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NoError(t, shared.Close())
+}
+
 // The agent removes what the plugin may point at only while no plugin runs,
 // and a plugin that starts meanwhile cannot take the lock until the removal
 // is done.
