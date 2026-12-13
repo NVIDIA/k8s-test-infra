@@ -29,7 +29,7 @@ func TestDaemonReportMatchesDriverSchema(t *testing.T) {
 	t.Parallel()
 	// The unmodified driver CRD comes from deployments/helm/dra-driver-nvidia-gpu/crds
 	// in NVIDIA/k8s-dra-driver-gpu. Use the version pinned by the e2e suite.
-	matrix, err := os.ReadFile("../../tests/e2e/VERSION-MATRIX.md")
+	matrix, err := os.ReadFile("../../../tests/e2e/VERSION-MATRIX.md")
 	require.NoError(t, err)
 	require.Contains(t, string(matrix), "| DRA Driver (GPU) | 0.5.0 |")
 	raw, err := os.ReadFile("testdata/computedomaincliques-v0.5.0.yaml")
