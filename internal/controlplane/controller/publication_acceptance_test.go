@@ -241,8 +241,14 @@ func TestControllerPublishesTheCurrentPolicySetWhenAPausedLeaderResumes(t *testi
 				repaired = getAcceptanceRack(t.Context(), t, mokka, rackName).Status.Published
 				return repaired.Generation > current.Generation && slices.Equal(tt.after, policyUIDs(repaired))
 			}, 10*time.Second, 20*time.Millisecond, "a leader must publish the current policies %v again", tt.after)
-			resumed, ok := publications.following(before.UID, current.Generation)
-			require.True(t, ok)
+			// The API read above can see the repair before the watch
+			// delivers the preceding update to the publication log.
+			var resumed mokkav1alpha1.SGPURackPublication
+			require.Eventually(t, func() bool {
+				var ok bool
+				resumed, ok = publications.following(before.UID, current.Generation)
+				return ok
+			}, 10*time.Second, 20*time.Millisecond, "the watch must record the resumed leader's publication")
 			require.ElementsMatch(t, tt.before, policyUIDs(&resumed),
 				"leader A must publish its older policies, or the test does not reach the repair")
 			require.Never(t, func() bool {
