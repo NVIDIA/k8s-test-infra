@@ -87,9 +87,31 @@ test("conflict client maps the current base branch tip instead of the PR's older
 });
 
 for (const [name, baseRef] of [
+  ["deleted base ref", null],
+  ["null base target", { name: "main", target: null }],
+  ["ref for another branch", { name: "release-1.0", target: { oid: "b".repeat(40) } }],
+]) {
+  test(`conflict client reports a ${name} as an unknown live base without the older PR base OID`, async () => {
+    const octokit = await octokitWithWorkflowFetch(async () => jsonResponse({
+      data: { repository: { pullRequest: conflictPullRequest(baseRef) } },
+    }));
+    const client = createGitHubClient(octokit, "NVIDIA", "k8s-test-infra", { maxAttempts: 1 });
+    assert.deepEqual(await client.getConflictState(42), {
+      number: 42,
+      nodeId: "PR_node_42",
+      repository: "nvidia/k8s-test-infra",
+      state: "OPEN",
+      draft: false,
+      headOid: "a".repeat(40),
+      baseBranch: "main",
+      baseOid: null,
+      mergeability: "CONFLICTING",
+    });
+  });
+}
+
+for (const [name, baseRef] of [
   ["missing ref", undefined],
-  ["null ref", null],
-  ["wrong branch", { name: "release-1.0", target: { oid: "b".repeat(40) } }],
   ["missing branch name", { target: { oid: "b".repeat(40) } }],
   ["missing target", { name: "main" }],
   ["missing target OID", { name: "main", target: {} }],

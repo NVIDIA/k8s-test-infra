@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  repository-automation: a needs-rebase scan no longer stops at an open PR whose base branch was deleted; that PR is deferred with its labels kept, and later PRs are still reconciled.
+time: 2026-12-09T16:35:54Z

@@ -957,8 +957,17 @@ function createGitHubClient(octokit, owner, repo, options = {}) {
       `, { owner, repo, number: prNumber }), true);
       const pullRequest = response?.repository?.pullRequest;
       const baseBranch = nonEmptyString(pullRequest?.baseRefName, "GraphQL base branch");
-      if (pullRequest?.baseRef?.name !== baseBranch) {
-        throw new TypeError("GraphQL live base ref does not match the PR base branch");
+      // A deleted base reads as a null ref or target, and a ref for another branch is not this
+      // PR's base. Each leaves the live tip unknown, so report null and let the caller defer the
+      // PR. The PR-associated baseRefOid can lag the live branch and never stands in for it.
+      const liveBase = pullRequest?.baseRef;
+      let baseOid = null;
+      if (liveBase !== null) {
+        const liveName = nonEmptyString(liveBase?.name, "GraphQL live base ref name");
+        const liveOid = liveBase.target === null
+          ? null
+          : nonEmptyString(liveBase.target?.oid, "GraphQL live base OID").toLowerCase();
+        if (liveName === baseBranch) baseOid = liveOid;
       }
       return {
         number: positiveInteger(pullRequest?.number, "GraphQL PR number"),
@@ -968,7 +977,7 @@ function createGitHubClient(octokit, owner, repo, options = {}) {
         draft: pullRequest?.isDraft,
         headOid: nonEmptyString(pullRequest?.headRefOid, "GraphQL head OID").toLowerCase(),
         baseBranch,
-        baseOid: nonEmptyString(pullRequest?.baseRef?.target?.oid, "GraphQL live base OID").toLowerCase(),
+        baseOid,
         mergeability: nonEmptyString(pullRequest?.mergeable, "GraphQL mergeability").toUpperCase(),
       };
     },
