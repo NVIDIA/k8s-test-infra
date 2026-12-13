@@ -11,14 +11,15 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/urfave/cli/v3"
+	"go.uber.org/zap"
+	"golang.org/x/sync/errgroup"
+
 	"github.com/NVIDIA/k8s-test-infra/internal/controlplane"
 	"github.com/NVIDIA/k8s-test-infra/internal/controlplane/controller"
 	"github.com/NVIDIA/k8s-test-infra/internal/features"
 	"github.com/NVIDIA/k8s-test-infra/internal/logging"
 	"github.com/NVIDIA/k8s-test-infra/internal/version"
-	"github.com/urfave/cli/v3"
-	"go.uber.org/zap"
-	"golang.org/x/sync/errgroup"
 )
 
 func main() {
@@ -95,7 +96,7 @@ func newCLI() *cli.Command {
 			&cli.DurationFlag{
 				Name: "leader-election-retry-period", Value: defaults.LeaderElection.RetryPeriod,
 			},
-			&cli.BoolFlag{Name: "kwok-enabled", Usage: "wait for the KWOK data plane to withdraw discovery labels during release"},
+			&cli.BoolFlag{Name: "kwok-enabled", Usage: "wait for the KWOK data plane to finish GPU cleanup during release"},
 			&cli.StringFlag{Name: "kwok-shard-name", Value: defaults.Controller.KWOKShardName, Usage: "data-plane replica assigned to KWOK racks"},
 			&cli.IntFlag{
 				Name: "workers", Value: defaults.Controller.Workers, Usage: "workers per controller queue",

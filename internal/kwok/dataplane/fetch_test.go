@@ -392,7 +392,7 @@ func TestRejectedBatchWaitsForNewInput(t *testing.T) {
 	advanced.reply <- batchReply{results: []state.BatchEntry{rackResult(advanced.racks[0], 2)}}
 }
 
-func TestRackWatchQueuesEachReleaseOnce(t *testing.T) {
+func TestRackWatchRoutesReleaseToAllocator(t *testing.T) {
 	t.Parallel()
 	var notified []labelTarget
 	views := newRackViews(newShardPods(), func(target labelTarget) { notified = append(notified, target) })
@@ -402,24 +402,9 @@ func TestRackWatchQueuesEachReleaseOnce(t *testing.T) {
 	t.Cleanup(f.queue.ShutDown)
 	rack := watchedRack("rack", 1)
 	rack.Status.Published.ReleasingNodes = map[types.UID]int64{"worker-uid": 2}
-	want := labelTarget{rack: state.RackKey{Name: rack.Name, UID: rack.UID}, uid: "worker-uid"}
 	f.observe(rack)
-	require.Equal(t, []labelTarget{want}, notified)
-
-	// A policy change must not restart cleanup while the batch API is unavailable.
-	next := rack.DeepCopy()
-	next.Status.Published.Generation++
-	notified = nil
-	f.observe(next)
 	require.Empty(t, notified)
-
-	// The same Node can be released again after a new assignment.
-	rebound := next.DeepCopy()
-	rebound.Spec.Nodes[0].NodeRef.AssignmentGeneration = 3
-	rebound.Status.Published.Generation++
-	rebound.Status.Published.ReleasingNodes["worker-uid"] = 4
-	f.observe(rebound)
-	require.Equal(t, []labelTarget{want}, notified)
+	require.Equal(t, 1, views.pods.allocations.Len())
 }
 
 func TestRackUpdateQueuesOnlyAffectedNodes(t *testing.T) {
@@ -448,7 +433,7 @@ func TestRackUpdateQueuesOnlyAffectedNodes(t *testing.T) {
 	b.Releasing = true
 	b.NodeRef = b.NodeRef.DeepCopy()
 	b.NodeRef.AssignmentGeneration++
-	// The rack watch already queued the release before the batch arrived.
+	// The allocator handles release even when no hardware batch arrives.
 	publish(5, []state.Slot{a, b}, software)
 	publish(6, []state.Slot{a}, software)
 }

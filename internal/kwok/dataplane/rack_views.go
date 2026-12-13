@@ -27,7 +27,6 @@ type trackedRack struct {
 	members         map[types.UID]string
 	firstRead       chan struct{}
 	bindings        map[types.UID]rackBinding
-	releases        map[types.UID]int64
 	lastState       *state.RackState
 }
 
@@ -96,21 +95,17 @@ func (f *rackFetcher) observe(obj any) {
 		f.owned[rack.Name] = item
 	}
 	f.observeBindings(item, rack.Spec.Nodes)
-	// A stale write waits for this watch. The spec can advance before
-	// publication, and the batch service can still be preparing the state.
-	d := rack.Status.Published
-	newPublication := d != nil && d.Generation > item.wanted
-	if item.specGeneration != rack.Generation || newPublication {
-		item.specGeneration = rack.Generation
-		f.pods.allocations.Add(rack.Name)
-	}
-	if newPublication {
-		f.queueReleases(rack, item)
+	item.specGeneration = rack.Generation
+
+	// A retiring rack may no longer have compilable hardware state.
+	f.pods.allocations.Add(rack.Name)
+	if d := rack.Status.Published; d != nil && d.Generation > item.wanted {
 		// A pending item already has a queued request, an in-flight request,
 		// or a retry timer. Only the transition from current to pending needs Add.
 		wasCurrent := !item.pending()
 		item.wanted = d.Generation
-		if wasCurrent {
+
+		if wasCurrent && item.wanted > item.applied {
 			f.queue.Add(item)
 		}
 	}
@@ -153,20 +148,6 @@ func (v *rackViews) retireBinding(item *trackedRack, uid types.UID, retained boo
 		delete(v.references, uid)
 		delete(v.floors, uid)
 	}
-}
-
-func (f *rackFetcher) queueReleases(rack *api.SGPURack, item *trackedRack) {
-	// Release needs only the durable marker and binding. Profile or policy
-	// deletion must not hold cleanup behind an unavailable batch response.
-	published := rack.Status.Published
-	for _, slot := range rack.Spec.Nodes {
-		ref := slot.NodeRef
-		if published.Releasing(ref) && item.releases[ref.UID] != published.ReleasingNodes[ref.UID] {
-			f.notify(labelTarget{rack: item.ref, index: slot.Index, uid: ref.UID})
-		}
-	}
-	// The publisher retries failures. Only a new release needs another notification.
-	item.releases = published.ReleasingNodes
 }
 
 func (f *rackFetcher) remove(obj any) {

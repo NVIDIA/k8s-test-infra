@@ -9,13 +9,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 
 	mokkav1alpha1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
+	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/allocate"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/nodecatalog"
-	"github.com/stretchr/testify/require"
+	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/release"
+	mokkafake "github.com/NVIDIA/k8s-test-infra/pkg/generated/clientset/versioned/fake"
 )
 
 func TestProjectionTargetDoesNotLiveGetNodeOutsideEligibleCache(t *testing.T) {
@@ -92,4 +95,26 @@ func (g *blockingNodeGetter) Get(ctx context.Context, _ string, _ metav1.GetOpti
 	g.started <- ctx
 	<-ctx.Done()
 	return nil, context.Cause(ctx)
+}
+
+func TestKWOKCleanupRequiresExactAck(t *testing.T) {
+	t.Parallel()
+	rack := &mokkav1alpha1.SGPURack{ObjectMeta: metav1.ObjectMeta{Name: "rack", UID: "rack-uid"}}
+	ref := &mokkav1alpha1.SGPUNodeReference{Name: "worker", UID: "node-uid", AssignmentGeneration: 7}
+	needed := release.Cleanup{
+		RackName: rack.Name, RackUID: rack.UID, AssignmentGeneration: ref.AssignmentGeneration,
+		Binding: allocate.Binding{Node: allocate.NodeReference{Name: ref.Name, UID: ref.UID}},
+		Reason:  release.NodeGone,
+	}
+	records := mokkafake.NewSimpleClientset().MokkaV1alpha1().SGPURackAllocations()
+	require.ErrorIs(t, checkKWOKCleanup(t.Context(), records, rack, needed), release.ErrCleanupPending)
+	record := mokkav1alpha1.NewSGPURackAllocation(rack)
+	record.MarkSlotReleased(0, ref.UID, 6)
+	record, err := records.Create(t.Context(), record, metav1.CreateOptions{})
+	require.NoError(t, err)
+	require.ErrorIs(t, checkKWOKCleanup(t.Context(), records, rack, needed), release.ErrCleanupPending)
+	record.MarkSlotReleased(0, ref.UID, 8)
+	_, err = records.Update(t.Context(), record, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	require.NoError(t, checkKWOKCleanup(t.Context(), records, rack, needed))
 }

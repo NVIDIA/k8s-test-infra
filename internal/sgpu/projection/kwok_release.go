@@ -5,6 +5,7 @@ package projection
 
 import (
 	"context"
+	"errors"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -46,7 +47,7 @@ func (k *kwokCleanup) node(ctx context.Context, name string) (*corev1.Node, erro
 	return k.nodes.Get(ctx, name, metav1.GetOptions{})
 }
 
-func (c *Controller) finishNodeCleanup(rack *api.SGPURack, node *corev1.Node, needed release.Cleanup, outcome Outcome) (Outcome, error) {
+func (c *Controller) finishNodeCleanup(ctx context.Context, rack *api.SGPURack, node *corev1.Node, needed release.Cleanup, outcome Outcome) (Outcome, error) {
 	if c.kwok == nil || rack == nil || rack.Spec.NodeType != api.NodeTypeKWOK {
 		return c.completeCleanup(needed, outcome, ReasonCleaned, rack != nil), nil
 	}
@@ -59,5 +60,30 @@ func (c *Controller) finishNodeCleanup(rack *api.SGPURack, node *corev1.Node, ne
 		outcome.Message = "waiting for the KWOK data plane to withdraw its Node resources"
 		return c.pending(outcome, "KWOKDiscoveryCleanupPending"), nil
 	}
-	return c.completeCleanup(needed, outcome, ReasonCleaned, true), nil
+	return c.finishKWOKCleanup(ctx, rack, needed, outcome, ReasonCleaned)
+}
+
+func (c *Controller) finishAbsentNode(ctx context.Context, rack *api.SGPURack, needed release.Cleanup, outcome Outcome) (Outcome, error) {
+	if c.kwok == nil || rack == nil || rack.Spec.NodeType != api.NodeTypeKWOK {
+		return c.completeCleanup(needed, outcome, ReasonExactNodeAbsent, rack != nil), nil
+	}
+	return c.finishKWOKCleanup(ctx, rack, needed, outcome, ReasonExactNodeAbsent)
+}
+
+// ReasonKWOKAllocationCleanupPending indicates that the rack allocation has not acknowledged this release yet.
+const ReasonKWOKAllocationCleanupPending = "KWOKAllocationCleanupPending"
+
+func (c *Controller) finishKWOKCleanup(ctx context.Context, rack *api.SGPURack, needed release.Cleanup, outcome Outcome, reason string) (Outcome, error) {
+	if c.WaitForKWOKCleanup != nil {
+		err := c.WaitForKWOKCleanup(ctx, rack, needed)
+		if errors.Is(err, release.ErrCleanupPending) {
+			outcome.ReleaseReason = needed.Reason
+			outcome.Message = err.Error()
+			return c.pending(outcome, ReasonKWOKAllocationCleanupPending), nil
+		}
+		if err != nil {
+			return c.failCleanup(outcome, err, true)
+		}
+	}
+	return c.completeCleanup(needed, outcome, reason, true), nil
 }
