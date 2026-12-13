@@ -43,7 +43,7 @@ func (c *Controller) finishNodeCleanup(ctx context.Context, rack *api.SGPURack, 
 	if err != nil || !a.Released(needed.Binding.Node.UID, needed.AssignmentGeneration) {
 		return c.completeCleanup(needed, outcome, ReasonCleaned, true), nil
 	}
-	if err := c.kwok.publishRelease(ctx, rack, needed); err != nil {
+	if err := c.checkPublishedRelease(ctx, rack, needed); err != nil {
 		return c.failCleanup(outcome, err, true)
 	}
 	for _, key := range metadata.DiscoveryLabelKeys() {
@@ -54,6 +54,15 @@ func (c *Controller) finishNodeCleanup(ctx context.Context, rack *api.SGPURack, 
 		}
 	}
 	return c.completeCleanup(needed, outcome, ReasonCleaned, true), nil
+}
+
+func (c *Controller) finishAbsentNode(ctx context.Context, rack *api.SGPURack, needed release.Cleanup, outcome Outcome) (Outcome, error) {
+	if c.kwok != nil && rack != nil && rack.Spec.NodeType == api.NodeTypeKWOK && c.WaitForKWOKCleanup != nil {
+		if err := c.checkPublishedRelease(ctx, rack, needed); err != nil {
+			return outcome, err
+		}
+	}
+	return c.completeCleanup(needed, outcome, ReasonExactNodeAbsent, rack != nil), nil
 }
 
 func (k *kwokRelease) publishRelease(ctx context.Context, rack *api.SGPURack, needed release.Cleanup) error {
@@ -84,4 +93,14 @@ func (k *kwokRelease) publishRelease(ctx context.Context, rack *api.SGPURack, ne
 	p.Generation++
 	_, err = k.racks.UpdateStatus(ctx, latest, metav1.UpdateOptions{})
 	return err
+}
+
+func (c *Controller) checkPublishedRelease(ctx context.Context, rack *api.SGPURack, needed release.Cleanup) error {
+	if err := c.kwok.publishRelease(ctx, rack, needed); err != nil {
+		return err
+	}
+	if c.WaitForKWOKCleanup != nil {
+		return c.WaitForKWOKCleanup(ctx, rack, needed)
+	}
+	return nil
 }

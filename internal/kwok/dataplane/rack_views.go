@@ -94,12 +94,15 @@ func (f *rackFetcher) observe(obj any) {
 		f.owned[rack.Name] = item
 	}
 	f.observeBindings(item, rack.Spec.Nodes)
+
+	// A retiring rack may no longer have compilable hardware state.
+	f.pods.allocations.Add(rack.Name)
 	if d := rack.Status.Published; d != nil && d.Generation > item.wanted {
-		f.queueReleases(rack, item.ref)
 		// A pending item already has a queued request, an in-flight request,
 		// or a retry timer. Only the transition from current to pending needs Add.
 		wasCurrent := !item.pending()
 		item.wanted = d.Generation
+
 		if wasCurrent && item.wanted > item.applied {
 			f.queue.Add(item)
 		}
@@ -142,16 +145,6 @@ func (v *rackViews) retireBinding(item *trackedRack, uid types.UID, retained boo
 		v.gone.Delete(uid)
 		delete(v.references, uid)
 		delete(v.floors, uid)
-	}
-}
-
-func (f *rackFetcher) queueReleases(rack *api.SGPURack, ref state.RackKey) {
-	// Release needs only the durable marker and binding. Profile or policy
-	// deletion must not hold cleanup behind an unavailable batch response.
-	for _, slot := range rack.Spec.Nodes {
-		if rack.Status.Published.Releasing(slot.NodeRef) {
-			f.notify(labelTarget{rack: ref, index: slot.Index, uid: slot.NodeRef.UID})
-		}
 	}
 }
 
