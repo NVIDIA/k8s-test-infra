@@ -335,6 +335,8 @@ func validateYAMLConfig(config *YAMLConfig) error {
 		validateDeviceIdentifiers,
 		validateMIGConfigs,
 		validateGPUOperationModes,
+		validateAPIRestrictions,
+		validateTargetTemperatureRanges,
 		validateBoardIDs,
 		validateFabricCliques,
 		validateCoCo,
@@ -880,6 +882,59 @@ func validateGPUOperationModes(config *YAMLConfig) error {
 	return nil
 }
 
+// validateAPIRestrictions rejects an api_restrictions value the getter would
+// otherwise silently read as restricted.
+func validateAPIRestrictions(config *YAMLConfig) error {
+	check := func(where string, r *APIRestrictionsConfig) error {
+		if r == nil {
+			return nil
+		}
+		switch r.ApplicationsClocks {
+		case "", apiRestricted, apiUnrestricted:
+			return nil
+		}
+		return fmt.Errorf("%s.api_restrictions.applications_clocks must be %q or %q, got %q",
+			where, apiRestricted, apiUnrestricted, r.ApplicationsClocks)
+	}
+	if err := check("device_defaults", config.DeviceDefaults.APIRestrictions); err != nil {
+		return err
+	}
+	for _, dev := range config.Devices {
+		if err := check(fmt.Sprintf("devices[index=%d]", dev.Index), dev.APIRestrictions); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateTargetTemperatureRanges rejects a target temperature range whose
+// minimum is above its maximum, once each unset bound falls back to
+// max_operating_c. nvidia-smi -gtt would refuse every value on such a board.
+// A per-device thermal block replaces the defaults' whole, so each block is
+// judged on its own.
+func validateTargetTemperatureRanges(config *YAMLConfig) error {
+	check := func(where string, thermal *ThermalConfig) error {
+		if thermal == nil {
+			return nil
+		}
+		if lo, hi := targetTemperatureRange(thermal); lo > hi {
+			return fmt.Errorf("%s.thermal: target temperature range %d..%d is empty; "+
+				"target_temperature_min_c and target_temperature_max_c default to max_operating_c (%d)",
+				where, lo, hi, thermal.MaxOperating_C)
+		}
+		return nil
+	}
+	if err := check("device_defaults", config.DeviceDefaults.Thermal); err != nil {
+		return err
+	}
+	for _, dev := range config.Devices {
+		if err := check(fmt.Sprintf("devices[index=%d]", dev.Index), dev.Thermal); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func validateMIGMode(field, value string) error {
 	switch value {
 	case "", "enabled", "disabled":
@@ -1357,6 +1412,12 @@ func mergeDeviceOverride(base *DeviceConfig, override *DeviceOverride) {
 	}
 	if override.GPUOperationMode != nil {
 		base.GPUOperationMode = override.GPUOperationMode
+	}
+	if override.APIRestrictions != nil {
+		base.APIRestrictions = override.APIRestrictions
+	}
+	if override.RusdPollMask != nil {
+		base.RusdPollMask = override.RusdPollMask
 	}
 	if override.BoardID != nil {
 		base.BoardID = override.BoardID

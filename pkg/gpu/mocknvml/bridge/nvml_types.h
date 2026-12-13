@@ -1481,6 +1481,16 @@ struct nvmlDramEncryptionInfo_st
     nvmlEnableState_t encryptionState;   //!< IN/OUT: DRAM encryption state
 };
 
+struct nvmlRusdSettings_v1_st
+{
+    unsigned int       version;          //!< IN: NVML_STRUCT_VERSION(RusdSettings, 1)
+    unsigned long long pollMask;         //!< IN: NVML_RUSD_POLL_* groups to poll
+};
+
+_Static_assert(sizeof(struct nvmlRusdSettings_v1_st) == 16 &&
+               offsetof(struct nvmlRusdSettings_v1_st, pollMask) == 8,
+               "nvmlRusdSettings_v1_t must stay 16 bytes with pollMask at offset 8");
+
 typedef struct
 {
     unsigned int unit;

@@ -324,6 +324,49 @@ func (w *fileOverrideWriter) SetMemoryLimit(index int, namespace string, limit *
 	return w.patch(index, MemoryLimitPatch(namespace, limit))
 }
 
+func (w *fileOverrideWriter) SetComputeMode(index int, mode string) error {
+	return w.patch(index, map[string]any{"compute_mode": mode})
+}
+
+func (w *fileOverrideWriter) SetGpuOperationModePending(index int, mode string) error {
+	return w.patch(index, map[string]any{"gpu_operation_mode": map[string]any{"pending": mode}})
+}
+
+// Mirrors mockctl.SetVirtualizationMode: MIG is judged from the document it is
+// about to write, merged over the profile, not from the engine's snapshot.
+func (w *fileOverrideWriter) SetVirtualizationMode(index int, mode string, base *DeviceConfig) error {
+	if mode == VirtualizationModeHostVGPU {
+		doc, err := w.load()
+		if err != nil {
+			return err
+		}
+		dev, err := MergeDeviceConfig(base, doc.DeviceConfigOverride(index))
+		if err != nil {
+			return err
+		}
+		if dev.MIGEnabled() {
+			return ErrMIGOnVGPUHost
+		}
+	}
+	return w.patch(index, map[string]any{"virtualization": map[string]any{"mode": mode}})
+}
+
+func (w *fileOverrideWriter) SetApplicationsClocksRestriction(index int, restricted bool) error {
+	state := apiUnrestricted
+	if restricted {
+		state = apiRestricted
+	}
+	return w.patch(index, map[string]any{"api_restrictions": map[string]any{"applications_clocks": state}})
+}
+
+func (w *fileOverrideWriter) SetTargetTemperature(index int, celsius int) error {
+	return w.patch(index, map[string]any{"thermal": map[string]any{"applied_target_temperature_c": celsius}})
+}
+
+func (w *fileOverrideWriter) SetRusdPollMask(index int, mask uint64) error {
+	return w.patch(index, map[string]any{"rusd_poll_mask": formatHexID(mask)})
+}
+
 func (w *fileOverrideWriter) patch(index int, patch map[string]any) error {
 	return w.mutate(index, func(bucket map[string]any) error {
 		deepMergeMaps(bucket, patch)

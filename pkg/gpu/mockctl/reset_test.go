@@ -66,6 +66,26 @@ devices:
 	}, doc.Devices["0"], "the reset must apply the pending mode and clear the injected temperature")
 }
 
+// nvidia-smi --gom stages the operation mode the same way -e stages ECC, so a
+// reset applies it too.
+func TestResetDevice_AppliesThePendingGpuOperationMode(t *testing.T) {
+	t.Parallel()
+	path := writeOverridesFile(t, `version: 1
+devices:
+  "0":
+    compute_mode: prohibited
+`)
+	require.NoError(t, SetGpuOperationModePending(path, 0, "compute"))
+
+	require.NoError(t, ResetDevice(path, 0))
+
+	doc, err := Load(path)
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{
+		"gpu_operation_mode": map[string]any{"current": "compute", "pending": "compute"},
+	}, doc.Devices["0"], "the reset must apply the pending mode and drop the compute mode")
+}
+
 // A reset is scoped to the GPU nvidia-smi targeted with -i, so a sibling's
 // injected state has to survive it.
 func TestResetDevice_LeavesOtherDevicesAlone(t *testing.T) {
