@@ -109,7 +109,7 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 	allocator := &rackAllocator{
 		records: mokka.MokkaV1alpha1().SGPURackAllocations(),
 		rackAPI: mokka.MokkaV1alpha1().SGPURacks(),
-		pods:    kube.CoreV1(),
+		core:    kube.CoreV1(),
 		racks:   racks.GetStore(),
 
 		views: views,
