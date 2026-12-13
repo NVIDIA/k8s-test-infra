@@ -13,7 +13,7 @@ def install(nvmlmock_image):
     if not context.startswith('kind-'):
         fail('The KWOK scenario needs a kind cluster. Select one with tilt --context.')
 
-    build_args = {'GOLANG_VERSION': str(local('./hack/golang-version.sh', quiet=True)).strip()}
+    build_args = {}
     secrets = []
     goauth = os.getenv('MOKKA_IMAGE_GOAUTH_FILE', '')
     if goauth:

@@ -62,7 +62,6 @@ jobs:
         with:
           context: .
           build-args: |
-            GOLANG_VERSION=${{ steps.go.outputs.version }}
             GOPROXY=${{ steps.proxy.outputs.goproxy }}
           secret-files: |
             goauth=${{ runner.temp }}/dgxc-goauth
