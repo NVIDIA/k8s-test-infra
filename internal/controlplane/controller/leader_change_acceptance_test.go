@@ -15,6 +15,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -208,6 +209,16 @@ func TestNextLeaderLeavesAFinishedTransitionAsItIs(t *testing.T) {
 			waitForAssignment(t, plane.nodes, plane.mokka, "node", plane.compute, 1)
 			tt.finish(t, plane)
 			rack := waitForPublishedRack(t, plane.mokka, plane.compute, acceptanceInventory().Generation, tt.bindings...)
+			// Publication can precede the status update that confirms the
+			// Node projection. Both racks must be settled before handoff.
+			waitForPublishedRack(t, plane.mokka, plane.spare, acceptanceInventory().Generation, "")
+			for _, name := range []string{plane.compute, plane.spare} {
+				require.Eventually(t, func() bool {
+					r := getAcceptanceRack(t.Context(), t, plane.mokka, name)
+					ready := meta.FindStatusCondition(r.Status.Conditions, mokkav1alpha1.RackConditionReady)
+					return ready != nil && ready.Status == metav1.ConditionTrue && ready.ObservedGeneration == r.Generation
+				}, 10*time.Second, 20*time.Millisecond, "rack %s must be ready before stopping the first leader", name)
+			}
 			node := plane.nodes.snapshot("node")
 			plane.stopLeader()
 			patches := plane.nodes.patchCalls()

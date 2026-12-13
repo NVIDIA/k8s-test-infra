@@ -38,7 +38,7 @@ func TestConflictOnOneLabelPreservesOtherLabels(t *testing.T) {
 		return true, node, json.Unmarshal(action.(clienttesting.PatchAction).GetPatch(), &applied)
 	})
 	recorder := record.NewFakeRecorder(1)
-	p := labelPublisher{nodes: kube.CoreV1().Nodes(), recorder: recorder}
+	p := nodeResourcePublisher{nodes: kube.CoreV1().Nodes(), recorder: recorder}
 	desired := map[string]string{metadata.GPUProductLabel: "NVIDIA-A100", metadata.GPUCountLabel: "8", metadata.GPUMemoryLabel: "40960"}
 	require.NoError(t, p.publish(t.Context(), node, desired))
 	require.Equal(t, map[string]string{metadata.GPUCountLabel: "8", metadata.GPUMemoryLabel: "40960"}, applied.Metadata.Labels)
@@ -65,7 +65,7 @@ func TestPublishRequiresExactKWOKBinding(t *testing.T) {
 	kube := kubefake.NewSimpleClientset(node)
 	racks := cache.NewSharedIndexInformer(nil, &mokkav1.SGPURack{}, 0, cache.Indexers{})
 	require.NoError(t, racks.GetStore().Add(rack))
-	p := newLabelPublisher(kube, racks)
+	p := newNodeResourcePublisher(kube, racks)
 	t.Cleanup(p.queue.ShutDown)
 	views := newRackViews(newShardPods(), p.queue.Add)
 	t.Cleanup(views.pods.backfills.ShutDown)
