@@ -11,6 +11,7 @@ const { evaluateCI } = require("../src/merge-ci.js");
 const { MAX_API_COLLECTION_ITEMS, MAX_CHANGED_FILES } = require("../src/limits.js");
 const { goldenCases, resultCode } = require("./helpers/merge-ci-golden.js");
 const golden = require("./fixtures/merge-ci/golden-809294d.json");
+const { configuredPatterns, probes } = require("./helpers/path-pattern-probes.js");
 
 const HEAD = "a".repeat(40);
 const OLD_HEAD = "b".repeat(40);
@@ -427,4 +428,28 @@ test("rejects accessors without running untrusted code", () => {
   Object.defineProperty(malformedInput, "checks", { enumerable: true, get() { calls += 1; return [dco()]; } });
   assert.throws(() => evaluateCI(malformedInput), TypeError);
   assert.equal(calls, 0);
+});
+
+test("requires a workflow for each configured path pattern as pinned", async (t) => {
+  // The probe workflow has no run, so the result is PENDING exactly when the
+  // changed path makes it required.
+  for (const pattern of configuredPatterns()) {
+    const probeCI = { workflows: [{ path: ".github/workflows/probe.yml", files: [pattern] }], checks: [{ name: "DCO", appId: 1861 }] };
+    await t.test(pattern, () => {
+      for (const [changedPath, matches] of probes(pattern) ?? []) {
+        assert.equal(
+          evaluateCI(evidence({ files: [{ path: changedPath }], runs: [], requiredCI: probeCI })),
+          matches ? "PENDING" : "SUCCESS",
+          changedPath,
+        );
+      }
+    });
+  }
+});
+
+// Glob libraries differ on an empty trailing portion such as "docs/", so it is
+// rejected before any pattern sees it.
+test("rejects a changed path with an empty trailing portion", () => {
+  assert.throws(() => evaluateCI(evidence({ files: [{ path: "docs/" }] })), TypeError);
+  assert.throws(() => evaluateCI(evidence({ files: [{ path: "pkg/code.go", previousPath: "docs/" }] })), TypeError);
 });
