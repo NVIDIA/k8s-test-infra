@@ -347,9 +347,8 @@ func TestBehindWhenTheRecordNamesANewerRevisionOfAnInput(t *testing.T) {
 			},
 		},
 		{
-			name:   "a later rack spec",
+			name:   "a later rack spec, which only a copied record names",
 			record: func(p *mokkav1alpha1.SGPURackPublication) { p.RackSpecGeneration = 8 },
-			behind: true,
 		},
 		{
 			name:   "a later inventory generation",

@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/util/retry"
 
 	mokkav1alpha1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/rackrender"
@@ -265,6 +266,38 @@ func TestControllerPublishesTheCurrentPolicySetWhenAPausedLeaderResumes(t *testi
 			publications.requireNeverReused(t)
 		})
 	}
+}
+
+func TestControllerReplacesAPublicationCopiedFromAnEarlierRack(t *testing.T) {
+	nodes := newAcceptanceNodeClient()
+	mokka := mokkafake.NewSimpleClientset()
+	installAcceptanceAPIReactors(t, mokka)
+	profile := acceptanceProfile(2)
+	inventory := acceptanceInventory()
+	rackName := rackrender.RackName(inventory.Name, inventory.UID, "compute", 0)
+
+	runAcceptanceController(t, nodes, mokka)
+	_, err := mokka.MokkaV1alpha1().SGPURackProfiles().Create(t.Context(), profile, metav1.CreateOptions{})
+	require.NoError(t, err)
+	_, err = mokka.MokkaV1alpha1().SGPUInventories().Create(t.Context(), inventory, metav1.CreateOptions{})
+	require.NoError(t, err)
+	nodes.create(acceptanceNode("node-a", "node-a-uid", 1))
+	before := waitForPublishedRack(t, mokka, rackName, inventory.Generation, "node-a-uid", "").Status.Published
+
+	// A restore that recreates the rack with its old status leaves a record of
+	// a rack spec that the rack has not reached.
+	require.NoError(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		copied := getAcceptanceRack(t.Context(), t, mokka, rackName)
+		copied.Status.Published.RackSpecGeneration = copied.Generation + 6
+		_, err := mokka.MokkaV1alpha1().SGPURacks().UpdateStatus(t.Context(), copied, metav1.UpdateOptions{})
+		return err
+	}))
+
+	require.Eventually(t, func() bool {
+		rack := getAcceptanceRack(t.Context(), t, mokka, rackName)
+		return rack.Status.Published.Generation > before.Generation &&
+			rack.Status.Published.RackSpecGeneration == rack.Generation
+	}, 10*time.Second, 20*time.Millisecond, "the leader must replace a record copied from an earlier rack")
 }
 
 // runAcceptanceController runs a controller until the returned function stops

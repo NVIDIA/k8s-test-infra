@@ -1002,12 +1002,12 @@ func TestProcessNextRateLimitsErrorsAndForgetsSuccess(t *testing.T) {
 	t.Cleanup(queue.ShutDown)
 	queue.Add("key")
 
-	require.True(t, processNext(t.Context(), queue, func(context.Context, string) error {
+	require.True(t, processNext(t.Context(), queue, newRetryLog(time.Now), func(context.Context, string) error {
 		return errors.New("retry")
 	}))
 	require.Equal(t, 1, queue.NumRequeues("key"))
 	require.Eventually(t, func() bool { return queue.Len() == 1 }, time.Second, time.Millisecond)
-	require.True(t, processNext(t.Context(), queue, func(context.Context, string) error { return nil }))
+	require.True(t, processNext(t.Context(), queue, newRetryLog(time.Now), func(context.Context, string) error { return nil }))
 	require.Zero(t, queue.NumRequeues("key"))
 }
 
@@ -1046,7 +1046,7 @@ func TestProjectionCleanupRevisionRetryPolicy(t *testing.T) {
 			require.ErrorIs(t, err, errProjectionCleanupRevisionChanged)
 			return err
 		}
-		require.True(t, processNext(t.Context(), queue, reconcile))
+		require.True(t, processNext(t.Context(), queue, newRetryLog(time.Now), reconcile))
 		require.Equal(t, projectionCleanupRevisionAttempts, attempts)
 		require.Equal(t, 1, queue.NumRequeues(key))
 		require.Eventually(t, func() bool { return queue.Len() == 1 }, time.Second, time.Millisecond)
@@ -1072,11 +1072,11 @@ func TestProjectionConflictWorkerRetryPolicy(t *testing.T) {
 			}
 			return nil
 		}
-		require.True(t, processNext(t.Context(), queue, reconcile))
+		require.True(t, processNext(t.Context(), queue, newRetryLog(time.Now), reconcile))
 		require.Equal(t, 1, queue.NumRequeues(key))
 		require.Eventually(t, func() bool { return queue.Len() == 1 }, time.Second, time.Millisecond)
 
-		require.True(t, processNext(t.Context(), queue, reconcile))
+		require.True(t, processNext(t.Context(), queue, newRetryLog(time.Now), reconcile))
 		require.Equal(t, 2, attempts, "the workqueue retry is the only second trigger")
 		require.Zero(t, queue.NumRequeues(key))
 	})
@@ -1089,7 +1089,7 @@ func TestProjectionConflictWorkerRetryPolicy(t *testing.T) {
 		key := projectionKey{mode: projectionApply}
 		queue.Add(key)
 
-		require.True(t, processNext(t.Context(), queue, func(context.Context, projectionKey) error {
+		require.True(t, processNext(t.Context(), queue, newRetryLog(time.Now), func(context.Context, projectionKey) error {
 			return projectionRetryError(key.mode, conflict)
 		}))
 		require.Zero(t, queue.NumRequeues(key))
@@ -1107,7 +1107,7 @@ func TestProcessNextLogsReconciliationFailureToGlobalLogger(t *testing.T) {
 	queue.Add(key)
 	err := errors.New("projection failed")
 
-	require.True(t, processNext(t.Context(), queue, func(context.Context, projectionKey) error {
+	require.True(t, processNext(t.Context(), queue, newRetryLog(time.Now), func(context.Context, projectionKey) error {
 		return err
 	}))
 
@@ -1133,7 +1133,7 @@ func TestProcessNextLogsRoutineCacheRetriesAtDebug(t *testing.T) {
 		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())
 		queue.Add("inventory")
 
-		require.True(t, processNext(t.Context(), queue, func(context.Context, string) error {
+		require.True(t, processNext(t.Context(), queue, newRetryLog(time.Now), func(context.Context, string) error {
 			return fmt.Errorf("%w for inventory %q", routine, "inventory")
 		}))
 
@@ -1145,6 +1145,85 @@ func TestProcessNextLogsRoutineCacheRetriesAtDebug(t *testing.T) {
 		queue.ShutDown()
 		restore()
 	}
+}
+
+func TestProcessNextWarnsAboutARoutineRetryThatLasts(t *testing.T) {
+	// Replacing the process-wide logger precludes parallel execution.
+	core, logs := observer.New(zap.DebugLevel)
+	t.Cleanup(zap.ReplaceGlobals(zap.New(core)))
+	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())
+	t.Cleanup(queue.ShutDown)
+	start := time.Unix(100, 0)
+	now := start
+	retries := newRetryLog(func() time.Time { return now })
+	var result error
+	reconcile := func(context.Context, string) error { return result }
+
+	for _, step := range lastingRetrySteps() {
+		now, result = start.Add(step.at), step.err
+		// Hand the key back at once, as an event does.
+		queue.Add("rack")
+		require.True(t, processNext(t.Context(), queue, retries, reconcile))
+	}
+
+	requireWarnOnceTheRetryLasts(t, logs)
+}
+
+func TestProcessNextStatusWarnsAboutARoutineRetryThatLasts(t *testing.T) {
+	// Replacing the process-wide logger precludes parallel execution.
+	core, logs := observer.New(zap.DebugLevel)
+	t.Cleanup(zap.ReplaceGlobals(zap.New(core)))
+	queues := newQueues(0)
+	t.Cleanup(queues.shutdown)
+	start := time.Unix(100, 0)
+	now := start
+	queues.retries = newRetryLog(func() time.Time { return now })
+	var result error
+	controller := &Controller{
+		queues:          queues,
+		reconcileStatus: func(context.Context, statusKey) error { return result },
+	}
+	key := statusKey{kind: statusRack, name: "rack", uid: "rack-uid"}
+
+	for _, step := range lastingRetrySteps() {
+		now, result = start.Add(step.at), step.err
+		// Hand the key back at once, as an event does.
+		queues.status.Add(key)
+		require.True(t, controller.processNextStatus(t.Context()))
+	}
+
+	requireWarnOnceTheRetryLasts(t, logs)
+}
+
+type retryStep struct {
+	at  time.Duration
+	err error
+}
+
+// lastingRetrySteps fail a key at once and again stuckRetryInterval later.
+// Another interval later it succeeds and fails again, which would warn once
+// more if the success did not end the retry.
+func lastingRetrySteps() []retryStep {
+	behind := fmt.Errorf("update rack %q status: %w", "rack", sgpustatus.ErrManifestBehind)
+	return []retryStep{
+		{at: 0, err: behind},
+		{at: stuckRetryInterval, err: behind},
+		{at: 2 * stuckRetryInterval},
+		{at: 2 * stuckRetryInterval, err: behind},
+	}
+}
+
+func requireWarnOnceTheRetryLasts(t *testing.T, logs *observer.ObservedLogs) {
+	t.Helper()
+
+	requeued := logs.FilterMessage("Controller reconciliation requeued").All()
+	require.Len(t, requeued, 3)
+	require.Equal(t, zap.DebugLevel, requeued[0].Level)
+	require.Equal(t, zap.WarnLevel, requeued[1].Level, "the retry has lasted the interval")
+	require.Equal(t, int64(2), requeued[1].ContextMap()["requeues"])
+	require.Equal(t, stuckRetryInterval, requeued[1].ContextMap()["retryingFor"])
+	require.Equal(t, zap.DebugLevel, requeued[2].Level, "a success ends the retry")
+	require.Empty(t, logs.FilterLevelExact(zap.ErrorLevel).All(), "a routine retry is not a failure")
 }
 
 func TestProcessNextStatusLogsReconciliationFailureToGlobalLogger(t *testing.T) {
@@ -1182,7 +1261,7 @@ func TestProcessNextDistinguishesRequestTimeoutFromCallerShutdown(t *testing.T) 
 		t.Cleanup(queue.ShutDown)
 		queue.Add("key")
 
-		require.True(t, processNext(t.Context(), queue, func(context.Context, string) error {
+		require.True(t, processNext(t.Context(), queue, newRetryLog(time.Now), func(context.Context, string) error {
 			return context.DeadlineExceeded
 		}))
 		require.Equal(t, 1, queue.NumRequeues("key"))
@@ -1196,7 +1275,7 @@ func TestProcessNextDistinguishesRequestTimeoutFromCallerShutdown(t *testing.T) 
 		queue.Add("key")
 		ctx, cancel := context.WithCancel(t.Context())
 
-		require.True(t, processNext(ctx, queue, func(context.Context, string) error {
+		require.True(t, processNext(ctx, queue, newRetryLog(time.Now), func(context.Context, string) error {
 			cancel()
 			return context.DeadlineExceeded
 		}))
@@ -1216,7 +1295,7 @@ func TestProcessNextStopsBeforeReconcilingCanceledBacklog(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	reconciled := false
-	require.False(t, processNext(ctx, queue, func(context.Context, string) error {
+	require.False(t, processNext(ctx, queue, newRetryLog(time.Now), func(context.Context, string) error {
 		reconciled = true
 		return nil
 	}))
@@ -1247,7 +1326,7 @@ func TestProcessNextStatusKeepsExistingRateLimitedRetry(t *testing.T) {
 		queue.ShutDown()
 	})
 	controller := &Controller{
-		queues:          &queues{status: queue, statuses: statuses},
+		queues:          &queues{status: queue, statuses: statuses, retries: newRetryLog(time.Now)},
 		reconcileStatus: func(context.Context, statusKey) error { return errors.New("retry") },
 	}
 	key := testInventoryStatusKey()
@@ -1272,7 +1351,7 @@ func TestProcessNextStatusStopsBeforeReconcilingCanceledBacklog(t *testing.T) {
 		queue.ShutDown()
 	})
 	controller := &Controller{
-		queues: &queues{status: queue, statuses: statuses},
+		queues: &queues{status: queue, statuses: statuses, retries: newRetryLog(time.Now)},
 	}
 	key := testInventoryStatusKey()
 	queue.AddRateLimited(key)

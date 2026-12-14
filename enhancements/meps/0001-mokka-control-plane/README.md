@@ -1052,14 +1052,15 @@ a status update guarded by the rack's Kubernetes `resourceVersion`. After a
 leader change, the new leader continues from that stored value rather than
 from replica-local state. A conflicting write is reread and retried, never
 replaced with a locally chosen counter. If the rack's stored dependency
-manifest names a newer revision of an input than the leader's caches hold, the
-leader keeps it and retries after its caches catch up. A policy that only one
-of the two manifests lists has no revision to compare, so a previous leader
-that is still writing can publish an older accepted-policy set. The leader
-therefore reconciles a rack again whenever another writer changes its
-published state, and publishes the current set under the next generation. A
-recreated rack has a new rack UID and may restart its rack generation, because
-assignment ordering across racks is provided by the Node-scoped fence.
+manifest names a newer revision of the same inventory, profile or policy than
+the leader's caches hold, the leader keeps it and retries after its caches
+catch up. A policy that only one of the two manifests lists has no revision to
+compare, so a previous leader that is still writing can publish an older
+accepted-policy set. The leader therefore reconciles a rack again whenever
+another writer changes its published state, and publishes the current set under
+the next generation. A recreated rack has a new rack UID and may restart its
+rack generation, because assignment ordering across racks is provided by the
+Node-scoped fence.
 
 A rack that keeps its UID but loses its published state, for example after a
 rollback to a release that rewrites the rack status without it, is handled

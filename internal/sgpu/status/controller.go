@@ -166,6 +166,9 @@ func (r *Reconciler) ReconcileRack(ctx context.Context, input RackInput) (bool, 
 	if input.Rack == nil || input.Rack.Name == "" || input.Rack.UID == "" {
 		return false, errors.New("rack status requires exact name and UID")
 	}
+	// Ready and the counts wait with published: they come from the same
+	// caches. An input revision that no cache reaches, which only a hand edit
+	// writes, holds them until someone removes status.published.
 	if manifestBehind(input) {
 		return false, fmt.Errorf("update rack %q status: %w", input.Rack.Name, ErrManifestBehind)
 	}

@@ -180,6 +180,7 @@ type queues struct {
 	projections workqueue.TypedRateLimitingInterface[projectionKey]
 	status      workqueue.TypedRateLimitingInterface[statusKey]
 	statuses    *statusCoalescer
+	retries     *retryLog
 }
 
 func newQueues(debounce time.Duration) *queues {
@@ -194,6 +195,7 @@ func newQueuesWithStatusIntervals(debounce, progressInterval time.Duration) *que
 		projections: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[projectionKey]()),
 		status:      statusQueue,
 		statuses:    newStatusCoalescer(statusQueue, debounce, progressInterval, realStatusScheduler{}),
+		retries:     newRetryLog(time.Now),
 	}
 }
 
@@ -740,15 +742,15 @@ func (c *Controller) startLeaderWorkers(ctx context.Context) *sync.WaitGroup {
 		}
 	}
 	startWorkers(c.options.Workers, func() {
-		for processNext(ctx, c.queues.inventories, c.reconcileInventory) {
+		for processNext(ctx, c.queues.inventories, c.queues.retries, c.reconcileInventory) {
 		}
 	})
 	startWorkers(c.options.Workers, func() {
-		for processNext(ctx, c.queues.groups, c.reconcileGroup) {
+		for processNext(ctx, c.queues.groups, c.queues.retries, c.reconcileGroup) {
 		}
 	})
 	startWorkers(c.options.Workers, func() {
-		for processNext(ctx, c.queues.projections, c.reconcileProjection) {
+		for processNext(ctx, c.queues.projections, c.queues.retries, c.reconcileProjection) {
 		}
 	})
 	startWorkers(c.options.Workers, func() {
@@ -793,14 +795,11 @@ func (c *Controller) processNextStatus(ctx context.Context) bool {
 			c.queues.status.Forget(key)
 		}
 		c.queues.statuses.finish(key, false)
-		if routineRequeue(err) {
-			zap.L().Debug("Controller reconciliation requeued", zap.Error(err), keyField(key))
-		} else {
-			zap.L().Error("Controller reconciliation failed", zap.Error(err), keyField(key))
-		}
+		c.queues.retries.failed(err, key, c.queues.status.NumRequeues(key))
 		return true
 	}
 	c.queues.status.Forget(key)
+	c.queues.retries.succeeded(key)
 	c.queues.statuses.finish(key, true)
 	zap.L().Debug("Controller reconciliation finished", keyField(key), zap.Duration("duration", time.Since(started)))
 	return true
@@ -809,6 +808,7 @@ func (c *Controller) processNextStatus(ctx context.Context) bool {
 func processNext[T comparable](
 	ctx context.Context,
 	queue workqueue.TypedRateLimitingInterface[T],
+	retries *retryLog,
 	reconcile func(context.Context, T) error,
 ) bool {
 	key, shutdown := queue.Get()
@@ -828,14 +828,11 @@ func processNext[T comparable](
 		} else {
 			queue.Forget(key)
 		}
-		if routineRequeue(err) {
-			zap.L().Debug("Controller reconciliation requeued", zap.Error(err), keyField(key))
-		} else {
-			zap.L().Error("Controller reconciliation failed", zap.Error(err), keyField(key))
-		}
+		retries.failed(err, key, queue.NumRequeues(key))
 		return true
 	}
 	queue.Forget(key)
+	retries.succeeded(key)
 	zap.L().Debug("Controller reconciliation finished", keyField(key), zap.Duration("duration", time.Since(started)))
 	return true
 }

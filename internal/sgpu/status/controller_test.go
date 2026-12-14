@@ -671,6 +671,25 @@ func TestRackStatusDoesNotPublishARackSpecTheAPIHasMovedPast(t *testing.T) {
 		"the manifest of an outdated rack spec must wait for the newer spec's own event")
 }
 
+func TestRackStatusReplacesARecordCopiedFromAnEarlierRack(t *testing.T) {
+	now := metav1.NewTime(time.Unix(200, 0))
+	input := singleProjectedRackInput(t)
+	input.Rack.Generation = 1
+	manifest := testManifest(input.Rack)
+	copied := manifest
+	copied.RackSpecGeneration = 7
+	input.Rack.Status.Published = copied.Publication(40)
+	input.Manifest = &manifest
+	writer := &fakeRackWriter{object: input.Rack.DeepCopy()}
+
+	_, err := NewReconciler(nil, writer, func() metav1.Time { return now }).
+		ReconcileRack(t.Context(), input)
+
+	require.NoError(t, err)
+	require.Equal(t, manifest.Publication(41), writer.object.Status.Published,
+		"a record copied from an earlier rack of the same name is replaced at the next generation")
+}
+
 func TestRackStatusRechecksLiveObjectWhenInformerCacheIsStale(t *testing.T) {
 	now := metav1.NewTime(time.Unix(200, 0))
 	input := singleProjectedRackInput(t)
