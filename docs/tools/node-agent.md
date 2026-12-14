@@ -19,6 +19,7 @@ variable; the flag wins when both are set.
 | `--config` | `MOKKA_AGENT_CONFIG` | none | Path to the mock NVML YAML profile. Required — an unset value fails startup with `--config is required` |
 | `--topology` | `MOKKA_AGENT_TOPOLOGY` | empty | Path to the cluster ComputeDomain topology document |
 | `--host-root` | `MOKKA_AGENT_HOST_ROOT` | `/host` | Where the host filesystem is mounted in this process's namespace |
+| `--payload-root` | `MOKKA_AGENT_PAYLOAD_ROOT` | `/` | Directory the image artifacts the agent stages resolve under, such as the mock libraries, the bundled nvidia-smi and the shims. `/` takes them from the node agent's image; a host without the image sets the directory a release tarball is unpacked into. Not rooted at `--host-root`. Must be absolute: any other value, empty included, fails startup with `--payload-root must be absolute, got "<value>"` |
 | `--health-addr` | `MOKKA_AGENT_HEALTH_ADDR` | `:9090` | Address for `/healthz`, `/readyz`, `/stagedz` and `/startedz`; empty disables all four. `/stagedz` passes once the latest Stage wave has written the driver tree; the NRI plugin gates on it. `/startedz` also waits for the first Apply wave to return; the chart's startup probe reads it |
 | `--shutdown-timeout` | `MOKKA_AGENT_SHUTDOWN_TIMEOUT` | `30s` | Budget for teardown on SIGINT/SIGTERM |
 | `--resync-interval` | `MOKKA_AGENT_RESYNC_INTERVAL` | `1m` | Re-read `--config` and `--topology` this often regardless of filesystem events; `0` relies on events alone |
