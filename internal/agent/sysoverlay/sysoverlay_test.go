@@ -357,6 +357,7 @@ func TestLinksEachRenderedPortsClassEntryIntoItsFunction(t *testing.T) {
 func TestRetriesAPortWithoutItsNetdevDirectory(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	f.lock = filepath.Join(t.TempDir(), staginggate.FileName)
 	const late = "enp3s0f1np1"
 	f.lookup(nicBDF1, nicPath1)
 	f.render(filepath.Join(nicPath1, "vendor"), "0x15b3\n")
@@ -371,7 +372,12 @@ func TestRetriesAPortWithoutItsNetdevDirectory(t *testing.T) {
 	require.NoFileExists(t, f.layer(filepath.Join(syslayer.ClassNetRelPath, late)))
 	require.Equal(t, health.Probe{Reason: "incomplete: class/net/" + late + ": its class link target is not in the layer: ../../devices/" + nicPath1 + "/net/" + late}, component(sim))
 
+	// The agent renders the NIC tree under the exclusive staging lock, so a
+	// retry never copies the netdev directory before its files.
+	staging, err := staginggate.Exclusive(t.Context(), f.lock)
+	require.NoError(t, err)
 	f.render(filepath.Join(nicPath1, "net", late, "address"), "02:00:00:00:00:01\n")
+	require.NoError(t, staging.Close())
 	require.Eventually(t, func() bool { c := component(sim); return c.OK && c.Reason == "" }, 5*time.Second, time.Millisecond, "the retry links the port")
 	require.FileExists(t, f.layer(filepath.Join(syslayer.ClassNetRelPath, late, "address")))
 }
