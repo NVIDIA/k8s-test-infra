@@ -26,7 +26,9 @@ import (
 // reference.
 var fromInstruction = regexp.MustCompile(`(?i)^\s*FROM\s+(?:--\S+\s+)*(\S+)`)
 
-// sha256Digest matches a complete sha256 digest, nothing shorter.
+// sha256Digest requires all 64 hex digits. A shortened digest is not a pin:
+// Docker rejects it as an invalid reference, and only when a build parses the
+// FROM line, so the mistake would surface in an image build rather than here.
 var sha256Digest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 // golangFromProblems returns the number of FROM lines in a Dockerfile that use
@@ -232,9 +234,9 @@ func TestGolangImagesMatchDevelVersion(t *testing.T) {
 }
 
 // TestDockerfilesSkipsScratchDirectories pins which directories the walk
-// skips. A gitignored root tmp/ can hold a sibling repository's clone (the
-// Makefile names tmp/topograph/), whose Dockerfiles would fail
-// TestGolangImagesMatchDevelVersion on files this repository does not own.
+// skips. A gitignored root tmp/ can hold another repository's clone, whose
+// Dockerfiles would fail TestGolangImagesMatchDevelVersion on files this
+// repository does not own.
 func TestDockerfilesSkipsScratchDirectories(t *testing.T) {
 	t.Parallel()
 
@@ -302,7 +304,10 @@ func dockerfiles(t *testing.T, root string) []string {
 	return paths
 }
 
-// skipDir reports whether dockerfiles leaves out the directory at path.
+// skipDir matches tmp/ by path, not by name. The Makefile and hack scripts
+// install tools into the root tmp/bin and keep the root tmp/ out of their own
+// scans; a tmp/ directory deeper in the tree is nothing they write, so its
+// Dockerfiles stay in scope.
 func skipDir(root, path, name string) bool {
 	if path == root {
 		return false
