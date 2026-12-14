@@ -403,6 +403,9 @@ install that waits for it would time out with no reason given.
 {{- $_ := set $virt "host_vgpu_mode" .Values.gpu.vgpu.hostVgpuMode -}}
 {{- $_ := set $vgpu "types" (.Values.gpu.vgpu.types | default list) -}}
 {{- $_ := set $vgpu "instances" (.Values.gpu.vgpu.instances | default list) -}}
+{{- with .Values.gpu.vgpu.scheduler -}}
+{{- $_ := set $vgpu "scheduler" . -}}
+{{- end -}}
 {{- else -}}
 {{- $_ := set $virt "mode" "vgpu" -}}
 {{- /*

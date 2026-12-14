@@ -1394,13 +1394,6 @@ typedef struct nvmlVgpuPlacementList_st                     nvmlVgpuPlacementLis
 typedef struct nvmlVgpuProcessUtilizationSample_st          nvmlVgpuProcessUtilizationSample_t;
 typedef struct nvmlVgpuProcessesUtilizationInfo_st          nvmlVgpuProcessesUtilizationInfo_t;
 typedef struct nvmlVgpuRuntimeState_st                      nvmlVgpuRuntimeState_t;
-typedef struct nvmlVgpuSchedulerCapabilities_st             nvmlVgpuSchedulerCapabilities_t;
-typedef struct nvmlVgpuSchedulerGetState_st                 nvmlVgpuSchedulerGetState_t;
-typedef struct nvmlVgpuSchedulerLogInfo_st                  nvmlVgpuSchedulerLogInfo_t;
-typedef struct nvmlVgpuSchedulerLog_st                      nvmlVgpuSchedulerLog_t;
-typedef struct nvmlVgpuSchedulerSetState_st                 nvmlVgpuSchedulerSetState_t;
-typedef struct nvmlVgpuSchedulerStateInfo_st                nvmlVgpuSchedulerStateInfo_t;
-typedef struct nvmlVgpuSchedulerState_st                    nvmlVgpuSchedulerState_t;
 typedef struct nvmlVgpuTypeBar1Info_st                      nvmlVgpuTypeBar1Info_t;
 typedef struct nvmlVgpuTypeIdInfo_st                        nvmlVgpuTypeIdInfo_t;
 typedef struct nvmlVgpuTypeMaxInstance_st                    nvmlVgpuTypeMaxInstance_t;
@@ -1425,10 +1418,6 @@ typedef struct nvmlHostname_v1_st                           nvmlHostname_v1_t;
 typedef struct nvmlPRMCounterList_v1_st                     nvmlPRMCounterList_v1_t;
 typedef struct nvmlRusdSettings_v1_st                       nvmlRusdSettings_v1_t;
 typedef struct nvmlUnrepairableMemoryStatus_v1_st           nvmlUnrepairableMemoryStatus_v1_t;
-typedef struct nvmlVgpuSchedulerLogInfo_v2_st               nvmlVgpuSchedulerLogInfo_v2_t;
-typedef struct nvmlVgpuSchedulerSetState_v2_st              nvmlVgpuSchedulerSetState_v2_t;
-typedef struct nvmlVgpuSchedulerState_v2_st                 nvmlVgpuSchedulerState_v2_t;
-typedef struct nvmlVgpuSchedulerStateInfo_v2_st             nvmlVgpuSchedulerStateInfo_v2_t;
 typedef struct nvmlWorkloadPowerProfileUpdateProfiles_v1_st nvmlWorkloadPowerProfileUpdateProfiles_v1_t;
 
 /*
@@ -1633,12 +1622,161 @@ typedef struct nvmlRemappedRowsInfo_v2_t
 } nvmlRemappedRowsInfo_v2_t;
 
 /*
- * The vGPU scheduler APIs are only ever passed by pointer through NOT_SUPPORTED
- * stubs, so opaque forward declarations are sufficient and ABI-safe.
+ * vGPU scheduler (issue #1600). The bridge writes these into the caller's
+ * allocation, so the layouts mirror go-nvml's pkg/nvml/nvml.h; the asserts
+ * below and vgpu_layout_test.go pin them against go-nvml's.
  */
-typedef struct nvmlVgpuSchedulerLogInfo_v2_st               nvmlVgpuSchedulerLogInfo_v2_t;
-typedef struct nvmlVgpuSchedulerStateInfo_v2_st             nvmlVgpuSchedulerStateInfo_v2_t;
-typedef struct nvmlVgpuSchedulerState_v2_st                 nvmlVgpuSchedulerState_v2_t;
+#define NVML_SUPPORTED_VGPU_SCHEDULER_POLICY_COUNT 3
+#define NVML_SCHEDULER_SW_MAX_LOG_ENTRIES          200
+
+typedef struct {
+    unsigned int avgFactor;
+    unsigned int timeslice;
+} nvmlVgpuSchedulerParamsVgpuSchedDataWithARR_t;
+
+typedef struct {
+    unsigned int timeslice;
+} nvmlVgpuSchedulerParamsVgpuSchedData_t;
+
+typedef union {
+    nvmlVgpuSchedulerParamsVgpuSchedDataWithARR_t vgpuSchedDataWithARR;
+    nvmlVgpuSchedulerParamsVgpuSchedData_t        vgpuSchedData;
+} nvmlVgpuSchedulerParams_t;
+
+typedef struct {
+    unsigned int avgFactor;
+    unsigned int frequency;
+} nvmlVgpuSchedulerSetParamsVgpuSchedDataWithARR_t;
+
+typedef struct {
+    unsigned int timeslice;
+} nvmlVgpuSchedulerSetParamsVgpuSchedData_t;
+
+typedef union {
+    nvmlVgpuSchedulerSetParamsVgpuSchedDataWithARR_t vgpuSchedDataWithARR;
+    nvmlVgpuSchedulerSetParamsVgpuSchedData_t        vgpuSchedData;
+} nvmlVgpuSchedulerSetParams_t;
+
+typedef struct nvmlVgpuSchedulerLogEntries_st {
+    unsigned long long timestamp;
+    unsigned long long timeRunTotal;
+    unsigned long long timeRun;
+    unsigned int       swRunlistId;
+    unsigned long long targetTimeSlice;
+    unsigned long long cumulativePreemptionTime;
+} nvmlVgpuSchedulerLogEntry_t;
+
+typedef struct nvmlVgpuSchedulerLog_st {
+    unsigned int                engineId;
+    unsigned int                schedulerPolicy;
+    unsigned int                arrMode;
+    nvmlVgpuSchedulerParams_t   schedulerParams;
+    unsigned int                entriesCount;
+    nvmlVgpuSchedulerLogEntry_t logEntries[NVML_SCHEDULER_SW_MAX_LOG_ENTRIES];
+} nvmlVgpuSchedulerLog_t;
+
+typedef struct nvmlVgpuSchedulerGetState_st {
+    unsigned int              schedulerPolicy;
+    unsigned int              arrMode;
+    nvmlVgpuSchedulerParams_t schedulerParams;
+} nvmlVgpuSchedulerGetState_t;
+
+typedef struct nvmlVgpuSchedulerSetState_st {
+    unsigned int                 schedulerPolicy;
+    unsigned int                 enableARRMode;
+    nvmlVgpuSchedulerSetParams_t schedulerParams;
+} nvmlVgpuSchedulerSetState_t;
+
+typedef struct nvmlVgpuSchedulerCapabilities_st {
+    unsigned int supportedSchedulers[NVML_SUPPORTED_VGPU_SCHEDULER_POLICY_COUNT];
+    unsigned int maxTimeslice;
+    unsigned int minTimeslice;
+    unsigned int isArrModeSupported;
+    unsigned int maxFrequencyForARR;
+    unsigned int minFrequencyForARR;
+    unsigned int maxAvgFactorForARR;
+    unsigned int minAvgFactorForARR;
+} nvmlVgpuSchedulerCapabilities_t;
+
+/* The GPU-instance (v1) structs, which carry a version tag. */
+typedef struct nvmlVgpuSchedulerState_v1_st {
+    unsigned int                 version;
+    unsigned int                 engineId;
+    unsigned int                 schedulerPolicy;
+    unsigned int                 enableARRMode;
+    nvmlVgpuSchedulerSetParams_t schedulerParams;
+} nvmlVgpuSchedulerState_t;
+
+typedef struct nvmlVgpuSchedulerStateInfo_v1_st {
+    unsigned int              version;
+    unsigned int              engineId;
+    unsigned int              schedulerPolicy;
+    unsigned int              arrMode;
+    nvmlVgpuSchedulerParams_t schedulerParams;
+} nvmlVgpuSchedulerStateInfo_t;
+
+typedef struct nvmlVgpuSchedulerLogInfo_v1_st {
+    unsigned int                version;
+    unsigned int                engineId;
+    unsigned int                schedulerPolicy;
+    unsigned int                arrMode;
+    nvmlVgpuSchedulerParams_t   schedulerParams;
+    unsigned int                entriesCount;
+    nvmlVgpuSchedulerLogEntry_t logEntries[NVML_SCHEDULER_SW_MAX_LOG_ENTRIES];
+} nvmlVgpuSchedulerLogInfo_t;
+
+/* The NVML 13.0 (_v2) structs, which carry no version tag. */
+typedef struct nvmlVgpuSchedulerStateInfo_v2_st {
+    unsigned int engineId;
+    unsigned int schedulerPolicy;
+    unsigned int avgFactor;
+    unsigned int timeslice;
+} nvmlVgpuSchedulerStateInfo_v2_t;
+
+typedef struct nvmlVgpuSchedulerLogEntry_v2_st {
+    unsigned long long timestamp;
+    unsigned long long timeRunTotal;
+    unsigned long long timeRun;
+    unsigned int       swRunlistId;
+    unsigned long long targetTimeSlice;
+    unsigned long long cumulativePreemptionTime;
+    unsigned int       weight;
+} nvmlVgpuSchedulerLogEntry_v2_t;
+
+typedef struct nvmlVgpuSchedulerLogInfo_v2_st {
+    unsigned int                   engineId;
+    unsigned int                   schedulerPolicy;
+    unsigned int                   avgFactor;
+    unsigned int                   timeslice;
+    unsigned int                   entriesCount;
+    nvmlVgpuSchedulerLogEntry_v2_t logEntries[NVML_SCHEDULER_SW_MAX_LOG_ENTRIES];
+} nvmlVgpuSchedulerLogInfo_v2_t;
+
+typedef struct nvmlVgpuSchedulerState_v2_st {
+    unsigned int engineId;
+    unsigned int schedulerPolicy;
+    unsigned int avgFactor;
+    unsigned int frequency;
+} nvmlVgpuSchedulerState_v2_t;
+
+_Static_assert(sizeof(nvmlVgpuSchedulerCapabilities_t) == 40,
+               "nvmlVgpuSchedulerCapabilities_t must stay 40 bytes to match the go-nvml ABI");
+_Static_assert(sizeof(nvmlVgpuSchedulerGetState_t) == 16,
+               "nvmlVgpuSchedulerGetState_t must stay 16 bytes to match the go-nvml ABI");
+_Static_assert(sizeof(nvmlVgpuSchedulerSetState_t) == 16,
+               "nvmlVgpuSchedulerSetState_t must stay 16 bytes to match the go-nvml ABI");
+_Static_assert(sizeof(nvmlVgpuSchedulerLogEntry_t) == 48,
+               "nvmlVgpuSchedulerLogEntry_t must stay 48 bytes to match the go-nvml ABI");
+_Static_assert(sizeof(nvmlVgpuSchedulerLog_t) == 9624,
+               "nvmlVgpuSchedulerLog_t must stay 9624 bytes to match the go-nvml ABI");
+_Static_assert(sizeof(nvmlVgpuSchedulerStateInfo_v2_t) == 16,
+               "nvmlVgpuSchedulerStateInfo_v2_t must stay 16 bytes to match the go-nvml ABI");
+_Static_assert(sizeof(nvmlVgpuSchedulerLogEntry_v2_t) == 56,
+               "nvmlVgpuSchedulerLogEntry_v2_t must stay 56 bytes to match the go-nvml ABI");
+_Static_assert(sizeof(nvmlVgpuSchedulerLogInfo_v2_t) == 11224,
+               "nvmlVgpuSchedulerLogInfo_v2_t must stay 11224 bytes to match the go-nvml ABI");
+_Static_assert(sizeof(nvmlVgpuSchedulerState_v2_t) == 16,
+               "nvmlVgpuSchedulerState_v2_t must stay 16 bytes to match the go-nvml ABI");
 
 /*
  * NVML additions (go-nvml v0.13.3-1, deps-consolidated-20260713). Unlike the

@@ -49,9 +49,10 @@ NVML mode nor the profile key:
 | `hostVgpuMode` | `sriov` | Host only. Becomes `host_vgpu_mode` |
 | `types` | `[]` | Host only. The [types](#types), in the profile's snake_case form |
 | `instances` | `[]` | Host only. The [running instances](#instances) |
+| `scheduler` | `{}` | Host only. The [scheduler](#scheduler), in the profile's snake_case form |
 | `guest` | `{}` | Guest only. The [guest block](#guest), in the profile's snake_case form |
 
-`mode: host` passes only `hostVgpuMode`, `types` and `instances`; `mode: guest`
+`mode: host` passes only `hostVgpuMode`, `types`, `instances` and `scheduler`; `mode: guest`
 passes only `guest`. The chart ignores the other mode's fields rather than
 refusing them. `mode: guest` with an empty `guest` renders `mode: vgpu` and no
 `vgpu` block, which is the [mode-only guest](#a-guest-with-no-block). The chart
@@ -190,6 +191,82 @@ GPU that declares the type.
 **`nvidia-smi pmon` declines a host GPU**, printing `The feature is not
 supported in this configuration` for each one, as it does on a hypervisor.
 
+### Scheduler
+
+The time-sliced vGPUs on a host GPU share it under one scheduling policy:
+`best_effort`, or one of the two round-robin policies, `equal_share` and
+`fixed_share`. The round-robin policies run adaptive round robin (ARR), tuned by
+a scheduling frequency and an averaging factor. The mock reports this state and
+lets a caller change it; it does not enforce it, because no simulated work is
+ever scheduled.
+
+Every host GPU has a scheduler, so the block is optional:
+
+```yaml
+    vgpu:
+      scheduler:
+        policy: "equal_share"         # best_effort, equal_share, fixed_share
+        avg_factor: 33
+        frequency_hz: 480
+        capabilities:
+          policies: ["best_effort", "equal_share", "fixed_share"]
+          timeslice_ns: {min: 1000000, max: 30000000}
+          frequency_hz: {min: 63, max: 960}
+          avg_factor: {min: 1, max: 60}
+        log:
+          - sw_runlist_id: 1
+            timestamp_ns: 1700000000000000000
+            time_run_total_ns: 4000000
+            time_run_ns: 2000000
+            target_timeslice_ns: 2083333
+            cumulative_preemption_ns: 0
+            weight: 1
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `policy` | `best_effort` | The policy the GPU runs |
+| `avg_factor` | `33` | The ARR averaging factor. Round-robin policies only |
+| `frequency_hz` | `480`, or `960` with 8 or more instances | The scheduling frequency. Round-robin policies only |
+| `capabilities.policies` | all three | The policies `nvmlDeviceGetVgpuSchedulerCapabilities` reports, at most three |
+| `capabilities.timeslice_ns` | `1000000`–`30000000` | The timeslice range reported |
+| `capabilities.frequency_hz` | `63`–`960` | The frequency range a set is checked against |
+| `capabilities.avg_factor` | `1`–`60` | The averaging-factor range a set is checked against |
+| `log` | none | Up to 200 scheduler log entries. `weight` is reported by the `_v2` call only |
+
+**What the getters report.** The state depends on whether any instance runs:
+
+| Instances | Policy | Averaging factor and timeslice | Log |
+|---|---|---|---|
+| none | the configured one | `0` | empty |
+| running | `best_effort` | `0` | `log` |
+| running | `equal_share` or `fixed_share` | the averaging factor, and a timeslice of 1 s ÷ frequency | `log` |
+
+ARR is always on: the v1 state and log report it enabled, and the capabilities
+report it supported. The video encoder engines, which the `_v2` calls address
+by `engineId`, always report `best_effort` with no parameters and no log. An
+`engineId` other than graphics, NVENC0 or NVENC1 returns
+`NVML_ERROR_INVALID_ARGUMENT`.
+
+**Setting it.** `nvmlDeviceSetVgpuSchedulerState` and its `_v2` succeed only
+while no instance runs on the GPU and MIG is off, and return
+`NVML_ERROR_NOT_SUPPORTED` otherwise. The getters return
+`NVML_ERROR_NOT_SUPPORTED` while MIG is on as well. A policy the capabilities leave out, or a parameter outside its
+range, returns `NVML_ERROR_INVALID_ARGUMENT`. A parameter of `0` asks for its
+default, and `best_effort` takes none. The v1 call also refuses a round-robin
+policy that asks for ARR off. On a video encoder engine, the `_v2` set accepts
+only `best_effort`, which changes nothing.
+
+A set is recorded in the [runtime override](#runtime-overrides) document as
+`virtualization.vgpu.scheduler`, so every process on the node reads the new
+state. Like the other setters, it advances the
+[failure injection](helm-chart.md#failure-injection) call counter, which the
+getters do not.
+
+**GPU instances.** The `nvmlGpuInstance*VgpuScheduler*` calls serve MIG-backed
+vGPU. They check their arguments, including the version tag of the v1 structs,
+then return `NVML_ERROR_NOT_SUPPORTED`.
+
 ## Guest
 
 ```yaml
@@ -255,8 +332,13 @@ The block is checked when the config loads, and each failure names the field:
 - The instances' total count does not exceed that type's `max_instances`.
 - When the profile sets `memory.total_bytes`, the instances' total framebuffer
   does not exceed it.
-- `guest` is refused under `host_vgpu`; `types` and `instances` are refused
-  under `vgpu`.
+- `guest` is refused under `host_vgpu`; `types`, `instances` and `scheduler`
+  are refused under `vgpu`.
+- A `scheduler` names known policies, at most three of them in
+  `capabilities.policies` and none twice, and its `policy` is one of them.
+  Each capability range has a non-zero `min` no greater than its `max`.
+  `avg_factor` and `frequency_hz` are refused under `best_effort`, and must
+  fall within their capability ranges. `log` holds at most 200 entries.
 - A host runs no GPU in MIG mode: `host_vgpu` is refused when
   `device_defaults.mig` or any per-device `mig` block sets `mode_current:
   enabled`, and `nvmlDeviceSetMigMode` refuses to enable MIG on a host with
@@ -280,9 +362,11 @@ back to its built-in defaults with a warning.
     - Creating or destroying instances at runtime.
     - Shipped vGPU type catalogues: an install declares its types.
     - Charging the instances' framebuffer against the physical GPU's memory.
-    - Scheduler, placement and heterogeneous-mode APIs.
+    - Placement and heterogeneous-mode APIs.
+    - Enforcing the scheduler: its state is reported, and no work is
+      time-sliced.
     - `nvmlGetVgpuVersion` and `nvmlSetVgpuVersion`.
     - vGPU metadata and migration compatibility.
-    - Every `Set*` call.
+    - Every `Set*` call except the [scheduler's](#scheduler).
     - `nvmlDeviceGetGridLicensableFeatures` v1–v3.
     - KubeVirt or any other VM manager.

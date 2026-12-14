@@ -1026,6 +1026,50 @@ type VGPUConfig struct {
 	Types     []VGPUTypeConfig     `json:"types,omitempty"`
 	Instances []VGPUInstanceConfig `json:"instances,omitempty"`
 	Guest     *VGPUGuestConfig     `json:"guest,omitempty"`
+	// Scheduler overrides the time-sliced vGPU scheduler a host reports. An
+	// omitted block, or an omitted field, takes the driver default.
+	Scheduler *VGPUSchedulerConfig `json:"scheduler,omitempty"`
+}
+
+// VGPUSchedulerConfig is the vGPU scheduler of a host GPU: how its running
+// instances share time. It is reported, not enforced.
+type VGPUSchedulerConfig struct {
+	// Policy is best_effort, equal_share or fixed_share.
+	Policy string `json:"policy,omitempty"`
+	// AvgFactor and FrequencyHz are the adaptive round-robin parameters of
+	// the two share policies. Zero takes the driver default.
+	AvgFactor    uint32                           `json:"avg_factor,omitzero"`
+	FrequencyHz  uint32                           `json:"frequency_hz,omitzero"`
+	Capabilities *VGPUSchedulerCapabilitiesConfig `json:"capabilities,omitempty"`
+	// Log is the software runlist log the scheduler reports while instances
+	// run, oldest first.
+	Log []VGPUSchedulerLogEntryConfig `json:"log,omitempty"`
+}
+
+// VGPUSchedulerCapabilitiesConfig is what the scheduler accepts. An omitted
+// field takes the driver's.
+type VGPUSchedulerCapabilitiesConfig struct {
+	Policies    []string            `json:"policies,omitempty"`
+	TimesliceNs *VGPUSchedulerRange `json:"timeslice_ns,omitempty"`
+	FrequencyHz *VGPUSchedulerRange `json:"frequency_hz,omitempty"`
+	AvgFactor   *VGPUSchedulerRange `json:"avg_factor,omitempty"`
+}
+
+// VGPUSchedulerRange is an inclusive range of a scheduler parameter.
+type VGPUSchedulerRange struct {
+	Min uint32 `json:"min"`
+	Max uint32 `json:"max"`
+}
+
+// VGPUSchedulerLogEntryConfig is one software runlist preemption.
+type VGPUSchedulerLogEntryConfig struct {
+	SWRunlistID            uint32 `json:"sw_runlist_id"`
+	TimestampNs            uint64 `json:"timestamp_ns"`
+	TimeRunTotalNs         uint64 `json:"time_run_total_ns"`
+	TimeRunNs              uint64 `json:"time_run_ns"`
+	TargetTimesliceNs      uint64 `json:"target_timeslice_ns"`
+	CumulativePreemptionNs uint64 `json:"cumulative_preemption_ns"`
+	Weight                 uint32 `json:"weight,omitzero"`
 }
 
 // VGPUTypeConfig declares one vGPU type a host GPU supports. Installs name the

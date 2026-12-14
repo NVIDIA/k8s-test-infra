@@ -26,6 +26,27 @@ func TestVgpuStructLayouts_MatchGoNvml(t *testing.T) {
 		"nvmlFBCStats_t no longer matches go-nvml — ABI drift")
 }
 
+// The scheduler exports write through each struct's go-nvml twin, so its size
+// and the log entries' offset must agree with go-nvml's.
+func TestVgpuSchedulerStructLayouts_MatchGoNvml(t *testing.T) {
+	t.Parallel()
+	want := map[string]uintptr{
+		"nvmlVgpuSchedulerCapabilities_t":          unsafe.Sizeof(nvml.VgpuSchedulerCapabilities{}),
+		"nvmlVgpuSchedulerGetState_t":              unsafe.Sizeof(nvml.VgpuSchedulerGetState{}),
+		"nvmlVgpuSchedulerSetState_t":              unsafe.Sizeof(nvml.VgpuSchedulerSetState{}),
+		"nvmlVgpuSchedulerLog_t":                   unsafe.Sizeof(nvml.VgpuSchedulerLog{}),
+		"nvmlVgpuSchedulerLog_t.logEntries":        unsafe.Offsetof(nvml.VgpuSchedulerLog{}.LogEntries),
+		"nvmlVgpuSchedulerStateInfo_t":             unsafe.Sizeof(nvml.VgpuSchedulerStateInfo{}),
+		"nvmlVgpuSchedulerLogInfo_t":               unsafe.Sizeof(nvml.VgpuSchedulerLogInfo{}),
+		"nvmlVgpuSchedulerState_t":                 unsafe.Sizeof(nvml.VgpuSchedulerState{}),
+		"nvmlVgpuSchedulerStateInfo_v2_t":          unsafe.Sizeof(nvml.VgpuSchedulerStateInfo_v2{}),
+		"nvmlVgpuSchedulerLogInfo_v2_t":            unsafe.Sizeof(nvml.VgpuSchedulerLogInfo_v2{}),
+		"nvmlVgpuSchedulerLogInfo_v2_t.logEntries": unsafe.Offsetof(nvml.VgpuSchedulerLogInfo_v2{}.LogEntries),
+		"nvmlVgpuSchedulerState_v2_t":              unsafe.Sizeof(nvml.VgpuSchedulerState_v2{}),
+	}
+	require.Equal(t, want, vgpuSchedulerLayoutsForTest(), "vGPU scheduler layout no longer matches go-nvml — ABI drift")
+}
+
 // Upstream NVML hands out vGPU instances as plain IDs. An opaque pointer
 // typedef would make every instance-scoped export read a 64-bit argument the
 // caller passed as 32 bits.
