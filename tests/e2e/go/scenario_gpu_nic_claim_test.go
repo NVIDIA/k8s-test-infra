@@ -629,4 +629,8 @@ func collectGPUNICOnFailure(ctx context.Context, h *harness.Harness) {
 	c.Kubectl(ctx, "dranet-pods.txt", "get", "pods", "-n", dranetNamespace, "-o", "wide")
 	c.Kubectl(ctx, "dranet-logs.txt", "logs", "-n", dranetNamespace, "-l", "app.kubernetes.io/name=dranet", "--tail=200")
 	c.Kubectl(ctx, "dra-pods.txt", "get", "pods", "-n", draNamespace, "-o", "wide")
+	// The node agent and NRI plugin say whether a claimed pod was left
+	// unmodified, and how long the agent held the staging lock around it.
+	c.Kubectl(ctx, "nvml-mock-logs.txt", "logs", "-n", nvmlMockNamespace, "-l", nvmlMockSelector,
+		"--all-containers", "--prefix", "--timestamps", "--tail=1500")
 }
