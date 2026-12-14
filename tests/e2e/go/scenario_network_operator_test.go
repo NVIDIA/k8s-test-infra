@@ -413,7 +413,7 @@ func installNetworkOperator(ctx context.Context, h *harness.Harness) {
 // setHostSysPodSelectors sets a Mokka release's nri.hostSys.podSelectors to
 // sels, keeping its other values. The chart names the DaemonSet after the
 // release. It runs in cleanups too, so it makes its own temporary directory.
-func setHostSysPodSelectors(ctx context.Context, h *harness.Harness, release string, sels []labelSelector) {
+func setHostSysPodSelectors(ctx context.Context, h *harness.Harness, release string, sels []podSelectorJSON) {
 	GinkgoHelper()
 	data, err := hostSysValues(sels)
 	Expect(err).NotTo(HaveOccurred(), "encode nri.hostSys values")
@@ -582,7 +582,7 @@ func nicClusterPolicyState(ctx context.Context, h *harness.Harness) (string, err
 // baseline would already hold Mokka's NICs and the PCI-scan spec would count
 // them twice. A worker keeps the /sys it was created with, so it is
 // restarted whatever Mokka's selectors said before.
-func resetNetworkOperatorNFD(ctx context.Context, h *harness.Harness, node string, rendered map[pciFunction]int, originals []labelSelector, releases ...string) {
+func resetNetworkOperatorNFD(ctx context.Context, h *harness.Harness, node string, rendered map[pciFunction]int, originals []podSelectorJSON, releases ...string) {
 	GinkgoHelper()
 	for _, release := range releases {
 		setHostSysPodSelectors(ctx, h, release, originals)
@@ -612,7 +612,7 @@ func resetNetworkOperatorNFD(ctx context.Context, h *harness.Harness, node strin
 // the nvml-mock release's pod selectors back to originals, uninstalls the operator, whose NFD then prunes its
 // labels, removes the label the operator sets itself and the namespace, and
 // waits until no node has a label NFD gave it.
-func removeNetworkOperator(ctx context.Context, h *harness.Harness, originals []labelSelector) {
+func removeNetworkOperator(ctx context.Context, h *harness.Harness, originals []podSelectorJSON) {
 	GinkgoHelper()
 	setHostSysPodSelectors(ctx, h, "nvml-mock", originals)
 	if err := h.Helm.Uninstall(ctx, networkOperatorRelease, networkOperatorNamespace); err != nil {

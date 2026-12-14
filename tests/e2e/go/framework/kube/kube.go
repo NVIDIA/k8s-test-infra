@@ -809,7 +809,10 @@ func (l draSliceList) topologyOf(driver string) []DRADeviceTopology {
 	return devices
 }
 
-// DRAAttribute is one attribute value of a published device.
+// DRAAttribute holds the one typed value a ResourceSlice sets for an
+// attribute. A reader checks the field of the type it expects: a value
+// published under another type, such as a numaNode given as a string, reads
+// as absent rather than converted.
 type DRAAttribute struct {
 	String *string `json:"string,omitempty"`
 	Int    *int64  `json:"int,omitempty"`

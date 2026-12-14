@@ -155,7 +155,10 @@ func attachProcfsHook(cfg Config, container Container, adjustment *Adjustment) {
 //	<dest>/class/net                 each simulated port's class link into its NIC function, over the node's
 //
 // and, with any of them, the agent's RDMA device files over the container's
-// hostPath /dev/infiniband (see serveRDMADeviceFiles).
+// hostPath /dev/infiniband (see rdmaDeviceFiles). On a node that simulates
+// RDMA devices, a container that would keep any of the node's RDMA device
+// files gets no merged /sys at all, so it never pairs a simulated device with
+// a file of the node's.
 //
 // The node's own entries are bound back because an overlay caches its
 // lookups: a host device removed and created again under the same name, as a
@@ -208,8 +211,7 @@ func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
 			zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Error(err))
 		return
 	}
-	plan := planSysMerge(cfg)
-	merged := false
+	var dests []string
 	for _, m := range hostSysMounts(cfg, container) {
 		dest := filepath.Clean(m.Destination)
 		if sharedWithNode(m) {
@@ -217,14 +219,30 @@ func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
 				zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.String("destination", dest))
 			continue
 		}
-		merged = true
+		dests = append(dests, dest)
+	}
+	if len(dests) == 0 {
+		return
+	}
+	binds, err := rdmaDeviceFiles(cfg, container)
+	if err != nil {
+		if simulatesRDMA(cfg) {
+			zap.L().Warn("not merging /sys: the container would pair the simulated RDMA devices with the node's own device files; it reads the node's /sys",
+				zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Error(err))
+			return
+		}
+		// Without a simulated RDMA device, the node's files pair with
+		// nothing in the merged /sys.
+		zap.L().Debug("serving no RDMA device files; this node simulates no RDMA device",
+			zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Error(err))
+	}
+	plan := planSysMerge(cfg)
+	for _, dest := range dests {
 		adjustment.Mounts = append(adjustment.Mounts, plan.deviceMounts(dest)...)
 		stampPorts(cfg, plan.ports, adjustment)
 		adjustment.Mounts = append(adjustment.Mounts, plan.classMounts(dest)...)
 	}
-	if merged {
-		serveRDMADeviceFiles(cfg, container, adjustment)
-	}
+	adjustment.Mounts = append(adjustment.Mounts, binds...)
 	zap.L().Debug("serving the merged /sys to a node daemon",
 		zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Int("ports", len(plan.ports)))
 }
@@ -321,18 +339,32 @@ func (p sysMerge) classMounts(dest string) []Mount {
 // mount with this source.
 const nodeRDMADevices = "/dev/infiniband"
 
-// serveRDMADeviceFiles binds the node agent's RDMA device files, read-only,
-// over each hostPath /dev/infiniband of a container that gets the merged
-// /sys, on a node whose RDMA devices come from its NIC slots. A DRA driver
-// such as dranet finds a device's files through the merged /sys/class, then
-// hands the pod the major and minor it stats under /dev/infiniband; with the
-// simulated class entries and the node's own device files, a node with its
-// own RDMA device, such as a cloud VM's uverbs0, would hand a pod that
-// requested a simulated device the node's real one. The container sees the
-// simulated files only, so it never does: their numbers are on a major no
-// real RDMA device has (package rdmadev), and a device with no file there
-// gets none. The runtime creates the pod's device nodes from those numbers,
-// so the node needs no file of its own.
+// rdmaDeviceFiles returns the binds of the node agent's RDMA device files,
+// read-only, over each hostPath /dev/infiniband of a container that gets the
+// merged /sys, on a node whose RDMA devices come from its NIC slots. A DRA
+// driver such as dranet finds a device's name in the merged /sys, through
+// the simulated function's infiniband directory or the RDMA classes, then
+// hands the pod rdma_cm and the files whose class entries name that device,
+// with the major and minor it stats under /dev/infiniband. With the
+// simulated devices and the node's own device files, a node with its own
+// RDMA device, such as a cloud VM's mlx5_0 with uverbs0, would hand a pod
+// that requested the simulated mlx5_0 the node's real files. The container
+// sees the simulated files only, so it never does: their numbers are on a
+// major no real RDMA device has (package rdmadev), and a device with no file
+// there gets none. The runtime creates the pod's device nodes from those
+// numbers, so the node needs no file of its own.
+//
+// It returns an error, and no bind, when the container would keep any of the
+// node's RDMA device files: a hostPath /dev/infiniband shared with the node,
+// on a node whose RDMA devices don't come from its NIC slots or without a
+// staged directory, or with a device file in the spec the bind can't hold;
+// a hostPath of a parent, such as the node's /dev at /dev, that shows the
+// node's files at /dev/infiniband with no bind over it; a hostPath of one of
+// the node's device files at or under a /dev/infiniband; or, for a privileged
+// container, the node's device files in its spec outside any hostPath
+// /dev/infiniband. mergeHostSys then serves no merged
+// /sys on a node that simulates RDMA devices. A container that has neither
+// gets neither error nor bind.
 //
 // A privileged container also gets each of the node's own device files under
 // /dev/infiniband in its spec, which the runtime creates after the mounts. One
@@ -343,48 +375,147 @@ const nodeRDMADevices = "/dev/infiniband"
 // v0.12.5). So the plugin asks the node agent for a placeholder under each
 // such name (cfg.RDMAPlaceholders): a device file on rdmadev.Placeholder,
 // which opens no device and no class entry names, so the runtime finds the
-// name taken and the container still sees no device of the node's. Where the
-// agent makes none, the container keeps the node's files, with a warning.
+// name taken and the container still sees no device of the node's. It asks
+// only once every other check has passed. Where the agent makes none, the
+// container keeps the node's /sys and files.
 //
 // The directory is bound, not copied, so a file the agent makes later shows,
 // as long as the directory itself stays; it goes only when the node stops
 // simulating RDMA devices or the agent stops, and a container created before
 // then keeps the old, empty one until it restarts, as with the ports.
-func serveRDMADeviceFiles(cfg Config, container Container, adjustment *Adjustment) {
-	if ibroot.Read(cfg.HostOverlayPath) != ibroot.NICSlots {
-		return
+func rdmaDeviceFiles(cfg Config, container Container) ([]Mount, error) {
+	dests, err := rdmaDeviceDests(container)
+	if err != nil || len(dests) == 0 {
+		return nil, err
 	}
-	dir := filepath.Join(cfg.HostOverlayPath, ibroot.DevRelPath)
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		zap.L().Debug("this node stages no RDMA device files; the container keeps the node's", zap.Error(err))
-		return
+	dir, err := stagedRDMADeviceDir(cfg)
+	if err != nil {
+		return nil, err
 	}
-	for _, m := range container.Mounts {
-		if filepath.Clean(m.Source) != nodeRDMADevices || m.Type != "bind" {
+	return stagedRDMABinds(cfg, dir, dests, container.IncomingDevices)
+}
+
+// rdmaDeviceDests returns where the container mounts the node's
+// /dev/infiniband, or an error if the container would keep any of the node's
+// RDMA device files however the plugin binds those.
+func rdmaDeviceDests(container Container) ([]string, error) {
+	dests, parent, files, err := rdmaMounts(container.Mounts)
+	if err != nil {
+		return nil, err
+	}
+	if parent != "" && !slices.Contains(dests, nodeRDMADevices) {
+		return nil, fmt.Errorf("the node's %s shows its RDMA device files at %s", parent, nodeRDMADevices)
+	}
+	for _, f := range files {
+		if under(f.Destination, nodeRDMADevices) || slices.ContainsFunc(dests, func(dest string) bool { return under(f.Destination, dest) }) {
+			return nil, fmt.Errorf("the node's %s is bound at %s", f.Source, f.Destination)
+		}
+	}
+	if outside := devicesOutside(container.IncomingDevices, dests); len(outside) > 0 {
+		return nil, fmt.Errorf("the spec lists the node's RDMA device files outside a hostPath %s: %s", nodeRDMADevices, strings.Join(outside, ", "))
+	}
+	return dests, nil
+}
+
+// rdmaMounts sorts the container's binds of the node's paths: the dests of
+// its /dev/infiniband, a parent shown at /dev/infiniband, and the files
+// inside it. A /dev/infiniband shared with the node is an error.
+func rdmaMounts(mounts []Mount) (dests []string, parent string, files []Mount, err error) {
+	for _, m := range mounts {
+		if m.Type != "bind" {
 			continue
 		}
-		dest := filepath.Clean(m.Destination)
-		if sharedWithNode(m) {
-			zap.L().Warn("not serving RDMA device files into a mount shared with the node; the container reads the node's own",
-				zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.String("destination", dest))
-			continue
+		source, dest := filepath.Clean(m.Source), filepath.Clean(m.Destination)
+		switch {
+		case source == nodeRDMADevices:
+			if sharedWithNode(m) {
+				return nil, "", nil, fmt.Errorf("%s is a mount shared with the node", dest)
+			}
+			dests = append(dests, dest)
+		case under(source, nodeRDMADevices):
+			files = append(files, Mount{Source: source, Destination: dest})
+		case showsNodeRDMADevices(source, dest):
+			parent = source
 		}
-		if lacking, why := placeholdersFor(cfg, dir, dest, container.IncomingDevices); len(lacking) > 0 {
+	}
+	return dests, parent, files, nil
+}
+
+// stagedRDMABinds binds the staged directory at each dest, once the node
+// agent has a placeholder for every device file in the spec it lacks.
+func stagedRDMABinds(cfg Config, dir string, dests []string, devices []RuntimeDevice) ([]Mount, error) {
+	binds := make([]Mount, 0, len(dests))
+	for _, dest := range dests {
+		if lacking, why := placeholdersFor(cfg, dir, dest, devices); len(lacking) > 0 {
 			paths := make([]string, 0, len(lacking))
 			for _, name := range lacking {
 				paths = append(paths, filepath.Join(dest, name))
 			}
-			zap.L().Warn("not serving RDMA device files to a container whose spec lists device files the simulation lacks; the runtime can't make them in the read-only bind, so the container reads the node's own",
-				zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Strings("devices", paths), zap.Error(why))
-			continue
+			return nil, fmt.Errorf("the spec lists device files the simulation lacks, which the runtime can't make in the read-only bind: %s: %w", strings.Join(paths, ", "), why)
 		}
-		adjustment.Mounts = append(adjustment.Mounts, Mount{
+		binds = append(binds, Mount{
 			Source:      dir,
 			Destination: dest,
 			Type:        "bind",
 			Options:     []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"},
 		})
 	}
+	return binds, nil
+}
+
+// showsNodeRDMADevices says whether a bind of the node's source at dest puts
+// the node's /dev/infiniband at the container's, as a hostPath of the whole
+// /dev mounted at /dev does.
+func showsNodeRDMADevices(source, dest string) bool {
+	rel, err := filepath.Rel(source, nodeRDMADevices)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../") && filepath.Join(dest, rel) == nodeRDMADevices
+}
+
+// under says whether path lies inside dir, not at dir itself.
+func under(path, dir string) bool {
+	return strings.HasPrefix(path, dir+"/")
+}
+
+// devicesOutside returns the devices under the node's /dev/infiniband that
+// lie under none of dests: a privileged container gets them as the node's
+// own files.
+func devicesOutside(devices []RuntimeDevice, dests []string) []string {
+	var outside []string
+	for _, d := range devices {
+		path := filepath.Clean(d.Path)
+		if !under(path, nodeRDMADevices) {
+			continue
+		}
+		if !slices.ContainsFunc(dests, func(dest string) bool { return under(path, dest) }) {
+			outside = append(outside, path)
+		}
+	}
+	return outside
+}
+
+// stagedRDMADeviceDir is the node agent's directory of RDMA device files,
+// or why the node has none to serve.
+func stagedRDMADeviceDir(cfg Config) (string, error) {
+	if source := ibroot.Read(cfg.HostOverlayPath); source != ibroot.NICSlots {
+		return "", fmt.Errorf("this node's RDMA devices come from the %s source, not its NIC slots", source)
+	}
+	dir := filepath.Join(cfg.HostOverlayPath, ibroot.DevRelPath)
+	info, err := os.Stat(dir)
+	if err != nil {
+		return "", fmt.Errorf("this node has no staged RDMA device files: %w", err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("this node has no staged RDMA device files: %s is not a directory", dir)
+	}
+	return dir, nil
+}
+
+// simulatesRDMA says whether the layer has a simulated RDMA device in any
+// RDMA class: the agent links a class entry only once its device is in the
+// layer's devices/, which also lists it under its function's infiniband
+// directory.
+func simulatesRDMA(cfg Config) bool {
+	return slices.ContainsFunc(syslayer.RDMAClasses, func(class string) bool { return layerHas(cfg, class) })
 }
 
 // placeholdersFor asks the node agent for a placeholder under each device

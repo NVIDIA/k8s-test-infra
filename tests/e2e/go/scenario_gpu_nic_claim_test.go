@@ -441,7 +441,9 @@ func runGPUNICPod(ctx context.Context, h *harness.Harness, claim gpuNICClaim) ku
 	return ref
 }
 
-// failedScheduling returns the messages of the pod's FailedScheduling events.
+// failedScheduling returns the messages of the pod's FailedScheduling events,
+// one per line. An empty result doesn't mean the pod schedules: the scheduler
+// may not have tried it yet, so a caller polls for a message, never for none.
 func failedScheduling(ctx context.Context, h *harness.Harness, ref kube.PodRef) (string, error) {
 	return h.Kube.KubectlCombined(ctx, "get", "events", "-n", ref.Namespace,
 		"--field-selector", "involvedObject.kind=Pod,involvedObject.name="+ref.Pod+",reason=FailedScheduling",
