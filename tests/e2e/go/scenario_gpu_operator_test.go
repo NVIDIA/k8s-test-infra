@@ -118,6 +118,11 @@ var _ = Describe("nvml-mock GPU Operator", Label("gpu-operator"), Ordered, Conti
 				snap, err := nvidiasmi.SnapshotFromPod(ctx, h.Kube, ref)
 				Expect(err).NotTo(HaveOccurred(), "read nvidia-smi -q -x in the GPU-requesting pod")
 				Expect(snap.Count()).To(Equal(1), "a pod requesting one GPU must see exactly one, got %v", snap.UUIDs())
+				// One GPU does not prove the profile arrived: when the nvml-mock
+				// library finds no profile it falls back to its built-in default
+				// and still lists one GPU, Mock NVIDIA A100-SXM4-40GB (#947).
+				Expect(snap.ProductNames()).To(Equal([]string{p.DisplayName}),
+					"a pod requesting one GPU must see the node's %s GPU, not the library's built-in default", name)
 
 				gfd := gfdPodRef(ctx, h, node)
 				res, err = h.Kube.ExecSh(ctx, gfd, `test ! -e /opt/nvml-mock`)
