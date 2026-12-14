@@ -592,11 +592,14 @@ it. In `cdi` mode, Stage also withdraws the plugin's CDI spec until Apply
 republishes it, so a container created in between gets raw device nodes from
 the new tree rather than a spec naming nodes a smaller profile removed.
 
-A container created while the agent restages waits for the wave to finish, up
-to one second and never past half of what is left of containerd's
-`plugin_request_timeout`. A port that dranet moves into a pod makes the agent
-restage just as that pod's containers are created, and without the wait that
-pod would be the one left unmocked. containerd's NRI handles one request at a
+A container created while the agent holds the lock waits for it, up to one
+second and never past half of what is left of containerd's
+`plugin_request_timeout`. When dranet moves a port into a pod, just as that
+pod's containers are created, the agent holds the lock while it rewrites the
+live-ports file, and without the wait that pod could be the one left
+unmocked. A Stage wave, after a profile change, holds it longer: about a
+quarter of a second for gb300 in Kind, and seconds on a node short of CPU.
+containerd's NRI handles one request at a
 time per node, so while a container waits, every other container created on
 the node waits behind it. The wait also applies during the agent's first stage
 and its teardown, where each such container waits the whole second. Containers

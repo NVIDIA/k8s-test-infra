@@ -80,15 +80,18 @@ func TestSharedWithinWaitsForStaging(t *testing.T) {
 	exclusive, err := Exclusive(t.Context(), path)
 	require.NoError(t, err)
 
+	// The clock starts before the deadline does, so the elapsed time can't
+	// read shorter than the wait.
+	start := time.Now()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer cancel()
-	start := time.Now()
 	shared, acquired, err := SharedWithin(ctx, path)
 	require.NoError(t, err)
 	require.False(t, acquired, "a wave longer than the wait leaves NRI to fail open")
 	require.Nil(t, shared)
 	require.GreaterOrEqual(t, time.Since(start), 30*time.Millisecond, "gave up before the wait ended")
 
+	start = time.Now()
 	released := make(chan error, 1)
 	go func() {
 		time.Sleep(50 * time.Millisecond)
@@ -98,11 +101,10 @@ func TestSharedWithinWaitsForStaging(t *testing.T) {
 	// hanging the package.
 	ctx, cancel = context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	start = time.Now()
 	shared, acquired, err = SharedWithin(ctx, path)
 	require.NoError(t, err)
 	require.True(t, acquired, "a wave that ends within the wait must hand NRI the lock")
-	require.GreaterOrEqual(t, time.Since(start), 40*time.Millisecond, "took the lock while staging held it")
+	require.GreaterOrEqual(t, time.Since(start), 50*time.Millisecond, "took the lock while staging held it")
 	require.NoError(t, <-released)
 	other, acquired, err := Shared(path)
 	require.NoError(t, err)

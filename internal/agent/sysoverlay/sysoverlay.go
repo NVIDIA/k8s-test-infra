@@ -159,13 +159,15 @@ type Simulator struct {
 	staged   bool
 	timer    *time.Timer
 
-	// work serializes the passes that change the layer: Apply and a retry.
+	// work serializes the passes that change the layer: Apply, a retry and
+	// following the ports.
 	work sync.Mutex
 }
 
 var (
-	_ agent.Simulator = (*Simulator)(nil)
-	_ agent.Applier   = (*Simulator)(nil)
+	_ agent.Simulator         = (*Simulator)(nil)
+	_ agent.Applier           = (*Simulator)(nil)
+	_ agent.LivePortsFollower = (*Simulator)(nil)
 )
 
 // New returns the simulator for h. It fails without a Board.
@@ -261,6 +263,24 @@ func (s *Simulator) Apply(_ context.Context, state *agent.State) error {
 	}
 	s.publish()
 	return nil
+}
+
+// FollowLivePorts serves the layer again, as Apply did, so the ports the
+// live-ports file now lists get their links and those it no longer lists lose
+// them. A node that doesn't serve the layer, or whose last Stage wave failed,
+// keeps it as it is. The agent calls it between reconciles, so no Stage wave
+// changes the rendered tree while it copies it.
+func (s *Simulator) FollowLivePorts(context.Context) {
+	s.work.Lock()
+	defer s.work.Unlock()
+	s.mu.Lock()
+	serving := !s.stopped && s.staged && s.off == ""
+	s.mu.Unlock()
+	if !serving {
+		return
+	}
+	s.serve()
+	s.publish()
 }
 
 // serve keeps the layer and its marker. A node that cannot serve it loses
@@ -424,10 +444,10 @@ func (s *Simulator) render(layer string) (complete bool, err error) {
 
 // linkPorts gives each live port a directory holding its device link, and
 // removes the directories of ports that are gone. It reads the ports file on
-// every Apply, so a reconcile netdev requeues after changing the file links
-// the ports it lists. A port is linked only while its interface exists on the
-// node: the plugin mounts over the kernel's entry for it, and a missing mount
-// point fails the container. A listed port left without a link degrades the
+// every Apply and when it follows the live ports, so a port netdev adds to
+// the file outside a reconcile gets its link. A port is linked only while its
+// interface exists on the node: the plugin mounts over the kernel's entry for
+// it, and a missing mount point fails the container. A listed port left without a link degrades the
 // component and is retried.
 func (s *Simulator) linkPorts(layer string) error {
 	ports, err := liveports.Read(liveports.Path(s.host.Root))

@@ -713,9 +713,9 @@ and NRI a regular container, which orders them:
   disconnects before the agent removes the staged driver tree.
 
 While both run, NRI checks the node agent before each adjustment. A container
-created while the agent restages waits up to a second for it; past that, and
-while the agent is restarting, NRI leaves new containers unmodified; see
-[Failing open](components/nri-plugin.md#failing-open).
+created while the agent holds the staging lock waits up to a second for it;
+past that, and while the agent is restarting, NRI leaves new containers
+unmodified; see [Failing open](components/nri-plugin.md#failing-open).
 
 If a cluster administrator has explicitly disabled the `SidecarContainers`
 feature gate, set `nri.nativeSidecar=false`. That setting, and Kubernetes 1.28,

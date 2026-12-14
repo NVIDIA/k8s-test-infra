@@ -71,3 +71,20 @@ type DaemonStarter interface {
 type Requeuer interface {
 	Requeue() <-chan struct{}
 }
+
+// LivePortsChanger is implemented by a simulator that changes the live-ports
+// file outside a reconcile, as netdev does when a port moves or comes back.
+// Each value on LivePortsChanged has every LivePortsFollower follow the file,
+// without a reconcile: a reconcile restages the whole tree under the
+// exclusive staging lock, and NRI leaves the containers created meanwhile
+// unmodified.
+type LivePortsChanger interface {
+	LivePortsChanged() <-chan struct{}
+}
+
+// LivePortsFollower is implemented by a simulator whose Apply reads the
+// live-ports file. FollowLivePorts redoes that part of Apply. The agent calls
+// it between reconciles, and only once the last Stage wave succeeded.
+type LivePortsFollower interface {
+	FollowLivePorts(ctx context.Context)
+}

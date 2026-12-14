@@ -206,7 +206,7 @@ node_exporter metrics are unchanged, and their GPUs keep their PCI addresses
 | D9 | The node's `lldpd` | 1.0.18 in the agent image, Mokka-owned socket |
 | D10 | Stand-in switch names | A per-port peer field in `State.NICs`; one leaf per plane, shared by all nodes |
 | D11 | Link lifecycle across agent restarts | Ports die with the agent and come back when it starts |
-| D12 | Ports re-created between reconciles | `netdev` requeues; `sys-overlay` reports unlinked ports |
+| D12 | Ports re-created between reconciles | `netdev` tells the agent; `sys-overlay` relinks without a reconcile and reports unlinked ports |
 | | **Delivery to node daemons** | |
 | D13 | Which containers get the simulated surfaces | Opt-in: node daemons with a hostPath `/sys` and a label or selector |
 | D14 | Merging simulated entries into a hostPath `/sys` | Overlay the PCI tree; bind each of the node's own entries back; one overlay per port |
@@ -477,7 +477,8 @@ reconcile, while `sys-overlay` links ports only during Apply.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **`netdev` requeues the agent after it changes the live-ports file, so `sys-overlay` links the port on the next reconcile. `sys-overlay` also reports a listed but unlinked port as `ok: false` and retries** | Uses the agent's existing trigger; no new watcher; the degraded state is visible | A whole reconcile per port change, which is rare |
+| **`netdev` tells the agent after it changes the live-ports file, and the agent has `sys-overlay` link the ports again, between reconciles and without the staging lock. `sys-overlay` also reports a listed but unlinked port as `ok: false` and retries** | No new watcher; NRI keeps deciding while the port moves; the degraded state is visible | A second trigger beside the agent's requeue |
+| `netdev` requeues the agent, so `sys-overlay` links the port on the next reconcile | Uses the agent's existing trigger | A whole restage under the staging lock per port change. A DRA driver moves a port for every claim, while the claiming pod's containers are created, and NRI leaves them unmodified once the restage outlasts its wait |
 | `sys-overlay` watches the ports file | Reacts at once | A second trigger path and a watcher to test |
 | Only report it degraded | Least code | Needs a restart to recover |
 

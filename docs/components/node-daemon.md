@@ -119,6 +119,11 @@ port's physical port `pK`, at switch port `swp<n>`, where `n` is its slot's
 place among the node's NIC slots. Front-end NICs, which serve no GPU, get no
 switch. The file never lists a port whose interface doesn't exist; Go readers
 use `internal/liveports`, whose package documentation says how to read it.
+When a port moves into a pod or comes back, `netdev` rewrites the file and
+`sys-overlay` links the ports it now lists, without a reconcile. A reconcile
+would restage the whole tree under the staging lock, and the NRI plugin
+leaves the containers it decides on meanwhile unmodified, such as those of
+the pod that claimed the port.
 
 The daemon makes the taps through the host's `/dev/net/tun`; on a node
 without it, every port is reported as not created. A port that can't be

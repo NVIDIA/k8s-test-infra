@@ -6,6 +6,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -681,6 +682,92 @@ func TestRequeueRestagesTheLatestState(t *testing.T) {
 
 	sim.requeue <- struct{}{}
 	require.Same(t, state, <-sim.staged)
+
+	cancel()
+	require.NoError(t, <-done)
+}
+
+var (
+	_ Applier           = (*portsSim)(nil)
+	_ LivePortsChanger  = (*portsSim)(nil)
+	_ LivePortsFollower = (*portsSim)(nil)
+)
+
+// portsSim stages, applies and follows the live ports, reporting each.
+type portsSim struct {
+	readySim
+	changed  chan struct{}
+	staged   chan struct{}
+	applied  chan struct{}
+	followed chan struct{}
+	fail     atomic.Bool
+}
+
+func (s *portsSim) Stage(context.Context, *State) error {
+	s.staged <- struct{}{}
+	if s.fail.Load() {
+		return errors.New("stage failed")
+	}
+	return nil
+}
+func (s *portsSim) Apply(context.Context, *State) error { s.applied <- struct{}{}; return nil }
+func (s *portsSim) Revoke(context.Context) error        { return nil }
+func (s *portsSim) LivePortsChanged() <-chan struct{}   { return s.changed }
+func (s *portsSim) FollowLivePorts(context.Context)     { s.followed <- struct{}{} }
+
+// A port that moves changes only what Apply reads, so the agent has the
+// followers follow it without restaging the tree or taking the staging lock,
+// which would leave the containers NRI decides on meanwhile unmodified.
+func TestLivePortsChangeFollowsWithoutRestaging(t *testing.T) {
+	t.Parallel()
+
+	sim := &portsSim{
+		readySim: readySim{name: "ports", ready: true},
+		changed:  make(chan struct{}),
+		staged:   make(chan struct{}, 4),
+		applied:  make(chan struct{}, 4),
+		followed: make(chan struct{}, 4),
+	}
+	lockPath := filepath.Join(t.TempDir(), staginggate.FileName)
+	updates := make(chan Update, 2)
+	a := New(Config{
+		Simulators:      []Simulator{sim},
+		Source:          &chanSource{ch: updates},
+		Log:             zap.NewNop(),
+		StagingLockPath: lockPath,
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+
+	updates <- Update{State: &State{Generation: 1}}
+	<-sim.staged
+	<-sim.applied
+
+	// NRI holds its side of the lock while it decides; the agent's exclusive
+	// side would wait for it.
+	lock, err := staginggate.Exclusive(ctx, lockPath)
+	require.NoError(t, err)
+	sim.changed <- struct{}{}
+	select {
+	case <-sim.followed:
+	case <-ctx.Done():
+		t.Fatal("the followers did not follow the live ports")
+	}
+	require.NoError(t, lock.Close())
+	require.Empty(t, sim.staged, "a port move restaged the tree")
+	require.Empty(t, sim.applied, "a port move ran the whole Apply wave")
+
+	// After a failed Stage wave the rendered tree may be half written; the
+	// next successful reconcile's Apply reads the file.
+	sim.fail.Store(true)
+	updates <- Update{State: &State{Generation: 2}}
+	<-sim.staged
+	require.Eventually(t, func() bool { return !a.staged.Load() }, time.Second, time.Millisecond)
+	sim.changed <- struct{}{}
+	require.Never(t, func() bool { return len(sim.followed) != 0 }, 50*time.Millisecond, time.Millisecond,
+		"followed the ports over a failed Stage wave")
 
 	cancel()
 	require.NoError(t, <-done)

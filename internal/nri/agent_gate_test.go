@@ -157,16 +157,16 @@ func TestContainerWaitsForAShortStagingWave(t *testing.T) {
 
 	wave, err := staginggate.Exclusive(t.Context(), lockPath)
 	require.NoError(t, err)
+	start := time.Now()
 	released := make(chan error, 1)
 	go func() {
 		time.Sleep(50 * time.Millisecond)
 		released <- wave.Close()
 	}()
-	start := time.Now()
 	adjustment, _, err := plugin.CreateContainer(t.Context(), pod, container)
 	require.NoError(t, err)
 	require.NotNil(t, adjustment, "a container created during a short wave must be adjusted once it ends")
-	require.GreaterOrEqual(t, time.Since(start), 40*time.Millisecond, "decided while the wave held the lock")
+	require.GreaterOrEqual(t, time.Since(start), 50*time.Millisecond, "decided while the wave held the lock")
 	require.NoError(t, <-released)
 	gateSkips := func() *observer.ObservedLogs {
 		return logs.FilterMessage("node agent tree unavailable; leaving container unmodified")

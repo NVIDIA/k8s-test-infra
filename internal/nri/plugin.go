@@ -103,11 +103,12 @@ func (p *Plugin) injectionReadiness() health.Probe {
 // this much extra latency per container while the agent is frozen.
 const agentCheckTimeout = 500 * time.Millisecond
 
-// stagingWait bounds how long a container decision waits for a staging wave
-// to finish. The agent restages the whole tree when a port moves into a pod,
-// as dranet does while it creates the pod's containers; on gb300 in Kind the
-// wave holds the lock for about a quarter of a second. Without a wait, the pod
-// that took the port is the one left unmocked.
+// stagingWait bounds how long a container decision waits for the node agent
+// to release the staging lock. When a port moves into a pod, as dranet does
+// while it creates the pod's containers, the agent holds the lock while it
+// rewrites the live-ports file; without a wait, the pod that took the port
+// can be the one left unmocked. A Stage wave holds it longer: about a quarter
+// of a second for gb300 in Kind, and seconds on a node short of CPU.
 //
 // containerd's NRI handles one request at a time per node, so while a
 // decision waits, every other container created on the node waits behind it.

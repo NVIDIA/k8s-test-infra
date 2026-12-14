@@ -258,9 +258,8 @@ func TestLinksAPortWhoseInterfaceComesBackLater(t *testing.T) {
 	require.Equal(t, "../../../"+nicPath1, link)
 }
 
-// Every Apply reads the ports file again, so the reconcile netdev requeues
-// after it changes the file links a port the file did not list before, and
-// unlinks one it no longer lists.
+// Every Apply reads the ports file again, so a reconcile links a port the
+// file did not list before, and unlinks one it no longer lists.
 func TestEachApplyFollowsThePortsFile(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -284,6 +283,53 @@ func TestEachApplyFollowsThePortsFile(t *testing.T) {
 	require.NoDirExists(t, f.layer(filepath.Join(syslayer.NetRelPath, added)))
 	require.DirExists(t, f.layer(syslayer.NetRelPath), "the directory stays: running consumers have it as a lower layer")
 	require.Equal(t, health.OK(), component(sim))
+}
+
+// netdev changes the ports file outside a reconcile when a port moves or
+// comes back. Following the file links a port it now lists and unlinks one it
+// no longer lists, with no Apply; after a Stage wave the agent didn't apply,
+// following it changes nothing.
+func TestFollowsTheLivePortsWithoutAnApply(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	const added = "enp3s0f1np1"
+	f.lookup(nicBDF1, nicPath1)
+	f.render(filepath.Join(nicPath1, "vendor"), "0x15b3\n")
+	f.netdev(nicPath1, "enp3s0f1np1")
+	f.iface(added)
+	f.ports(port("enp3s0f0np0", nicBDF))
+	sim := f.simulator(true)
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	require.NoDirExists(t, f.layer(filepath.Join(syslayer.NetRelPath, added)))
+
+	f.ports(port("enp3s0f0np0", nicBDF), port(added, nicBDF1))
+	sim.FollowLivePorts(t.Context())
+	require.FileExists(t, f.layer(filepath.Join(syslayer.NetRelPath, added, syslayer.DeviceLinkName, "vendor")))
+
+	f.ports(port(added, nicBDF1))
+	sim.FollowLivePorts(t.Context())
+	require.NoDirExists(t, f.layer(filepath.Join(syslayer.NetRelPath, "enp3s0f0np0")), "a port gone from the file loses its link")
+	require.Equal(t, health.OK(), component(sim))
+
+	require.NoError(t, sim.Stage(t.Context(), nicNode()), "a wave the agent never applies")
+	f.ports(port("enp3s0f0np0", nicBDF), port(added, nicBDF1))
+	sim.FollowLivePorts(t.Context())
+	require.NoDirExists(t, f.layer(filepath.Join(syslayer.NetRelPath, "enp3s0f0np0")), "the rendered tree may be half written")
+}
+
+// A node that doesn't serve the layer keeps it empty when the ports change.
+func TestFollowingTheLivePortsKeepsAWithdrawnLayerEmpty(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.ports(port("enp3s0f0np0", nicBDF))
+	sim := f.simulator(false)
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	before := component(sim)
+
+	sim.FollowLivePorts(t.Context())
+	require.NoFileExists(t, syslayer.ReadyPath(f.host.Root))
+	require.NoDirExists(t, f.layer(filepath.Join(syslayer.NetRelPath, "enp3s0f0np0")))
+	require.Equal(t, before, component(sim))
 }
 
 // Each simulated port's class link leads into its function's net/<port>, as
