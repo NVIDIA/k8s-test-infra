@@ -493,6 +493,23 @@ func TestStagePCIShim_StagesEverySoname(t *testing.T) {
 	}
 }
 
+// An unpacked release keeps the image layout under its payload root, so the
+// shim is staged from there rather than from the host's /usr/local/lib.
+func TestStagePCIShimFromPayloadRoot(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	h.Payload = t.TempDir()
+	shim := filepath.Join(h.Payload, "usr/local/lib/libmockfs.so.1")
+	require.NoError(t, os.MkdirAll(filepath.Dir(shim), 0o755))
+	require.NoError(t, os.WriteFile(shim, []byte("payload shim"), 0o755))
+
+	require.NoError(t, stagePCIShim(h))
+
+	data, err := os.ReadFile(h.RootPath("driver/usr/local/lib/libmockfs.so.1"))
+	require.NoError(t, err)
+	require.Equal(t, "payload shim", string(data))
+}
+
 func TestBuildIdentities_ForwardsVGPUGuest(t *testing.T) {
 	t.Parallel()
 	ids := buildIdentities(&agent.State{Devices: []agent.DeviceSpec{
