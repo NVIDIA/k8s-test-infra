@@ -112,6 +112,12 @@ func startCommand() *cli.Command {
 				Sources: cli.EnvVars("MOKKA_AGENT_HOST_ROOT"),
 			},
 			&cli.StringFlag{
+				Name:    "payload-root",
+				Value:   "/",
+				Sources: cli.EnvVars("MOKKA_AGENT_PAYLOAD_ROOT"),
+				Usage:   "absolute directory holding the image layout the mock libraries, nvidia-smi and shims are staged from: / in the node agent's image, or where a release tarball is unpacked",
+			},
+			&cli.StringFlag{
 				Name:    "health-addr",
 				Value:   ":9090",
 				Sources: cli.EnvVars("MOKKA_AGENT_HEALTH_ADDR"),
@@ -297,9 +303,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 
 	healthSrv := health.NewServer(cmd.String("health-addr"), shutdownTimeout)
 
-	h := host.New(cmd.String("host-root"))
-
-	criOpts, err := criOptions(cmd)
+	h, criOpts, err := hostAndCRIOptions(cmd)
 	if err != nil {
 		return err
 	}
@@ -313,6 +317,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		zap.String("config", configPath),
 		zap.String("topology", cmd.String("topology")),
 		zap.String("host_root", cmd.String("host-root")),
+		zap.String("payload_root", h.Payload),
 		zap.String("health_addr", cmd.String("health-addr")),
 		zap.String("ib_mode", string(ibMode)),
 		zap.Bool("ib_fabric", cmd.Bool("ib-fabric")),
@@ -398,6 +403,37 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		return nil
 	})
 	return g.Wait()
+}
+
+// hostAndCRIOptions returns the host the simulators write to and the cri
+// simulator's options. Both come from the command line alone, so start fails on
+// a flag either rejects before the agent changes anything on the node.
+func hostAndCRIOptions(cmd *cli.Command) (*host.Host, crisim.Options, error) {
+	h, err := newHost(cmd)
+	if err != nil {
+		return nil, crisim.Options{}, err
+	}
+
+	criOpts, err := criOptions(cmd, h)
+	if err != nil {
+		return nil, crisim.Options{}, err
+	}
+
+	return h, criOpts, nil
+}
+
+// newHost returns the host the simulators write to under --host-root, staging
+// from the image layout under --payload-root.
+func newHost(cmd *cli.Command) (*host.Host, error) {
+	payload := cmd.String("payload-root")
+	if !filepath.IsAbs(payload) {
+		return nil, fmt.Errorf("--payload-root must be absolute, got %q", payload)
+	}
+
+	h := host.New(cmd.String("host-root"))
+	h.Payload = payload
+
+	return h, nil
 }
 
 // nodeEnrichers is the agent's enricher chain. PCI domains move first: it
@@ -540,8 +576,8 @@ func failOpenSurfaces(h *host.Host, board *health.Board, opts surfaceOptions) ([
 
 // criOptions builds the cri simulator's options: without --container-runtime
 // it only publishes the CDI specs and leaves the container runtime alone.
-func criOptions(cmd *cli.Command) (crisim.Options, error) {
-	name, opts, err := runtimeOptions(cmd)
+func criOptions(cmd *cli.Command, h *host.Host) (crisim.Options, error) {
+	name, opts, err := runtimeOptions(cmd, h)
 	if err != nil || name == "" {
 		return crisim.Options{}, err
 	}
@@ -551,12 +587,12 @@ func criOptions(cmd *cli.Command) (crisim.Options, error) {
 		return crisim.Options{}, err
 	}
 
-	return crisim.Options{Runtime: rt, ToolkitSource: cri.DefaultToolkitSource}, nil
+	return crisim.Options{Runtime: rt, ToolkitSource: h.PayloadPath(cri.DefaultToolkitSource)}, nil
 }
 
 // runtimeOptions reads the container runtime flags: the runtime's name, empty
 // when the setup is off, and what every Runtime shares.
-func runtimeOptions(cmd *cli.Command) (string, cri.RuntimeOptions, error) {
+func runtimeOptions(cmd *cli.Command, h *host.Host) (string, cri.RuntimeOptions, error) {
 	name := cmd.String("container-runtime")
 	if name == "" {
 		return "", cri.RuntimeOptions{}, nil
@@ -583,7 +619,7 @@ func runtimeOptions(cmd *cli.Command) (string, cri.RuntimeOptions, error) {
 	}
 
 	return name, cri.RuntimeOptions{
-		NvidiaCTK:   filepath.Join(cri.DefaultToolkitSource, "nvidia-ctk"),
+		NvidiaCTK:   filepath.Join(h.PayloadPath(cri.DefaultToolkitSource), "nvidia-ctk"),
 		Chroot:      cri.Chroot{Root: cmd.String("host-fs")},
 		ConfigPath:  cmd.String("container-runtime-config"),
 		ConfigDir:   cmd.String("container-runtime-config-dir"),
