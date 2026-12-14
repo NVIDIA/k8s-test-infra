@@ -347,9 +347,8 @@ spec:
             - name: MOCK_NVML_KMSG
               value: {{ ternary "/dev/kmsg" "" .Values.nodeAgent.kernelLog.enabled | quote }}
             {{- if $identityDerive }}
-            # One switch for both readers of the profile: the node agent derives
-            # the config it stages for workloads, and the mock library derives
-            # the same identities for nvidia-smi run in this pod.
+            # The node agent derives the config it stages, which every NVML reader
+            # on the node loads, nvidia-smi in this pod included.
             - name: MOKKA_IDENTITY_DERIVE
               value: {{ $identityDerive | quote }}
             {{- end }}

@@ -308,22 +308,24 @@ identity:
 | `platform.tray_index`, `platform.slot_number` | the node's position in its domain. The slot keeps the profile's slot-minus-tray offset, so the node at the profile's own tray reports the profile's own slot |
 
 The result depends only on the node name, the profile and the topology, so it is
-the same after a restart. A node no `topology.domains` entry lists keeps the
-profile's chassis, tray and slot, as does any node past the 18th of a domain.
-Only the fields in the table are derived: a per-device `pdi` or a hex
-`platform.gpu_fabric_guid` stays the same on every node. GPUs a profile does not
-list under `devices` keep the base mock's UUID. Slots are
-unique but approximate: a real rack numbers the switch trays between compute trays,
-and a tray on the other side of them is off by that gap.
+the same after a restart. A device entry that sets its own `platform` chassis,
+tray or slot is placed the same way. A node no `topology.domains` entry lists
+keeps the profile's chassis, tray and slot, as does any node past the 18th of a
+domain. Only the fields in the table are derived: a per-device `pdi` or a hex
+`platform.gpu_fabric_guid` stays the same on every node, and so does a GPU the
+profile does not list under `devices`, which keeps the base mock's UUID. Slots
+are unique but approximate: a real rack numbers the switch trays between compute
+trays, and a tray on the other side of them is off by that gap.
 
-The node agent derives the config it stages for workloads, and the NVML library
-derives the same values for `nvidia-smi` run in the node pod. The default, empty,
+The node agent derives the config it stages, and every NVML reader on the node
+loads that file, `nvidia-smi` in the node pod included. The default, empty,
 leaves the profile's values untouched.
 
-Both write the node's name to `system.identity_node` in the config they produce,
-and a config that carries it is not derived again. Do not set it in a profile:
-the key only marks a config as already derived, and a config that names one node
-is refused on another.
+This is for nodes the [control plane](control-plane.md) does not manage. Once a
+node bound to a rack takes its GPU identities from the rack
+([MEP-0001](../enhancements/meps/0001-mokka-control-plane/README.md)), the rack is
+the source of truth for that node, and `identity.derive` applies only to nodes no
+rack binds.
 
 ### Power
 

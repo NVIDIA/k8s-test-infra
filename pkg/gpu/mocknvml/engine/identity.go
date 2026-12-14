@@ -4,14 +4,11 @@
 package engine
 
 import (
-	"crypto/sha1" // UUIDv5 is defined in terms of SHA-1; this is not a security boundary.
 	"encoding/binary"
 	"errors"
-	"fmt"
-	"os"
 	"strings"
 
-	"sigs.k8s.io/yaml"
+	"github.com/NVIDIA/k8s-test-infra/internal/identity"
 )
 
 // IdentityDeriveNode makes every identity a profile hard-codes unique to the
@@ -20,10 +17,9 @@ import (
 // which is what a cluster of one node, or one release per node, wants.
 const IdentityDeriveNode = "node"
 
-// EnvIdentityDerive selects the derivation, for the node agent and the engine
-// alike: the agent stages the config workloads read, and the engine derives the
-// same values for a process that reads the chart's profile directly, such as
-// nvidia-smi run in the node pod.
+// EnvIdentityDerive is the environment variable the node agent reads for its
+// --identity-derive flag. The agent derives the config it stages, which every
+// NVML reader on the node loads, so the library itself never derives.
 const EnvIdentityDerive = "MOKKA_IDENTITY_DERIVE"
 
 const (
@@ -37,16 +33,10 @@ const (
 	serialDigits = 9
 )
 
-// identityNamespace is a fixed UUIDv5 namespace for node-derived identities.
-// Changing it renames every derived identity, so it only changes with a new
-// scheme.
-const identityNamespace = "\x6d\x6f\x6b\x6b\x61\x2d\x6e\x6f\x64\x65\x2d\x69\x64\x30\x30\x31"
-
 // ApplyNodeIdentity rewrites the identities cfg hard-codes so that no two nodes
 // running the same profile report the same one. It is a pure function of the
-// node name, the profile and the topology, so every process that loads the
-// profile, the node agent and the engine alike, derives the same values without
-// coordinating, and a restart changes nothing.
+// node name, the profile and the topology, so a restart or a second agent
+// derives the same values and nothing needs coordinating.
 //
 // topo is optional. A node the topology places in a domain also gets the
 // domain's chassis serial and a tray and slot from its position in the domain;
@@ -56,16 +46,6 @@ func ApplyNodeIdentity(cfg *YAMLConfig, nodeName string, topo *TopologyDocument)
 	if nodeName == "" {
 		return errors.New("deriving node identity needs the node name (NODE_NAME)")
 	}
-	switch cfg.System.IdentityNode {
-	case nodeName:
-		return nil
-	case "":
-	default:
-		return fmt.Errorf("config already carries the identities of node %q, and cannot be derived again for %q",
-			cfg.System.IdentityNode, nodeName)
-	}
-	cfg.System.IdentityNode = nodeName
-
 	for i := range cfg.Devices {
 		dev := &cfg.Devices[i]
 		if dev.UUID != "" {
@@ -84,36 +64,65 @@ func ApplyNodeIdentity(cfg *YAMLConfig, nodeName string, topo *TopologyDocument)
 }
 
 // applyPlatformPosition places the node in its rack: one chassis per topology
-// domain, one tray per node of the domain.
+// domain, one tray per node of the domain. A device entry that sets its own
+// platform fields replaces the default for that field, so those are placed too.
 func applyPlatformPosition(cfg *YAMLConfig, nodeName string, topo *TopologyDocument) {
-	platform := cfg.DeviceDefaults.Platform
-	if topo == nil || platform == nil {
+	if topo == nil {
 		return
 	}
 	domain, position, ok := topo.PositionOf(nodeName)
 	if !ok {
 		return
 	}
-	if platform.ChassisSerialNumber != "" {
-		platform.ChassisSerialNumber = derivedSerial(domain.UUID, platform.ChassisSerialNumber)
-	}
-	if platform.TrayIndex == 0 && platform.SlotNumber == 0 {
-		return
+	defaults := cfg.DeviceDefaults.Platform
+	var defaultTray, defaultSlot uint8
+	if defaults != nil {
+		defaultTray, defaultSlot = defaults.TrayIndex, defaults.SlotNumber
 	}
 	if position > nvl72ComputeTrays {
 		warnLog("[CONFIG] identity: node %s is node %d of domain %q, past the %d compute trays of a rack; keeping the profile's slot and tray\n",
 			nodeName, position, domain.Name, nvl72ComputeTrays)
+	}
+
+	if defaults != nil {
+		placeInRack(defaults, defaultTray, defaultSlot, domain, position)
+	}
+	for i := range cfg.Devices {
+		if p := cfg.Devices[i].Platform; p != nil {
+			// The device's tray and slot count against the defaults it leaves unset.
+			tray, slot := defaultTray, defaultSlot
+			if p.TrayIndex != 0 {
+				tray = p.TrayIndex
+			}
+			if p.SlotNumber != 0 {
+				slot = p.SlotNumber
+			}
+			placeInRack(p, tray, slot, domain, position)
+		}
+	}
+}
+
+// placeInRack rewrites the rack fields p sets. The slot keeps the offset from
+// the tray the profile was captured with (tray, slot). Slots count the switch
+// trays that sit between compute trays, and that gap differs between racks (the
+// captured VR NVL72 tray 3 is in slot 4, the GB200 profile's tray 11 in slot
+// 21), so the offset is data rather than a layout this code could get wrong.
+// Slots stay unique and the node at the captured tray reports exactly the
+// captured slot; trays on the other side of the switch trays are off by the gap.
+func placeInRack(p *PlatformConfig, tray, slot uint8, domain TopologyDomain, position int) {
+	if p.ChassisSerialNumber != "" {
+		p.ChassisSerialNumber = derivedSerial(domain.UUID, p.ChassisSerialNumber)
+	}
+	if position > nvl72ComputeTrays {
 		return
 	}
-	// The slot keeps the offset the profile was captured with. Slots count the
-	// switch trays that sit between compute trays, and that gap differs between
-	// racks (the captured VR NVL72 tray 3 is in slot 4, the GB200 profile's tray
-	// 11 in slot 21), so the offset is data rather than a layout this code could
-	// get wrong. Slots stay unique and the node at the captured tray reports
-	// exactly the captured slot; trays below the switch trays are off by the gap.
-	offset := int(platform.SlotNumber) - int(platform.TrayIndex)
-	platform.SlotNumber = uint8(max(position+offset, 1)) //nolint:gosec // position <= 18, offset is a uint8 difference
-	platform.TrayIndex = uint8(position)
+	offset := int(slot) - int(tray)
+	if p.SlotNumber != 0 {
+		p.SlotNumber = uint8(max(position+offset, 1)) //nolint:gosec // position <= 18, offset is a uint8 difference
+	}
+	if p.TrayIndex != 0 {
+		p.TrayIndex = uint8(position) //nolint:gosec // position <= 18
+	}
 }
 
 // PositionOf returns the domain holding node and its 1-based position among
@@ -133,18 +142,15 @@ func (t *TopologyDocument) PositionOf(node string) (TopologyDomain, int, bool) {
 	return TopologyDomain{}, 0, false
 }
 
-// derivedUUID keeps the GPU-prefixed UUID shape NVML reports. The original is
-// part of the hashed name, so the GPUs of one node stay distinct from each
-// other and two profiles on one node do not collide.
+// derivedUUID keeps the prefixed UUID shape NVML reports. The original is part
+// of the name, so the GPUs of one node stay distinct from each other and two
+// profiles on one node do not collide.
 func derivedUUID(nodeName, original string) string {
 	prefix, _, found := strings.Cut(original, "-")
 	if !found {
 		prefix = "GPU"
 	}
-	id := identityHash("uuid", nodeName, original)
-	return fmt.Sprintf("%s-%08x-%04x-%04x-%04x-%012x", prefix,
-		binary.BigEndian.Uint32(id[0:4]), binary.BigEndian.Uint16(id[4:6]),
-		binary.BigEndian.Uint16(id[6:8]), binary.BigEndian.Uint16(id[8:10]), id[10:16])
+	return prefix + "-" + identity.New("gpu-uuid").String(nodeName).String(original).UUID()
 }
 
 // derivedSerial replaces the last digits of original. Boards that share a
@@ -152,7 +158,7 @@ func derivedUUID(nodeName, original string) string {
 // share one afterwards, because the original is the only varying input.
 func derivedSerial(scope, original string) string {
 	keep := max(len(original)-serialDigits, 0)
-	sum := identityHash("serial", scope, original)
+	sum := identity.New("gpu-serial").String(scope).String(original).Sum()
 	value := binary.BigEndian.Uint64(sum[:8])
 	tail := make([]byte, len(original)-keep)
 	for i := len(tail) - 1; i >= 0; i-- {
@@ -160,50 +166,4 @@ func derivedSerial(scope, original string) string {
 		value /= 10
 	}
 	return original[:keep] + string(tail)
-}
-
-func identityHash(kind, scope, original string) [16]byte {
-	h := sha1.New()
-	_, _ = h.Write([]byte(identityNamespace)) // hash.Hash.Write never returns an error
-	for _, part := range []string{kind, scope, original} {
-		var n [4]byte
-		binary.BigEndian.PutUint32(n[:], uint32(len(part)))
-		_, _ = h.Write(n[:])
-		_, _ = h.Write([]byte(part))
-	}
-	var id [16]byte
-	copy(id[:], h.Sum(nil))
-	return id
-}
-
-// applyIdentityOverlay derives the node's identities when MOKKA_IDENTITY_DERIVE
-// asks for it. It mirrors applyTopologyOverlay: the node comes from NODE_NAME
-// and the rack from the same topology document. A failure is logged and leaves
-// the profile's identities in place, because a process that cannot name its
-// node should still report GPUs.
-func applyIdentityOverlay(yamlConfig *YAMLConfig, configPath string) {
-	switch mode := os.Getenv(EnvIdentityDerive); mode {
-	case "":
-		return
-	case IdentityDeriveNode:
-	default:
-		warnLog("[CONFIG] %s=%q is not %q; keeping the profile's identities\n", EnvIdentityDerive, mode, IdentityDeriveNode)
-		return
-	}
-
-	var topo *TopologyDocument
-	if path := topologyPath(configPath); path != "" {
-		data, err := os.ReadFile(path)
-		if err == nil {
-			topo = &TopologyDocument{}
-			err = yaml.Unmarshal(data, topo)
-		}
-		if err != nil {
-			warnLog("[CONFIG] identity: cannot use topology %s, deriving without a rack position: %v\n", path, err)
-			topo = nil
-		}
-	}
-	if err := ApplyNodeIdentity(yamlConfig, os.Getenv("NODE_NAME"), topo); err != nil {
-		warnLog("[CONFIG] identity: %v; keeping the profile's identities\n", err)
-	}
 }

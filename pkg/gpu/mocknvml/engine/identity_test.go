@@ -8,7 +8,6 @@ import (
 	"os"
 	"testing"
 
-	"github.com/NVIDIA/go-nvml/pkg/nvml"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
 )
@@ -147,83 +146,44 @@ func TestDerivedSerial_ShortSerialKeepsLength(t *testing.T) {
 	require.Regexp(t, `^1234[0-9]{9}$`, derivedSerial("n", "1234567890123"))
 }
 
-func TestApplyNodeIdentity_AppliesOnce(t *testing.T) {
+func TestApplyNodeIdentity_UUIDIsAUUIDv5(t *testing.T) {
 	t.Parallel()
 
 	cfg := loadProfile(t, "h100")
 	require.NoError(t, ApplyNodeIdentity(cfg, "worker-1", nil))
-	derived := cfg.Devices[0].UUID
-
-	// The agent stages a derived config, which the engine may load again.
-	require.NoError(t, ApplyNodeIdentity(cfg, "worker-1", nil))
-	require.Equal(t, derived, cfg.Devices[0].UUID)
-
-	require.Error(t, ApplyNodeIdentity(cfg, "worker-2", nil))
+	// Version 5 in the third group, RFC 4122 variant in the fourth.
+	require.Regexp(t, `^GPU-[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`, cfg.Devices[0].UUID)
 }
 
-func TestApplyIdentityOverlay(t *testing.T) { //nolint:paralleltest // sets process environment
-	path := "../../../../deployments/nvml-mock/helm/nvml-mock/profiles/h100.yaml"
-	load := func() *YAMLConfig {
-		cfg := loadProfile(t, "h100")
-		applyIdentityOverlay(cfg, path)
+func TestApplyNodeIdentity_PerDeviceRackFields(t *testing.T) {
+	t.Parallel()
+
+	topo := &TopologyDocument{Domains: []TopologyDomain{{
+		UUID: "d", Cliques: []TopologyClique{{Nodes: []string{"a", "b", "c"}}},
+	}}}
+	// A custom profile that locates each GPU in its devices entry: those
+	// fields replace the defaults when the config is merged, so they move too.
+	derive := func(node string) *YAMLConfig {
+		cfg := &YAMLConfig{
+			DeviceDefaults: DeviceConfig{Platform: &PlatformConfig{ChassisSerialNumber: "1822725100200", SlotNumber: 21, TrayIndex: 11}},
+			Devices: []DeviceOverride{
+				{Index: 0, DeviceConfig: DeviceConfig{Platform: &PlatformConfig{ModuleID: 1}}},
+				{Index: 1, DeviceConfig: DeviceConfig{Platform: &PlatformConfig{ChassisSerialNumber: "9999999999999", SlotNumber: 25, TrayIndex: 15}}},
+			},
+		}
+		require.NoError(t, ApplyNodeIdentity(cfg, node, topo))
 		return cfg
 	}
-	orig := loadProfile(t, "h100")
 
-	t.Setenv("NODE_NAME", "worker-1")
-	require.Equal(t, orig.Devices[0].UUID, load().Devices[0].UUID, "off by default")
-
-	t.Setenv(EnvIdentityDerive, IdentityDeriveNode)
-	one := load().Devices[0].UUID
-	require.NotEqual(t, orig.Devices[0].UUID, one)
-
-	t.Setenv("NODE_NAME", "worker-2")
-	require.NotEqual(t, one, load().Devices[0].UUID)
-
-	t.Setenv("NODE_NAME", "")
-	require.Equal(t, orig.Devices[0].UUID, load().Devices[0].UUID, "no node name keeps the profile's")
-
-	t.Setenv(EnvIdentityDerive, "random")
-	t.Setenv("NODE_NAME", "worker-1")
-	require.Equal(t, orig.Devices[0].UUID, load().Devices[0].UUID, "unknown mode keeps the profile's")
-}
-
-// TestIdentityDerive_ReportedThroughNVML follows the derivation to what a
-// consumer reads: nvmlDeviceGetUUID and nvmlDeviceGetSerial, on two nodes
-// loading one profile.
-func TestIdentityDerive_ReportedThroughNVML(t *testing.T) { //nolint:paralleltest // sets process environment
-	profile := "../../../../deployments/nvml-mock/helm/nvml-mock/profiles/h100.yaml"
-	t.Setenv("MOCK_NVML_CONFIG", profile)
-	t.Setenv(EnvIdentityDerive, IdentityDeriveNode)
-
-	report := func(node string) (uuids, serials []string) {
-		t.Setenv("NODE_NAME", node)
-		ClearConfigCache()
-		t.Cleanup(ClearConfigCache)
-		e := NewEngine(nil)
-		require.Equal(t, nvml.SUCCESS, e.Init())
-		defer func() { require.Equal(t, nvml.SUCCESS, e.Shutdown()) }()
-		count, ret := e.DeviceGetCount()
-		require.Equal(t, nvml.SUCCESS, ret)
-		for i := range count {
-			dev := e.server.configurableDevices[i]
-			uuid, ret := dev.GetUUID()
-			require.Equal(t, nvml.SUCCESS, ret)
-			serial, ret := dev.GetSerial()
-			require.Equal(t, nvml.SUCCESS, ret)
-			uuids, serials = append(uuids, uuid), append(serials, serial)
-		}
-		return uuids, serials
-	}
-
-	u1, s1 := report("worker-1")
-	u2, s2 := report("worker-2")
-	require.NotEmpty(t, u1)
-	require.Len(t, u2, len(u1))
-	for i := range u1 {
-		require.NotEqual(t, u1[i], u2[i])
-		require.NotEqual(t, s1[i], s2[i])
-	}
-	again, _ := report("worker-1")
-	require.Equal(t, u1, again, "the same node always reports the same GPUs")
+	a, c := derive("a"), derive("c")
+	require.NotEqual(t, "9999999999999", a.Devices[1].Platform.ChassisSerialNumber)
+	require.Equal(t, a.Devices[1].Platform.ChassisSerialNumber, c.Devices[1].Platform.ChassisSerialNumber, "one rack, one chassis")
+	require.EqualValues(t, 1, a.Devices[1].Platform.TrayIndex)
+	require.EqualValues(t, 3, c.Devices[1].Platform.TrayIndex)
+	require.EqualValues(t, 11, a.Devices[1].Platform.SlotNumber, "the device keeps its own slot-minus-tray offset of 10")
+	require.EqualValues(t, 13, c.Devices[1].Platform.SlotNumber)
+	// A device that sets none of these fields is left to the defaults.
+	require.Zero(t, c.Devices[0].Platform.SlotNumber)
+	require.Zero(t, c.Devices[0].Platform.TrayIndex)
+	require.EqualValues(t, 3, c.DeviceDefaults.Platform.TrayIndex)
 }
