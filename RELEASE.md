@@ -76,8 +76,9 @@ The steps, in order:
    [GitHub release](https://github.com/NVIDIA/k8s-test-infra/releases) is then
    created from that section, with the digest of every image and chart, the
    `helm` install command and a `cosign verify` command, and marked as the
-   latest release. A GitHub release carries release notes only; it has no
-   attached files.
+   latest release. Publishing it starts the `Release Assets` workflow, which
+   attaches the files listed under [Release assets](#release-assets); the
+   maintainer checks that run and the attached files.
 7. **After the release.** For a Y release, a pull request moves both charts'
    `version` and `appVersion` to the next minor's `-dev` version (`0.9.0-dev`
    after `v0.8.0`), so that what `main` publishes sorts after the release. The
@@ -133,6 +134,28 @@ names the workflow that published it at the release tag.
 development images and `-dev` charts; those are not releases. Releases up to
 `v0.8.0` predate the KWOK image and do not include it.
 
+### Release assets
+
+Publishing a GitHub release starts the `Release Assets` workflow
+([`release-assets.yaml`](.github/workflows/release-assets.yaml)). It builds
+nothing: [`hack/release-assets.sh`](hack/release-assets.sh) takes the SPDX SBOM
+of each image from the attestation its publish workflow signed at the release
+tag, after `cosign` verifies that signature. The workflow then attaches these
+files to the release:
+
+| File | Content |
+|---|---|
+| `nvml-mock-X.Y.Z.sbom.spdx.json` | SBOM of the nvml-mock multi-arch image |
+| `mokka-control-plane-X.Y.Z-linux-<arch>.sbom.spdx.json` | SBOM of each control plane platform image, `amd64` and `arm64` |
+| `mokka-kwok-X.Y.Z.sbom.spdx.json` | SBOM of the KWOK multi-arch image, for releases that publish it |
+| `checksums.txt` | SHA-256 of each SBOM file |
+| `provenance.intoto.jsonl` | Signed SLSA build provenance for the SBOMs and `checksums.txt` |
+
+If an image the tag publishes is missing or its attestation does not verify,
+the run fails and attaches nothing, so a release never carries a partial set.
+Releases published before the workflow existed, `v0.9.0` and earlier, have no
+assets until a maintainer runs it for them from `main`.
+
 ## Verifying a release
 
 The GitHub release lists the digest of each image and chart it shipped. Check
@@ -165,6 +188,21 @@ the multi-arch image. List the platform digests with
 `docker buildx imagetools inspect ghcr.io/nvidia/mokka-control-plane:${VERSION}`
 and verify `ghcr.io/nvidia/mokka-control-plane@<platform digest>`.
 
+To check the [release assets](#release-assets), download them, check each SBOM
+against `checksums.txt`, and verify the provenance that the `Release Assets`
+workflow signed for `checksums.txt`:
+
+```bash
+gh release download "v${VERSION}" --repo NVIDIA/k8s-test-infra --dir "mokka-v${VERSION}"
+cd "mokka-v${VERSION}"
+sha256sum -c checksums.txt
+gh attestation verify checksums.txt --repo NVIDIA/k8s-test-infra \
+  --signer-workflow NVIDIA/k8s-test-infra/.github/workflows/release-assets.yaml
+```
+
+On macOS, use `shasum -a 256 -c checksums.txt`. The same `gh attestation verify`
+command checks any single SBOM file.
+
 ### Verification by maintainers
 
 `make verify-release RELEASE_VERSION=X.Y.Z` runs the checks above and more for
@@ -172,7 +210,11 @@ a published release. It checks that the publish runs for the tag succeeded, that
 the nvml-mock and control plane images list both platforms, that their `X.Y` tags
 and `nvml-mock:latest` carry the release digest, that both charts have the
 release's `version` and `appVersion`, and every signature and SBOM attestation
-of those images and charts. It prints one `ok:` or `FAIL:` line per check and
+of those images and charts. When the tag's tree has `mokka-kwok-publish.yaml`,
+it also checks that workflow's publish run and that `mokka-kwok:X.Y.Z` lists
+both platforms, and verifies its signature and SBOM attestation. It reads the
+tag's workflow list from GitHub, so `v0.8.0` and earlier, which publish no KWOK
+image, skip those checks. It prints one `ok:` or `FAIL:` line per check and
 exits non-zero if any check failed. It only reads, and needs `gh` (signed in),
-`docker buildx`, `helm`, `cosign` and `jq`. It does not yet check the KWOK
-image; verify that one with the commands above.
+`docker buildx`, `helm`, `cosign` and `jq`. It does not check the release
+assets, which are attached after it runs.
