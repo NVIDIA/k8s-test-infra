@@ -742,6 +742,44 @@ func TestObserveRackStatusTellsTheReconcilersOwnWrite(t *testing.T) {
 	require.True(t, reconciler.ObserveRackStatus(written), "the status the reconciler wrote")
 }
 
+func TestRackStatusRecognizesItsOwnWriteAsTheAPIServerStoresIt(t *testing.T) {
+	t.Parallel()
+
+	input := singleProjectedRackInput(t)
+	writer := &fakeRackWriter{object: input.Rack.DeepCopy()}
+	reconciler := NewReconciler(nil, writer, nil)
+	changed, err := reconciler.ReconcileRack(t.Context(), input)
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	written := input.Rack.DeepCopy()
+	written.Status = writer.object.Status
+	cached := storedByAPIServer(t, written)
+	require.True(t, reconciler.ObserveRackStatus(cached), "the informer's copy of the reconciler's own write")
+
+	input.Rack = cached
+	input.Racks[0] = cached
+	gets := writer.gets
+	writer.getErr = errors.New("an observed write must not issue a live GET")
+	changed, err = reconciler.ReconcileRack(t.Context(), input)
+	require.NoError(t, err)
+	require.False(t, changed)
+	require.Equal(t, gets, writer.gets)
+}
+
+// storedByAPIServer returns a rack as the API server serves it back: through
+// JSON, which keeps times in whole seconds.
+func storedByAPIServer(t *testing.T, rack *mokkav1alpha1.SGPURack) *mokkav1alpha1.SGPURack {
+	t.Helper()
+
+	data, err := json.Marshal(rack)
+	require.NoError(t, err)
+	var stored mokkav1alpha1.SGPURack
+	require.NoError(t, json.Unmarshal(data, &stored))
+
+	return &stored
+}
+
 func TestStatusWritersSuppressIdenticalUpdatesAndRetryConflicts(t *testing.T) {
 	now := metav1.NewTime(time.Unix(200, 0))
 	input := aggregateInput(t)

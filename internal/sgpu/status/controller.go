@@ -113,7 +113,9 @@ type pendingRackStatus struct {
 // NewReconciler constructs an idempotent status writer.
 func NewReconciler(inventories InventoryStatusWriter, racks RackStatusWriter, now func() metav1.Time) *Reconciler {
 	if now == nil {
-		now = metav1.Now
+		// The API server stores times in whole seconds, and a pending rack
+		// status write is compared with the informer's copy of it.
+		now = func() metav1.Time { return metav1.Now().Rfc3339Copy() }
 	}
 	return &Reconciler{inventories: inventories, racks: racks, now: now}
 }
