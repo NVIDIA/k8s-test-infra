@@ -47,6 +47,14 @@ func TestApplyNodeIdentity_Deterministic(t *testing.T) {
 	require.NoError(t, ApplyNodeIdentity(a, "worker-7", nil))
 	require.NoError(t, ApplyNodeIdentity(b, "worker-7", nil))
 	require.Equal(t, a, b)
+
+	// Pinned, so a change to how identities are derived is a decision, not an
+	// accident: a restart, a rollout and the next release must all agree. The
+	// first two GPUs of the gb200 profile are one board, so they share a serial.
+	require.Equal(t, "GPU-aaf6e471-030f-53bf-8d70-d0a1365bc256", a.Devices[0].UUID)
+	require.Equal(t, "GPU-08c44f86-3798-5eb5-a54d-336afd50e166", a.Devices[1].UUID)
+	require.Equal(t, "1562956526781", a.Devices[0].Serial)
+	require.Equal(t, "1562956526781", a.Devices[1].Serial)
 }
 
 func TestApplyNodeIdentity_KeepsProfileStructure(t *testing.T) {
@@ -134,8 +142,11 @@ func TestApplyNodeIdentity_ProfileStillValid(t *testing.T) {
 	t.Parallel()
 
 	for _, name := range []string{"a100", "h100", "b200", "gb200", "gb300", "l40s", "t4", "vrnvl72"} {
-		cfg := loadProfile(t, name)
+		orig, cfg := loadProfile(t, name), loadProfile(t, name)
 		require.NoError(t, ApplyNodeIdentity(cfg, "worker-1", nil), name)
+		// Valid is not enough: an implementation that changes nothing is valid.
+		require.NotEqual(t, orig.Devices[0].UUID, cfg.Devices[0].UUID, name)
+		require.NotEqual(t, orig.Devices[0].Serial, cfg.Devices[0].Serial, name)
 		require.NoError(t, ValidateConfig(cfg), name)
 	}
 }
