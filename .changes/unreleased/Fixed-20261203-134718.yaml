@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  nvml-mock: `nvmlDevicePerfMetricsGetSamples_v1` answers `FUNCTION_NOT_FOUND` on a profile whose driver is older than 615, as the real library does, instead of `NOT_SUPPORTED`.
-time: 2026-12-03T12:47:18Z
-custom:
-  Issue: "1209"

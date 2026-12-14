@@ -11,21 +11,29 @@
 //
 //	devices/                     the simulated PCI root complexes, over /sys/devices
 //	devices/virtual/net/<port>/  one directory per live simulated port, holding
-//	                             only its device link, over the kernel's veth entry
+//	                             only its device link, over the kernel's tap entry
 //	bus/pci/devices/             the simulated functions' lookup links, over /sys/bus/pci/devices
 //	bus/pci/drivers/<driver>/    the simulated functions bound to each driver, where
 //	                             their driver links point, over /sys/bus/pci/drivers
 //	class/infiniband/<device>    the simulated RDMA devices' class links, into devices/,
 //	                             over /sys/class/infiniband where the node has one
 //	class/infiniband_verbs/<uverbsN>  their verbs devices' class links, likewise, over
-//	                             /sys/class/infiniband_verbs where the node has one
+//	                             /sys/class/infiniband_verbs where the node has one,
+//	                             and its abi_version where it has none
+//	class/infiniband_mad/<umadN|issmN>  ib_umad's class entries, as ib renders them,
+//	                             over /sys/class/infiniband_mad where the node has one
+//	class/                       over /sys/class itself where the node lacks an RDMA
+//	                             class the layer has entries in, with each of the
+//	                             node's own classes bound back
+//	class/net/<port>             each simulated port's class link into its NIC
+//	                             function's net/<port>, over /sys/class/net
 //	ready                        the node's boot ID, written once the kernel has accepted
 //	                             sysfs as an overlay lower layer; the plugin emits no
 //	                             overlay without a marker from the node's current boot
 //
 // An overlay keeps serving the old content of a lower entry that was deleted
 // and created again, so the agent changes every entry in place and never
-// removes devices/, bus/pci/devices, bus/pci/drivers or the RDMA classes.
+// removes devices/, bus/pci/devices, bus/pci/drivers or the class directories.
 package syslayer
 
 import (
@@ -44,7 +52,9 @@ const (
 	ReadyName = "ready"
 	// DevicesRelPath is stacked over /sys/devices.
 	DevicesRelPath = "devices"
-	// VirtualRelPath is the kernel's own virtual devices, bound back as they are.
+	// VirtualRelPath is the kernel's own virtual devices, bound back as they
+	// are, like every other entry of the node's /sys/devices the layer does
+	// not have.
 	VirtualRelPath = "devices/virtual"
 	// NetRelPath holds a directory per live simulated port.
 	NetRelPath = "devices/virtual/net"
@@ -53,6 +63,10 @@ const (
 	// PCIDriversRelPath is stacked over /sys/bus/pci/drivers, where each
 	// function's driver link points.
 	PCIDriversRelPath = "bus/pci/drivers"
+	// ClassRelPath holds the class directories. It is stacked over
+	// /sys/class as a whole only where the node lacks an RDMA class the
+	// layer has entries in, which then has no mount point of its own.
+	ClassRelPath = "class"
 	// ClassInfinibandRelPath holds the simulated RDMA devices' class links.
 	// It is stacked over /sys/class/infiniband only where the node has that
 	// directory: the kernel creates it when ib_core loads, sysfs takes no
@@ -62,16 +76,21 @@ const (
 	// devices. ib_uverbs creates the node's, so it is stacked only where
 	// the node has that directory too.
 	ClassInfinibandVerbsRelPath = "class/infiniband_verbs"
+	// ClassInfinibandMADRelPath holds ib_umad's class entries of the
+	// simulated devices' ports, umadN and issmN, which dranet reads to find
+	// their device files. ib_umad creates the node's.
+	ClassInfinibandMADRelPath = "class/infiniband_mad"
+	// ClassNetRelPath holds a class link per simulated port into its NIC
+	// function's net/<port>, as the kernel links a physical NIC's netdev, so
+	// a consumer that reads the PCI function from the link's target, such as
+	// dranet, finds it. The node always has /sys/class/net.
+	ClassNetRelPath = "class/net"
 	// DeviceLinkName is the link a port's directory holds.
 	DeviceLinkName = "device"
-	// SystemNodeRelPath is the node's NUMA tree, bound back over the devices
-	// overlay as it is: the node agent's NUMA simulator mounts its own tree
-	// there, and an overlay does not show a lower layer's submounts.
-	SystemNodeRelPath = "devices/system/node"
 	// BootIDRelPath is the node's boot ID below /proc. The kernel does not
 	// namespace it, so every container reads the node's.
 	BootIDRelPath = "sys/kernel/random/boot_id"
-	// PortAlias is the interface alias of each simulated port's node end.
+	// PortAlias is the interface alias of each simulated port's tap.
 	// netdev sets it and touches no link without it, so a link that took a
 	// port's name while the agent was down is not taken for the port.
 	PortAlias = "nvml-mock: simulated Ethernet port"
@@ -81,8 +100,8 @@ const (
 )
 
 // RDMAClasses are the RDMA class directories the layer adds to, each stacked
-// over the node's only where the node has it.
-var RDMAClasses = []string{ClassInfinibandRelPath, ClassInfinibandVerbsRelPath}
+// over the node's where the node has it.
+var RDMAClasses = []string{ClassInfinibandRelPath, ClassInfinibandVerbsRelPath, ClassInfinibandMADRelPath}
 
 // maxPortName is the longest interface name the kernel takes: IFNAMSIZ less
 // the terminating NUL.
@@ -155,3 +174,22 @@ func IsPort(dir string) bool {
 	alias, err := os.ReadFile(filepath.Join(dir, AliasName))
 	return err == nil && strings.TrimSuffix(string(alias), "\n") == PortAlias
 }
+
+// NotAPort reports whether dir, an interface's directory under
+// devices/virtual/net that has a simulated port's name, belongs to something
+// other than Mokka: it is not a tap, or its alias names something else. A
+// tap without an alias is a port netdev is still setting up, so it counts as
+// Mokka's.
+func NotAPort(dir string) bool {
+	if IsPort(dir) {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(dir, tunFlagsName)); err != nil {
+		return true
+	}
+	alias, err := os.ReadFile(filepath.Join(dir, AliasName))
+	return err == nil && strings.TrimSpace(string(alias)) != ""
+}
+
+// tunFlagsName is the attribute only a tun or tap interface has.
+const tunFlagsName = "tun_flags"

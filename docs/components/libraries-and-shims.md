@@ -108,12 +108,9 @@ implementation removes its stub automatically. See the
 
 ### Limits
 
-The library answers management calls. It has no data path: nothing computes, and
-no memory is allocated on a device that does not exist. Anything that needs a
-real GPU to *do work* rather than *report state* is out of scope.
-
-CUDA simulation on CPU is not supported as of now. For the other surfaces Mokka
-does not simulate, see
+The library answers management calls and has no data path, because Mokka
+[simulates a GPU node and does not emulate a GPU](../architecture.md#simulation-not-emulation).
+For the surfaces Mokka does not simulate yet, see
 [what is not simulated yet](../faq.md#what-is-not-simulated-yet).
 
 ## The shims
@@ -144,11 +141,11 @@ that inherits them without the corresponding configuration sees the real host.
 ### libmockfs
 
 Builds `libmockfs.so`. Redirects lookups under `/sys/bus/pci`,
-`/sys/devices/pci`, `/sys/module`, `/proc/modules` and `/proc/driver/nvidia`
-into the tree named by `MOCK_PCI_ROOT`, and is a no-op when that variable is
-unset. The two `/proc` paths cannot be bind-mounted, because runc refuses
-mounts inside `/proc`, so `lsmod` and Slurm's GPU autodetection reach the mock
-only through this shim.
+`/sys/devices/pci`, `/sys/module`, `/proc/modules`, `/proc/driver/nvidia` and
+`/proc/driver/nvidia-nvswitch` into the tree named by `MOCK_PCI_ROOT`, and is a
+no-op when that variable is unset. The `/proc` paths cannot be bind-mounted,
+because runc refuses mounts inside `/proc`, so `lsmod` and Slurm's GPU
+autodetection reach the mock only through this shim.
 
 ### libibmock
 

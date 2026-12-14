@@ -65,6 +65,9 @@ const (
 // ContinueOnFailure because the three specs report independent facts (no label,
 // the feature file, the label after NFD) and a plain Ordered container stops at
 // the first failure, hiding the other two.
+//
+// Cleanup uninstalls NFD and waits until its label is gone, so the
+// absent-check holds for the next scenario on the same cluster.
 var _ = Describe("nvml-mock NFD label provenance", Label("nfd"), Ordered, ContinueOnFailure, func() {
 	var (
 		h    *harness.Harness
@@ -75,6 +78,7 @@ var _ = Describe("nvml-mock NFD label provenance", Label("nfd"), Ordered, Contin
 	BeforeAll(func(ctx SpecContext) {
 		h = setupCluster(ctx, "nfd")
 		assertions.WaitDaemonSetReady(ctx, h.Kube, nvmlMockNamespace, "nvml-mock", config.ReadyTimeout(), config.PollInterval())
+		DeferCleanup(func(ctx SpecContext) { uninstallNFD(ctx, h) })
 
 		// Derive the node from where an nvml-mock pod actually runs — never
 		// h.Kube.FirstNodeName, which returns Items[0]: on the demo kind
@@ -141,6 +145,22 @@ func installNFD(ctx context.Context, h *harness.Harness, valuesFiles ...string) 
 		Wait:            true,
 		Timeout:         config.HelmTimeout(),
 	})).To(Succeed(), "install NFD")
+}
+
+// uninstallNFD removes the release installNFD made and its namespace, then
+// waits until no node carries pciVendorLabel. The pinned chart prunes NFD's
+// labels from the nodes when it is uninstalled.
+func uninstallNFD(ctx context.Context, h *harness.Harness) {
+	GinkgoHelper()
+	if err := h.Helm.Uninstall(ctx, nfdRelease, nfdNamespace); err != nil {
+		Expect(err.Error()).To(ContainSubstring("not found"), "uninstall NFD")
+	}
+	_, err := h.Kube.KubectlCombined(ctx, "delete", "namespace", nfdNamespace, "--ignore-not-found", "--timeout=5m")
+	Expect(err).NotTo(HaveOccurred(), "delete the %s namespace", nfdNamespace)
+	Eventually(func() ([]string, error) {
+		return nodesLabelled(ctx, h, pciVendorLabel)
+	}).WithContext(ctx).WithTimeout(nfdLabelTimeout).WithPolling(nfdLabelPoll).
+		Should(BeEmpty(), "nodes that kept %s after NFD was uninstalled", pciVendorLabel)
 }
 
 // nvmlMockPodOnWorker returns a running nvml-mock pod scheduled on a Kind

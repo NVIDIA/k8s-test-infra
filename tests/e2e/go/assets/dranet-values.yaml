@@ -1,0 +1,23 @@
+# Copyright 2026 NVIDIA CORPORATION
+# SPDX-License-Identifier: Apache-2.0
+#
+# Values for dranet's released chart in the gpu-nic scenario. The chart itself
+# is unchanged; these keys are its own.
+#
+# dranet reads NICs from its own /sys and moves ports by netlink. Mokka's NRI
+# plugin serves the simulated PCI tree, RDMA classes and device files to a
+# container that opts in with the host-sys label and mounts the node's /sys
+# through a hostPath, so the chart gets both. The release namespace is dranet:
+# the merged /sys is never served in kube-system.
+podLabels:
+  nvml-mock.nvidia.com/host-sys: "true"
+extraVolumes:
+  - name: host-sys
+    hostPath:
+      path: /sys
+extraVolumeMounts:
+  - name: host-sys
+    mountPath: /sys
+# The simulated-GPU workers, where Mokka runs.
+nodeSelector:
+  mokka.nvidia.com/type: sgpu

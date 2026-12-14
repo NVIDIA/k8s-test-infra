@@ -152,6 +152,28 @@ func TestProcDriverNvidiaRedirect(t *testing.T) {
 	require.Error(t, err, "expected the real host path, got: %s", out)
 }
 
+func TestProcDriverNvidiaNvswitchRedirect(t *testing.T) {
+	requireLinux(t)
+	shim := requireShim(t)
+
+	root := t.TempDir()
+	info := filepath.Join(root, "proc/driver/nvidia-nvswitch/devices/0000:05:00.0/information")
+	require.NoError(t, fsutil.Write(info, []byte("UUID: SWX-0000\n"), 0o644))
+	env := append(os.Environ(), "LD_PRELOAD="+shim, "MOCK_PCI_ROOT="+root)
+
+	ls := exec.Command("ls", "/proc/driver/nvidia-nvswitch/devices")
+	ls.Env = env
+	out, err := ls.CombinedOutput()
+	require.NoError(t, err, "ls failed: %s", out)
+	require.Equal(t, "0000:05:00.0\n", string(out))
+
+	cat := exec.Command("cat", "/proc/driver/nvidia-nvswitch/devices/0000:05:00.0/information")
+	cat.Env = env
+	out, err = cat.CombinedOutput()
+	require.NoError(t, err, "cat failed: %s", out)
+	require.Equal(t, "UUID: SWX-0000\n", string(out))
+}
+
 func TestOpenSysDevicesPCIRedirect(t *testing.T) {
 	requireLinux(t)
 	shim := requireShim(t)

@@ -36,11 +36,13 @@ type fakeLinks struct {
 	ops     []string
 	tries   int
 	closed  bool
-	// heard holds the neighbors each node end got an LLDPDU from, as lldpd
+	// heard holds the neighbors each port got an LLDPDU from, as lldpd
 	// keeps them: by chassis and port ID, until a shutdown LLDPDU from the
-	// same pair. muted ports drop what is sent on them.
+	// same pair. muted ports drop what is sent on them; down ones refuse
+	// it, as a tap that isn't up does.
 	heard map[string]map[string]neighbor
 	muted map[string]bool
+	down  map[string]bool
 	sent  int
 	// onDelete, when set, runs before a link is deleted.
 	onDelete func(name string)
@@ -49,7 +51,7 @@ type fakeLinks struct {
 func newFakeLinks() *fakeLinks {
 	return &fakeLinks{
 		links: map[string]link{}, foreign: map[string]bool{}, failing: map[string]error{},
-		heard: map[string]map[string]neighbor{}, muted: map[string]bool{},
+		heard: map[string]map[string]neighbor{}, muted: map[string]bool{}, down: map[string]bool{},
 	}
 }
 
@@ -69,7 +71,7 @@ func (f *fakeLinks) Create(name, mac string) error {
 	if err := f.failing[name]; err != nil {
 		return err
 	}
-	f.links[name] = link{MAC: mac, Paired: true}
+	f.links[name] = link{MAC: mac, Held: true}
 	f.ops = append(f.ops, "create "+name)
 	return nil
 }
@@ -89,7 +91,10 @@ func (f *fakeLinks) SendLLDP(name string, pdu []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, ok := f.links[name]; !ok {
-		return errors.New("no such port")
+		return fmt.Errorf("no tap for port %s: %w", name, errPortGone)
+	}
+	if f.down[name] {
+		return errPortDown
 	}
 	f.sent++
 	if f.muted[name] {
@@ -112,7 +117,7 @@ func (f *fakeLinks) SendLLDP(name string, pdu []byte) error {
 	return nil
 }
 
-// heardOn returns the neighbor a node end holds, when it holds one.
+// heardOn returns the neighbor a port holds, when it holds one.
 func (f *fakeLinks) heardOn(name string) (neighbor, bool) {
 	all := f.heardAll(name)
 	if len(all) == 0 {
@@ -121,7 +126,7 @@ func (f *fakeLinks) heardOn(name string) (neighbor, bool) {
 	return all[0], true
 }
 
-// heardAll returns every neighbor a node end holds, sorted.
+// heardAll returns every neighbor a port holds, sorted.
 func (f *fakeLinks) heardAll(name string) []neighbor {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -140,8 +145,8 @@ func (f *fakeLinks) Close() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.closed = true
-	// The far ends' namespace takes the pairs whose far ends are in it.
-	maps.DeleteFunc(f.links, func(_ string, l link) bool { return l.Paired })
+	// Closing the descriptors deletes the taps this agent holds.
+	maps.DeleteFunc(f.links, func(_ string, l link) bool { return l.Held })
 	return nil
 }
 
@@ -222,17 +227,17 @@ func readPorts(t *testing.T, s *Simulator) []liveports.Port {
 	}
 }
 
-func TestStageCreatesAVethPerEthernetPortAndListsIt(t *testing.T) {
+func TestStageCreatesATapPerEthernetPortAndListsIt(t *testing.T) {
 	t.Parallel()
 	s, fake, _ := newSim(t, true)
 
 	require.NoError(t, s.Stage(t.Context(), ethernetState()))
 
-	require.Equal(t, []string{"enP22p1s0f0np0", "enp3s0f0np0"}, fake.names(), "an IPoIB netdev is no veth")
+	require.Equal(t, []string{"enP22p1s0f0np0", "enp3s0f0np0"}, fake.names(), "an IPoIB netdev is no tap")
 	require.Equal(t, []liveports.Port{
 		{Name: "enp3s0f0np0", MAC: "02:00:00:00:00:01", Function: "0000:03:00.0", Switch: "leaf-plane0", SwitchPort: "swp1"},
 		{Name: "enP22p1s0f0np0", MAC: "02:00:00:00:00:03", Function: "0016:01:00.0"},
-	}, readPorts(t, s), "a front-end port has a veth and no peer")
+	}, readPorts(t, s), "a front-end port has a tap and no peer")
 	require.Equal(t, "2 network ports", component(s, name).Reason)
 	require.True(t, component(s, name).OK)
 }
@@ -279,14 +284,14 @@ func TestNothingRunsWithoutEthernetPortsOrWithTheGateOff(t *testing.T) {
 	}
 }
 
-// A port that goes leaves the file before its veth goes.
-func TestARemovedPortLeavesTheFileBeforeItsVeth(t *testing.T) {
+// A port that goes leaves the file before its tap goes.
+func TestARemovedPortLeavesTheFileBeforeItsTap(t *testing.T) {
 	t.Parallel()
 	s, fake, _ := newSim(t, true)
 	require.NoError(t, s.Stage(t.Context(), ethernetState()))
 	fake.onDelete = func(n string) {
 		for _, p := range readPorts(t, s) {
-			require.NotEqual(t, n, p.Name, "%s still listed while its veth is deleted", n)
+			require.NotEqual(t, n, p.Name, "%s still listed while its tap is deleted", n)
 		}
 	}
 
@@ -316,18 +321,18 @@ func TestChangedPortsAreRecreatedOnlyWhenTheirLinkChanges(t *testing.T) {
 	require.Equal(t, "02:00:00:00:00:09", ports[1].MAC)
 }
 
-// A link of Mokka's that isn't declared, or whose far end isn't in this
-// agent's namespace, is left over from an earlier agent and is replaced.
+// A link of Mokka's that isn't declared, or that this agent doesn't hold, such
+// as an earlier agent's veth, is left over and is replaced.
 func TestLeftoverLinksAreReplaced(t *testing.T) {
 	t.Parallel()
 	s, fake, _ := newSim(t, true)
-	fake.links["enp3s0f0np0"] = link{MAC: "02:00:00:00:00:01", Paired: false}
-	fake.links["enpstray"] = link{MAC: "02:00:00:00:00:99", Paired: true}
+	fake.links["enp3s0f0np0"] = link{MAC: "02:00:00:00:00:01", Held: false}
+	fake.links["enpstray"] = link{MAC: "02:00:00:00:00:99", Held: true}
 
 	require.NoError(t, s.Stage(t.Context(), ethernetState()))
 
 	require.Equal(t, []string{"enP22p1s0f0np0", "enp3s0f0np0"}, fake.names())
-	require.True(t, fake.links["enp3s0f0np0"].Paired)
+	require.True(t, fake.links["enp3s0f0np0"].Held)
 }
 
 // A port that can't be created degrades the node: the agent stays ready, the
@@ -346,7 +351,7 @@ func TestAPortThatCantBeCreatedIsReportedNotFailed(t *testing.T) {
 	require.Equal(t, want, component(s, name).Reason)
 	require.False(t, component(s, name).OK)
 	require.Equal(t, []liveports.Port{{Name: "enP22p1s0f0np0", MAC: "02:00:00:00:00:03", Function: "0016:01:00.0"}},
-		readPorts(t, s), "a port without its veth is not listed")
+		readPorts(t, s), "a port without its tap is not listed")
 
 	delete(fake.foreign, "enp3s0f0np0")
 	require.NoError(t, s.Stage(t.Context(), ethernetState()))
@@ -372,8 +377,8 @@ func TestPortsAreReportedWhenTheNamespaceCantBeOpened(t *testing.T) {
 	require.Empty(t, readPorts(t, s))
 }
 
-// Discard empties the file before deleting the veths and releases the
-// namespace; an earlier agent's file is emptied on the first Stage.
+// Discard empties the file before deleting the taps and releases the
+// links; an earlier agent's file is emptied on the first Stage.
 func TestDiscardRemovesEverything(t *testing.T) {
 	t.Parallel()
 	s, fake, _ := newSim(t, true)
@@ -413,6 +418,12 @@ func (f *fakeLinks) set(name string, l *link) {
 	f.links[name] = *l
 }
 
+func (f *fakeLinks) setDown(name string, down bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.down[name] = down
+}
+
 func (f *fakeLinks) setForeign(name string, foreign bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -445,7 +456,7 @@ func TestADeletedPortIsCreatedAgain(t *testing.T) {
 	require.Never(t, func() bool { return fake.creates("enp3s0f0np0") > 1 }, 50*time.Millisecond, time.Millisecond)
 
 	fake.set("enp3s0f0np0", nil)
-	s.linkEvents <- linkEvent{Name: "enp3s0f0np0", Far: true, Deleted: true}
+	s.linkEvents <- linkEvent{Name: "enp3s0f0np0", Lost: true, Deleted: true}
 	require.Eventually(t, func() bool { return fake.creates("enp3s0f0np0") == 2 }, time.Second, time.Millisecond)
 	require.True(t, component(s, name).OK)
 }
@@ -480,7 +491,7 @@ func TestAPortThatJoinsTheFileLaterRequeues(t *testing.T) {
 
 	// A leftover link beside a deleted port takes a reconcile to remove,
 	// which lists the same ports.
-	fake.set("enpstray", &link{MAC: "02:00:00:00:00:99", Paired: true})
+	fake.set("enpstray", &link{MAC: "02:00:00:00:00:99", Held: true})
 	fake.set("enP22p1s0f0np0", nil)
 	require.Eventually(t, func() bool { return !slices.Contains(fake.names(), "enpstray") }, time.Second, time.Millisecond)
 	require.Equal(t, 3, fake.creates("enP22p1s0f0np0"))
@@ -495,7 +506,7 @@ func TestNewNeedsTheBoard(t *testing.T) {
 }
 
 // A port that couldn't be created is created once the link in its way goes.
-// The event of a far end going doesn't count: the node-side link is what was
+// The event of this agent's tap going doesn't count: the node's link is what was
 // in the way.
 func TestAPortIsCreatedOnceTheLinkInItsWayGoes(t *testing.T) {
 	t.Parallel()
@@ -506,7 +517,7 @@ func TestAPortIsCreatedOnceTheLinkInItsWayGoes(t *testing.T) {
 	runSim(t, s)
 
 	fake.setForeign("enp3s0f0np0", false)
-	s.linkEvents <- linkEvent{Name: "enp3s0f0np0", Far: true, Deleted: true}
+	s.linkEvents <- linkEvent{Name: "enp3s0f0np0", Lost: true, Deleted: true}
 	require.Never(t, func() bool { return component(s, name).OK }, 50*time.Millisecond, time.Millisecond)
 
 	s.linkEvents <- linkEvent{Name: "enp3s0f0np0", Deleted: true}
@@ -643,26 +654,26 @@ func TestAPortMovedIntoAPodIsAwayNotMissing(t *testing.T) {
 	require.NoError(t, s.Stage(t.Context(), ethernetState()))
 	runSim(t, s)
 
-	fake.set("enp3s0f0np0", &link{Paired: true, Away: true})
+	fake.set("enp3s0f0np0", &link{Held: true, Away: true})
 	s.linkEvents <- linkEvent{Name: "enp3s0f0np0", Deleted: true}
 	require.Eventually(t, func() bool { return len(readPorts(t, s)) == 1 }, time.Second, time.Millisecond)
 	require.Never(t, func() bool { return fake.creates("enp3s0f0np0") > 1 }, 100*time.Millisecond, time.Millisecond)
 	require.Equal(t, health.Probe{OK: true, Reason: "2 network ports, 1 in another network namespace"}, component(s, name))
 	require.Empty(t, ev.list(), "nothing is missing")
 
-	fake.set("enp3s0f0np0", &link{MAC: "02:00:00:00:00:01", Paired: true})
+	fake.set("enp3s0f0np0", &link{MAC: "02:00:00:00:00:01", Held: true})
 	s.linkEvents <- linkEvent{Name: "enp3s0f0np0"}
 	require.Eventually(t, func() bool { return len(readPorts(t, s)) == 2 }, time.Second, time.Millisecond)
 	require.Equal(t, 1, fake.creates("enp3s0f0np0"))
 
-	fake.set("enp3s0f0np0", &link{Paired: true, Away: true})
+	fake.set("enp3s0f0np0", &link{Held: true, Away: true})
 	require.Eventually(t, func() bool { return len(readPorts(t, s)) == 1 }, time.Second, time.Millisecond)
-	fake.set("enp3s0f0np0", nil) // the pod's namespace went, and the pair with it
+	fake.set("enp3s0f0np0", nil) // the pod's namespace went, and the tap with it
 	require.Eventually(t, func() bool { return fake.creates("enp3s0f0np0") == 2 }, time.Second, time.Millisecond)
 	require.Eventually(t, func() bool { return len(readPorts(t, s)) == 2 }, time.Second, time.Millisecond)
 }
 
-// Another agent's ports, whose far ends this agent doesn't hold, stay when
+// Another agent's ports, which this agent doesn't hold, stay when
 // this one stops.
 func TestDiscardLeavesAnotherAgentsPorts(t *testing.T) {
 	t.Parallel()
@@ -702,7 +713,7 @@ func TestADegradationShowsOverOff(t *testing.T) {
 	require.Contains(t, component(s, name).Reason, "live-ports file not written")
 }
 
-// While the file can't be written, a port due to go keeps its veth, since
+// While the file can't be written, a port due to go keeps its tap, since
 // the file may still list it.
 func TestPortsStayWhileTheFileCantWithdrawThem(t *testing.T) {
 	t.Parallel()

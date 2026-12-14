@@ -14,7 +14,9 @@ than fail in an interesting way:
 
 ## Can I run CUDA workloads against Mokka?
 
-No. CUDA simulation on CPU is not supported as of now.
+No, by design: Mokka reports GPU state and does not do GPU work.
+[Simulation, not emulation](architecture.md#simulation-not-emulation) explains
+where that line sits, including what the mock `libcuda.so` answers.
 
 ## Do I need a real GPU, or a GPU driver?
 
@@ -91,10 +93,10 @@ with NIC slots, a node daemon that mounts the node's `/sys` and carries the
 `nvml-mock.nvidia.com/host-sys` label, or matches `nri.hostSys.podSelectors`,
 finds them under `class/infiniband` and
 `class/infiniband_verbs`. On a host without RDMA hardware, the node agent
-loads `ib_core` and `ib_uverbs` for this and leaves them loaded;
+loads `ib_core`, `ib_uverbs` and `ib_umad` for this and leaves them loaded;
 `nodeAgent.rdmaModules.load=false` turns that off. Docker Desktop cannot load
-them, so there such a pod reaches the devices by their PCI functions, under
-`/sys/bus/pci/devices/<address>/infiniband`. See
+them, so there the NRI plugin stacks the simulated classes over the pod's
+`/sys/class` as a whole and binds the node's own classes back. See
 [the merged `/sys`](components/nri-plugin.md#the-merged-sys).
 
 Restart those node daemons after a node agent restart or a chart upgrade,

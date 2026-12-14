@@ -52,6 +52,15 @@ LD_LIBRARY_PATH=. nvidia-smi
 
 ## How to Contribute
 
+### Checking the Scope
+
+Mokka simulates a GPU node; it does not emulate a GPU. Before you write a
+change, check it against
+[Simulation, not emulation](https://nvidia.github.io/k8s-test-infra/architecture/#simulation-not-emulation).
+If you are unsure whether it is in scope, open a
+[feature request](.github/ISSUE_TEMPLATE/feature_request.yml) before writing
+the code.
+
 ### Reporting Bugs
 
 Open an issue using the [bug report template](.github/ISSUE_TEMPLATE/bug_report.yml).

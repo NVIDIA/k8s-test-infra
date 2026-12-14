@@ -7,6 +7,7 @@ package helm
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -99,4 +100,46 @@ func TestRunHidesReleaseOutputWhenRequested(t *testing.T) {
 	require.NoError(t, err, "expected quiet helm release to succeed")
 	require.Zero(t, loudRuns, "expected quiet release not to use loud runner")
 	require.Equal(t, 1, quietRuns, "expected quiet release to use quiet runner once")
+}
+
+func TestUserValuesReadsTheReleaseValuesAsYAML(t *testing.T) {
+	oldRunQuietCommand := runQuietCommand
+	t.Cleanup(func() { runQuietCommand = oldRunQuietCommand })
+
+	var args []string
+	runQuietCommand = func(_ context.Context, _ string, a ...string) (runner.Result, error) {
+		args = a
+		return runner.Result{Stdout: "gpu:\n  profile: gb300\n"}, nil
+	}
+
+	values, err := New("kind-nvml-mock-e2e").UserValues(t.Context(), "nvml-mock", "mokka")
+	require.NoError(t, err)
+	require.Equal(t, "gpu:\n  profile: gb300\n", string(values))
+	require.Equal(t, []string{
+		"--kube-context", "kind-nvml-mock-e2e",
+		"get", "values", "nvml-mock", "--output", "yaml", "--namespace", "mokka",
+	}, args)
+
+	_, err = New("").UserValues(t.Context(), "nvml-mock", "")
+	require.NoError(t, err)
+	require.Equal(t, []string{"get", "values", "nvml-mock", "--output", "yaml"}, args,
+		"no namespace flag without a namespace")
+}
+
+func TestRunResetsValuesOnlyWhenRequested(t *testing.T) {
+	for _, reset := range []bool{true, false} {
+		oldRunCommand := runCommand
+		var args []string
+		runCommand = func(_ context.Context, _ string, a ...string) (runner.Result, error) {
+			args = a
+			return runner.Result{}, nil
+		}
+		err := New("kind-nvml-mock-e2e").UpgradeInstall(t.Context(), Release{
+			Name: "nvml-mock", Chart: "./chart", ResetValues: reset, ValuesFiles: []string{"v.json"},
+		})
+		runCommand = oldRunCommand
+		require.NoError(t, err)
+		require.Equal(t, reset, slices.Contains(args, "--reset-values"), "ResetValues %v: %#v", reset, args)
+		require.NotContains(t, args, "--reuse-values")
+	}
 }

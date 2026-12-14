@@ -247,12 +247,17 @@ func writeProcFS(ctx context.Context, h *host.Host, state *agent.State) error {
 	}
 	// libmockfs serves /proc/driver/nvidia from here, beside /proc/modules; the
 	// driver tree keeps the canonical copy for /run/nvidia/driver consumers.
-	return fsutil.Symlink(filepath.Join("..", "..", procDriverRelPath), h.RootPath(procDriverLinkRelPath))
+	if err := fsutil.Symlink(filepath.Join("..", "..", procDriverRelPath), h.RootPath(procDriverLinkRelPath)); err != nil {
+		return err
+	}
+	return writeNVSwitchInformation(h, state.Switches)
 }
 
 const (
-	procDriverRelPath     = "driver/proc/driver/nvidia"
-	procDriverLinkRelPath = "proc/driver/nvidia"
+	procDriverRelPath       = "driver/proc/driver/nvidia"
+	procDriverLinkRelPath   = "proc/driver/nvidia"
+	procNVSwitchRelPath     = "driver/proc/driver/nvidia-nvswitch"
+	procNVSwitchLinkRelPath = "proc/driver/nvidia-nvswitch"
 )
 
 // writeGPUInformation writes the per-GPU directories the driver keeps under
@@ -285,6 +290,46 @@ func writeGPUInformation(dir string, devices []agent.DeviceSpec) error {
 	}
 
 	return fsutil.PruneDir(dir, func(name string) bool { return keep[name] })
+}
+
+// writeNVSwitchInformation stages /proc/driver/nvidia-nvswitch/devices/<bdf>/information
+// for PCIe-attached switches (DeviceID != 0), and removes the tree when the
+// profile has none so NVL/PCIe-only nodes do not advertise switch proc entries.
+func writeNVSwitchInformation(h *host.Host, switches []agent.SwitchSpec) error {
+	baseDir := h.RootPath(procNVSwitchRelPath)
+	linkPath := h.RootPath(procNVSwitchLinkRelPath)
+	devicesDir := filepath.Join(baseDir, "devices")
+
+	keep := make(map[string]bool, len(switches))
+	for _, sw := range switches {
+		bdf := strings.ToLower(sw.PCIBusID)
+		if !agent.ValidBDF(bdf) {
+			continue
+		}
+		keep[bdf] = true
+
+		var info string
+		if sw.UUID != "" {
+			info = fmt.Sprintf("UUID: %s\n", sw.UUID)
+		}
+		if err := os.MkdirAll(filepath.Join(devicesDir, bdf), 0o755); err != nil {
+			return err
+		}
+		if err := fsutil.Write(filepath.Join(devicesDir, bdf, "information"), []byte(info), 0o444); err != nil {
+			return err
+		}
+	}
+
+	if len(keep) == 0 {
+		if err := os.Remove(linkPath); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return os.RemoveAll(baseDir)
+	}
+	if err := fsutil.PruneDir(devicesDir, func(name string) bool { return keep[name] }); err != nil {
+		return err
+	}
+	return fsutil.Symlink(filepath.Join("..", "..", procNVSwitchRelPath), linkPath)
 }
 
 const kernelSysModuleDir = "module"

@@ -55,6 +55,22 @@ func migSetMode(deviceHandle unsafe.Pointer, mode int) (nvml.Return, nvml.Return
 	}
 	defer tx.Close()
 
+	// The engine refuses MIG on a vGPU host from its own view, which another
+	// process's nvmlDeviceSetVirtualizationMode may have outdated; the document
+	// held under the lock is the view that cannot be.
+	if mode == nvml.DEVICE_MIG_ENABLE {
+		host, err := tx.VgpuHost(dev.BaseConfig())
+		if err != nil {
+			warnLog("[MIG] device %d: %s refused, the document could not be resolved: %v\n",
+				dev.PhysicalIndex(), what, err)
+			return nvml.ERROR_UNKNOWN, nvml.ERROR_UNKNOWN
+		}
+		if host {
+			debugLog("[MIG] device %d: %s refused, the GPU is a vGPU host\n", dev.PhysicalIndex(), what)
+			return nvml.ERROR_NOT_SUPPORTED, nvml.ERROR_NOT_SUPPORTED
+		}
+	}
+
 	ret, activation := dev.SetMigMode(mode)
 	if ret != nvml.SUCCESS {
 		return ret, activation

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  nvml-mock: on a node whose kernel has no RDMA classes, such as Docker Desktop, selected node daemons now find the simulated RDMA devices under `/sys/class/infiniband` and `/sys/class/infiniband_verbs`, as dranet and libibverbs need.
+time: 2026-12-09T16:00:00Z
+custom:
+  Issue: "1578"

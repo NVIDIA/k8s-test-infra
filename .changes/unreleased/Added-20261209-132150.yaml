@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  node-agent: stage /proc/driver/nvidia-nvswitch/devices/*/information for PCIe switches and redirect it in libmockfs.
+time: 2026-12-09T13:21:50Z

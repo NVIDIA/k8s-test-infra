@@ -1,0 +1,49 @@
+# Copyright 2026 NVIDIA CORPORATION
+# SPDX-License-Identifier: Apache-2.0
+
+# Validates .github/security-insights.yml against the OpenSSF Security Insights
+# schema. The schema and the validator are pinned in the script, so the result
+# can change only when one of the paths below changes; any other pull request
+# skips this workflow.
+name: Security Insights
+
+on:
+  pull_request:
+    paths:
+      - .github/security-insights.yml
+      - .github/workflows/security-insights.yaml
+      - hack/verify-security-insights.sh
+
+permissions: {}
+
+concurrency:
+  group: security-insights-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate Security Insights
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get Go version
+        id: golang
+        run: echo "version=$(./hack/golang-version.sh)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.golang.outputs.version }}
+          # The job builds one pinned tool and none of this module, so a cache
+          # keyed on go.sum would only cost time.
+          cache: false
+
+      - name: Validate .github/security-insights.yml
+        run: make verify-security-insights

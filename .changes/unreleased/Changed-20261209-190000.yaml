@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  node-agent: each simulated Ethernet port is now a tap instead of a veth, with operstate `up`, so dranet's default filter keeps it; leftover veths with Mokka's alias are replaced.
+time: 2026-12-09T19:00:00Z
+custom:
+  Issue: "1568"

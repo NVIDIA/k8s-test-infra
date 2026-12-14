@@ -1,0 +1,4 @@
+kind: Security
+body: |-
+  ci: repository automation now uses minimatch 11.0.10, clearing GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4 from dependency scans; area labels and required checks match the same paths as before.
+time: 2026-12-04T14:53:09Z

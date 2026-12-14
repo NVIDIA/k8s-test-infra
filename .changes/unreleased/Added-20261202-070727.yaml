@@ -1,4 +1,0 @@
-kind: Added
-body: |-
-  mokka-capture: record /proc/driver/nvidia-nvswitch/devices/* in driver captures.
-time: 2026-12-02T07:07:27Z

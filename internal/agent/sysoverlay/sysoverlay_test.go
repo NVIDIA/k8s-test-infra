@@ -68,6 +68,7 @@ func newFixture(t *testing.T) *fixture {
 	f.lookup(gpuBDF, gpuRC+"/"+gpuBDF)
 	f.lookup(nicBDF, nicPath)
 	f.driver("mlx5_core", nicBDF, nicPath)
+	f.netdev(nicPath, "enp3s0f0np0")
 	// The node's own /sys: its devices, its PCI bus and the kernel's entry
 	// for one port.
 	f.mkdir(f.host.SysPath("devices/pci0000:00"))
@@ -126,6 +127,24 @@ func (f *fixture) driver(driver, bdf, rel string) {
 	dir := filepath.Join(f.host.Root, pcisysfs.PCIDriversRelPath, driver)
 	f.mkdir(dir)
 	require.NoError(f.t, os.Symlink("../../../../devices/"+rel, filepath.Join(dir, bdf)))
+}
+
+// netdev renders a port's netdev directory in its function and its class
+// link, as the NIC tree does.
+func (f *fixture) netdev(function, port string) {
+	f.t.Helper()
+	f.render(filepath.Join(function, "net", port, "address"), "02:00:00:00:00:01\n")
+	f.classNet(function, port)
+}
+
+// classNet renders a port's class link without netdev's address file, for a
+// port whose netdev directory has other files, such as an IPoIB port's type,
+// or isn't rendered yet.
+func (f *fixture) classNet(function, port string) {
+	f.t.Helper()
+	dir := filepath.Join(f.host.Root, "sys", syslayer.ClassNetRelPath)
+	f.mkdir(dir)
+	require.NoError(f.t, os.Symlink("../../devices/"+function+"/net/"+port, filepath.Join(dir, port)))
 }
 
 func (f *fixture) ports(ports ...liveports.Port) {
@@ -199,6 +218,7 @@ func TestNoDeviceLinkOverAnotherLinkWithAPortsName(t *testing.T) {
 	const taken = "enp3s0f1np1"
 	f.lookup(nicBDF1, nicPath1)
 	f.render(filepath.Join(nicPath1, "vendor"), "0x15b3\n")
+	f.netdev(nicPath1, "enp3s0f1np1")
 	f.mkdir(f.host.SysPath(syslayer.NetRelPath, taken))
 	f.ports(port("enp3s0f0np0", nicBDF), port(taken, nicBDF1))
 	sim := f.simulator(true)
@@ -224,6 +244,7 @@ func TestLinksAPortWhoseInterfaceComesBackLater(t *testing.T) {
 	const late = "enp3s0f1np1"
 	f.lookup(nicBDF1, nicPath1)
 	f.render(filepath.Join(nicPath1, "vendor"), "0x15b3\n")
+	f.netdev(nicPath1, "enp3s0f1np1")
 	f.ports(port("enp3s0f0np0", nicBDF), port(late, nicBDF1))
 	sim := f.simulator(true)
 
@@ -246,6 +267,7 @@ func TestEachApplyFollowsThePortsFile(t *testing.T) {
 	const added = "enp3s0f1np1"
 	f.lookup(nicBDF1, nicPath1)
 	f.render(filepath.Join(nicPath1, "vendor"), "0x15b3\n")
+	f.netdev(nicPath1, "enp3s0f1np1")
 	f.iface(added)
 	f.ports(port("enp3s0f0np0", nicBDF))
 	sim := f.simulator(true)
@@ -262,6 +284,96 @@ func TestEachApplyFollowsThePortsFile(t *testing.T) {
 	require.NoDirExists(t, f.layer(filepath.Join(syslayer.NetRelPath, added)))
 	require.DirExists(t, f.layer(syslayer.NetRelPath), "the directory stays: running consumers have it as a lower layer")
 	require.Equal(t, health.OK(), component(sim))
+}
+
+// Each simulated port's class link leads into its function's net/<port>, as
+// a physical NIC's does, so a consumer that reads the PCI function from the
+// link's target finds it. A port keeps its link while it is not live, as
+// when a DRA driver moves it into a pod or the agent restarts, so the link
+// is there before the port's interface comes back. A port whose name a link
+// of the node's own holds gets none, and a port the NIC tree no longer
+// renders loses its link.
+func TestLinksEachRenderedPortsClassEntryIntoItsFunction(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	const second, away, taken = "enp3s0f1np1", "enp3s0f2np2", "enp3s0f3np3"
+	f.lookup(nicBDF1, nicPath1)
+	f.render(filepath.Join(nicPath1, "vendor"), "0x15b3\n")
+	f.netdev(nicPath1, second)
+	f.netdev(nicPath1, away)
+	f.netdev(nicPath1, taken)
+	f.iface(second)
+	// A live port has the node's own class entry, as every real tap does.
+	f.mkdir(f.host.SysPath(syslayer.ClassNetRelPath, second))
+	require.NoError(t, os.WriteFile(f.host.SysPath(syslayer.NetRelPath, second, "tun_flags"), []byte("0x1002\n"), 0o644))
+	f.mkdir(f.host.SysPath(syslayer.ClassNetRelPath, taken))
+	f.mkdir(f.host.SysPath(syslayer.NetRelPath, taken))
+	// An InfiniBand port's IPoIB netdev, which the node doesn't have.
+	const ipoib = "ibp3s0f4"
+	f.render(filepath.Join(nicPath1, "net", ipoib, "type"), "32\n")
+	f.classNet(nicPath1, ipoib)
+	// A tap netdev re-creates, before it sets the alias back.
+	const repairing = "enp3s0f5np5"
+	f.netdev(nicPath1, repairing)
+	f.mkdir(f.host.SysPath(syslayer.ClassNetRelPath, repairing))
+	f.mkdir(f.host.SysPath(syslayer.NetRelPath, repairing))
+	require.NoError(t, os.WriteFile(f.host.SysPath(syslayer.NetRelPath, repairing, "tun_flags"), []byte("0x1002\n"), 0o644))
+	f.ports(port("enp3s0f0np0", nicBDF), port(second, nicBDF1))
+	sim := f.simulator(true)
+	classLink := func(name string) string { return f.layer(filepath.Join(syslayer.ClassNetRelPath, name)) }
+
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	for name, fn := range map[string]string{"enp3s0f0np0": nicPath, second: nicPath1, away: nicPath1} {
+		target, err := os.Readlink(classLink(name))
+		require.NoError(t, err, name)
+		require.Equal(t, "../../devices/"+fn+"/net/"+name, target, "the link ends in the port's PCI function")
+		require.Equal(t, "02:00:00:00:00:01\n", read(t, filepath.Join(classLink(name), "address")), "the link resolves inside the layer")
+	}
+	require.NoDirExists(t, f.layer(filepath.Join(syslayer.NetRelPath, away)), "a port that is not live has no device link")
+	require.NoFileExists(t, classLink(taken), "the node's own link with a port's name shows")
+	require.NoFileExists(t, classLink(ipoib), "an IPoIB netdev the node doesn't have is not listed")
+	require.FileExists(t, classLink(repairing), "a tap without its alias yet is still the port")
+
+	// netdev takes a port it finds in another network namespace out of the
+	// file: it loses its device link and keeps its class link.
+	f.ports(port("enp3s0f0np0", nicBDF))
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	require.NoDirExists(t, f.layer(filepath.Join(syslayer.NetRelPath, second)))
+	target, err := os.Readlink(classLink(second))
+	require.NoError(t, err)
+	require.Equal(t, "../../devices/"+nicPath1+"/net/"+second, target)
+
+	// A port the NIC tree no longer renders loses its class link.
+	require.NoError(t, os.RemoveAll(filepath.Join(f.host.Root, pcisysfs.SysDevicesRelPath, nicPath1, "net", away)))
+	require.NoError(t, os.Remove(filepath.Join(f.host.Root, "sys", syslayer.ClassNetRelPath, away)))
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	require.NoFileExists(t, classLink(away))
+	require.FileExists(t, classLink(second))
+}
+
+// A class link the NIC tree rendered before its netdev directory is not
+// copied, as it would lead to nothing: the layer serves without it, the
+// surface is incomplete, and a retry copies it once the directory is there.
+func TestRetriesAPortWithoutItsNetdevDirectory(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	const late = "enp3s0f1np1"
+	f.lookup(nicBDF1, nicPath1)
+	f.render(filepath.Join(nicPath1, "vendor"), "0x15b3\n")
+	f.classNet(nicPath1, late)
+	f.iface(late)
+	f.ports(port("enp3s0f0np0", nicBDF), port(late, nicBDF1))
+	sim := f.simulator(true)
+
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	require.FileExists(t, syslayer.ReadyPath(f.host.Root), "the layer serves without the class link")
+	require.FileExists(t, f.layer(filepath.Join(syslayer.NetRelPath, late, syslayer.DeviceLinkName, "vendor")))
+	require.NoFileExists(t, f.layer(filepath.Join(syslayer.ClassNetRelPath, late)))
+	require.Equal(t, health.Probe{Reason: "incomplete: class/net/" + late + ": its class link target is not in the layer: ../../devices/" + nicPath1 + "/net/" + late}, component(sim))
+
+	f.render(filepath.Join(nicPath1, "net", late, "address"), "02:00:00:00:00:01\n")
+	require.Eventually(t, func() bool { c := component(sim); return c.OK && c.Reason == "" }, 5*time.Second, time.Millisecond, "the retry links the port")
+	require.FileExists(t, f.layer(filepath.Join(syslayer.ClassNetRelPath, late, "address")))
 }
 
 // A lookup link that leaves the rendered devices would make the device link
@@ -477,6 +589,7 @@ func TestOffWithoutNICSlotsOrWithTheGateOff(t *testing.T) {
 			require.NoError(t, f.simulator(true).Apply(t.Context(), nicNode()))
 			require.FileExists(t, f.layer("class/infiniband/mlx5_0/node_type"))
 			require.FileExists(t, f.layer("class/infiniband_verbs/uverbs0/ibdev"))
+			require.FileExists(t, f.layer("class/net/enp3s0f0np0/address"))
 			sim := f.simulator(tc.enabled)
 
 			require.NoError(t, sim.Apply(t.Context(), tc.state))
@@ -486,12 +599,14 @@ func TestOffWithoutNICSlotsOrWithTheGateOff(t *testing.T) {
 			require.NoDirExists(t, f.layer("bus/pci/drivers/mlx5_core"))
 			require.NoFileExists(t, f.layer("class/infiniband/mlx5_0"))
 			require.NoFileExists(t, f.layer("class/infiniband_verbs/uverbs0"))
+			require.NoFileExists(t, f.layer("class/net/enp3s0f0np0"))
 			// Running consumers have these as lower layers.
 			require.DirExists(t, f.layer("devices"))
 			require.DirExists(t, f.layer("bus/pci/devices"))
 			require.DirExists(t, f.layer("bus/pci/drivers"))
 			require.DirExists(t, f.layer("class/infiniband"))
 			require.DirExists(t, f.layer("class/infiniband_verbs"))
+			require.DirExists(t, f.layer("class/net"))
 			require.Equal(t, health.Probe{OK: true, Reason: tc.reason}, component(sim))
 		})
 	}
@@ -760,7 +875,7 @@ func TestNotesANodeWithoutTheRDMAClass(t *testing.T) {
 	sim := f.simulator(true)
 
 	require.NoError(t, sim.Apply(t.Context(), nicNode()))
-	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband (loading RDMA modules is off); selected containers reach those simulated RDMA devices by their PCI functions"}, component(sim))
+	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband (loading RDMA modules is off); selected containers get the simulated classes through an overlay of /sys/class"}, component(sim))
 
 	f.nodeRDMA()
 	require.NoError(t, sim.Apply(t.Context(), nicNode()))
@@ -784,9 +899,11 @@ func TestNoRDMAClassLinkOutsideTheSimulatedDevices(t *testing.T) {
 	require.FileExists(t, syslayer.ReadyPath(f.host.Root), "the root complexes are whole, so the layer serves without it")
 }
 
-// The verbs devices follow the same rule in their own class. The class's
-// abi_version is the kernel's, so the node's shows through and is no clash;
-// a node with ib_core but without ib_uverbs has no verbs class to stack over.
+// The verbs devices follow the same rule in their own class. A node with
+// ib_core but without ib_uverbs has no verbs class to stack over, so the
+// layer carries the rendered abi_version, without which libibverbs lists no
+// device. Once the node has the class, its abi_version is the kernel's and
+// shows through, and is no clash.
 func TestServesTheSimulatedVerbsClass(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -802,13 +919,58 @@ func TestServesTheSimulatedVerbsClass(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "../../devices/"+nicPath+"/infiniband_verbs/uverbs0", target)
 	require.Equal(t, "mlx5_0\n", read(t, filepath.Join(link, "ibdev")))
-	require.NoFileExists(t, f.layer(filepath.Join(syslayer.ClassInfinibandVerbsRelPath, "abi_version")), "the class file stays the kernel's")
-	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband_verbs (loading RDMA modules is off); selected containers reach those simulated RDMA devices by their PCI functions"}, component(sim))
+	abi := f.layer(filepath.Join(syslayer.ClassInfinibandVerbsRelPath, "abi_version"))
+	require.Equal(t, "6\n", read(t, abi), "a node without the class gets the rendered class file")
+	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband_verbs (loading RDMA modules is off); selected containers get the simulated classes through an overlay of /sys/class"}, component(sim))
 
 	f.nodeVerbs("uverbs1", "uverbs7")
 	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	require.NoFileExists(t, abi, "the class file is the kernel's once the node has the class")
 	require.Equal(t, health.Probe{OK: true, Reason: "selected containers see simulated RDMA devices in place of the node's own uverbs1"}, component(sim),
 		"only a device's name clashes, not the class file both have")
+}
+
+// madPort renders an ib_umad class entry as ib does, a directory with the
+// port's device, port number and device file number, and the class's
+// abi_version.
+func (f *fixture) madPort(entry, dev string) {
+	f.t.Helper()
+	dir := filepath.Join(f.host.Root, "sys", syslayer.ClassInfinibandMADRelPath, entry)
+	f.mkdir(dir)
+	for name, value := range map[string]string{"ibdev": "mlx5_0\n", "port": "1\n", "dev": dev + "\n"} {
+		require.NoError(f.t, os.WriteFile(filepath.Join(dir, name), []byte(value), 0o644))
+	}
+	require.NoError(f.t, os.WriteFile(filepath.Join(filepath.Dir(dir), "abi_version"), []byte("5\n"), 0o644))
+}
+
+// ib_umad's class entries go into the layer as ib renders them, since dranet
+// finds a device's umad and issm files through them; ib_umad is loaded where
+// the node lacks the class, and a node's own entry of the same name is a
+// clash like any other.
+func TestServesTheSimulatedMADClass(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	l := withLoader(f, nil)
+	f.rdmaDevice("mlx5_0")
+	f.madPort("umad0", "120:0")
+	f.madPort("issm0", "120:64")
+	f.nodeRDMA()
+	sim := f.simulator(true)
+
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	require.Equal(t, []string{"ib_umad"}, l.loaded)
+	require.Equal(t, "120:64\n", read(t, f.layer(filepath.Join(syslayer.ClassInfinibandMADRelPath, "issm0", "dev"))))
+	require.Equal(t, "mlx5_0\n", read(t, f.layer(filepath.Join(syslayer.ClassInfinibandMADRelPath, "umad0", "ibdev"))))
+	require.FileExists(t, f.layer(filepath.Join(syslayer.ClassInfinibandMADRelPath, "abi_version")), "the node still lacks the class")
+
+	f.nodeClass(syslayer.ClassInfinibandMADRelPath, "infiniband_mad", "umad0")
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	require.NoFileExists(t, f.layer(filepath.Join(syslayer.ClassInfinibandMADRelPath, "abi_version")), "the kernel's once the node has the class")
+	require.Equal(t, health.Probe{OK: true, Reason: "selected containers see simulated RDMA devices in place of the node's own umad0"}, component(sim))
+
+	require.NoError(t, os.RemoveAll(filepath.Join(f.host.Root, "sys", syslayer.ClassInfinibandMADRelPath, "issm0")))
+	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	require.NoDirExists(t, f.layer(filepath.Join(syslayer.ClassInfinibandMADRelPath, "issm0")), "an entry ib no longer renders leaves the layer")
 }
 
 func TestNotesEachRDMAClassTheNodeLacks(t *testing.T) {
@@ -819,7 +981,7 @@ func TestNotesEachRDMAClassTheNodeLacks(t *testing.T) {
 	sim := f.simulator(true)
 
 	require.NoError(t, sim.Apply(t.Context(), nicNode()))
-	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband or /sys/class/infiniband_verbs (loading RDMA modules is off); selected containers reach those simulated RDMA devices by their PCI functions"}, component(sim))
+	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband or /sys/class/infiniband_verbs (loading RDMA modules is off); selected containers get the simulated classes through an overlay of /sys/class"}, component(sim))
 }
 
 // A degraded surface leads with what is missing and keeps the notes after it.
@@ -937,7 +1099,7 @@ func TestAFailedModuleLoadKeepsTheNote(t *testing.T) {
 	sim := f.simulator(true)
 
 	require.NoError(t, sim.Apply(t.Context(), nicNode()))
-	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband_verbs (modprobe ib_uverbs: exit status 1: modprobe: FATAL: Module ib_uverbs not found); selected containers reach those simulated RDMA devices by their PCI functions"}, component(sim))
+	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband_verbs (modprobe ib_uverbs: exit status 1: modprobe: FATAL: Module ib_uverbs not found); selected containers get the simulated classes through an overlay of /sys/class"}, component(sim))
 	require.FileExists(t, syslayer.ReadyPath(f.host.Root), "a failed load does not withdraw the layer")
 
 	require.NoError(t, sim.Apply(t.Context(), nicNode()))
@@ -958,7 +1120,7 @@ func TestAModuleLoadedWithoutItsClassKeepsTheNote(t *testing.T) {
 
 	require.NoError(t, sim.Apply(t.Context(), nicNode()))
 	require.Equal(t, []string{"ib_core", "ib_uverbs"}, l.loaded)
-	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband_verbs (ib_uverbs loaded without it); selected containers reach those simulated RDMA devices by their PCI functions"}, component(sim))
+	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband_verbs (ib_uverbs loaded without it); selected containers get the simulated classes through an overlay of /sys/class"}, component(sim))
 }
 
 // Docker Desktop's kernel has no RDMA support: ib_core is not there to load,
@@ -974,7 +1136,7 @@ func TestAKernelWithoutRDMAGivesOneReason(t *testing.T) {
 
 	require.NoError(t, sim.Apply(t.Context(), nicNode()))
 	require.Equal(t, []string{"ib_core"}, l.loaded)
-	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband or /sys/class/infiniband_verbs (modprobe ib_core: exit status 1: modprobe: FATAL: Module ib_core not found in directory /lib/modules/6.10.14-linuxkit); selected containers reach those simulated RDMA devices by their PCI functions"}, component(sim))
+	require.Equal(t, health.Probe{OK: true, Reason: "the node's kernel has no /sys/class/infiniband or /sys/class/infiniband_verbs (modprobe ib_core: exit status 1: modprobe: FATAL: Module ib_core not found in directory /lib/modules/6.10.14-linuxkit); selected containers get the simulated classes through an overlay of /sys/class"}, component(sim))
 }
 
 // With the gate off, or on a profile without NIC slots, the node agent loads

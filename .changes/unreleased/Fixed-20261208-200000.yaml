@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  nvml-mock: a node daemon given the merged `/sys` no longer reads `stale file handle` under `/sys/devices` for host devices the kernel removes and re-creates, such as network interfaces under a PCI root complex or hot-plugged CPUs.
+time: 2026-12-08T20:00:00Z
+custom:
+  Issue: "1532"

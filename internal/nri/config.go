@@ -23,6 +23,10 @@ type Config struct {
 	PluginIndex     string
 	AgentStagedURL  string
 	StagingLockPath string
+	// AgentRDMAPlaceholdersURL is the node agent's RDMA placeholder
+	// endpoint, on the pod's loopback (package rdmadev); empty asks for
+	// none.
+	AgentRDMAPlaceholdersURL string
 	// MemoryNodes maps simulated kubelet memory affinity onto kernel-allowed nodes.
 	// Empty preserves ordinary runtime memory binding.
 	MemoryNodes string

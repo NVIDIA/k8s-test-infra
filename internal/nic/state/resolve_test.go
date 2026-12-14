@@ -781,3 +781,62 @@ func TestRoCEPortsHaveTwoGIDs(t *testing.T) {
 		{Index: 1, Address: ll, Type: GIDTypeRoCEv2, Netdev: port.Netdev},
 	}, port.GIDs)
 }
+
+// vrInfiniBand selects ib-xdr-4plane on vrnvl72's eight ConnectX-9 slots.
+var vrInfiniBand = []v1alpha1.NICConfigurationChoice{{
+	Slots:         []string{"nic0", "nic1", "nic2", "nic3", "nic4", "nic5", "nic6", "nic7"},
+	Configuration: "ib-xdr-4plane",
+}}
+
+// TestVRNVL72OnInfiniBand runs vrnvl72's ConnectX-9 NICs on InfiniBand, on an
+// image that loads ib_umad and ib_ipoib: each keeps its functions' places
+// and gets one four-plane XDR InfiniBand port, the GB300 ConnectX-8's
+// capability mask and an IPoIB netdev, while the BlueField-4 stays on
+// Ethernet. On the captured image, which loads neither module, the ports
+// have no IPoIB netdev.
+func TestVRNVL72OnInfiniBand(t *testing.T) {
+	t.Parallel()
+	eth := resolve(t, input(t, "vrnvl72", FileNode("node-a")))
+	in := input(t, "vrnvl72", FileNode("node-a"))
+	in.Configurations = vrInfiniBand
+	in.RDMA = &v1alpha1.RDMASoftware{UMAD: true, IPoIB: true}
+	n := resolve(t, in)
+	require.True(t, n.RDMA.UMAD)
+
+	ib := 0
+	for _, inst := range n.Instances {
+		if inst.Profile != "cx9-vr" {
+			require.Equal(t, "eth-2x400-2host", inst.Configuration, inst.Slot)
+			continue
+		}
+		require.Equal(t, "ib-xdr-4plane", inst.Configuration, inst.Slot)
+	}
+	for _, d := range n.Devices {
+		f := functionAt(t, n, d.Function)
+		if f.Slot == "frontend0" {
+			require.Equal(t, v1alpha1.NICTechnologyRoCE, d.Ports[0].Technology, d.Name)
+			continue
+		}
+		ib++
+		require.Equal(t, "0x020700", f.Class, d.Function)
+		require.Equal(t, functionAt(t, eth, d.Function).Parent, f.Parent, "%s keeps its place", d.Function)
+		require.Len(t, d.Ports, 1, d.Name)
+		p := d.Ports[0]
+		require.Equal(t, v1alpha1.NICTechnologyIB, p.Technology, d.Name)
+		require.Equal(t, []any{int32(4), v1alpha1.LaneSpeed("XDR"), int32(4), "0xa751ec48"},
+			[]any{p.Width, p.LaneSpeed, p.Planes, p.CapMask}, d.Name)
+		require.Equal(t, d.NodeGUID, p.GUID, d.Name)
+		i := slices.IndexFunc(n.Netdevs, func(nd Netdev) bool { return nd.Function == d.Function })
+		require.GreaterOrEqual(t, i, 0, "%s has no netdev", d.Function)
+		require.Equal(t, LinkLayerInfiniBand, n.Netdevs[i].LinkLayer, d.Function)
+		require.Equal(t, p.Netdev, n.Netdevs[i].Name, d.Function)
+		require.True(t, strings.HasPrefix(p.Netdev, "ib"), p.Netdev)
+	}
+	require.Equal(t, 8, ib, "one InfiniBand RDMA device per ConnectX-9")
+
+	in.RDMA = input(t, "vrnvl72", FileNode("node-a")).RDMA
+	n = resolve(t, in)
+	require.False(t, n.RDMA.UMAD)
+	require.False(t, slices.ContainsFunc(n.Netdevs, func(nd Netdev) bool { return nd.LinkLayer == LinkLayerInfiniBand }),
+		"the captured image loads no ib_ipoib")
+}

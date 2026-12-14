@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  helm: on a profile with NIC slots, such as gb300, the chart refuses `updateStrategy.rollingUpdate.maxSurge` while the NodeNetworkSurfaces feature gate is on, since two node pods would replace each other's network ports; drop `maxSurge` or turn the gate off.
-time: 2026-12-03T06:15:00Z
-custom:
-  Issue: "1440"

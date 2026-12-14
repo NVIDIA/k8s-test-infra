@@ -325,6 +325,14 @@ var _ = Describe("nvml-mock standalone", Ordered, func() {
 				requireNICSurfaces(ctx, h, name)
 			})
 
+			It("makes each Ethernet port a tap with operstate up", Label("nic", "tap-ports"), func(ctx SpecContext) {
+				requireTapPorts(ctx, h, name)
+			})
+
+			It("keeps the other ports' LLDP neighbors while one port moves away and back", Label("nic", "lldp-move"), func(ctx SpecContext) {
+				requireLLDPKeptWhileAPortMoves(ctx, h, name)
+			})
+
 			It("renders the kernel-module surface", Label("kmod"), func(ctx SpecContext) {
 				assertions.KernelModules(ctx, h.Kube, pod, p.RDMAFabric())
 			})

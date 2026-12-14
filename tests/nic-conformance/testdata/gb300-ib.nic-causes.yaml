@@ -3,6 +3,9 @@
 # format `mokka-capture diff nic -causes` reads. The first entry that matches a
 # failure gives its cause.
 
+- match: '^(uverbs|mad)\.(dev|devnode) '
+  cause: by design
+  note: Mokka numbers its RDMA device files on major 120, which Linux reserves for local use, so a pod never opens a node's own RDMA device; the minors keep the kernel's layout
 - match: '^\S+ \S*/smi(/|$)|^rel\.smi_'
   cause: by design
   note: SMI plane devices, their ports and device files come from the cluster's rdma-smi-sub-device DaemonSet

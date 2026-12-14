@@ -116,6 +116,17 @@ static unsigned int contractRunningProcesses(const char* symbol, contractDevice_
     return fn(device, infoCount, infos);
 }
 
+// contractLegacyPciInfo calls an entry point that fills the 52-byte NVML 8
+// nvmlPciInfo_t, through a pointer the caller sized.
+static unsigned int contractLegacyPciInfo(const char* symbol, contractDevice_t device, void* pci) {
+    unsigned int (*fn)(contractDevice_t, void*) =
+        (unsigned int (*)(contractDevice_t, void*))contractSym(symbol);
+    if (fn == NULL) {
+        return CONTRACT_SYMBOL_MISSING;
+    }
+    return fn(device, pci);
+}
+
 static unsigned int contractProcessName(unsigned int pid, char* name, unsigned int length) {
     unsigned int (*fn)(unsigned int, char*, unsigned int) =
         (unsigned int (*)(unsigned int, char*, unsigned int))contractSym("nvmlSystemGetProcessName");
@@ -245,6 +256,7 @@ func testArrayContractProbesFromC(deviceCount int) []testResult {
 	}
 
 	results := checkRunningProcessProbesFromC()
+	results = append(results, checkLegacyUnversionedLayoutsFromC()...)
 	results = append(results, checkProcessNameCropFromC()...)
 	results = append(results, checkProcessUtilizationProbeFromC()...)
 	return append(results, checkTopologyZeroCountFromC(deviceCount)...)
@@ -276,8 +288,8 @@ func checkRunningProcessProbesFromC() []testResult {
 			contractMPSDevice, C.NVML_ERROR_INSUFFICIENT_SIZE, 1},
 		{"contract/abi/mps-processes-none", "nvmlDeviceGetMPSComputeRunningProcesses_v3",
 			contractComputeDevice, C.NVML_SUCCESS, 0},
-		// The unversioned name is a linker alias, which dlsym is the only way
-		// to reach; go-nvml always calls the _v3 symbol.
+		// go-nvml always calls the _v3 symbol, so dlsym is the only way to
+		// reach the unversioned one.
 		{"contract/abi/mps-processes-unversioned", "nvmlDeviceGetMPSComputeRunningProcesses",
 			contractMPSDevice, C.NVML_ERROR_INSUFFICIENT_SIZE, 1},
 		// _v2 shares _v3's layout, and a binary built against an older header
@@ -313,6 +325,62 @@ func checkRunningProcessProbesFromC() []testResult {
 			results = append(results, testResult{tc.name, false, fmt.Sprintf(
 				"%s probe on device %d reported %d processes; want %d",
 				tc.symbol, tc.index, count, tc.wantCnt)})
+		default:
+			results = append(results, testResult{tc.name, true, ""})
+		}
+	}
+	return results
+}
+
+// checkLegacyUnversionedLayoutsFromC fills the legacy unversioned entry points
+// into buffers sized the way a binary built against the header that introduced
+// them sizes them. Each keeps that header's struct, which is smaller than the
+// latest revision's, so a library that answered with the newer layout would
+// write past the caller's allocation. go-nvml binds the versioned names and
+// never sees this.
+func checkLegacyUnversionedLayoutsFromC() []testResult {
+	device, err := contractDeviceHandle(contractComputeDevice)
+	if err != nil {
+		return []testResult{{"contract/abi/legacy", false, err.Error()}}
+	}
+
+	type legacyCall struct {
+		name, symbol string
+		size         C.size_t
+		call         func(symbol *C.char, buf unsafe.Pointer) C.uint
+	}
+	fillOneProcess := func(symbol *C.char, buf unsafe.Pointer) C.uint {
+		count := C.uint(1)
+		return C.contractRunningProcesses(symbol, device, &count, (*C.nvmlProcessInfo_t)(buf))
+	}
+	pciInfo := func(symbol *C.char, buf unsafe.Pointer) C.uint {
+		return C.contractLegacyPciInfo(symbol, device, buf)
+	}
+	cases := []legacyCall{
+		{"contract/abi/legacy-compute-processes", "nvmlDeviceGetComputeRunningProcesses",
+			C.sizeof_nvmlProcessInfo_v1_t, fillOneProcess},
+		{"contract/abi/legacy-pci-info", "nvmlDeviceGetPciInfo", C.sizeof_nvmlLegacyPciInfo_t, pciInfo},
+		{"contract/abi/legacy-pci-info-v2", "nvmlDeviceGetPciInfo_v2", C.sizeof_nvmlLegacyPciInfo_t, pciInfo},
+	}
+
+	var results []testResult
+	for _, tc := range cases {
+		buf, tailIntact, free := contractBuffer(tc.size, C.sizeof_nvmlPciInfo_t)
+		if buf == nil {
+			results = append(results, testResult{tc.name, false, "malloc failed"})
+			continue
+		}
+		symbol := C.CString(tc.symbol)
+		ret := tc.call(symbol, buf)
+		C.free(unsafe.Pointer(symbol))
+		tailErr := tailIntact()
+		free()
+
+		switch {
+		case ret != C.NVML_SUCCESS:
+			results = append(results, testResult{tc.name, false, fmt.Sprintf("%s -> %d; want SUCCESS", tc.symbol, ret)})
+		case tailErr != nil:
+			results = append(results, testResult{tc.name, false, fmt.Sprintf("%s: %v", tc.symbol, tailErr)})
 		default:
 			results = append(results, testResult{tc.name, true, ""})
 		}

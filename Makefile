@@ -52,7 +52,6 @@ MOKKA_CONTROL_PLANE_DOCKERFILE ?= deployments/control-plane/Dockerfile
 MOKKA_CONTROL_PLANE_PLATFORMS ?= linux/amd64,linux/arm64
 MOKKA_CONTROL_PLANE_CACHE_FROM ?=
 MOKKA_CONTROL_PLANE_CACHE_TO ?=
-MOKKA_CONTROL_PLANE_GOLANG_VERSION ?= $(shell ./hack/golang-version.sh)
 MOKKA_CONTROL_PLANE_GOPROXY ?=
 MOKKA_CONTROL_PLANE_GOAUTH_FILE ?=
 MOKKA_CONTROL_PLANE_DIGEST_FILE ?= dist/mokka-control-plane.digest
@@ -64,7 +63,7 @@ MOKKA_CONTROL_PLANE_COSIGN ?= cosign
 export MOKKA_CONTROL_PLANE_IMAGE MOKKA_CONTROL_PLANE_TAGS MOKKA_CONTROL_PLANE_LABELS
 export MOKKA_CONTROL_PLANE_CONTEXT MOKKA_CONTROL_PLANE_DOCKERFILE MOKKA_CONTROL_PLANE_PLATFORMS
 export MOKKA_CONTROL_PLANE_CACHE_FROM MOKKA_CONTROL_PLANE_CACHE_TO
-export MOKKA_CONTROL_PLANE_GOLANG_VERSION MOKKA_CONTROL_PLANE_GOPROXY MOKKA_CONTROL_PLANE_GOAUTH_FILE
+export MOKKA_CONTROL_PLANE_GOPROXY MOKKA_CONTROL_PLANE_GOAUTH_FILE
 export MOKKA_CONTROL_PLANE_DIGEST_FILE MOKKA_CONTROL_PLANE_SBOM_FILE
 export MOKKA_CONTROL_PLANE_DOCKER MOKKA_CONTROL_PLANE_SYFT MOKKA_CONTROL_PLANE_COSIGN
 
@@ -249,7 +248,6 @@ mokka-image: ## Build the main Mokka image (node daemon and mock libraries): mak
 	docker build $(if $(MOKKA_IMAGE_PLATFORM),--platform "$(MOKKA_IMAGE_PLATFORM)") \
 		--file deployments/nvml-mock/Dockerfile \
 		$(MOKKA_IMAGE_PROXY_ARGS) \
-		--build-arg GOLANG_VERSION=$(shell ./hack/golang-version.sh) \
 		--tag "$(MOKKA_IMAGE)" \
 		.
 
@@ -281,11 +279,10 @@ mokka-control-plane-image-push: ## Build and push the multi-platform Mokka contr
 	platforms="$${MOKKA_CONTROL_PLANE_PLATFORMS:-}"; \
 	digest_file="$${MOKKA_CONTROL_PLANE_DIGEST_FILE:-}"; \
 	docker_cmd="$${MOKKA_CONTROL_PLANE_DOCKER:-}"; \
-	golang_version="$${MOKKA_CONTROL_PLANE_GOLANG_VERSION:-}"; \
 	goproxy="$${MOKKA_CONTROL_PLANE_GOPROXY:-}"; \
 	goauth_file="$${MOKKA_CONTROL_PLANE_GOAUTH_FILE:-}"; \
-	if [[ -z "$$image" || -z "$$tags" || -z "$$context" || -z "$$dockerfile" || -z "$$platforms" || -z "$$digest_file" || -z "$$docker_cmd" || -z "$$golang_version" ]]; then \
-		echo "ERROR: MOKKA_CONTROL_PLANE_IMAGE, MOKKA_CONTROL_PLANE_TAGS, MOKKA_CONTROL_PLANE_CONTEXT, MOKKA_CONTROL_PLANE_DOCKERFILE, MOKKA_CONTROL_PLANE_PLATFORMS, MOKKA_CONTROL_PLANE_DIGEST_FILE, MOKKA_CONTROL_PLANE_DOCKER, and MOKKA_CONTROL_PLANE_GOLANG_VERSION are required." >&2; \
+	if [[ -z "$$image" || -z "$$tags" || -z "$$context" || -z "$$dockerfile" || -z "$$platforms" || -z "$$digest_file" || -z "$$docker_cmd" ]]; then \
+		echo "ERROR: MOKKA_CONTROL_PLANE_IMAGE, MOKKA_CONTROL_PLANE_TAGS, MOKKA_CONTROL_PLANE_CONTEXT, MOKKA_CONTROL_PLANE_DOCKERFILE, MOKKA_CONTROL_PLANE_PLATFORMS, MOKKA_CONTROL_PLANE_DIGEST_FILE, and MOKKA_CONTROL_PLANE_DOCKER are required." >&2; \
 		exit 2; \
 	fi; \
 	image_name="$${image##*/}"; \
@@ -294,8 +291,7 @@ mokka-control-plane-image-push: ## Build and push the multi-platform Mokka contr
 		exit 2; \
 	fi; \
 	command -v "$$docker_cmd" >/dev/null 2>&1 || { echo "ERROR: required buildx frontend not found: $$docker_cmd" >&2; exit 2; }; \
-	build_args=(buildx build --file "$$dockerfile" --platform "$$platforms" --push \
-		--build-arg "GOLANG_VERSION=$$golang_version"); \
+	build_args=(buildx build --file "$$dockerfile" --platform "$$platforms" --push); \
 	if [[ -n "$$goproxy" ]]; then \
 		build_args+=(--build-arg "GOPROXY=$$goproxy"); \
 	fi; \
@@ -497,13 +493,13 @@ license-header-check: addlicense ## Verify tracked source files contain license 
 # Go's module cache takes a lock file even to read from it — which is fine
 # on a CI runner thrown away at the end of the job, less so reused locally.
 .PHONY: test-privileged
-test-privileged: ## Run internal/fsutil, internal/agent/gpudriver, internal/agent/imex, internal/agent/netdev, internal/procfshook and internal/agent/sysoverlay as root in a privileged container, for the tests `test` always skips
+test-privileged: ## Run internal/fsutil, internal/agent/gpudriver, internal/agent/imex, internal/agent/netdev, internal/procfshook, internal/agent/sysoverlay, internal/rdmadev and internal/ib/sysfs as root in a privileged container, for the tests `test` always skips
 	@docker run --rm --privileged \
 		-e GOPROXY=off \
 		-v "$(CURDIR)":/src -w /src \
 		-v "$(shell $(GO_CMD) env GOMODCACHE)":/go/pkg/mod \
 		golang:$(shell ./hack/golang-version.sh) \
-		go test -v ./internal/fsutil/... ./internal/agent/gpudriver/... ./internal/agent/imex/... ./internal/agent/netdev/... ./internal/procfshook/... ./internal/agent/sysoverlay/...
+		go test -v ./internal/fsutil/... ./internal/agent/gpudriver/... ./internal/agent/imex/... ./internal/agent/netdev/... ./internal/procfshook/... ./internal/agent/sysoverlay/... ./internal/rdmadev/... ./internal/ib/sysfs/...
 
 HELM_CHART_DIR      := deployments/nvml-mock/helm/nvml-mock
 CRDS_HELM_CHART_DIR := deployments/mokka-crds/helm/mokka-crds
@@ -579,6 +575,10 @@ imex-binaries-image: ## Build the IMEX binaries image for imex.binaries.image fr
 .PHONY: verify-greptile
 verify-greptile: ## Validate the .greptile review configuration
 	@bash hack/verify-greptile-config.sh
+
+.PHONY: verify-security-insights
+verify-security-insights: ## Validate .github/security-insights.yml against the pinned OpenSSF Security Insights schema
+	@./hack/verify-security-insights.sh
 
 .PHONY: actionlint
 actionlint: ## Validate GitHub Actions workflows
@@ -747,13 +747,15 @@ image-load:
 # scope with E2E_PROFILES / E2E_GINKGO_FLAGS. Examples:
 #   make e2e                       # gb200
 #   make e2e E2E_PROFILES=a100     # fast inner loop, single profile
-#   make e2e E2E_GINKGO_FLAGS='--label-filter="(nvidia-smi || nvlink) && !dra && !gpu-operator && !multi-node && !nri && !nfd && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok"'
+#   make e2e E2E_GINKGO_FLAGS='--label-filter="(nvidia-smi || nvlink) && !dra && !gpu-operator && !multi-node && !nri && !nfd && !network-operator && !gpu-nic && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok"'
 #   make e2e-dra                   # DRA scenario
 #   make e2e-compute-domain        # ComputeDomains through the DRA driver (two-rack cluster)
 #   make e2e-gpu-operator          # GPU Operator scenario
 #   make e2e-multi-node            # heterogeneous A100/T4 multi-node scenario
 #   make e2e-nri                   # NRI injection scenario
 #   make e2e-nfd                   # NFD label-provenance scenario
+#   make e2e-network-operator      # Network Operator's NFD labels NIC nodes; the operator places its SR-IOV device plugin on them only (gb300 or vrnvl72)
+#   make e2e-gpu-nic               # one DRA claim takes a GPU and a NIC on its NUMA node through dranet (gb300 or vrnvl72)
 #   make e2e-mig                   # MIG scenario, device plugin in migStrategy=single
 #   make e2e-vgpu                  # vGPU host and guest scenario
 #   make e2e-cc                    # Confidential Computing scenario (h100)
@@ -773,10 +775,10 @@ image-load:
 # ---------------------------------------------------------------------------
 GINKGO ?= $(GO_CMD) run github.com/onsi/ginkgo/v2/ginkgo
 E2E_TIMEOUT ?= 90m
-E2E_DEFAULT_LABEL_FILTER ?= !dra && !gpu-operator && !multi-node && !nri && !nfd && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok
+E2E_DEFAULT_LABEL_FILTER ?= !dra && !gpu-operator && !multi-node && !nri && !nfd && !network-operator && !gpu-nic && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok
 E2E_GINKGO_FLAGS ?= --label-filter='$(E2E_DEFAULT_LABEL_FILTER)'
 
-.PHONY: e2e e2e-dra e2e-compute-domain e2e-gpu-operator e2e-multi-node e2e-nri e2e-nfd e2e-numa e2e-mig e2e-vgpu e2e-cc e2e-rdma-topo
+.PHONY: e2e e2e-dra e2e-compute-domain e2e-gpu-operator e2e-multi-node e2e-nri e2e-nfd e2e-network-operator e2e-gpu-nic e2e-numa e2e-mig e2e-vgpu e2e-cc e2e-rdma-topo
 
 # `set -o pipefail` is inline on purpose; do not drop it as redundant with
 # .SHELLFLAGS. GNU Make ignores .SHELLFLAGS before 3.82 and macOS ships 3.81,
@@ -819,6 +821,20 @@ e2e-nri: ## e2e — NRI injection scenario
 # log then reads exactly like one that did exercise gb200.
 e2e-nfd: ## e2e — NFD label-provenance scenario (pinned to a100)
 	$(MAKE) e2e E2E_PROFILES=a100 E2E_GINKGO_FLAGS='--label-filter=nfd'
+
+# Set E2E_PROFILES to the profile the cluster runs: gb300 (the default) or
+# vrnvl72, the profiles whose NIC functions the scenario pins. It needs two
+# workers: it keeps the profile on one and gives the other an a100 release
+# without NICs.
+e2e-network-operator: ## e2e — the Network Operator labels NIC nodes from the merged /sys and places its SR-IOV device plugin there only (E2E_PROFILES, default gb300)
+	$(MAKE) e2e E2E_PROFILES=$(or $(E2E_PROFILES),gb300) E2E_GINKGO_FLAGS='--label-filter=network-operator'
+
+# Needs the GPU DRA driver (`tilt ci -- --dra`); the scenario installs dranet
+# itself. Set E2E_PROFILES to the profile the cluster runs: gb300 (the
+# default) or vrnvl72. It runs the profile's NICs on InfiniBand and on
+# Ethernet in turn, and skips a leg the profile's NICs can't run.
+e2e-gpu-nic: ## e2e — one DRA claim takes a GPU and a NIC on the GPU's NUMA node through dranet (E2E_PROFILES, default gb300)
+	$(MAKE) e2e E2E_PROFILES=$(or $(E2E_PROFILES),gb300) E2E_GINKGO_FLAGS='--label-filter=gpu-nic'
 
 # NUMA uses one explicit two-zone fixture; CPU counts come from the worker.
 e2e-numa: ## e2e — real NFD publishes NUMA resources and tracks allocation

@@ -43,6 +43,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/features"
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
 	"github.com/NVIDIA/k8s-test-infra/internal/logging"
+	"github.com/NVIDIA/k8s-test-infra/internal/rdmadev"
 	"github.com/NVIDIA/k8s-test-infra/internal/staginggate"
 	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mockctl"
 	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/engine"
@@ -116,6 +117,11 @@ func startCommand() *cli.Command {
 				Sources: cli.EnvVars("MOKKA_AGENT_HEALTH_ADDR"),
 			},
 			&cli.StringFlag{
+				Name:    "rdma-placeholders-addr",
+				Usage:   "loopback address and port for the NRI plugin's requests for RDMA placeholders; empty serves none",
+				Sources: cli.EnvVars("MOKKA_AGENT_RDMA_PLACEHOLDERS_ADDR"),
+			},
+			&cli.StringFlag{
 				Name:    "ib-mode",
 				Value:   "off",
 				Usage:   "InfiniBand simulation tier: off, sysfs (render only) or full (adds the mock-ib daemon)",
@@ -162,7 +168,7 @@ func startCommand() *cli.Command {
 			&cli.BoolFlag{
 				Name:    "load-rdma-modules",
 				Sources: cli.EnvVars("MOKKA_LOAD_RDMA_MODULES"),
-				Usage:   "load ib_core and ib_uverbs on a node whose kernel lacks /sys/class/infiniband or infiniband_verbs, so selected containers get the simulated RDMA classes (NodeNetworkSurfaces)",
+				Usage:   "load ib_core, ib_uverbs and ib_umad on a node whose kernel lacks /sys/class/infiniband, infiniband_verbs or infiniband_mad, so selected containers get the simulated RDMA classes (NodeNetworkSurfaces)",
 			},
 			&cli.StringFlag{
 				Name:    "stale-ports-path",
@@ -345,8 +351,13 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	ibSim := ib.New(h, ib.Options{
+		Mode:    ibMode,
+		TCPPort: cmd.Int("ib-fabric-port"),
+		Fabric:  cmd.Bool("ib-fabric"),
+	})
 	simulators, err := buildSimulators(cmd, h, board, simulatorDeps{
-		events: events, pluginLock: pluginLock, ibMode: ibMode, cri: criOpts, netdev: netdevSim,
+		events: events, pluginLock: pluginLock, ib: ibSim, cri: criOpts, netdev: netdevSim,
 	})
 	if err != nil {
 		return err
@@ -370,6 +381,10 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	g, gctx := errgroup.WithContext(signalCtx)
 	g.Go(func() error { return healthSrv.Run(gctx) })
 	g.Go(func() error { return a.Run(gctx) })
+	g.Go(func() error {
+		servePlaceholders(gctx, cmd.String("rdma-placeholders-addr"), ibSim.MakeRDMAPlaceholders, board)
+		return nil
+	})
 	g.Go(func() error {
 		sysoverlay.WatchStalePorts(gctx, cmd.String("stale-ports-path"), staleCheckInterval, events)
 		return nil
@@ -396,12 +411,27 @@ func nodeEnrichers(h *host.Host, networkGate, ibSimulated, numaSimulation bool) 
 // containers that need a restart.
 const staleCheckInterval = 10 * time.Second
 
+// rdmaPlaceholdersComponent is the readiness component that reports a
+// placeholder listener that failed.
+const rdmaPlaceholdersComponent = "rdma-placeholders"
+
+// servePlaceholders serves the NRI plugin's placeholder requests on addr
+// until ctx is done. It fails open: without the listener, a privileged RDMA
+// daemon keeps the node's own device files and the rest of the node is
+// served, so a failure is logged and reported on board, not returned.
+func servePlaceholders(ctx context.Context, addr string, makePlaceholders func([]string) error, board *health.Board) {
+	if err := rdmadev.ServePlaceholders(ctx, addr, makePlaceholders); err != nil {
+		zap.L().Warn("not serving RDMA placeholders; privileged RDMA daemons keep the node's own device files", zap.Error(err))
+		board.Set(rdmaPlaceholdersComponent, health.Unhealthy("%v", err))
+	}
+}
+
 // simulatorDeps are what the simulators take from the agent's setup beyond
 // the command line.
 type simulatorDeps struct {
 	events     agent.Events
 	pluginLock string
-	ibMode     ib.Mode
+	ib         *ib.Simulator
 	cri        crisim.Options
 	netdev     agent.Simulator
 }
@@ -447,11 +477,7 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 		fabricmanager.New(h, fabricmanager.Options{
 			InitDelay: cmd.Duration("fabricmanager-init-delay"),
 		}),
-		ib.New(h, ib.Options{
-			Mode:    deps.ibMode,
-			TCPPort: cmd.Int("ib-fabric-port"),
-			Fabric:  cmd.Bool("ib-fabric"),
-		}),
+		deps.ib,
 	}, surfaces...), nil
 }
 

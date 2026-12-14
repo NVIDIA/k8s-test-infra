@@ -52,7 +52,6 @@ binaries even on macOS.
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `LIB_VERSION` | Library version (appears in filename) | 550.163.01 |
-| `GOLANG_VERSION` | Go version for Docker builds | 1.25.0 |
 | `TARGET_LIB_SIZE` | Target on-disk size in bytes (two-pass auto-pads to this) | `14680064` (≈14 MiB) |
 | `PADDING_BYTES` | Explicit padding size in bytes (overrides `TARGET_LIB_SIZE`) | _(unset → auto)_ |
 | `NO_PADDING` | Set to `1` to disable padding (small library) | _(unset)_ |
@@ -618,7 +617,7 @@ covering the surfaces nvidia-smi and the GPU stack exercise:
   `nvmlDeviceCreateGpuInstance`, `nvmlGpuInstanceCreateComputeInstance`, the
   `Destroy`, `GetInfo`, profile and placement calls behind them, and the MIG
   device handles `nvmlDeviceGetMigDeviceHandleByIndex` enumerates
-- **Events**: `nvmlEventSetCreate`, `nvmlEventSetWait_v1`/`nvmlEventSetWait_v2` (EventSetCreate returns `SUCCESS`; the waits deliver an injected Xid, return `ERROR_GPU_IS_LOST` immediately once a lost/`fallen_off_bus` device has tripped, otherwise block for the caller's timeout and return `TIMEOUT`)
+- **Events**: `nvmlEventSetCreate`, `nvmlEventSetWait` and its `_v1`/`_v2` revisions (EventSetCreate returns `SUCCESS`; the waits deliver an injected Xid, return `ERROR_GPU_IS_LOST` immediately once a lost/`fallen_off_bus` device has tripped, otherwise block for the caller's timeout and return `TIMEOUT`)
 - **Structured GPU Operational Events** (driver 615+): `nvmlEventSetRegisterGpuOperationalEvents_v1`, `nvmlEventSetWait_v3`, `nvmlEventSetGetContextCount_v1`, `nvmlEventSetGetContextInfo_v1`, `nvmlEventSetGetContextData_v1`, `nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1` (the same injected Xid, as a structured event with one legacy-Xid context record for a subscribed GPU and as the classic event bit otherwise; see [Failure Injection](../../../docs/helm-chart.md#failure-injection))
 
 The remaining 228 exports are generated stubs returning

@@ -29,7 +29,7 @@ capture records and where Mokka produces it today.
 | PCI sysfs and DMI | `host-lspci-*.txt`, `host-pci-*.txt`, `pci-*.txt`, `host-dmi.txt` | profile `pcie_topology`, `libmockfs` |
 | NUMA and CPU | `host-numa*.txt`, `host-lscpu.txt`, `host-pagesize.txt` | `pcie_topology.numa_node` |
 | NVLink and fabric | `smi-nvlink-*.txt`, `smi-q-d-FABRIC.txt`, `proc-capabilities.txt` | profile `nvlink`, IMEX staging |
-| NVSwitch devices | `proc-nvswitch-devices.txt` | not mocked yet |
+| NVSwitch devices | `proc-nvswitch-devices.txt` | `internal/agent/gpudriver`, `libmockfs` |
 | RDMA devices and ports | `rdma-*.txt`, `host-ib*.txt`, `host-rdma-link.txt` | profile `infiniband`, `libibmock` |
 | Network interfaces | `net-*.txt` | node agent |
 | Switch neighbours (LLDP) | `lldp-neighbors.json`, `lldp-frames.txt` | node agent's [stand-in switches](../components/node-daemon.md#lldp-neighbors) |
@@ -261,10 +261,9 @@ MOCK=mock/<node>
    `NOT_SUPPORTED` where a real GPU answers something else, and which are
    missing altogether. Give it the built mock library's symbols
    (`nm -D --defined-only libnvidia-ml.so.1 | awk '{print $3}' | sort`) as
-   `-mock-symbols`; without them the report reads the bridge sources, which do not
-   show the legacy unversioned names the C shim exports, and counts them as
-   missing. `collect -mock` leaves `$MOCK/nvml-symbols.txt` empty, so take them
-   from the library you built:
+   `-mock-symbols`; without them the report reads the bridge sources rather than
+   what the library actually exports. `collect -mock` leaves
+   `$MOCK/nvml-symbols.txt` empty, so take them from the library you built:
 
    ```bash
    go run ./cmd/generate-bridge -symbols "$REAL/nvml-symbols.txt" \

@@ -65,34 +65,39 @@ One pairing is still off: a driver from 580.95 to 614 numbers the clock-event
 counter fields the newer way, which the 580.65.06 binary cannot read, so it
 shows them as `N/A`. No shipped profile uses such a driver.
 
-The binaries come from NVIDIA's CUDA repository (580) and Canonical's Ubuntu
-archive (615, repackaged from NVIDIA's driver installer), pinned in
-`deployments/nvml-mock/Dockerfile`. The 615 package is checked against its
-pinned checksum, so any source will do: Launchpad, the Ubuntu archive, or one
-added to the `NVIDIA_SMI_615_URLS` build argument. `make nvidia-smi-smoke` runs each of them
-against the mock NVML without a cluster.
+Both binaries come from NVIDIA's CUDA repositories, pinned in
+`deployments/nvml-mock/Dockerfile`: 580 from the Ubuntu 22.04 repository's
+`nvidia-utils-580`, and 615 from the Debian 12 repository's
+`nvidia-driver-cuda`, checked against a pinned checksum per architecture.
+`make nvidia-smi-smoke` runs each of them against the mock NVML without a
+cluster.
 
 ### Network ports
 
 On a node whose profile declares NIC slots, `netdev` turns each Ethernet port
 in the node's resolved NIC state into a real network interface, so `ip link`
-and netlink consumers find it with its declared name and MAC. Each port is one
-end of a veth pair in the node's network namespace, with the alias
-`nvml-mock: simulated Ethernet port`. The other end sits where the switch
-would be, in a network namespace only the daemon holds. `netdev` never touches
-a link without the alias: a real link with a port's name stays as it is, and
-that port is reported as not created.
+and netlink consumers find it with its declared name and MAC. Each port is a
+tap in the node's network namespace, with the alias
+`nvml-mock: simulated Ethernet port` and operstate `up`, whose file descriptor
+the daemon holds where the switch would be. A tap rather than a veth, because
+dranet's default filter drops every veth, to hide pods' interfaces; it keeps
+taps, which netlink reports as type `tuntap` and `ip -d link` as
+`tun type tap`. `netdev` never touches a link without the alias: a real link
+with a port's name stays as it is, and that port is reported as not created.
+A veth with the alias, left by a daemon from before taps, is replaced.
 
 The ports live as long as the daemon's process. A crash, a `SIGKILL` or an
-uninstall leaves no links on the node, and the daemon creates the ports again
+uninstall leaves no links on the node, because the kernel deletes a tap when
+the daemon's descriptor closes, and the daemon creates the ports again
 when it starts, with new interface indexes. A port that something else deletes
 comes back at once, and one that couldn't be created is tried again every 30
 seconds. A port moved into a pod's network namespace, as dranet does, stays
 there and is not created again; one that comes back is down, as the kernel
 leaves a moved link, until something sets it up. A daemon restart, such as an
 upgrade, a crash or a rollout restart, takes a moved port out of its pod for
-good: its far end goes with the old daemon's namespace, which deletes the pair,
-and the new daemon creates the port again in the node's namespace
+good: the tap goes with the old daemon's descriptor, and the new daemon
+creates the port again in the node's namespace. So does deleting the pod's
+namespace, as the kernel deletes the tap with it
 ([#1167](https://github.com/NVIDIA/k8s-test-infra/issues/1167) tracks restart
 behavior). Two daemons on a node would replace each other's ports, so the chart refuses a rollout with `maxSurge` on a profile
 with NIC slots while the feature gate is on.
@@ -115,7 +120,9 @@ place among the node's NIC slots. Front-end NICs, which serve no GPU, get no
 switch. The file never lists a port whose interface doesn't exist; Go readers
 use `internal/liveports`, whose package documentation says how to read it.
 
-A port that can't be created never fails the daemon: the `netdev` component of
+The daemon makes the taps through the host's `/dev/net/tun`; on a node
+without it, every port is reported as not created. A port that can't be
+created never fails the daemon: the `netdev` component of
 `/readyz` turns `ok: false` and names it, and a `NetworkPortNotCreated`
 Warning Event on the daemon's pod says why. While the file can't be written,
 no port is deleted and the file stays as it was, and the component says so
@@ -125,11 +132,13 @@ too. The
 ### LLDP neighbors
 
 Each port with a switch, a scale-out port, hears that switch over LLDP, as a
-cabled port would: the daemon sends the switch's frames on the port's far end
-every 30 seconds, and a shutdown frame when it stops cleanly, so listeners drop
+cabled port would: the daemon writes the switch's frames to the port's tap
+every 30 seconds and when the port comes up in the node's namespace, and a shutdown frame when it stops cleanly, so listeners drop
 the neighbor at once. A frame names the switch as system name and the switch
 port as port ID and description, with the system description
-`Mokka stand-in switch`. A port moved into a pod keeps hearing its switch.
+`Mokka stand-in switch`. A port moved into a pod keeps hearing its switch,
+from the next frame after the pod sets it up. The daemon reads and drops what
+the port transmits, such as the node's `lldpd` frames.
 Front-end ports get no frames.
 
 On a node with a scale-out port, `netdev` also runs one `lldpd` in the node's
@@ -152,9 +161,13 @@ lock file belong to root, with mode 0660 and the group
 non-root reader adds that group to its `supplementalGroups`. While `lldpd`
 starts, the directory is root-only, so `lldpcli` from another user fails
 until `lldpd` is up. Anyone who can use
-the socket can also reconfigure this `lldpd`. `lldpd` stops with the daemon,
-and `netdev` starts it again when it exits, or when it leaves three reads of
-its neighbors in a row unanswered.
+the socket can also reconfigure this `lldpd`. When the scale-out ports in the
+node's network namespace change, as when a DRA driver moves one into a pod and
+back, `netdev` sets the running `lldpd`'s interface pattern to the new list
+(`configure system interface pattern`), so the ports that stay keep their
+neighbors throughout. `lldpd` stops with the daemon,
+and `netdev` starts it again when it exits, when it leaves three reads of
+its neighbors in a row unanswered, or when it refuses a new pattern.
 
 The daemon's image ships `lldpd` 1.0.18, built from Debian trixie's source
 package without SNMP or XML. Its `lldpcli` protocol is part of Mokka's
@@ -340,7 +353,8 @@ resolves. Each RDMA device also gets its verbs device, `uverbsN` in
 `sys/class/infiniband_verbs` hold links to them, as the kernel lays them out.
 `ib` renders the other device classes beside them, the `infiniband_mad` class and
 the `umad` and `issm` files only where `software.rdma.umad` loads `ib_umad`,
-with `umadMode`, starts `mock-ib` on these devices and gives each InfiniBand port its LID and the subnet manager's
+with `umadMode`, and the device files in `/var/lib/nvml-mock/dev/infiniband`
+(see [RDMA device files](#rdma-device-files)), starts `mock-ib` on these devices and gives each InfiniBand port its LID and the subnet manager's
 before the daemon starts or restarts. Each RDMA device's `node_desc` is `<node> <device>`, as `rdma-ndd` sets it,
 where `ib_umad` loads, and empty where it doesn't, as the captures show. If
 `pcibus` can't place a device, `ib` leaves it out too and says so under the
@@ -352,6 +366,51 @@ container keeps the `MOCK_IB_ROOT` it started with: one started while the node
 was on its NIC slots finds no RDMA devices once the profile drops them, until
 it restarts, since the overlay root then holds no RDMA classes, as on a node
 that never had slots.
+
+### RDMA device files
+
+On the NIC slots, `ib` makes each RDMA device's files in
+`/var/lib/nvml-mock/dev/infiniband` as real character devices: `uverbsN` per
+device, `umadN` per port and `issmN` per InfiniBand port without planes
+where `ib_umad` loads, and `rdma_cm`. A port's `issmN` takes its `umadN`'s N,
+as in the kernel. A port with planes has none: its planes hold the
+subnet-management interface, as the GB300 InfiniBand capture shows (assumed
+for later NICs until captured). A DRA driver such as dranet, served the merged `/sys`,
+finds them through `/sys/class/infiniband_verbs` and `infiniband_mad` and
+hands a pod that requests the device their numbers (see
+[the NRI plugin](nri-plugin.md#rdma-device-files)).
+
+The kernel numbers these files on major 231 (`uverbsN` 231:192+N, `umadN`
+231:N, `issmN` 231:64+N) and `rdma_cm` on the misc major 10. A node with its
+own RDMA device, such as a cloud VM's Mellanox VF, uses those numbers, so a
+simulated file with one of them would open the node's device. Mokka's files
+take major 120 instead, the first of the range Linux reserves for local and
+experimental use, which no in-tree driver registers and the kernel never
+hands out dynamically, with the kernel's minors (`uverbsN` 120:192+N,
+`umadN` 120:N, `issmN` 120:64+N) and `rdma_cm` at 120:128. The `dev` file of
+each `uverbsN`, `umadN` and `issmN` class entry names the same number, which
+libibverbs checks the file against. Opening one fails with `ENXIO`, as no
+driver owns the number.
+
+| Node | Device files |
+|---|---|
+| Its kernel lists a character driver on major 120 in `/proc/devices` | None; the `ib` component of `/readyz` says why, without failing it |
+| The agent cannot make them (no `CAP_MKNOD`) | Those it could not make are left out, and `/readyz` says which |
+| Otherwise | All of them, `uverbsN` and `rdma_cm` with mode 0666, `umadN` and `issmN` with `umadMode` |
+
+Where a privileged container would get one of the node's own files under a
+name the simulation lacks, the NRI plugin asks the agent for a placeholder of
+that name (see [the NRI plugin](nri-plugin.md#rdma-device-files)). The agent
+serves those requests on `127.0.0.1:9094` (`--rdma-placeholders-addr`), from
+the pod's loopback only, and makes each placeholder in the same directory on
+120:129 with mode 0600: a number no simulated file uses, which opens no device.
+It keeps them on every render and makes none where it stages no device files.
+
+The files live as long as the rest of the class tree: the agent removes them
+when it stops, when the node stops simulating RDMA devices, or with the
+NodeNetworkSurfaces gate off, and makes them again when it starts. An agent
+killed without stopping leaves them until it starts again; they open no
+device. The node's own `/dev` is never touched.
 
 Values that software writes at runtime, such as a LID, a GID or a counter,
 survive a re-render and an agent restart. The renderer records the values it

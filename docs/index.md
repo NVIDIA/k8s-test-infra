@@ -16,6 +16,8 @@ Mokka simulates the software contracts around NVIDIA devices rather than the
 devices themselves. The rule of thumb: reach for Mokka when your system **reads**
 hardware state and reacts to it, and for real hardware when it **executes** work,
 moves data, or measures performance.
+[Simulation, not emulation](architecture.md#simulation-not-emulation) explains
+where that line sits.
 
 That makes it a good fit for:
 

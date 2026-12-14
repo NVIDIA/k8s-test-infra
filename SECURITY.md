@@ -64,12 +64,14 @@ agent runs privileged to use bidirectional mount propagation; the other chart
 containers are not privileged. The node pod shares the host's PID namespace to
 restart containerd, and through it the node agent enters the host's network
 namespace (`/proc/1/ns/net`): on a profile whose NICs have Ethernet ports,
-such as the default `gb300`, it creates one veth per declared port there. It
-marks each one with the alias `nvml-mock: simulated Ethernet port` and never
+such as the default `gb300`, it creates one tap per declared port there,
+through the host's `/dev/net/tun`. It reads and discards every frame a port
+transmits, also while a DRA driver has moved the port into a pod. It marks
+each one with the alias `nvml-mock: simulated Ethernet port` and never
 changes or deletes a link without it, and the kernel removes every one when
-the agent process exits. When a port has a stand-in switch, the agent also
-writes that switch's LLDP frames on the port's far end through a raw
-`AF_PACKET` socket in its own namespace, and runs `lldpd` 1.0.18 as root in
+the agent process exits and closes the taps' file descriptors. When a port
+has a stand-in switch, the agent also writes that switch's LLDP frames to the
+port's tap through its file descriptor, and runs `lldpd` 1.0.18 as root in
 the host's network namespace, limited to those ports. `lldpd` stops with the
 agent. Its control socket, `/run/nvml-mock/lldpd/lldpd.socket` on the host,
 and the socket's lock file belong to root with mode 0660, whatever user
@@ -114,16 +116,36 @@ the runtime executes as root.
 
 For the same containers, the NRI plugin has the runtime add read-only,
 `nosuid`, `nodev`, `noexec` overlay mounts over parts of the `/sys` they mount,
-whose upper entries come from `/var/lib/nvml-mock/sys-layer`; it skips a
-`/sys` mount shared with the node, where those mounts would reach the node.
+whose upper entries come from `/var/lib/nvml-mock/sys-layer`, and binds each of
+the node's own `/sys/devices` entries back over them with the same options
+(mounts the node has under those entries keep their own options, even where
+the container's `/sys` mount sets `recursiveReadOnly`).
+On a node whose kernel lacks an RDMA class, it also overlays `/sys/class`
+itself and binds each of the node's own classes back the same way. It skips
+a `/sys` mount shared with the node, where those mounts would reach the node.
 While the gate is on, and only on nodes whose profile declares NIC slots,
 the NRI sidecar mounts only the node's `/sys/devices/virtual/net`,
 read-only, to check that a port's interface exists. Before the plugin adds any of these
 overlays, the node agent mounts one, once, in a child process with a private
 mount namespace, to check that the kernel accepts it. On the same nodes, unless
 `nodeAgent.rdmaModules.load` is false, the node agent mounts the node's
-`/lib/modules` read-only and loads the `ib_core` and `ib_uverbs` kernel modules
-where the kernel lacks their `/sys/class` directories; it never unloads them.
+`/lib/modules` read-only and loads the `ib_core`, `ib_uverbs` and `ib_umad`
+kernel modules where the kernel lacks their `/sys/class` directories; it never
+unloads them. There the node agent also uses `CAP_MKNOD` to make the simulated
+RDMA device files, mode 0666 or the profile's `umadMode`, in
+`/var/lib/nvml-mock/dev/infiniband`, on character major 120, which Linux
+reserves for local use; it makes none if the kernel lists a driver on 120. The
+NRI plugin binds that directory read-only, `nosuid`, `nodev`, `noexec` over the
+hostPath `/dev/infiniband` of a container that gets the merged `/sys`. A
+privileged container's device list has the node's own files under
+`/dev/infiniband`, which the runtime creates after the mounts; for each one
+the simulation lacks, the plugin asks the node agent to make a placeholder of
+that name, a character device on 120:129 that opens no device, in the same
+directory. The agent takes these requests on a listener bound to
+`127.0.0.1:9094`, which only the containers of its own pod reach, and refuses
+a peer off loopback, a name that isn't a single file name, and more than 256
+placeholders per node. Where it makes none, the container keeps the node's
+directory, since the runtime can't create that file inside the bind.
 
 Inputs come from the operator installing the chart rather than from untrusted
 third parties, so validation is scoped accordingly: chart values are checked

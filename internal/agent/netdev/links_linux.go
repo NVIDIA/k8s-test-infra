@@ -9,7 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"runtime"
+	"sync"
+	"time"
 
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
@@ -24,22 +27,51 @@ import (
 // a host link of that name.
 const alias = syslayer.PortAlias
 
-// kernelLinks keeps the ports as veth pairs. The far ends' namespace has no
-// name and no mount: the handles here are all that keep it, so when the agent
-// process goes, even by SIGKILL, the kernel removes it and every pair with it.
+// tunDevice is the clone device that makes taps.
+const tunDevice = "/dev/net/tun"
+
+// tapReadSize holds the largest frame a tap can transmit: its largest MTU and
+// the Ethernet header.
+const tapReadSize = 1 << 16
+
+// tapCheckInterval is how long a tap's reader waits for a frame before it asks
+// the tap whether it still exists.
+const tapCheckInterval = time.Second
+
+// Link types, as netlink reports them. A tap is "tuntap" (kernel kind
+// "tun"); "veth" is a port of an agent from before taps.
+const (
+	typeTap  = "tuntap"
+	typeVeth = "veth"
+)
+
+// kernelLinks keeps the ports as taps. Each tap is made non-persistent in the
+// node's network namespace, and the agent holds its file descriptor for as
+// long as the port lives, wherever the tap moves: the kernel deletes a tap
+// when its last descriptor closes, even in another namespace, so when the
+// agent process goes, even by SIGKILL, its ports go with it.
+//
+// A tap's descriptor is its far end: what the agent writes to it the port
+// receives, and what the port transmits the agent reads.
 type kernelLinks struct {
-	nodeNS, farNS netns.NsHandle
-	node, far     *netlink.Handle
-	// packet is an AF_PACKET socket in the far ends' namespace that sends
-	// the switches' LLDP frames and receives nothing; -1 when closed.
-	packet int
-	// done stops the link watch.
+	nodeNS netns.NsHandle
+	node   *netlink.Handle
+	events chan<- linkEvent
+	// done stops the link watch and the taps' readers.
 	done chan struct{}
+
+	mu   sync.Mutex
+	taps map[string]*tap
 }
 
-// openLinks opens the node's network namespace at nodeNSPath, creates the
-// far ends' namespace, and watches both for changes to links, which it sends
-// to events without blocking.
+// tap is a port's tap as the agent holds it.
+type tap struct {
+	name string
+	f    *os.File
+}
+
+// openLinks opens the node's network namespace at nodeNSPath and watches it
+// for changes to links, which it sends to events without blocking.
 func openLinks(nodeNSPath string, events chan<- linkEvent) (links, error) {
 	nodeNS, err := netns.GetFromPath(nodeNSPath)
 	if err != nil {
@@ -51,139 +83,171 @@ func openLinks(nodeNSPath string, events chan<- linkEvent) (links, error) {
 // openLinksIn is openLinks for a node namespace already open; it takes over
 // nodeNS.
 func openLinksIn(nodeNS netns.NsHandle, events chan<- linkEvent) (_ links, err error) {
-	k := &kernelLinks{nodeNS: nodeNS, farNS: netns.None(), packet: -1, done: make(chan struct{})}
+	k := &kernelLinks{nodeNS: nodeNS, events: events, done: make(chan struct{}), taps: map[string]*tap{}}
 	defer func() {
 		if err != nil {
 			_ = k.Close() // the open error is what the caller needs; Close only releases what was opened
 		}
 	}()
-	if k.farNS, err = newNetNS(); err != nil {
-		return nil, fmt.Errorf("create the far ends' network namespace: %w", err)
-	}
 	if k.node, err = netlink.NewHandleAt(k.nodeNS); err != nil {
 		return nil, fmt.Errorf("netlink in the node's network namespace: %w", err)
 	}
-	if k.far, err = netlink.NewHandleAt(k.farNS); err != nil {
-		return nil, fmt.Errorf("netlink in the far ends' network namespace: %w", err)
-	}
-	if k.packet, err = packetSocketIn(k.farNS); err != nil {
-		return nil, fmt.Errorf("LLDP socket in the far ends' network namespace: %w", err)
-	}
-	if err := k.watch(k.nodeNS, false, events); err != nil {
+	if err := k.watch(); err != nil {
 		return nil, fmt.Errorf("watch links in the node's network namespace: %w", err)
-	}
-	if err := k.watch(k.farNS, true, events); err != nil {
-		return nil, fmt.Errorf("watch links in the far ends' network namespace: %w", err)
 	}
 	return k, nil
 }
 
-// newNetNS creates a network namespace and returns a handle to it, leaving
-// every thread of the process where it was.
-func newNetNS() (netns.NsHandle, error) {
-	type result struct {
-		ns  netns.NsHandle
-		err error
-	}
-	ch := make(chan result, 1)
+// inNetNS runs fn on a thread in ns, leaving every other thread of the
+// process where it was.
+func inNetNS(ns netns.NsHandle, fn func() error) error {
+	errc := make(chan error, 1)
 	go func() {
-		// The thread stays locked on every error: one that may be left in
-		// another namespace must exit with this goroutine, not run others.
+		// The thread stays locked whenever it may be left in another
+		// namespace: it then exits with this goroutine, not run others.
 		runtime.LockOSThread()
 		orig, err := netns.Get()
 		if err != nil {
-			ch <- result{err: err}
-			return
-		}
-		defer func() { _ = orig.Close() }() // a read-only handle; nothing is lost if closing it fails
-		ns, err := netns.New()
-		if err != nil {
-			ch <- result{err: err}
-			return
-		}
-		if err := netns.Set(orig); err != nil {
-			_ = ns.Close() // the failed return is the error to report; this thread exits with the goroutine
-			ch <- result{err: fmt.Errorf("return to the agent's network namespace: %w", err)}
-			return
-		}
-		runtime.UnlockOSThread()
-		ch <- result{ns: ns}
-	}()
-	r := <-ch
-	return r.ns, r.err
-}
-
-// packetSocketIn opens an AF_PACKET socket in ns. Its protocol is 0, so it
-// sends and never receives.
-func packetSocketIn(ns netns.NsHandle) (int, error) {
-	type result struct {
-		fd  int
-		err error
-	}
-	ch := make(chan result, 1)
-	go func() {
-		// As in newNetNS, a thread that may be left in ns exits with this
-		// goroutine.
-		runtime.LockOSThread()
-		orig, err := netns.Get()
-		if err != nil {
-			ch <- result{fd: -1, err: err}
+			errc <- err
 			return
 		}
 		defer func() { _ = orig.Close() }() // a read-only handle; nothing is lost if closing it fails
 		if err := netns.Set(ns); err != nil {
-			ch <- result{fd: -1, err: err}
+			errc <- err
 			return
 		}
-		fd, serr := unix.Socket(unix.AF_PACKET, unix.SOCK_RAW|unix.SOCK_CLOEXEC, 0)
+		ferr := fn()
 		if err := netns.Set(orig); err != nil {
-			if serr == nil {
-				_ = unix.Close(fd) // the namespace error is the one to report; the fd is unused
-			}
-			ch <- result{fd: -1, err: fmt.Errorf("return to the agent's network namespace: %w", err)}
+			errc <- errors.Join(ferr, fmt.Errorf("return to the agent's network namespace: %w", err))
 			return
 		}
 		runtime.UnlockOSThread()
-		if serr != nil {
-			fd = -1
-		}
-		ch <- result{fd: fd, err: serr}
+		errc <- ferr
 	}()
-	r := <-ch
-	return r.fd, r.err
+	return <-errc
+}
+
+// openTap makes a non-persistent tap named name in ns and returns its
+// descriptor, non-blocking so that reads wait in the runtime's poller. A tap
+// that already has the name is refused with errForeignLink rather than
+// attached to.
+func openTap(ns netns.NsHandle, name string) (*os.File, error) {
+	fd := -1
+	err := inNetNS(ns, func() error {
+		// The kernel makes the tap in the namespace of the thread that
+		// opens the clone device.
+		var err error
+		if fd, err = unix.Open(tunDevice, unix.O_RDWR|unix.O_CLOEXEC|unix.O_NONBLOCK, 0); err != nil {
+			return fmt.Errorf("open %s: %w", tunDevice, err)
+		}
+		ifr, err := unix.NewIfreq(name)
+		if err != nil {
+			return fmt.Errorf("interface name %q: %w", name, err)
+		}
+		// Without IFF_TUN_EXCL the kernel attaches to a persistent tap
+		// of that name, such as one made since Delete looked.
+		ifr.SetUint16(unix.IFF_TAP | unix.IFF_NO_PI | unix.IFF_TUN_EXCL)
+		err = unix.IoctlIfreq(fd, unix.TUNSETIFF, ifr)
+		switch {
+		case errors.Is(err, unix.EBUSY):
+			return errForeignLink
+		case err != nil:
+			return fmt.Errorf("make the tap: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		if fd >= 0 {
+			_ = unix.Close(fd) // the tap, if made, goes with it; err says why
+		}
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), tunDevice+":"+name), nil
+}
+
+// control runs fn on f's descriptor. f.Fd() would switch the descriptor to
+// blocking mode, which takes its reads out of the runtime's poller.
+func control(f *os.File, fn func(fd int) error) error {
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var ferr error
+	if err := rc.Control(func(fd uintptr) { ferr = fn(int(fd)) }); err != nil {
+		return err
+	}
+	return ferr
+}
+
+// kickCarrier turns a tap's carrier off and on. A new tap has its carrier
+// before it is registered, so the kernel never works out its operational
+// state and reports it unknown; a carrier change makes it up, as a real
+// port's is, about a second later. It stays up across namespace moves.
+func kickCarrier(f *os.File) error {
+	return control(f, func(fd int) error {
+		for _, on := range []int{0, 1} {
+			if err := unix.IoctlSetPointerInt(fd, unix.TUNSETCARRIER, on); err != nil {
+				return fmt.Errorf("set the carrier to %d: %w", on, err)
+			}
+		}
+		return nil
+	})
+}
+
+// isMokkas is whether l is a link of Mokka's: it carries the alias and is a
+// tap, or a veth from an agent before taps.
+func isMokkas(l netlink.Link) bool {
+	return l.Attrs().Alias == alias && (l.Type() == typeTap || l.Type() == typeVeth)
 }
 
 func (k *kernelLinks) List() (map[string]link, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.dropLost()
 	all, err := k.node.LinkList()
 	if err != nil {
 		return nil, fmt.Errorf("list links: %w", err)
 	}
-	farAll, err := k.far.LinkList()
-	if err != nil {
-		return nil, fmt.Errorf("list far ends: %w", err)
-	}
-	far := map[string]bool{}
-	for _, l := range farAll {
-		if l.Type() == "veth" {
-			far[l.Attrs().Name] = true
-		}
-	}
 	out := map[string]link{}
 	for _, l := range all {
 		a := l.Attrs()
-		if a.Alias != alias || l.Type() != "veth" {
+		if !isMokkas(l) {
 			continue
 		}
-		out[a.Name] = link{MAC: a.HardwareAddr.String(), Paired: far[a.Name]}
+		_, held := k.taps[a.Name]
+		out[a.Name] = link{MAC: a.HardwareAddr.String(), Held: held && l.Type() == typeTap}
 	}
-	// Deleting either end of a pair deletes both, so a far end without its
-	// node end means the node end moved to another namespace.
-	for n := range far {
+	// A tap this agent holds that isn't in the node's namespace was moved
+	// out of it; dropLost has let go of the deleted ones.
+	for n := range k.taps {
 		if _, ok := out[n]; !ok {
-			out[n] = link{Paired: true, Away: true}
+			out[n] = link{Held: true, Away: true}
 		}
 	}
 	return out, nil
+}
+
+// dropLost closes the descriptors of taps the kernel deleted, as it does a
+// tap whose namespace is deleted; k.mu is held.
+func (k *kernelLinks) dropLost() {
+	for n, t := range k.taps {
+		if tapGone(t.f) {
+			_ = t.f.Close() // the tap is gone; the descriptor holds nothing
+			delete(k.taps, n)
+		}
+	}
+}
+
+// tapGone is whether the kernel deleted the tap f was attached to.
+func tapGone(f *os.File) bool {
+	err := control(f, func(fd int) error {
+		ifr, err := unix.NewIfreq("")
+		if err != nil {
+			return err
+		}
+		return unix.IoctlIfreq(fd, unix.TUNGETIFF, ifr)
+	})
+	return errors.Is(err, unix.EBADFD)
 }
 
 func (k *kernelLinks) Create(name, mac string) error {
@@ -194,72 +258,166 @@ func (k *kernelLinks) Create(name, mac string) error {
 	if err := k.Delete(name); err != nil {
 		return err
 	}
-	// The far end takes the port's name too, so it is found by name on both
-	// sides; the namespaces keep the two apart.
-	veth := &netlink.Veth{
-		LinkAttrs:     netlink.LinkAttrs{Name: name, HardwareAddr: hw},
-		PeerName:      name,
-		PeerNamespace: netlink.NsFd(k.farNS),
-	}
-	if err := k.node.LinkAdd(veth); err != nil {
-		return fmt.Errorf("add veth: %w", err)
-	}
-	if err := k.finish(name); err != nil {
-		// Never leave a half-made port behind. This pair is the one just
-		// made, so it goes whether or not its alias was set.
-		if l, lerr := k.node.LinkByName(name); lerr == nil {
-			err = errors.Join(err, k.node.LinkDel(l))
-		}
+	f, err := openTap(k.nodeNS, name)
+	if err != nil {
 		return err
+	}
+	if err := k.finish(name, hw, f); err != nil {
+		// Never leave a half-made port behind: closing the descriptor
+		// deletes the tap.
+		return errors.Join(err, f.Close())
+	}
+	t := &tap{name: name, f: f}
+	k.mu.Lock()
+	k.taps[name] = t
+	k.mu.Unlock()
+	go k.drain(t)
+	return nil
+}
+
+// finish gives a new tap the port's MAC and Mokka's alias, sets it up and
+// turns its carrier off and on, so its operational state reads up. A carrier
+// that can't be turned is logged, not failed: the port works, with its
+// operational state unknown.
+func (k *kernelLinks) finish(name string, hw net.HardwareAddr, f *os.File) error {
+	l, err := k.node.LinkByName(name)
+	if err != nil {
+		return fmt.Errorf("find the tap: %w", err)
+	}
+	if err := k.node.LinkSetHardwareAddr(l, hw); err != nil {
+		return fmt.Errorf("set the tap's MAC: %w", err)
+	}
+	if err := k.node.LinkSetAlias(l, alias); err != nil {
+		return fmt.Errorf("set the tap's alias: %w", err)
+	}
+	if err := k.node.LinkSetUp(l); err != nil {
+		return fmt.Errorf("set the tap up: %w", err)
+	}
+	if err := kickCarrier(f); err != nil {
+		zap.L().Warn("network port's operational state stays unknown", zap.String("port", name), zap.Error(err))
 	}
 	return nil
 }
 
-// finish marks a new pair's node end as Mokka's and sets both ends up; the
-// node end has a carrier once both are. The kernel ignores an alias given
-// when the pair is created.
-func (k *kernelLinks) finish(name string) error {
-	node, err := k.node.LinkByName(name)
-	if err != nil {
-		return fmt.Errorf("find the node end: %w", err)
+// drain reads and drops what a port transmits, such as lldpd's own LLDPDUs
+// and the kernel's IPv6 neighbor discovery, until its descriptor is closed.
+// Unread, the frames would wait in the tap's queue until it filled, and the
+// kernel would then drop each new one and count it on the port. When the
+// kernel deletes the tap, wherever it was, drain reports the port lost. A read
+// doesn't always say so: the kernel wakes readers just before it detaches the
+// tap, so a read can find no frame and wait again, and once the tap is
+// detached the runtime's poller fails reads as not pollable. So every read
+// error, and a read that waits tapCheckInterval, asks the tap itself.
+func (k *kernelLinks) drain(t *tap) {
+	buf := make([]byte, tapReadSize)
+	failures := 0
+	for {
+		_ = t.f.SetReadDeadline(time.Now().Add(tapCheckInterval)) // a pollable descriptor takes deadlines
+		_, err := t.f.Read(buf)
+		switch {
+		case err == nil:
+		case errors.Is(err, os.ErrClosed):
+			return
+		case errors.Is(err, unix.EBADFD) || tapGone(t.f):
+			k.lost(t)
+			return
+		case errors.Is(err, os.ErrDeadlineExceeded):
+		default:
+			if !k.readFailed(t, err, failures == 0) {
+				return
+			}
+			failures++
+		}
 	}
-	if err := k.node.LinkSetAlias(node, alias); err != nil {
-		return fmt.Errorf("set the node end's alias: %w", err)
+}
+
+// readFailed logs a read error that is unexpected, at Warn the first time and
+// at Debug after, and waits a second before the next read: the port works, but
+// its queue may fill. It returns false once the links are closed.
+func (k *kernelLinks) readFailed(t *tap, err error, first bool) bool {
+	log := zap.L().Debug
+	if first {
+		log = zap.L().Warn
 	}
-	far, err := k.far.LinkByName(name)
-	if err != nil {
-		return fmt.Errorf("find the far end: %w", err)
+	log("reading a network port's tap", zap.String("port", t.name), zap.Error(err))
+	select {
+	case <-k.done:
+		return false
+	case <-time.After(time.Second):
+		return true
 	}
-	if err := k.far.LinkSetUp(far); err != nil {
-		return fmt.Errorf("set the far end up: %w", err)
+}
+
+// lost reports t's port lost, without blocking.
+func (k *kernelLinks) lost(t *tap) {
+	select {
+	case k.events <- linkEvent{Name: t.name, Lost: true, Deleted: true}:
+	default:
+		// The periodic check finds the port missing.
 	}
-	if err := k.node.LinkSetUp(node); err != nil {
-		return fmt.Errorf("set the node end up: %w", err)
-	}
-	return nil
 }
 
 func (k *kernelLinks) Delete(name string) error {
-	l, err := k.node.LinkByName(name)
-	if errors.As(err, &netlink.LinkNotFoundError{}) {
-		return k.deleteAway(name)
-	}
+	l, err := k.lookup(name)
 	if err != nil {
-		return fmt.Errorf("find link: %w", err)
+		return err
 	}
-	if l.Attrs().Alias != alias || l.Type() != "veth" {
+	if l != nil && !isMokkas(l) {
 		return errForeignLink
 	}
-	// Deleting one end of a pair deletes both.
+	if err := k.release(name); err != nil {
+		return err
+	}
+	if l == nil {
+		return nil
+	}
+	// What is left under the name is a link of Mokka's this agent doesn't
+	// hold: a veth of an agent from before taps, whose far end goes with
+	// it, or another agent's tap.
+	if l, err = k.lookup(name); err != nil || l == nil {
+		return err
+	}
+	if !isMokkas(l) {
+		return errForeignLink
+	}
 	if err := ignoreGone(k.node.LinkDel(l)); err != nil {
 		return fmt.Errorf("delete link: %w", err)
 	}
 	return nil
 }
 
+// lookup returns the link named name in the node's namespace; nil if there
+// is none.
+func (k *kernelLinks) lookup(name string) (netlink.Link, error) {
+	l, err := k.node.LinkByName(name)
+	switch {
+	case errors.As(err, &netlink.LinkNotFoundError{}):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("find link: %w", err)
+	}
+	return l, nil
+}
+
+// release closes the descriptor of the port's tap this agent holds, which
+// deletes the tap wherever it is; one it doesn't hold is not an error.
+func (k *kernelLinks) release(name string) error {
+	k.mu.Lock()
+	t := k.taps[name]
+	delete(k.taps, name)
+	k.mu.Unlock()
+	if t == nil {
+		return nil
+	}
+	if err := t.f.Close(); err != nil {
+		return fmt.Errorf("close the tap: %w", err)
+	}
+	return nil
+}
+
 // ignoreGone drops the kernel's ENODEV, which LinkDel returns, rather than
 // LinkNotFoundError, for a link that went after it was looked up, such as one
-// in the namespace of an agent that just exited.
+// of an agent that just exited.
 func ignoreGone(err error) error {
 	if errors.Is(err, unix.ENODEV) {
 		return nil
@@ -267,33 +425,23 @@ func ignoreGone(err error) error {
 	return err
 }
 
-// deleteAway deletes the pair of a port whose node end is in another
-// namespace, through its far end.
-func (k *kernelLinks) deleteAway(name string) error {
-	l, err := k.far.LinkByName(name)
-	if errors.As(err, &netlink.LinkNotFoundError{}) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("find the far end: %w", err)
-	}
-	if err := ignoreGone(k.far.LinkDel(l)); err != nil {
-		return fmt.Errorf("delete the far end: %w", err)
-	}
-	return nil
-}
-
 func (k *kernelLinks) SendLLDP(name string, pdu []byte) error {
-	far, err := k.far.LinkByName(name)
-	if err != nil {
-		return fmt.Errorf("find the far end: %w", err)
+	k.mu.Lock()
+	t := k.taps[name]
+	k.mu.Unlock()
+	if t == nil {
+		return fmt.Errorf("no tap for port %s: %w", name, errPortGone)
 	}
-	a := far.Attrs()
-	frame := lldpFrame(a.HardwareAddr, pdu)
-	addr := &unix.SockaddrLinklayer{Ifindex: a.Index, Halen: 6}
-	copy(addr.Addr[:], lldpMulticast)
-	if err := unix.Sendto(k.packet, frame, 0, addr); err != nil {
-		return fmt.Errorf("send on the far end: %w", err)
+	_, err := t.f.Write(lldpFrame(switchPortMAC(name), pdu))
+	switch {
+	case errors.Is(err, unix.EIO):
+		// The kernel refuses frames for a tap that isn't up.
+		return errPortDown
+	case errors.Is(err, unix.EBADFD), errors.Is(err, os.ErrClosed):
+		// The kernel deleted the tap, or the port is being deleted.
+		return errPortGone
+	case err != nil:
+		return fmt.Errorf("write to the tap: %w", err)
 	}
 	return nil
 }
@@ -305,18 +453,18 @@ func (k *kernelLinks) Close() error {
 	default:
 	}
 	close(k.done)
+	k.mu.Lock()
+	taps := k.taps
+	k.taps = map[string]*tap{}
+	k.mu.Unlock()
 	var errs []error
-	if k.packet >= 0 {
-		errs = append(errs, unix.Close(k.packet))
-		k.packet = -1
+	for _, t := range taps {
+		errs = append(errs, t.f.Close())
 	}
 	if k.node != nil {
 		k.node.Close()
 	}
-	if k.far != nil {
-		k.far.Close()
-	}
-	return errors.Join(append(errs, closeNS(k.farNS), closeNS(k.nodeNS))...)
+	return errors.Join(append(errs, closeNS(k.nodeNS))...)
 }
 
 func closeNS(ns netns.NsHandle) error {
@@ -326,41 +474,52 @@ func closeNS(ns netns.NsHandle) error {
 	return ns.Close()
 }
 
-// watch sends each change to a link in ns to events until Close, dropping
-// it when events is full: the next reconcile still finds the link as it is.
-func (k *kernelLinks) watch(ns netns.NsHandle, far bool, events chan<- linkEvent) error {
+// watch sends each change to a link in the node's namespace to events until
+// Close, dropping it when events is full: the next reconcile still finds the
+// link as it is.
+func (k *kernelLinks) watch() error {
 	updates := make(chan netlink.LinkUpdate, 64)
 	err := netlink.LinkSubscribeWithOptions(updates, k.done, netlink.LinkSubscribeOptions{
-		Namespace: &ns,
+		Namespace: &k.nodeNS,
 		ErrorCallback: func(err error) {
 			select {
 			case <-k.done:
 			default:
-				zap.L().Warn("watching network ports", zap.Bool("far", far), zap.Error(err))
+				zap.L().Warn("watching network ports", zap.Error(err))
 			}
 		},
 	})
 	if err != nil {
 		return err
 	}
-	go func() {
-		for u := range updates {
-			ev := linkEvent{
-				Name:    u.Attrs().Name,
-				Far:     far,
-				Deleted: u.Header.Type == unix.RTM_DELLINK,
-				Running: u.Flags&unix.IFF_RUNNING != 0,
-			}
-			select {
-			case events <- ev:
-			default:
-			}
+	go k.forward(updates)
+	return nil
+}
+
+// forward turns the link updates into events until updates closes.
+func (k *kernelLinks) forward(updates <-chan netlink.LinkUpdate) {
+	// running holds the links up with a carrier, so a link's own changes,
+	// such as lldpd joining a multicast group on it, aren't taken for it
+	// coming up.
+	running := map[string]bool{}
+	for u := range updates {
+		name := u.Attrs().Name
+		deleted := u.Header.Type == unix.RTM_DELLINK
+		now := !deleted && u.Flags&unix.IFF_RUNNING != 0
+		ev := linkEvent{Name: name, Deleted: deleted, Up: now && !running[name]}
+		if now {
+			running[name] = true
+		} else {
+			delete(running, name)
 		}
 		select {
-		case <-k.done:
+		case k.events <- ev:
 		default:
-			zap.L().Warn("stopped watching network ports; a deleted port comes back on the next check", zap.Bool("far", far))
 		}
-	}()
-	return nil
+	}
+	select {
+	case <-k.done:
+	default:
+		zap.L().Warn("stopped watching network ports; a deleted port comes back on the next check")
+	}
 }

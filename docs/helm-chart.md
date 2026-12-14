@@ -33,6 +33,10 @@ Deploys a DaemonSet that creates on every node:
   `libmockfs.so` redirects both paths for libc consumers. Both CDI specs
   bind-mount the tree for Go consumers. A state reconcile refreshes the mirror,
   so it can lag a module load or unload
+- The driver's per-NVSwitch procfs entries at
+  `/var/lib/nvml-mock/driver/proc/driver/nvidia-nvswitch/devices/<bdf>/information`
+  (switch UUID for PCIe-attached NVSwitches whose `device_id` is set),
+  redirected from `/proc/driver/nvidia-nvswitch` by `libmockfs.so`.
 - The driver's per-GPU procfs entries at
   `/var/lib/nvml-mock/driver/proc/driver/nvidia/gpus/<bdf>/information` (model,
   UUID, bus location and device minor), and each GPU bound to the `nvidia` driver
@@ -89,7 +93,7 @@ at any level. The pods simply start with no mock GPU.
 
 **Published image:** The nvml-mock container image is published at
 `ghcr.io/nvidia/nvml-mock`, tagged with the release version on every release,
-and with the chart `appVersion` (the next `-dev` version, such as `0.9.0-dev`)
+and with the chart `appVersion` (the next `-dev` version, such as `0.10.0-dev`)
 on pushes to `main`. The chart installs the image tagged with
 its `appVersion` by default, so a released chart pulls its own release and the
 chart on `main` pulls the latest `main` build. If the
@@ -281,7 +285,24 @@ helm install nvml-mock oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock \
   --set gpu.profile=gb300 \
   --set 'nics.configurations[0].slots={nic0,nic1,nic2,nic3}' \
   --set 'nics.configurations[0].configuration=eth-multiplane'
+
+# VR NVL72's eight ConnectX-9 NICs on InfiniBand, on an image that loads
+# ib_umad and ib_ipoib
+helm install nvml-mock oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock \
+  --namespace mokka --create-namespace \
+  --set gpu.profile=vrnvl72 \
+  --set 'nics.configurations[0].slots={nic0,nic1,nic2,nic3,nic4,nic5,nic6,nic7}' \
+  --set 'nics.configurations[0].configuration=ib-xdr-4plane' \
+  --set nics.rdma.umad=true --set nics.rdma.ipoib=true
 ```
+
+Selecting an InfiniBand configuration doesn't change the profile's
+`software.rdma`, which belongs to the node's image. `vrnvl72`'s image, as
+captured on Ethernet, loads neither ib_umad nor ib_ipoib, so set `nics.rdma`
+as above for what Mokka renders on a `gb300` InfiniBand node: the umad
+files, and an IPoIB entry per port under `/sys/class/net` (type 32), in
+sysfs only, with no network interface behind it. No VR NVL72 tray has been captured on InfiniBand, so
+`cx9-vr`'s `ib-xdr-4plane` names the source of each value in the profile.
 
 `nics.customProfiles` adds NIC models the chart doesn't ship, under names of
 their own, for slots to name. `nics.slots` replaces the profile's slots, root

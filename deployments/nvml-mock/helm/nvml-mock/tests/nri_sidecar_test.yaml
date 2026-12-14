@@ -827,6 +827,44 @@ tests:
             mountPath: /host/sys
             readOnly: true
 
+  - it: should let the plugin ask the node agent for RDMA placeholders on the pod's loopback
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --agent-rdma-placeholders-url=http://127.0.0.1:9094/rdma-placeholders
+      - contains:
+          path: spec.template.spec.initContainers[0].command
+          content: --rdma-placeholders-addr=127.0.0.1:9094
+
+  - it: should serve no RDMA placeholders while NodeNetworkSurfaces is off
+    set:
+      featureGates:
+        NodeNetworkSurfaces: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --agent-rdma-placeholders-url=http://127.0.0.1:9094/rdma-placeholders
+      - notContains:
+          path: spec.template.spec.initContainers[0].command
+          content: --rdma-placeholders-addr=127.0.0.1:9094
+
+  - it: should reject the RDMA placeholder port as the plugin's health port
+    set:
+      nri:
+        healthPort: 9094
+    asserts:
+      - failedTemplate:
+          errorMessage: "nri.healthPort (9094) conflicts with the node agent's RDMA placeholder port in the shared pod; use another port"
+
+  - it: should reject the RDMA placeholder port as the InfiniBand ping port
+    set:
+      infiniband:
+        ping:
+          port: 9094
+    asserts:
+      - failedTemplate:
+          errorMessage: "infiniband.ping.port (9094) conflicts with the node agent's RDMA placeholder port in the shared pod; use another port"
+
   - it: should not give the plugin the node's /sys on a GPU-only profile, where the gate changes nothing
     set:
       gpu:

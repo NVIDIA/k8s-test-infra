@@ -55,6 +55,16 @@ func switchChassis(name string) net.HardwareAddr {
 	return mac
 }
 
+// switchPortMAC is the MAC of the stand-in switch port cabled to a node's
+// port, which the switch's frames to it come from: a locally administered
+// unicast MAC from the node port's name.
+func switchPortMAC(nodePort string) net.HardwareAddr {
+	h := sha256.Sum256([]byte("mokka-standin-switch-port/" + nodePort))
+	mac := net.HardwareAddr(h[:6])
+	mac[0] = mac[0]&0xfe | 0x02
+	return mac
+}
+
 // lldpdu is the LLDP data unit the switch at the far end of a port sends:
 // switchName's chassis, port switchPort, held for ttl seconds. A TTL of 0 is
 // a shutdown LLDPDU, which tells the neighbor to drop the switch at once; it

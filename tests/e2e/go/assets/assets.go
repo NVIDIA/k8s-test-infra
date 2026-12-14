@@ -56,3 +56,9 @@ var NUMAValues []byte
 //
 //go:embed numa-nfd-values.yaml
 var NUMANFDValues []byte
+
+// DranetValues are the values the gpu-nic scenario installs dranet's
+// released chart with: the merged /sys for its pods, on Mokka's nodes.
+//
+//go:embed dranet-values.yaml
+var DranetValues []byte

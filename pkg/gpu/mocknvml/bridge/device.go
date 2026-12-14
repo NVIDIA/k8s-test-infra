@@ -23,7 +23,7 @@
 // - nvmlDeviceGetBrand
 // - nvmlDeviceGetSerial
 // - nvmlDeviceGetMinorNumber
-// - nvmlDeviceGetPciInfo (v1, v2, v3)
+// - nvmlDeviceGetPciInfo (unversioned, v1, v2, v3)
 // - nvmlDeviceGetMemoryInfo
 // - nvmlDeviceGetMemoryInfo_v2
 // - nvmlDeviceGetArchitecture
@@ -210,6 +210,11 @@ func nvmlDeviceGetHandleByPciBusId_v1(pciBusId *C.char, nvmlDevice *C.nvmlDevice
 	return nvmlDeviceGetHandleByPciBusId_v2(pciBusId, nvmlDevice)
 }
 
+//export nvmlDeviceGetHandleByPciBusId
+func nvmlDeviceGetHandleByPciBusId(pciBusId *C.char, nvmlDevice *C.nvmlDevice_t) C.nvmlReturn_t {
+	return nvmlDeviceGetHandleByPciBusId_v2(pciBusId, nvmlDevice)
+}
+
 // =============================================================================
 // Device Info Functions (Basic)
 // =============================================================================
@@ -323,9 +328,44 @@ func nvmlDeviceGetPciInfo_v3(nvmlDevice C.nvmlDevice_t, pci *C.nvmlPciInfo_t) C.
 	return C.NVML_SUCCESS
 }
 
+// nvmlDeviceGetPciInfo and _v2 both predate busIdLegacy: they write the
+// 52-byte NVML 8 struct, whose 16-byte busId is the 4-digit-domain form. _v3's
+// 68-byte layout would overrun a caller built against that header.
+//
 //export nvmlDeviceGetPciInfo_v2
-func nvmlDeviceGetPciInfo_v2(nvmlDevice C.nvmlDevice_t, pci *C.nvmlPciInfo_t) C.nvmlReturn_t {
-	return nvmlDeviceGetPciInfo_v3(nvmlDevice, pci)
+func nvmlDeviceGetPciInfo_v2(nvmlDevice C.nvmlDevice_t, pci *C.nvmlLegacyPciInfo_t) C.nvmlReturn_t {
+	return legacyPciInfo(nvmlDevice, pci)
+}
+
+//export nvmlDeviceGetPciInfo
+func nvmlDeviceGetPciInfo(nvmlDevice C.nvmlDevice_t, pci *C.nvmlLegacyPciInfo_t) C.nvmlReturn_t {
+	return legacyPciInfo(nvmlDevice, pci)
+}
+
+func legacyPciInfo(nvmlDevice C.nvmlDevice_t, pci *C.nvmlLegacyPciInfo_t) C.nvmlReturn_t {
+	if pci == nil {
+		return C.NVML_ERROR_INVALID_ARGUMENT
+	}
+	dev := engine.GetEngine().LookupDevice(unsafe.Pointer(nvmlDevice.handle))
+	info, ret := dev.GetPciInfo()
+	if ret != nvml.SUCCESS {
+		return toReturn(ret)
+	}
+	fillLegacyPciInfo(pci, &info)
+	return C.NVML_SUCCESS
+}
+
+func fillLegacyPciInfo(dst *C.nvmlLegacyPciInfo_t, info *nvml.PciInfo) {
+	*dst = C.nvmlLegacyPciInfo_t{
+		domain:         C.uint(info.Domain),
+		bus:            C.uint(info.Bus),
+		device:         C.uint(info.Device),
+		pciDeviceId:    C.uint(info.PciDeviceId),
+		pciSubSystemId: C.uint(info.PciSubSystemId),
+	}
+	for i := range dst.busId {
+		dst.busId[i] = C.char(info.BusIdLegacy[i])
+	}
 }
 
 //export nvmlDeviceGetPciInfo_v1
@@ -482,14 +522,9 @@ func nvmlDeviceGetNvLinkRemotePciInfo_v2(device C.nvmlDevice_t, link C.uint, pci
 	if pci == nil {
 		return C.NVML_ERROR_INVALID_ARGUMENT
 	}
-	handle := unsafe.Pointer(device.handle)
-	dev := engine.GetEngine().LookupConfigurableDevice(handle)
-	if dev == nil {
-		return C.NVML_ERROR_INVALID_ARGUMENT
-	}
-	info, ret := dev.GetNvLinkRemotePciInfo(int(link))
-	if ret != nvml.SUCCESS {
-		return toReturn(ret)
+	info, ret := nvLinkRemotePciInfo(device, link)
+	if ret != C.NVML_SUCCESS {
+		return ret
 	}
 	pci.domain = C.uint(info.Domain)
 	pci.bus = C.uint(info.Bus)
@@ -506,6 +541,34 @@ func nvmlDeviceGetNvLinkRemotePciInfo_v1(device C.nvmlDevice_t, link C.uint, pci
 		return ret
 	}
 	return nvmlDeviceGetNvLinkRemotePciInfo_v2(device, link, pci)
+}
+
+// nvmlDeviceGetNvLinkRemotePciInfo writes the 52-byte legacy struct, like
+// nvmlDeviceGetPciInfo.
+//
+//export nvmlDeviceGetNvLinkRemotePciInfo
+func nvmlDeviceGetNvLinkRemotePciInfo(device C.nvmlDevice_t, link C.uint, pci *C.nvmlLegacyPciInfo_t) C.nvmlReturn_t {
+	if ret, ok := bridgeVersionCheck("nvmlDeviceGetNvLinkRemotePciInfo"); !ok {
+		return ret
+	}
+	if pci == nil {
+		return C.NVML_ERROR_INVALID_ARGUMENT
+	}
+	info, ret := nvLinkRemotePciInfo(device, link)
+	if ret != C.NVML_SUCCESS {
+		return ret
+	}
+	fillLegacyPciInfo(pci, &info)
+	return C.NVML_SUCCESS
+}
+
+func nvLinkRemotePciInfo(device C.nvmlDevice_t, link C.uint) (nvml.PciInfo, C.nvmlReturn_t) {
+	dev := engine.GetEngine().LookupConfigurableDevice(unsafe.Pointer(device.handle))
+	if dev == nil {
+		return nvml.PciInfo{}, C.NVML_ERROR_INVALID_ARGUMENT
+	}
+	info, ret := dev.GetNvLinkRemotePciInfo(int(link))
+	return info, toReturn(ret)
 }
 
 // =============================================================================

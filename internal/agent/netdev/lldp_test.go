@@ -15,8 +15,12 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
+	"github.com/NVIDIA/k8s-test-infra/internal/liveports"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 )
 
@@ -28,8 +32,10 @@ type fakeLLDPD struct {
 	mu        sync.Mutex
 	ifaces    []string
 	starts    [][]string
+	sets      [][]string
 	exit      chan error
 	failStart error
+	failSet   error
 	// wedged makes a running lldpd leave every read unanswered.
 	wedged bool
 }
@@ -43,6 +49,32 @@ func (l *fakeLLDPD) Start(_ context.Context, ifaces []string) (<-chan error, err
 	}
 	l.ifaces, l.exit = slices.Clone(ifaces), make(chan error, 1)
 	return l.exit, nil
+}
+
+func (l *fakeLLDPD) SetInterfaces(_ context.Context, ifaces []string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.sets = append(l.sets, slices.Clone(ifaces))
+	if l.ifaces == nil {
+		return errors.New("connection refused")
+	}
+	if l.failSet != nil {
+		return l.failSet
+	}
+	l.ifaces = slices.Clone(ifaces)
+	return nil
+}
+
+func (l *fakeLLDPD) setList() [][]string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.sets)
+}
+
+func (l *fakeLLDPD) setFailSet(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.failSet = err
 }
 
 func (l *fakeLLDPD) Stop() {
@@ -234,33 +266,70 @@ func TestLLDPDThatCantStartIsReported(t *testing.T) {
 	require.False(t, component(s, lldpName).OK)
 }
 
-// lldpd restarts on the new scale-out ports when they change, keeps running
-// when only a front-end port changes, and stops when none is left.
+// lldpd takes on the new scale-out ports when they change, without starting
+// again, whether a port joins or leaves while another stays; it keeps running
+// untouched when only a front-end port changes, and stops when none is left.
+// Checks and periodic announcements wait an hour here, so a joining port
+// hears its switch only through the announcement its join sends.
 func TestLLDPDFollowsThePorts(t *testing.T) {
 	t.Parallel()
-	s, _, _ := newSim(t, true)
+	s, fake, _ := newSim(t, true)
 	fakeD := s.lldpd.(*fakeLLDPD)
+	s.timing.checkPending, s.timing.checkReady = time.Hour, time.Hour
 	require.NoError(t, s.Stage(t.Context(), ethernetState()))
 	stop := startRun(t, s)
 	defer stop()
-	require.Eventually(t, func() bool { return component(s, lldpName).OK }, time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { return len(fakeD.startList()) == 1 }, time.Second, time.Millisecond)
 
 	st := ethernetState()
-	st.NICs.Netdevs = st.NICs.Netdevs[:2]
+	first, ib, second := st.NICs.Netdevs[0], st.NICs.Netdevs[1], secondScaleOutPort()
+	st.NICs.Netdevs = []nicstate.Netdev{first, ib}
 	require.NoError(t, s.Stage(t.Context(), st))
-	require.Never(t, func() bool { return len(fakeD.startList()) > 1 }, 30*time.Millisecond, time.Millisecond,
-		"the same scale-out ports keep the same lldpd")
+	require.Never(t, func() bool { return len(fakeD.startList()) > 1 || len(fakeD.setList()) > 0 },
+		30*time.Millisecond, time.Millisecond, "the same scale-out ports keep the same lldpd")
 
-	st.NICs.Netdevs = append(st.NICs.Netdevs, nicstate.Netdev{Name: "enp3s0f1np1", Function: "0000:03:00.1",
-		Slot: "nic0", LinkLayer: nicstate.LinkLayerEthernet, Address: "02:00:00:00:00:02",
-		Peer: nicstate.Peer{Switch: "leaf-plane1", Port: "swp1"}})
+	st.NICs.Netdevs = []nicstate.Netdev{first, ib, second}
 	require.NoError(t, s.Stage(t.Context(), st))
-	require.Eventually(t, func() bool { return len(fakeD.startList()) == 2 }, time.Second, time.Millisecond)
-	require.Equal(t, []string{"enp3s0f0np0", "enp3s0f1np1"}, fakeD.startList()[1])
+	require.Eventually(t, func() bool { return len(fakeD.setList()) == 1 }, time.Second, time.Millisecond)
+	require.Equal(t, []string{"enp3s0f0np0", "enp3s0f1np1"}, fakeD.setList()[0])
+	require.Len(t, fakeD.startList(), 1, "lldpd takes on a joining port without starting again")
+	require.Eventually(t, func() bool {
+		return slices.Contains(fake.heardAll("enp3s0f1np1"), neighbor{Switch: "leaf-plane1", Port: "swp1"})
+	}, time.Second, time.Millisecond, "the joining port hears its switch at once")
 
-	st.NICs.Netdevs = st.NICs.Netdevs[1:2]
+	// The port a DRA driver moves into a pod leaves; the other one stays.
+	st.NICs.Netdevs = []nicstate.Netdev{ib, second}
+	require.NoError(t, s.Stage(t.Context(), st))
+	require.Eventually(t, func() bool { return len(fakeD.setList()) == 2 }, time.Second, time.Millisecond)
+	require.Equal(t, []string{"enp3s0f1np1"}, fakeD.setList()[1])
+	require.Len(t, fakeD.startList(), 1, "lldpd lets a port go without starting again")
+
+	st.NICs.Netdevs = []nicstate.Netdev{ib}
 	require.NoError(t, s.Stage(t.Context(), st))
 	require.Eventually(t, func() bool { return !fakeD.running() }, time.Second, time.Millisecond)
+}
+
+// A port that moves into a pod and back leaves lldpd on both ports again.
+func TestLLDPDTakesBackAPortThatReturns(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newSim(t, true)
+	fakeD := s.lldpd.(*fakeLLDPD)
+	both := ethernetState()
+	both.NICs.Netdevs = append(both.NICs.Netdevs, secondScaleOutPort())
+	require.NoError(t, s.Stage(t.Context(), both))
+	stop := startRun(t, s)
+	defer stop()
+	require.Eventually(t, func() bool { return len(fakeD.startList()) == 1 }, time.Second, time.Millisecond)
+
+	away := ethernetState()
+	away.NICs.Netdevs = []nicstate.Netdev{away.NICs.Netdevs[1], secondScaleOutPort()}
+	require.NoError(t, s.Stage(t.Context(), away))
+	require.Eventually(t, func() bool { return len(fakeD.setList()) == 1 }, time.Second, time.Millisecond)
+
+	require.NoError(t, s.Stage(t.Context(), both))
+	require.Eventually(t, func() bool { return len(fakeD.setList()) == 2 }, time.Second, time.Millisecond)
+	require.Equal(t, [][]string{{"enp3s0f1np1"}, {"enp3s0f0np0", "enp3s0f1np1"}}, fakeD.setList())
+	require.Len(t, fakeD.startList(), 1)
 }
 
 // A port re-cabled under the same name gets its old switch's shutdown LLDPDU
@@ -293,7 +362,7 @@ func TestAnAwayPortThatIsRecabledDropsItsOldSwitch(t *testing.T) {
 	t.Parallel()
 	s, fake, _ := newSim(t, true)
 	require.NoError(t, s.Stage(t.Context(), ethernetState()))
-	fake.set("enp3s0f0np0", &link{Paired: true, Away: true})
+	fake.set("enp3s0f0np0", &link{Held: true, Away: true})
 	require.NoError(t, s.Stage(t.Context(), ethernetState()))
 	s.announceAll(lldpTTL)
 	require.Equal(t, []neighbor{{Switch: "leaf-plane0", Port: "swp1"}}, fake.heardAll("enp3s0f0np0"))
@@ -302,6 +371,54 @@ func TestAnAwayPortThatIsRecabledDropsItsOldSwitch(t *testing.T) {
 	st.NICs.Netdevs[0].Peer = nicstate.Peer{Switch: "leaf-plane1", Port: "swp2"}
 	require.NoError(t, s.Stage(t.Context(), st))
 	require.Equal(t, []neighbor{{Switch: "leaf-plane1", Port: "swp2"}}, fake.heardAll("enp3s0f0np0"))
+}
+
+// A port handed back from another namespace arrives down: it rejoins the
+// file at once and hears its switch as soon as it is set up.
+func TestAPortBackFromAPodHearsItsSwitchOnceUp(t *testing.T) {
+	t.Parallel()
+	s, fake, _ := newSim(t, true)
+	s.check = time.Hour
+	s.timing.checkPending, s.timing.checkReady = time.Hour, time.Hour
+	require.NoError(t, s.Stage(t.Context(), ethernetState()))
+	fake.set("enp3s0f0np0", &link{Held: true, Away: true})
+	fake.setDown("enp3s0f0np0", true)
+	require.NoError(t, s.Stage(t.Context(), ethernetState()))
+	stop := startRun(t, s)
+	defer stop()
+
+	fake.set("enp3s0f0np0", &link{MAC: "02:00:00:00:00:01", Held: true})
+	s.linkEvents <- linkEvent{Name: "enp3s0f0np0"}
+	require.Eventually(t, func() bool { return len(readPorts(t, s)) == 2 }, time.Second, time.Millisecond)
+	_, heard := fake.heardOn("enp3s0f0np0")
+	require.False(t, heard, "a port that is down hears nothing")
+
+	fake.setDown("enp3s0f0np0", false)
+	s.linkEvents <- linkEvent{Name: "enp3s0f0np0", Up: true}
+	require.Eventually(t, func() bool { _, ok := fake.heardOn("enp3s0f0np0"); return ok }, time.Second, time.Millisecond)
+}
+
+// An announcement that misses a port that is down, as one just moved is, or
+// whose tap went, is logged without a warning: it is the port's state, not a
+// fault. Not parallel: it replaces the global logger.
+func TestAnAnnouncementToADownOrGonePortDoesNotWarn(t *testing.T) {
+	core, logs := observer.New(zapcore.WarnLevel)
+	t.Cleanup(zap.ReplaceGlobals(zap.New(core)))
+	s, fake, _ := newSim(t, true)
+	require.NoError(t, s.Stage(t.Context(), ethernetState()))
+	port := liveports.Port{Name: "enp3s0f0np0", Switch: "leaf-plane0", SwitchPort: "swp1"}
+	send := func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.sendLLDP(port, lldpTTL)
+	}
+
+	fake.setDown(port.Name, true)
+	require.False(t, send(), "a port that is down")
+	fake.setDown(port.Name, false)
+	fake.set(port.Name, nil)
+	require.False(t, send(), "a port whose tap went")
+	require.Zero(t, logs.FilterMessage("LLDP announcement not sent").Len())
 }
 
 // A port that gains a switch under the same name, as when a profile turns a
@@ -324,8 +441,9 @@ func TestLLDPDStartsWhenAPortGainsASwitch(t *testing.T) {
 	require.Equal(t, []string{"enP22p1s0f0np0"}, fakeD.startList()[0])
 }
 
-// A far end that comes up gets its switch's announcement at once.
-func TestAFarEndThatComesUpAnnounces(t *testing.T) {
+// A port that comes up in the node's namespace gets its switch's
+// announcement at once; any other change to its link doesn't.
+func TestAPortThatComesUpAnnounces(t *testing.T) {
 	t.Parallel()
 	s, fake, _ := newSim(t, true)
 	s.timing.checkPending, s.timing.checkReady = time.Hour, time.Hour
@@ -334,10 +452,10 @@ func TestAFarEndThatComesUpAnnounces(t *testing.T) {
 	defer stop()
 	require.Eventually(t, func() bool { return fake.sentCount() == 1 }, time.Second, time.Millisecond)
 
-	s.linkEvents <- linkEvent{Name: "enp3s0f0np0", Far: true, Running: true}
+	s.linkEvents <- linkEvent{Name: "enp3s0f0np0", Up: true}
 	require.Eventually(t, func() bool { return fake.sentCount() == 2 }, time.Second, time.Millisecond)
-	s.linkEvents <- linkEvent{Name: "enP22p1s0f0np0", Far: true, Running: true}
-	s.linkEvents <- linkEvent{Name: "enp3s0f0np0", Running: true}
+	s.linkEvents <- linkEvent{Name: "enP22p1s0f0np0", Up: true}
+	s.linkEvents <- linkEvent{Name: "enp3s0f0np0"}
 	require.Never(t, func() bool { return fake.sentCount() > 2 }, 30*time.Millisecond, time.Millisecond)
 }
 
@@ -605,7 +723,7 @@ func TestAnAwayPortStillHearsItsSwitch(t *testing.T) {
 	t.Parallel()
 	s, fake, _ := newSim(t, true)
 	require.NoError(t, s.Stage(t.Context(), ethernetState()))
-	fake.set("enp3s0f0np0", &link{Paired: true, Away: true})
+	fake.set("enp3s0f0np0", &link{Held: true, Away: true})
 	require.NoError(t, s.Stage(t.Context(), ethernetState()))
 	sent := fake.sentCount()
 
@@ -621,4 +739,41 @@ func TestExitErrorNamesACleanExit(t *testing.T) {
 	require.EqualError(t, fmt.Errorf("lldpd exited: %w", exitError(nil)), "lldpd exited: exit status 0")
 	other := errors.New("signal: killed")
 	require.Equal(t, other, exitError(other))
+}
+
+// lldpd that can't take the new ports is started again on them: the node's
+// neighbors come back, if later.
+func TestLLDPDThatRefusesNewPortsIsStartedAgain(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newSim(t, true)
+	fakeD := s.lldpd.(*fakeLLDPD)
+	require.NoError(t, s.Stage(t.Context(), ethernetState()))
+	stop := startRun(t, s)
+	defer stop()
+	require.Eventually(t, func() bool { return component(s, lldpName).OK }, time.Second, time.Millisecond)
+
+	fakeD.setFailSet(errors.New("lldpcli: exit status 1"))
+	st := ethernetState()
+	st.NICs.Netdevs = append(st.NICs.Netdevs, secondScaleOutPort())
+	require.NoError(t, s.Stage(t.Context(), st))
+	require.Eventually(t, func() bool { return len(fakeD.startList()) == 2 }, time.Second, time.Millisecond)
+	require.Equal(t, [][]string{{"enp3s0f0np0", "enp3s0f1np1"}}, fakeD.setList())
+	require.Equal(t, []string{"enp3s0f0np0", "enp3s0f1np1"}, fakeD.startList()[1])
+	require.Eventually(t, func() bool { return component(s, lldpName).OK }, time.Second, time.Millisecond)
+}
+
+// secondScaleOutPort is a scale-out port beside ethernetState's one.
+func secondScaleOutPort() nicstate.Netdev {
+	return nicstate.Netdev{Name: "enp3s0f1np1", Function: "0000:03:00.1",
+		Slot: "nic0", LinkLayer: nicstate.LinkLayerEthernet, Address: "02:00:00:00:00:02",
+		Peer: nicstate.Peer{Switch: "leaf-plane1", Port: "swp1"}}
+}
+
+// The stand-in switch port's MAC is a locally administered unicast address,
+// fixed per node port. The second name's hash has the multicast bit set, which
+// the MAC must clear.
+func TestSwitchPortMAC(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "22:4c:92:e7:92:59", switchPortMAC("enp3s0f0np0").String())
+	require.Equal(t, "5e:fa:8b:a1:87:d1", switchPortMAC("enP22p1s0f0np0").String())
 }

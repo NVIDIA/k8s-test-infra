@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  nvml-mock: privileged node daemons that mount `/dev/infiniband`, such as dranet, now see only Mokka's RDMA device files on nodes that have their own, such as a real `umad0`.
+time: 2026-12-09T21:00:00Z
+custom:
+  Issue: "1591"

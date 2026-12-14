@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  node-agent: on a profile with NIC slots, every PCI function now has modalias, uevent, subsystem and driver links, and served containers see the agent's /sys/bus/pci/drivers instead of the host's; featureGates.NodeNetworkSurfaces=false keeps the previous tree.
-time: 2026-12-02T18:28:11Z
-custom:
-  Issue: "1430"

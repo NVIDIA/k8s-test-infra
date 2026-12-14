@@ -81,6 +81,11 @@ func processFlags() []cli.Flag {
 			Sources: cli.EnvVars("MOKKA_NRI_AGENT_STAGED_URL"),
 			Usage:   "node-agent /stagedz URL; when set, only adjust containers while the agent reports its tree staged",
 		},
+		&cli.StringFlag{
+			Name:    "agent-rdma-placeholders-url",
+			Sources: cli.EnvVars("MOKKA_NRI_AGENT_RDMA_PLACEHOLDERS_URL"),
+			Usage:   "node-agent RDMA placeholder URL, on the pod's loopback; when set, a selected container whose spec lists RDMA device files under its hostPath /dev/infiniband that the simulation lacks, as a privileged one's does, gets placeholders for them and the simulated files",
+		},
 		&cli.BoolFlag{Name: "numa-memory-simulation", Usage: "translate simulated kubelet memory affinity to kernel-allowed memory nodes"},
 		&cli.StringFlag{
 			Name:    "staging-lock-path",
@@ -307,6 +312,7 @@ func configFrom(cmd *cli.Command) (nri.Config, error) {
 		PluginIndex:                cmd.String("plugin-index"),
 		AgentStagedURL:             cmd.String("agent-staged-url"),
 		StagingLockPath:            cmd.String("staging-lock-path"),
+		AgentRDMAPlaceholdersURL:   cmd.String("agent-rdma-placeholders-url"),
 		StalePortsPath:             cmd.String("stale-ports-path"),
 		InvalidHostSysPodSelectors: invalidSelectors,
 		Inject: inject.Config{

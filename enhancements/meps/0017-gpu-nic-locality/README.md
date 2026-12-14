@@ -91,7 +91,7 @@ and a static Go reader can't see the GPU UUIDs in `/proc/driver/nvidia`.
   and `/run/nvml-mock` stay after an uninstall, as for every other simulator;
   these include the simulated `/sys` layer
   ([D14](#d14-merging-simulated-entries-into-a-hostpath-sys)) and `lldpd`'s
-  generated config. The `ib_core` and `ib_uverbs` kernel modules the agent may
+  generated config. The `ib_core`, `ib_uverbs` and `ib_umad` kernel modules the agent may
   load also stay loaded ([D16](#d16-loading-the-rdma-core-modules)).
 - No failure in the NIC surfaces blocks GPUs or fails a container (fail open).
 
@@ -126,9 +126,9 @@ The node agent turns `State.NICs` into four things:
    ports, the NIC's PCIe switch ports, network PFs, Data Direct functions in
    the GPUs' PCI domains, binary VPD with the `V3` key that pairs them, RDMA
    device directories on their PFs, netdev `device` links and class links.
-2. **One veth per Ethernet port** in the node's network namespace, named
-   after the declared netdev, with its far end in a namespace the agent holds.
-3. **LLDP frames** that the agent writes on each far end, so the node's own
+2. **One tap per Ethernet port** in the node's network namespace, named
+   after the declared netdev, whose file descriptor the agent holds.
+3. **LLDP frames** that the agent writes to each tap's descriptor, so the node's own
    `lldpd` (1.0.18, shipped in the agent image) lists one neighbor per port.
 4. **Delivery** of the merged `/sys` and of `/proc/driver` to selected
    containers through the NRI plugin.
@@ -185,7 +185,7 @@ node_exporter metrics are unchanged, and their GPUs keep their PCI addresses
 | Topograph's API changes while its PR is open | Nothing from Topograph's GPU-to-NIC PR lands on `main` until it merges ([D25](#d25-topograph-on-main)); a lock file pins the commit and API names ([D26](#d26-pinning-topograph)) |
 | A delivery failure blocks a container | The hook always exits 0; overlays are emitted only after a probe ([D14](#d14-merging-simulated-entries-into-a-hostpath-sys)) |
 | Overlayfs leaves changes to a mounted lower layer undefined, and Mokka edits its layer while consumers have it mounted | Files change in place with a single write, never by rename ([D3](#d3-runtime-values-across-a-re-render), [D14](#d14-merging-simulated-entries-into-a-hostpath-sys)); a consumer recovers on restart ([D11](#d11-link-lifecycle-across-agent-restarts)) |
-| A simulated port's entry under its PF (`<PF>/net/<if>`) is static: `operstate` stays `up` after a far-end link down, and `class/net/<if>` resolves under `devices/virtual` | Stated in [D14](#d14-merging-simulated-entries-into-a-hostpath-sys); `class/net/<if>` and netlink show the live veth |
+| A simulated port's entry under its PF (`<PF>/net/<if>`), which `class/net/<if>` leads to, is static: `operstate` stays `up` and `carrier` `1` after a carrier loss, `statistics` read 0 | Stated in [D14](#d14-merging-simulated-entries-into-a-hostpath-sys) and [D15](#d15-simulated-rdma-devices-in-sysclass); netlink and `devices/virtual/net/<if>` show the live tap |
 
 ## Design Details
 
@@ -200,18 +200,18 @@ node_exporter metrics are unchanged, and their GPUs keep their PCI addresses
 | D4 | Front-end NICs (e.g. BlueField-3/4) | Rendered as devices, no LLDP neighbor |
 | D5 | PCI addresses on a host that uses the same domain | Captured addresses; on nodes with the network surfaces, move each declared domain the host uses to the lowest free one |
 | | **Ethernet ports and LLDP** | |
-| D6 | Ethernet port mechanism | A veth pair per port |
+| D6 | Ethernet port mechanism | A tap per port, held by the agent |
 | D7 | Who owns the node's network objects | A node-agent simulator, `netdev` |
-| D8 | Who sends the switch side of LLDP | The node agent, over `AF_PACKET` |
+| D8 | Who sends the switch side of LLDP | The node agent, through each tap's descriptor |
 | D9 | The node's `lldpd` | 1.0.18 in the agent image, Mokka-owned socket |
 | D10 | Stand-in switch names | A per-port peer field in `State.NICs`; one leaf per plane, shared by all nodes |
 | D11 | Link lifecycle across agent restarts | Ports die with the agent and come back when it starts |
 | D12 | Ports re-created between reconciles | `netdev` requeues; `sys-overlay` reports unlinked ports |
 | | **Delivery to node daemons** | |
 | D13 | Which containers get the simulated surfaces | Opt-in: node daemons with a hostPath `/sys` and a label or selector |
-| D14 | Merging simulated entries into a hostPath `/sys` | Overlay the PCI tree; keep the kernel's virtual devices; one overlay per port |
-| D15 | Simulated RDMA devices in `/sys/class` | Merge `class/infiniband` and `class/infiniband_verbs`; simulated wins a clash, reported |
-| D16 | Loading the RDMA core modules | The agent loads `ib_core` and `ib_uverbs` where missing; a chart value turns it off |
+| D14 | Merging simulated entries into a hostPath `/sys` | Overlay the PCI tree; bind each of the node's own entries back; one overlay per port |
+| D15 | Simulated RDMA devices in `/sys/class` | Merge `class/infiniband`, `class/infiniband_verbs` and `class/infiniband_mad`; simulated wins a clash, reported; merge `class/net` so each port links into its PF; where the node lacks a class, overlay `/sys/class` and bind the node's classes back |
+| D16 | Loading the RDMA core modules | The agent loads `ib_core`, `ib_uverbs` and `ib_umad` where missing; a chart value turns it off |
 | D17 | GPU procfs for static Go readers | MEP-0005's hardened hook, narrowed to `/proc/driver` and selected containers |
 | | **Enablement and health** | |
 | D18 | How the network surfaces are enabled | On for every profile with NIC slots; the beta gate `NodeNetworkSurfaces` turns them off |
@@ -228,6 +228,8 @@ node_exporter metrics are unchanged, and their GPUs keep their PCI addresses
 | D28 | What CI checks on `vrnvl72` | `nvidia-smi topo -m` against the capture, `rdma_topo topology` NUMA groups, and each NIC's RDMA device, netdev and LLDP neighbor |
 | | **The agent image** | |
 | D29 | rdma-core in the agent image | rdma-core 55.0 built from source on bookworm |
+| | **RDMA device files** | |
+| D30 | RDMA device files | Real character devices on major 120 in the agent's directory; bound over a selected container's `/dev/infiniband` |
 
 ### Rendering the NIC tree
 
@@ -344,22 +346,39 @@ ConnectX card. The e2e applies the recorded moves to its fixed address tables
 #### D6. Ethernet port mechanism
 
 Topograph enumerates `class/net`, and drops any NIC without an LLDP neighbor.
+dranet publishes the node's links as devices, and its default filter drops
+every link of type `veth`, to hide pods' interfaces.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **A veth pair per port; the node end carries the declared name and MAC, the far end sits in an agent-held namespace** | Delivers frames, so LLDP works; real carrier and netlink events; a far-end link down is a cable pull | Mokka creates kernel objects; Multus macvlan or ipvlan on them could reach other pods on the node |
+| **A tap per port, with the declared name, MAC and Mokka's alias; the agent holds its file descriptor for the port's life** | Delivers frames, so LLDP works; real carrier and netlink events, and a carrier change is a cable pull; netlink reports type `tuntap`, which dranet's default filter keeps; the kernel deletes the tap when the descriptor closes, in whichever namespace it is | Mokka creates kernel objects; Multus macvlan or ipvlan on them could reach other pods on the node; the agent reads what each port transmits |
+| A veth pair per port, the far end in an agent-held namespace | Delivers frames; real carrier and netlink events | dranet's default filter drops every port, so a GPU-and-NIC claim on Ethernet needs users to change dranet's configuration |
 | A `dummy` link per port | Simple; real netlink link | Doesn't deliver frames: no LLDP |
 | Files only, no kernel link | No kernel objects | Netlink consumers (the RDMA plugin's `LinkByName`, dranet) find nothing |
 
+The descriptor is the tap's far end: what the agent writes to it the port
+receives, and what the port transmits the agent reads from it and drops, so
+nothing piles up in the tap's queue. A read that finds the tap deleted, as
+when the namespace it was moved into goes, tells the agent to create the port
+again. A tap moved into another namespace keeps its name, MAC and alias but
+arrives down, and the kernel refuses frames to it until it is set up there;
+the agent takes that as the port's state, not a fault. A new tap's
+operational state reads `unknown`, and dranet publishes it as
+`dra.net/state`, so the agent turns the carrier off and on once after
+creating it, which makes it `up` and keeps it `up` across moves. The agent
+recognises its ports by the alias, by the type, and by the descriptors it
+holds: a link with the alias that it doesn't hold, such as a veth left by an
+agent from before taps, is replaced.
+
 #### D7. Who owns the node's network objects
 
-The veths, the far-end namespace, the LLDP frames, `lldpd` and the live-ports
+The taps, the LLDP frames, `lldpd` and the live-ports
 file are the first network objects and the first third-party daemon Mokka
 creates.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **A new simulator, `netdev`, owns the veths, the far-end namespace, the frame sender, `lldpd` and the live-ports file** | One owner for objects with a lifecycle (create, delete, link down for faults in M4, move into a pod in M3); fits the agent's `Simulator` and `Daemon` interfaces; `pcibus` stays a file renderer | One more simulator; it and `pcibus` must take interface names from the same `State.NICs` |
+| **A new simulator, `netdev`, owns the taps, the frame sender, `lldpd` and the live-ports file** | One owner for objects with a lifecycle (create, delete, link down for faults in M4, move into a pod in M3); fits the agent's `Simulator` and `Daemon` interfaces; `pcibus` stays a file renderer | One more simulator; it and `pcibus` must take interface names from the same `State.NICs` |
 | `pcibus` | No new simulator | One simulator both renders files and owns live kernel objects and a daemon |
 | `ib` | Already runs a daemon | `ib` is InfiniBand-specific; Ethernet ports aren't RDMA devices |
 
@@ -369,26 +388,24 @@ reports ready when every scale-out port has a neighbor
 ([D21](#d21-health-reporting)). `pcibus` renders the netdevs' entries in
 Mokka's own tree, with their `device` and class links; `netdev` owns the live
 interfaces that `ip link` and netlink show. The live-ports file
-(`network/ports` under the agent's host path) lists each port whose veth
-exists, with its function and peer; it is the contract with the NRI plugin and
+(`network/ports` under the agent's host path) lists each port whose tap
+is in the node's network namespace, with its function and peer; it is the contract with the NRI plugin and
 changes in place with a single write.
 
 #### D8. Who sends the switch side of LLDP
 
 | Option | Pros | Cons |
 |---|---|---|
-| **The node agent writes the switch's frames on each far end over `AF_PACKET`, every 30 s, TTL 120** | One `lldpd` per node and no new component; names are data, so they follow a fabric revision without restarts | Mokka builds the frames, so their fidelity rests on a comparison with a real or emulated switch; the agent owns teardown |
+| **The node agent writes the switch's frames to each tap's descriptor, every 30 s, TTL 120, and at once when a port comes up in the node's namespace** | One `lldpd` per node and no new component; names are data, so they follow a fabric revision without restarts | Mokka builds the frames, so their fidelity rests on a comparison with a real or emulated switch; the agent owns teardown |
 | One `lldpd` per stand-in switch in its own namespace | Frames from a real implementation; teardown by construction | A daemon per switch on every node, scale tests included; renaming means restarting |
 | A fake `lldpd` socket | No links needed | The socket speaks `lldpd`'s internal format, which changes between releases |
 | Emulated switches (containerlab and similar) | Real switch software | Heavy; cross-node wiring; belongs with the data path |
 | A Topograph switch source without LLDP | No Mokka work | Skips the path real clusters use |
 
-The far ends live in one namespace that the agent holds only by a file
-descriptor. A node's own `lldpd` can't see them, and SIGKILL, a crash or an
-uninstall leave no links, because the kernel removes them with the namespace.
-Far ends in the node's own namespace fail next to a node's own `lldpd`: it
-sends on them, Mokka's socket lists the node as a second neighbor, and
-Topograph rejects every port.
+A tap's far end is its descriptor, not a link, so a node's own `lldpd` can't
+send on it, and SIGKILL, a crash or an uninstall leave no links, because the
+kernel deletes each tap when its descriptor closes. A port in a pod hears its
+switch at the next announcement after the pod sets it up.
 
 #### D9. The node's `lldpd`
 
@@ -431,13 +448,13 @@ plane names.
 #### D11. Link lifecycle across agent restarts
 
 A consumer's per-port overlay ([D14](#d14-merging-simulated-entries-into-a-hostpath-sys))
-is bound to the kernel's directory for that veth, so it only survives while
-the veth does.
+is bound to the kernel's directory for that tap, so it only survives while
+the tap does.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **Ports die with the agent: the kernel removes them with the agent-held namespace, and the agent re-creates them on start. A clean stop sends TTL 0; `lldpd` and the frame sender restart with the agent** | No links or processes are ever left behind, SIGKILL included; no RBAC change; no restart-vs-uninstall logic | A running consumer loses all its `device` links when the agent restarts or is upgraded, until the consumer restarts; a consumer created while the agent is down isn't served |
-| Ports persist: far ends in a pinned namespace, node ends tagged with Mokka's alias; on start the agent adopts what matches | Same interface indexes and `device` links across restarts | The agent must tell a restart from an uninstall by reading its own DaemonSet on SIGTERM, which needs RBAC `get daemonsets`; after a SIGKILL during an uninstall, links stay until the next install |
+| **Ports die with the agent: the kernel deletes each tap when the agent's descriptor closes, and the agent re-creates them on start. A clean stop sends TTL 0; `lldpd` and the frame sender restart with the agent** | No links or processes are ever left behind, SIGKILL included; no RBAC change; no restart-vs-uninstall logic | A running consumer loses all its `device` links when the agent restarts or is upgraded, until the consumer restarts; a consumer created while the agent is down isn't served |
+| Ports persist: persistent taps tagged with Mokka's alias; on start the agent adopts what matches | Same interface indexes and `device` links across restarts | The agent must tell a restart from an uninstall by reading its own DaemonSet on SIGTERM, which needs RBAC `get daemonsets`; after a SIGKILL during an uninstall, links stay until the next install |
 
 The simpler lifecycle fits short-lived test clusters, and its cost is made
 visible:
@@ -493,31 +510,34 @@ fails the probe.
 
 #### D14. Merging simulated entries into a hostPath `/sys`
 
-A veth's kernel entry is `devices/virtual/net/<if>` with no `device` link, and
+A tap's kernel entry is `devices/virtual/net/<if>` with no `device` link, and
 the node's own entries must stay live.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **"Ports" mode: overlay Mokka's layer on the PCI tree, bind the kernel's virtual devices back, and add one small overlay per simulated port for its `device` link** | Host netdevs stay on the kernel's sysfs and never go stale; NFD keeps all host labels, node_exporter is unchanged; no agent refresh loop | 4 to 7 mounts plus one per port per consumer; a port re-created after the consumer started has no `device` link until it restarts ([D11](#d11-link-lifecycle-across-agent-restarts)); a port's entry under its PF is static, so `<PF>/net/<if>/operstate` reads `up` after a far-end link down; `realpath class/net/<if>` lands under `devices/virtual`, which tools that skip virtual netdevs filter out |
+| **"Ports" mode: overlay Mokka's layer on the PCI tree, bind each of the node's own top-level entries back, and add one small overlay per simulated port for its `device` link** | Host devices stay on the kernel's sysfs and never go stale; NFD keeps all host labels; no agent refresh loop | 3 to 6 mounts, plus one per node entry of `/sys/devices` (8 on Docker Desktop, 14 on a CI runner, 33 on a GB300 node, 37 on a Vera Rubin node, over 100 on an x86 server with Intel uncore PMUs) and one per port, per consumer; a port re-created after the consumer started has no `device` link until it restarts ([D11](#d11-link-lifecycle-across-agent-restarts)); a port's entry under its PF, where `class/net/<if>` leads, is static, so its `operstate` reads `up` after a carrier loss; a node link under `class/net` deleted and re-created under the same name reads `Stale file handle` until the consumer restarts ([D15](#d15-simulated-rdma-devices-in-sysclass)) |
 | One overlay over all of `/sys/devices` | Two mounts | A host netdev deleted and re-created under the same name returns `Stale file handle` |
 | Replace `class/net` with an agent-kept link directory | Follows new ports live | Loses regular files such as `bonding_masters`; needs a netlink watcher |
-| Per-entry bind mounts | Works without overlayfs | Many more mounts, even on a small VM; a refresh loop; new ports unseen until restaged |
+| Per-entry bind mounts for the simulated tree too, with no overlay | Works without overlayfs | Many more mounts, even on a small VM; a refresh loop; new ports unseen until restaged |
 | Overmount the node's own `/sys` | No NRI work | Changes every pod on the node; a static copy misses new links |
 
 Mokka's layer is overlaid on `devices`, `bus/pci/devices` and
-`bus/pci/drivers`, with one entry per simulated port, and on
-`class/infiniband` and `class/infiniband_verbs` where the node has them
-([D15](#d15-simulated-rdma-devices-in-sysclass)). Besides `devices/virtual`,
-the kernel's `devices/system/node` is bound back where the node has one, so
-the NUMA tree a daemon reads matches the one `bus/node` links to. `class/net`
-stays the kernel's: simulated ports are real interfaces there. A consumer
+`bus/pci/drivers`, with one entry per simulated port, on
+`class/infiniband` and `class/infiniband_verbs` where the node has them, and
+on `class/net` where the node has simulated ports
+([D15](#d15-simulated-rdma-devices-in-sysclass)). Every top-level entry of
+the node's `/sys/devices` that the layer does not have, `virtual` included, is
+bound back over the `devices` overlay, so only the simulated root complexes
+sit behind it. The binds are recursive, so the NUMA tree mounted at
+`devices/system/node` shows through `system` and matches the one `bus/node`
+links to. A consumer
 reaches a simulated RDMA device through its PF,
 `bus/pci/devices/<bdf>/infiniband/<name>`, which is the path Topograph and
 `rdma_topo` read, or by name in `class/infiniband`.
 
 The agent emits overlays only after probing that the kernel accepts sysfs as
 an overlay lower layer, and treats an interface as a simulated port only while
-its veth exists and carries `netdev`'s alias. It changes layer files in place,
+its tap exists and carries `netdev`'s alias. It changes layer files in place,
 not by rename, keeps the layer when it stops and updates it in place on the
 next start, because an overlay over sysfs keeps serving the old content of a
 lower entry that was deleted and re-created. It empties the layer only when
@@ -532,7 +552,7 @@ a ConnectX card), or none, and reaches the simulated ones only by PCI path.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **Merge `class/infiniband` and `class/infiniband_verbs` into the pod's view; the simulated entry wins a name clash, which is reported** | A pod sees the same RDMA devices as a direct reader of the rendered tree; tools that start from `class/infiniband` work | Two more overlays; the renderer must write the class links |
+| **Merge `class/infiniband`, `class/infiniband_verbs` and `class/infiniband_mad` into the pod's view; the simulated entry wins a name clash, which is reported** | A pod sees the same RDMA devices as a direct reader of the rendered tree; tools that start from `class/infiniband` work | Up to three more overlays; the renderer must write the class links |
 | Keep `/sys/class` the node's; document the PCI path | No work | Pods see the host's RDMA devices, or none, under the class names |
 | Number simulated devices after the host's | No clash | Stops matching the capture |
 
@@ -540,24 +560,54 @@ A clash is a note, not a degradation: `sys-overlay` stays `ok: true` with the cl
 its reason, plus a `SysOverlayRDMANameClash` Warning Event. The pod is meant to
 see the simulated node, the host device stays reachable by its PCI path, and
 GitHub's hosted runners and Azure VMs carry a real `mlx5_0` and `uverbs0`.
-`class/infiniband_mad` stays with `ib` and isn't merged into pods.
+`class/infiniband_mad` is merged the same way, as `ib` renders it: a DRA
+driver such as dranet finds a device's `umadN` (and `issmN`, on an InfiniBand
+port without planes) there
+([D30](#d30-rdma-device-files)).
+
+`class/net` is merged too. The kernel links a tap's `class/net/<if>` into
+`devices/virtual/net/<if>`, and dranet ties an interface to its PCI device
+through that link's target, one level, without reading `device`, so it
+would publish each simulated port as a virtual device with no PCI address,
+`pcieRoot` or NUMA node. In Mokka's layer each
+simulated port's entry is a link into its PF's `net/<if>` in the simulated
+tree, as on a physical NIC, with the node's own links below. The overlay sits
+on the `class/net` directory, not on each port, and the links lead through
+the `devices` overlay. A port keeps its link while it is not on the node, in
+a pod or with the agent down: an overlay keeps what it looked up, so a link
+added once the port is back would lose to the kernel's for a consumer that
+looked the port up as it returned, as dranet does on the netlink event. Such
+a port stays listed, with its static files, while netlink doesn't have it.
+The node's own links stay listed live, but one a pod looked up and the node
+then deleted reads `stale file handle` there, even after a link of the same
+name returns, until the pod restarts.
 
 An overlay needs the class directory to exist on the node, and sysfs refuses
 `mkdir`, so the agent loads the modules that create it
 ([D16](#d16-loading-the-rdma-core-modules)). Where the directory is still
-missing, the NRI plugin adds no overlay, and `sys-overlay` reads `ok: true`
-with a note that pods reach the simulated RDMA devices by their PCI path.
+missing, as on Docker Desktop, whose kernel has no RDMA support, `/sys/class`
+is the only mount point:
+
+| Option | Pros | Cons |
+|---|---|---|
+| **Overlay the layer's `class` over `/sys/class` and bind each of the node's own classes back over it, as for `devices` ([D14](#d14-merging-simulated-entries-into-a-hostpath-sys)); the layer also carries the class files of a class the node lacks, such as `infiniband_verbs/abi_version`** | dranet finds the classes on any host, and so does libibverbs where the kernel has no RDMA netlink to list devices by, as on Docker Desktop; only the missing classes sit behind the overlay, so no node entry goes stale | One bind per class of the node without an overlay of its own (36 besides `net` on Docker Desktop), only on such a node |
+| Overlay `/sys/class` without the binds | Two mounts | Every node class behind the overlay: a link deleted and re-created reads `Stale file handle` |
+| No class overlay; pods reach the devices by their PCI path | No mounts | dranet and libibverbs find no RDMA class, so no device files and no verbs devices |
+
+`sys-overlay` reads `ok: true` with a note that names the missing classes
+and why.
 
 #### D16. Loading the RDMA core modules
 
-`/sys/class/infiniband` and `/sys/class/infiniband_verbs` exist only once the
-kernel has loaded `ib_core` and `ib_uverbs`. GitHub's hosted runners have them
+`/sys/class/infiniband`, `/sys/class/infiniband_verbs` and
+`/sys/class/infiniband_mad` exist only once the kernel has loaded `ib_core`,
+`ib_uverbs` and `ib_umad`. GitHub's hosted runners have them
 (Azure attaches a Mellanox VF); most Linux hosts without RDMA hardware don't.
 The modules need no hardware.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **The node agent loads `ib_core` and `ib_uverbs` where the kernel lacks the class directories, and never unloads them; a chart value turns it off** | Full class view on any stock Linux host with no setup; the same result on CI and dev hosts | Mokka changes the host kernel's state, and the modules stay after uninstall (documented): other software may use them, and an idle module costs nothing |
+| **The node agent loads `ib_core`, `ib_uverbs` and `ib_umad` where the kernel lacks the class directories, and never unloads them; a chart value turns it off** | Full class view on any stock Linux host with no setup; the same result on CI and dev hosts | Mokka changes the host kernel's state, and the modules stay after uninstall (documented): other software may use them, and an idle module costs nothing |
 | Document a manual `modprobe` | Mokka never touches the kernel | Every user must know and run it; most won't, and fidelity silently drops |
 
 The agent loads them before it reports ready, on a node with the network
@@ -566,7 +616,9 @@ mounts the node's `/lib/modules` into it read-only. The chart value
 `nodeAgent.rdmaModules.load` (default `true`) turns loading off; it applies
 only where the NRI plugin serves a merged `/sys`. If loading fails (no RDMA in
 the kernel, as on Docker Desktop, or modules blocked), the agent fails open:
-`sys-overlay`'s note says which class is missing and why.
+selected containers get the class through the overlay of `/sys/class`
+([D15](#d15-simulated-rdma-devices-in-sysclass)), and `sys-overlay`'s note
+says which class is missing and why.
 
 #### D17. GPU procfs for static Go readers
 
@@ -598,7 +650,7 @@ adjustment.
 | An alpha gate, off by default | Nothing new runs unless asked | The Topograph team must know to turn it on; no measured cost justifies it ([Appendix A](#lldp-over-veth)) |
 | A chart value per profile | Fine-grained | Several switches for one behaviour; not how Mokka stages features |
 
-"All of it" is the NIC tree, veths, `lldpd`, hostPath delivery, the procfs
+"All of it" is the NIC tree, taps, `lldpd`, hostPath delivery, the procfs
 hook and the domain move. One field decides which nodes get them
 ([D19](#d19-one-rule-for-which-nodes-get-the-surfaces)), and GPU-only nodes
 don't change ([D20](#d20-gpu-only-nodes)).
@@ -784,17 +836,57 @@ glibc newer than 2.35. Dropping Debian's `rdma-core` also drops udev's
 hardware database, so `lspci` in the node pod prints some Mellanox names as
 `Device [15b3:xxxx]`; IDs, addresses and drivers are unchanged.
 
+### RDMA device files
+
+#### D30. RDMA device files
+
+A DRA driver such as dranet hands a pod that requests an RDMA device the
+device's `/dev/infiniband/uverbsN`, `umadN`, `issmN` (an InfiniBand port
+without planes only) and `rdma_cm`: it finds
+their names through `class/infiniband_verbs` and `class/infiniband_mad`,
+stats each file under its hostPath `/dev/infiniband`, and passes the major
+and minor to the runtime, which accepts only character devices. A node with
+its own RDMA device, such as a GitHub runner's Mellanox VF, has `uverbs0` at
+231:192, and a simulated class entry wins a name clash in the merged `/sys`
+([D15](#d15-simulated-rdma-devices-in-sysclass)).
+
+| Option | Pros | Cons |
+|---|---|---|
+| **The agent makes them in its own `/var/lib/nvml-mock/dev/infiniband`, on major 120 (Linux's local and experimental range) with the kernel's minors, and the NRI plugin binds that directory over a selected container's hostPath `/dev/infiniband`** | A pod never gets a node device: no real RDMA device has the number, and the node's files are hidden in the driver's view; the node's `/dev` is untouched | `dev` numbers differ from a real node's 231 (counted as by design in the conformance causes); a container created before an agent restart keeps an empty directory; the RDMA shared device plugin, whose host paths the runtime resolves on the node, isn't served |
+| The kernel's numbers, in the node's `/dev/infiniband` | Matches the capture; serves device plugins too | On a node with its own RDMA device, the name and number are taken: a pod that requests a simulated device gets the real one |
+| Major 231 with minors the node doesn't use, from `/sys/dev/char` | Matches the capture's major | A device the node adds later can take the minor |
+
+The agent makes them only where `/proc/devices` lists no character driver on
+major 120, and fails open: the `ib` component of `/readyz` says why a node
+has none. The files go with the rest of the class tree, when the agent stops
+or the node stops simulating RDMA devices.
+
+A privileged container, as dranet runs, also has each of the node's own
+`/dev/infiniband` files in its spec, which the runtime creates after the
+mounts; a name the bind lacks fails the container in the read-only bind, and
+containerd/nri v0.12.5 ignores a plugin's removal of a device the runtime
+added.
+
+| Option | Pros | Cons |
+|---|---|---|
+| **The plugin asks the agent, over the pod's loopback, for a placeholder under each such name (120:129, no class entry), then binds** | The container sees the simulated files on any host, and none of the node's | A placeholder stays until the agent stops; a new listener in the node pod |
+| No bind for such a container | Nothing new | dranet reads the simulated `/sys` and the node's files: no files for a simulated device, or a real one where a name matches |
+| Remove the device from the spec in containerd/nri | No placeholders | Needs an upstream change and a containerd release |
+
+Where the agent makes no placeholder, the container falls back to no bind,
+with a warning.
+
 ### Test plan
 
 - Unit tests per renderer package against rendered trees, including the
   crosswise `V3` pairing and every profile with NIC slots.
 - Agent tests: on a GPU-only profile, the node is the same with the gate on or
   off ([D20](#d20-gpu-only-nodes)).
-- Linux unit tests: ports and `lldpd` go away when the agent's namespace and
+- Linux unit tests: ports and `lldpd` go away when the agent's descriptors and
   process do, SIGKILL included
   ([D11](#d11-link-lifecycle-across-agent-restarts)). That an uninstall leaves
-  no links, namespaces or processes rests on the prototype
-  ([Appendix A](#lldp-over-veth)).
+  no links, namespaces or processes rests on the prototypes
+  ([Appendix A](#lldp-over-veth), [taps](#ethernet-ports-as-taps)).
 - The `rdma_topo` e2e on `gb300` (gate on, x86 GitHub-hosted runner whose
   host uses domain 0000): once `pcibus`, `pci-domains` and `rdma-source` are
   up, it runs `rdma_topo` on a copy of the node's rendered tree and checks
@@ -831,8 +923,8 @@ Local runs on Docker Desktop fail until Topograph handles a regular file in
 
 Moving from ports that die with the agent to persistent ones
 ([D11](#d11-link-lifecycle-across-agent-restarts)) would change only the
-agent's port code: pin the namespace, adopt by alias, and add the DaemonSet
-check and its RBAC. The live-ports file, the delivery and the frame sender
+agent's port code: make the taps persistent (`TUNSETPERSIST`), adopt them by
+name and alias, and add the DaemonSet check and its RBAC. The live-ports file, the delivery and the frame sender
 stay as they are.
 
 ### rdma-core 56 or later
@@ -869,7 +961,7 @@ Each decision lists its alternatives. Approaches rejected for M1 as a whole:
 
 ## Appendix A: Validation
 
-Seven throwaway prototypes tested the chosen options; their code is not
+Eight throwaway prototypes tested the chosen options; their code is not
 published. Unless noted, they ran on temporary Kind clusters (Kind v0.31.0,
 node image v1.35.0, containerd 2.2.0, runc 1.2.9) on Docker Desktop, arm64,
 kernel 6.12.65, with unmodified Topograph from
@@ -896,6 +988,25 @@ Backs [D6](#d6-ethernet-port-mechanism), [D8](#d8-who-sends-the-switch-side-of-l
   link down, and expired after the 120 s TTL when frames stopped.
 - `lldpcli` and `lldpd` 1.0.18 and 1.0.19 interoperate; 1.0.16 and 1.0.23 work
   with neither.
+
+### Ethernet ports as taps
+
+Backs [D6](#d6-ethernet-port-mechanism), [D8](#d8-who-sends-the-switch-side-of-lldp)
+and [D11](#d11-link-lifecycle-across-agent-restarts). Run on kernel 6.12 with
+`lldpd` 1.0.18 and `vishvananda/netlink` 1.3.1, dranet 1.5.0's version.
+
+- A tap took the declared name, MAC and alias; netlink reported type `tuntap`,
+  which dranet's default filter keeps; `lldpd` listed the switch from frames
+  written to the descriptor.
+- A new tap read operstate `unknown`; a carrier off and on made it `up` about
+  a second later, and it stayed `up` across namespace moves.
+- A move into another namespace took the tap down and kept its name, index,
+  MAC and alias; writes failed with `EIO` until it was set up there, then
+  arrived there.
+- Closing the descriptor deleted the tap, also from another namespace and
+  after a SIGKILL; `lldpd` dropped the port within a second.
+- Four taps cost four descriptors and 0.03 % of a core in the prototype,
+  which checked each tap every 5 s; the agent checks every second.
 
 ### NIC PCI tree, Data Direct and VPD
 
@@ -940,9 +1051,10 @@ Backs [D13](#d13-which-containers-get-the-simulated-surfaces),
 [D14](#d14-merging-simulated-entries-into-a-hostpath-sys) and
 [D17](#d17-gpu-procfs-for-static-go-readers).
 
-- In "ports" mode, a pod's `/sys/class/net/<port>` kept the kernel's live
-  attributes and gained a `device` link into the simulated tree, with a few
-  mounts plus one per port against 2 + 21 bind mounts per entry.
+- In "ports" mode, before `class/net` was merged, a pod's
+  `/sys/class/net/<port>` kept the kernel's live attributes and gained a
+  `device` link into the simulated tree, with a few mounts plus one per port
+  against 2 + 21 bind mounts per entry.
 - NFD kept all 53 host labels and added `pci-15b3.present` and
   `rdma.capable`; serving every hostPath `/sys` changed labels on GPU-only
   nodes.

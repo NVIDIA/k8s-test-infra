@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  nvml-mock: on the a100 and h100 profiles, `nvidia-smi nvlink -R` reports
-    each NVSwitch's PCI address and a distinct remote link instead of
-    `FFFFFFFF:FF:FF.0` and link `0`.
-time: 2026-12-02T07:10:32Z

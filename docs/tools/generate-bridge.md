@@ -42,8 +42,8 @@ go run ./cmd/generate-bridge -validate -header "$GO_NVML_DIR/pkg/nvml/nvml.h"
 | `-validate` | `-header` | Compares each hand-written export's Go parameter count against its `nvml.h` prototype. Exits `1` after printing one `WARNING: <file>:<line>` per mismatch, or `0` |
 
 `-symbols` is the comparison with a real driver rather than with go-nvml: take the
-symbol list from a capture (`nvml-symbols.txt`), and pass `-mock-symbols` so the
-aliases the C shim provides are not reported as missing.
+symbol list from a capture (`nvml-symbols.txt`), and pass `-mock-symbols` to
+check what the built library exports rather than what the bridge sources declare.
 
 ```bash
 go run ./cmd/generate-bridge -symbols real/nvml-symbols.txt -mock-symbols mock/nvml-symbols.txt
@@ -64,7 +64,7 @@ or unreadable exits `1` before any work happens, with a message pointing at
 | `-stats` | `false` | Print the coverage table and exit |
 | `-validate` | `false` | Check export parameter counts against `nvml.h` |
 | `-symbols` | none | File of the real library's exported symbols (`nm -D --defined-only` output or one name per line); report the bridge's coverage of them |
-| `-mock-symbols` | none | With `-symbols`: the same listing for the built mock library, so the legacy unversioned names the C shim exports count as exported |
+| `-mock-symbols` | none | With `-symbols`: the same listing for the built mock library, so an export the bridge sources do not show counts as exported |
 
 ## Why the output is committed
 

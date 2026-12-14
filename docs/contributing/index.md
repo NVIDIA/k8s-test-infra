@@ -4,6 +4,14 @@ title: Contributing
 
 # Contributing
 
+## Check the scope first
+
+Before you write a change, check it against
+[Simulation, not emulation](../architecture.md#simulation-not-emulation): a
+change that makes Mokka report state is in scope, and one that needs a GPU to
+do work is not. If you are unsure which side a change falls on, open an issue
+before writing the code.
+
 ## Prerequisites
 
 - Go matching the version in `go.mod`, with CGo enabled

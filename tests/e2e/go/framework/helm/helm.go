@@ -37,6 +37,9 @@ type Release struct {
 	Set             map[string]string
 	Wait            bool
 	Timeout         time.Duration
+	// ResetValues upgrades with the chart's defaults and the values given
+	// only, dropping the release's earlier values.
+	ResetValues bool
 }
 
 var (
@@ -93,6 +96,9 @@ func (c *Client) run(ctx context.Context, verb string, rel Release, extra ...str
 	if rel.ReuseValues {
 		args = append(args, "--reuse-values")
 	}
+	if rel.ResetValues {
+		args = append(args, "--reset-values")
+	}
 	for _, vf := range rel.ValuesFiles {
 		args = append(args, "-f", vf)
 	}
@@ -117,6 +123,20 @@ func (c *Client) run(ctx context.Context, verb string, rel Release, extra ...str
 	}
 	_, err := run(ctx, "helm", args...)
 	return err
+}
+
+// UserValues returns, as YAML, the values a release was installed or last
+// upgraded with, without the chart's defaults.
+func (c *Client) UserValues(ctx context.Context, name, namespace string) ([]byte, error) {
+	args := append(c.base(), "get", "values", name, "--output", "yaml")
+	if namespace != "" {
+		args = append(args, "--namespace", namespace)
+	}
+	res, err := runQuietCommand(ctx, "helm", args...)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(res.Stdout), nil
 }
 
 // Uninstall removes a release.

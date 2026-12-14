@@ -5,6 +5,7 @@ package source
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -166,6 +167,7 @@ func TestCompileState_CompilesBaseboardSwitches(t *testing.T) {
 	for i, sw := range state.Switches {
 		require.True(t, agent.ValidBDF(sw.PCIBusID), "switch %d bus_id %q", i, sw.PCIBusID)
 		require.Equal(t, uint32(0x22a310de), sw.PCIDeviceID, "switch %d device_id", i)
+		require.Equal(t, fmt.Sprintf("NVSwitch-H100-0000-0000-0000-%012d", i), sw.UUID, "switch %d uuid", i)
 	}
 }
 

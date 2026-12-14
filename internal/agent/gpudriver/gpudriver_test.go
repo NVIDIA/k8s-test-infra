@@ -190,6 +190,47 @@ func TestWriteProcFS_ServedWhereLibmockfsLooks(t *testing.T) {
 	require.True(t, os.IsNotExist(err), "Discard removes the link")
 }
 
+func TestWriteProcFS_NVSwitchInformationAndPrune(t *testing.T) {
+	t.Parallel()
+
+	h := testHost(t)
+	state := testState(t)
+	state.Switches = []agent.SwitchSpec{
+		{PCIBusID: "0000:CF:00.0", UUID: "SWX-aaaa", PCIDeviceID: 0x22A310DE},
+		{PCIBusID: "0000:D0:00.0", UUID: "SWX-bbbb", PCIDeviceID: 0x22A310DE},
+	}
+	require.NoError(t, writeProcFS(t.Context(), h, state))
+
+	got, err := os.ReadFile(h.RootPath("proc/driver/nvidia-nvswitch/devices/0000:cf:00.0/information"))
+	require.NoError(t, err)
+	require.Equal(t, "UUID: SWX-aaaa\n", string(got))
+
+	// Removing one switch prunes only that directory.
+	state.Switches = state.Switches[:1]
+	require.NoError(t, writeProcFS(t.Context(), h, state))
+	entries, err := os.ReadDir(h.RootPath("driver/proc/driver/nvidia-nvswitch/devices"))
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, "0000:cf:00.0", entries[0].Name())
+
+	// Switching to a profile with no PCIe switches removes the directory and link.
+	state.Switches = nil
+	require.NoError(t, writeProcFS(t.Context(), h, state))
+	_, err = os.Stat(h.RootPath("driver/proc/driver/nvidia-nvswitch"))
+	require.True(t, os.IsNotExist(err))
+	_, err = os.Lstat(h.RootPath("proc/driver/nvidia-nvswitch"))
+	require.True(t, os.IsNotExist(err))
+
+	// Discard also removes both the link and the driver tree behind it.
+	state.Switches = []agent.SwitchSpec{{PCIBusID: "0000:CF:00.0", UUID: "SWX-aaaa", PCIDeviceID: 0x22A310DE}}
+	require.NoError(t, writeProcFS(t.Context(), h, state))
+	require.NoError(t, New(h).Discard(t.Context()))
+	_, err = os.Lstat(h.RootPath("proc/driver/nvidia-nvswitch"))
+	require.True(t, os.IsNotExist(err), "Discard removes the link")
+	_, err = os.Stat(h.RootPath("driver/proc/driver/nvidia-nvswitch"))
+	require.True(t, os.IsNotExist(err), "Discard removes the tree")
+}
+
 func TestWriteEngineConfig_WritesBothLocations(t *testing.T) {
 	h := testHost(t)
 	state := testState(t)

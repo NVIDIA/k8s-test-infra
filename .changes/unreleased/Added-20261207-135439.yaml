@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  nvml-mock: `nvidia-smi topo -m` fills its NIC rows and columns from the simulated PCI tree, so on `gb300` and `vrnvl72` each GPU-NIC and NIC-NIC cell matches the captured `gb300-ib` and `vr-nvl72` trays instead of repeating a placeholder such as `NV36`.
-time: 2026-12-07T20:54:39Z
-custom:
-  Issue: "1433"

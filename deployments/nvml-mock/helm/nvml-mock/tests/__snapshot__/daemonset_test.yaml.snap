@@ -1,6 +1,6 @@
 should match config checksum snapshot with vrnvl72 profile:
   1: |
-    cfa522cc77605d648180ff77e634e3ea7d509e0bd2777675129ab45b48146652
+    775ebd74d392212615d3d1ab812ea21eb0df91ae9c02859799a84838ac41aa69
 should match snapshot with all overrides:
   1: |
     apiVersion: apps/v1
@@ -746,6 +746,7 @@ should match snapshot with default values:
                 - --node-name=$(NODE_NAME)
                 - --health-addr=:8080
                 - --agent-staged-url=http://127.0.0.1:9091/stagedz
+                - --agent-rdma-placeholders-url=http://127.0.0.1:9094/rdma-placeholders
                 - --staging-lock-path=/run/nvml-mock/nri-staging.lock
                 - --log-level=info
                 - --log-format=json
@@ -816,6 +817,7 @@ should match snapshot with default values:
                 - --staging-lock-path=/run/nvml-mock/nri-staging.lock
                 - --load-rdma-modules
                 - --stale-ports-path=/run/nvml-mock-stale/containers
+                - --rdma-placeholders-addr=127.0.0.1:9094
                 - --imex-download-timeout=1m
                 - --lldpd-socket=/run/nvml-mock/lldpd/lldpd.socket
                 - --lldpd-socket-group=0

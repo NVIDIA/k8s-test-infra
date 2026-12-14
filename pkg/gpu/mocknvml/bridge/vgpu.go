@@ -26,8 +26,10 @@ import (
 // Left to the generated stubs on purpose, rendering N/A in nvidia-smi:
 // placement, mdev UUID, accounting PIDs, utilization, BAR1 and capability
 // queries, heterogeneous mode, and GpuPciId — the guest-side PCI address only
-// a running guest driver reports. GridLicensableFeatures v1–v3 have older
-// layouts and no current caller.
+// a running guest driver reports. GridLicensableFeatures _v2 and _v3 have
+// layouts of their own and no current caller; the unversioned revision is
+// answered, since a generated stub would hide the guest's license from a
+// caller built against an old header.
 
 func lookupVgpuDevice(device C.nvmlDevice_t) (*engine.ConfigurableDevice, C.nvmlReturn_t) {
 	dev := engine.GetEngine().LookupConfigurableDevice(unsafe.Pointer(device.handle))
@@ -163,6 +165,43 @@ func nvmlDeviceGetGridLicensableFeatures_v4(device C.nvmlDevice_t, pGridLicensab
 	}
 	// Same layout, pinned by TestVgpuStructLayouts_MatchGoNvml.
 	*(*nvml.GridLicensableFeatures)(unsafe.Pointer(pGridLicensableFeatures)) = features
+	return C.NVML_SUCCESS
+}
+
+// nvmlDeviceGetGridLicensableFeatures is the NVML 9 ABI: each feature is its
+// code, state and license string, 136 bytes to _v4's 284, so the v4 struct
+// would run 444 bytes past an old caller's buffer.
+//
+//export nvmlDeviceGetGridLicensableFeatures
+func nvmlDeviceGetGridLicensableFeatures(device C.nvmlDevice_t, pGridLicensableFeatures *C.nvmlLegacyGridLicensableFeatures_t) C.nvmlReturn_t {
+	if ret, ok := bridgeVersionCheck("nvmlDeviceGetGridLicensableFeatures"); !ok {
+		return ret
+	}
+	if pGridLicensableFeatures == nil {
+		return C.NVML_ERROR_INVALID_ARGUMENT
+	}
+	dev, ret := lookupVgpuDevice(device)
+	if ret != C.NVML_SUCCESS {
+		return ret
+	}
+	features, r := dev.GetGridLicensableFeatures()
+	if r != nvml.SUCCESS {
+		return toReturn(r)
+	}
+	out := C.nvmlLegacyGridLicensableFeatures_t{
+		isGridLicenseSupported:  C.int(features.IsGridLicenseSupported),
+		licensableFeaturesCount: C.uint(features.LicensableFeaturesCount),
+	}
+	for i := range out.gridLicensableFeatures {
+		f := &features.GridLicensableFeatures[i]
+		legacy := &out.gridLicensableFeatures[i]
+		legacy.featureCode = C.nvmlGridLicenseFeatureCode_t(f.FeatureCode)
+		legacy.featureState = C.uint(f.FeatureState)
+		for j := range legacy.licenseInfo {
+			legacy.licenseInfo[j] = C.char(f.LicenseInfo[j])
+		}
+	}
+	*pGridLicensableFeatures = out
 	return C.NVML_SUCCESS
 }
 
@@ -496,5 +535,30 @@ func nvmlVgpuInstanceGetLicenseInfo_v2(vgpuInstance C.nvmlVgpuInstance_t, licens
 	}
 	// Same layout, pinned by TestVgpuStructLayouts_MatchGoNvml.
 	*(*nvml.VgpuLicenseInfo)(unsafe.Pointer(licenseInfo)) = inst.LicenseInfo()
+	return C.NVML_SUCCESS
+}
+
+// nvmlVgpuInstanceGetLicenseInfo is the NVML 11.5 ABI, whose struct ends
+// before the currentState _v2 appends.
+//
+//export nvmlVgpuInstanceGetLicenseInfo
+func nvmlVgpuInstanceGetLicenseInfo(vgpuInstance C.nvmlVgpuInstance_t, licenseInfo *C.nvmlLegacyVgpuLicenseInfo_t) C.nvmlReturn_t {
+	if ret, ok := bridgeVersionCheck("nvmlVgpuInstanceGetLicenseInfo"); !ok {
+		return ret
+	}
+	if licenseInfo == nil {
+		return C.NVML_ERROR_INVALID_ARGUMENT
+	}
+	inst, ret := lookupVgpuInstance(vgpuInstance)
+	if ret != C.NVML_SUCCESS {
+		return ret
+	}
+	info := inst.LicenseInfo()
+	// The expiry is the leading part of both layouts, pinned by
+	// TestVgpuStructLayouts_MatchGoNvml.
+	*licenseInfo = C.nvmlLegacyVgpuLicenseInfo_t{
+		isLicensed:    C.uchar(info.IsLicensed),
+		licenseExpiry: *(*C.nvmlVgpuLicenseExpiry_t)(unsafe.Pointer(&info.LicenseExpiry)),
+	}
 	return C.NVML_SUCCESS
 }

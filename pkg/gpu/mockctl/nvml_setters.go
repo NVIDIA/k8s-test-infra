@@ -255,6 +255,96 @@ func SetMemoryLimit(path string, index int, namespace string, limit *engine.Memo
 	})
 }
 
+// SetComputeMode persists the compute mode nvmlDeviceSetComputeMode applied.
+func SetComputeMode(path string, index int, mode string) error {
+	return setDeviceFields(path, index, map[string]any{"compute_mode": mode})
+}
+
+// SetGpuOperationModePending persists the GPU operation mode the next GPU reset
+// applies.
+func SetGpuOperationModePending(path string, index int, mode string) error {
+	return setDeviceFields(path, index, map[string]any{
+		"gpu_operation_mode": map[string]any{"pending": mode},
+	})
+}
+
+// SetVirtualizationMode persists the virtualization mode
+// nvmlDeviceSetVirtualizationMode applied.
+//
+// Becoming a vGPU host is refused with engine.ErrMIGOnVGPUHost when MIG is on,
+// judged under the write's lock from the document merged over base, the
+// device's profile config. MIGTx.VgpuHost holds the mirror check, so of two
+// processes racing to turn on MIG and host mode, the second always refuses.
+func SetVirtualizationMode(path string, index int, mode string, base *engine.DeviceConfig) error {
+	return mutateDevice(path, func(d *Doc) error {
+		if mode == engine.VirtualizationModeHostVGPU {
+			dev, err := d.resolveDevice(index, base)
+			if err != nil {
+				return err
+			}
+			if dev.MIGEnabled() {
+				return engine.ErrMIGOnVGPUHost
+			}
+		}
+		d.SetFields(Target{Index: index}, map[string]any{
+			"virtualization": map[string]any{"mode": mode},
+		})
+		return nil
+	})
+}
+
+// resolveDevice is the config the engine will run device index on, merging
+// the document over base, the device's profile config, the way the engine
+// does. A writer judging its write against the device's state reads it here,
+// under its lock, rather than from the engine's possibly stale view.
+func (d *Doc) resolveDevice(index int, base *engine.DeviceConfig) (*engine.DeviceConfig, error) {
+	if base == nil {
+		base = &engine.DeviceConfig{}
+	}
+	overrides := &engine.ConfigOverrideDoc{All: d.All, Devices: d.Devices}
+	dev, err := engine.MergeDeviceConfig(base, overrides.DeviceConfigOverride(index))
+	if err != nil {
+		return nil, fmt.Errorf("resolving device %d: %w", index, err)
+	}
+	return dev, nil
+}
+
+// SetApplicationsClocksRestriction persists whether only root may change the
+// applications clocks, as nvmlDeviceSetAPIRestriction set it.
+func SetApplicationsClocksRestriction(path string, index int, restricted bool) error {
+	state := "unrestricted"
+	if restricted {
+		state = "restricted"
+	}
+	return setDeviceFields(path, index, map[string]any{
+		"api_restrictions": map[string]any{"applications_clocks": state},
+	})
+}
+
+// SetTargetTemperature persists the target temperature
+// nvmlDeviceSetTemperatureThreshold applied.
+func SetTargetTemperature(path string, index int, celsius int) error {
+	return setDeviceFields(path, index, map[string]any{
+		"thermal": map[string]any{"applied_target_temperature_c": celsius},
+	})
+}
+
+// SetRusdPollMask persists the polling mask nvmlDeviceSetRusdSettings_v1 set.
+// It is written as the quoted hex string the config schema takes, because a
+// number would pass through a float64 and lose the mask's upper bits.
+func SetRusdPollMask(path string, index int, mask uint64) error {
+	return setDeviceFields(path, index, map[string]any{
+		"rusd_poll_mask": fmt.Sprintf("0x%016x", mask),
+	})
+}
+
+func setDeviceFields(path string, index int, fields map[string]any) error {
+	return mutateDevice(path, func(d *Doc) error {
+		d.SetFields(Target{Index: index}, fields)
+		return nil
+	})
+}
+
 // accountingTerminatedKey is the accounting field both accounting setters
 // empty.
 const accountingTerminatedKey = "terminated"

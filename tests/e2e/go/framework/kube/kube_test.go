@@ -450,3 +450,55 @@ func TestDRASliceTopologyReadsPCIeRootAndNUMANode(t *testing.T) {
 		{Node: "worker-1", Device: "gpu-0"},
 	}, slices.topologyOf("gpu.nvidia.com"))
 }
+
+// CEL reads an attribute published without a domain in the driver's, so the
+// devices carry qualified names, from either device shape.
+func TestDRASliceDevicesQualifyAttributes(t *testing.T) {
+	t.Parallel()
+	devs, err := ParseResourceSliceDevices([]byte(`{"items":[
+	  {"spec":{"driver":"gpu.nvidia.com","nodeName":"node-a","pool":{"name":"node-a"},"devices":[
+	    {"name":"gpu-0","attributes":{"index":{"int":2},"resource.kubernetes.io/pcieRoot":{"string":"pci00a0:00"}}}]}},
+	  {"spec":{"driver":"dra.net","nodeName":"node-b","pool":{"name":"node-b"},"devices":[
+	    {"name":"eth0","basic":{"attributes":{"ifName":{"string":"eth0"},"virtual":{"bool":true}}}}]}}]}`))
+	require.NoError(t, err)
+	require.Len(t, devs, 2)
+
+	require.Equal(t, "gpu.nvidia.com", devs[0].Driver)
+	require.Equal(t, "node-a", devs[0].Node)
+	require.Equal(t, "node-a", devs[0].Pool)
+	n, ok := devs[0].IntAttribute("gpu.nvidia.com/index")
+	require.True(t, ok, "an attribute without a domain is in the driver's")
+	require.EqualValues(t, 2, n)
+	_, ok = devs[0].IntAttribute("index")
+	require.False(t, ok, "only the qualified name")
+	require.Equal(t, "pci00a0:00", devs[0].StringAttribute("resource.kubernetes.io/pcieRoot"))
+	require.Empty(t, devs[0].StringAttribute("gpu.nvidia.com/index"), "an int is no string")
+
+	require.Equal(t, "eth0", devs[1].StringAttribute("dra.net/ifName"), "v1beta1 nests attributes under basic")
+	require.True(t, *devs[1].Attributes["dra.net/virtual"].Bool)
+}
+
+func TestDRAClaimResultsKeepTheRequest(t *testing.T) {
+	t.Parallel()
+	var claim draClaimObj
+	require.NoError(t, json.Unmarshal([]byte(`{"status":{"allocation":{"devices":{"results":[
+	  {"request":"gpu","driver":"gpu.nvidia.com","pool":"node-a","device":"gpu-2"},
+	  {"request":"nic","driver":"dra.net","pool":"node-a","device":"pci-00d0-01-00-0"}]}}}}`), &claim))
+	got, ok := claim.results("")
+	require.True(t, ok)
+	require.Equal(t, []DRAAllocatedDevice{
+		{Request: "gpu", Driver: "gpu.nvidia.com", Pool: "node-a", Device: "gpu-2"},
+		{Request: "nic", Driver: "dra.net", Pool: "node-a", Device: "pci-00d0-01-00-0"},
+	}, got)
+	got, ok = claim.results("nic")
+	require.True(t, ok)
+	require.Equal(t, []DRAAllocatedDevice{{Request: "nic", Driver: "dra.net", Pool: "node-a", Device: "pci-00d0-01-00-0"}}, got)
+}
+
+func TestDRADeviceIsMatchesThePool(t *testing.T) {
+	t.Parallel()
+	d := DRADevice{Driver: "dra.net", Pool: "node-a", Name: "pci-00d0-01-00-0"}
+	require.True(t, d.Is(DRAAllocatedDevice{Driver: "dra.net", Pool: "node-a", Device: "pci-00d0-01-00-0"}))
+	require.False(t, d.Is(DRAAllocatedDevice{Driver: "dra.net", Pool: "node-b", Device: "pci-00d0-01-00-0"}), "same name in another pool")
+	require.False(t, d.Is(DRAAllocatedDevice{Driver: "gpu.nvidia.com", Pool: "node-a", Device: "pci-00d0-01-00-0"}))
+}

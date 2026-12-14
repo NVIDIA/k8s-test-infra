@@ -93,12 +93,12 @@ func formatHexID(v uint64) string {
 }
 
 // parseHexIDJSON decodes a JSON string holding a hex identifier. The error
-// names both fields that use it, because encoding/json does not say which field
-// a custom decoder failed on.
+// names every field that uses it, because encoding/json does not say which
+// field a custom decoder failed on.
 func parseHexIDJSON(data []byte) (uint64, error) {
 	var s string
 	if err := json.Unmarshal(data, &s); err != nil {
-		return 0, fmt.Errorf("a pdi or gpu_fabric_guid must be a quoted hex string such as %q, got %s "+
+		return 0, fmt.Errorf("a hex field (pdi, board_id, gpu_fabric_guid, rusd_poll_mask) must be a quoted hex string such as %q, got %s "+
 			"(YAML reads an unquoted 0x value as a number)", formatHexID(0xab), data)
 	}
 	return parseHexID(s)
@@ -109,11 +109,11 @@ func parseHexIDJSON(data []byte) (uint64, error) {
 func parseHexID(s string) (uint64, error) {
 	digits, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(s)), "0x")
 	if !ok {
-		return 0, fmt.Errorf("a pdi or gpu_fabric_guid must start with 0x, got %q", s)
+		return 0, fmt.Errorf("a hex field (pdi, board_id, gpu_fabric_guid, rusd_poll_mask) must start with 0x, got %q", s)
 	}
 	v, err := strconv.ParseUint(digits, 16, 64)
 	if err != nil {
-		return 0, fmt.Errorf("a pdi or gpu_fabric_guid must be at most 16 hex digits after 0x, got %q: %w", s, err)
+		return 0, fmt.Errorf("a hex field (pdi, board_id, gpu_fabric_guid, rusd_poll_mask) must be at most 16 hex digits after 0x, got %q: %w", s, err)
 	}
 	return v, nil
 }

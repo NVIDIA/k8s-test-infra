@@ -4,13 +4,16 @@
 package inject
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
 	"github.com/NVIDIA/k8s-test-infra/internal/procfshook"
 	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
 )
@@ -34,7 +37,9 @@ func hostSysConfig(t *testing.T, selectors string) Config {
 	cfg.BootIDPath = filepath.Join(t.TempDir(), "boot_id")
 	require.NoError(t, os.WriteFile(cfg.BootIDPath, []byte(thisBoot+"\n"), 0o644))
 	cfg.OwnSysfsPath = t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, syslayer.SystemNodeRelPath), 0o755))
+	for _, entry := range []string{"system/node", "virtual/net"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, "devices", entry), 0o755))
+	}
 	return cfg
 }
 
@@ -204,9 +209,9 @@ func TestHostSysGetsTheMergedSys(t *testing.T) {
 	}
 	require.Equal(t, []Mount{
 		overlay("devices", "/sys/devices", "/host/sys/devices"),
-		{Source: "/sys/devices/virtual", Destination: "/host/sys/devices/virtual", Type: "bind",
+		{Source: "/sys/devices/system", Destination: "/host/sys/devices/system", Type: "bind",
 			Options: []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"}},
-		{Source: "/sys/devices/system/node", Destination: "/host/sys/devices/system/node", Type: "bind",
+		{Source: "/sys/devices/virtual", Destination: "/host/sys/devices/virtual", Type: "bind",
 			Options: []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"}},
 		overlay("devices/virtual/net/enp3s0f0np0", "/sys/devices/virtual/net/enp3s0f0np0", "/host/sys/devices/virtual/net/enp3s0f0np0"),
 		overlay("bus/pci/devices", "/sys/bus/pci/devices", "/host/sys/bus/pci/devices"),
@@ -235,21 +240,22 @@ func TestEveryHostSysMountGetsTheMergedSys(t *testing.T) {
 	require.Len(t, destinations, 12)
 }
 
-// The node agent's NUMA simulator mounts its tree over the node's
-// devices/system/node, and the devices overlay does not show that mount, so
-// each hostPath /sys gets the node's tree bound back; bus/node/devices, which
-// links into it, sits outside the overlays. A kernel without NUMA has no tree
-// to bind, and a bind of a missing source would fail the container.
-func TestEveryHostSysMountGetsTheNodesNUMATree(t *testing.T) {
+// Every top-level entry of the node's /sys/devices is bound back over the
+// devices overlay, so a host device the kernel removes and re-creates reads
+// through a bind, not a cached overlay lookup; only the simulated root
+// complexes stay behind the overlay. A node entry named like a simulated root
+// complex stays merged. virtual is bound back even where the layer has it for
+// its ports, and is the only one bound back if either /sys/devices cannot be
+// listed.
+func TestEveryHostEntryOfDevicesIsBoundBack(t *testing.T) {
 	t.Parallel()
-	second := Mount{Source: "/sys", Destination: "/sys", Type: "bind", Options: []string{"rbind", "ro"}}
-	container := Container{Namespace: "default", Mounts: []Mount{hostSys, second},
+	container := Container{Namespace: "default", Mounts: []Mount{hostSys},
 		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
-	numaBinds := func(mounts []Mount) []string {
+	binds := func(mounts []Mount) []string {
 		var dests []string
 		for _, m := range mounts {
-			if m.Source == "/sys/devices/system/node" {
-				require.Equal(t, "bind", m.Type)
+			if m.Type == "bind" && strings.HasPrefix(m.Source, "/sys/devices/") {
+				require.Equal(t, strings.Replace(m.Source, "/sys/", "/host/sys/", 1), m.Destination)
 				dests = append(dests, m.Destination)
 			}
 		}
@@ -257,16 +263,79 @@ func TestEveryHostSysMountGetsTheNodesNUMATree(t *testing.T) {
 	}
 
 	cfg := mergedSysConfig(t)
+	for _, entry := range []string{"platform", "pci0000:00", "pci0003:00", "software"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, "devices", entry), 0o755))
+	}
+	require.NoError(t, os.MkdirAll(filepath.Join(syslayer.Dir(cfg.HostOverlayPath), "devices", "pci0003:00"), 0o755))
 	adjustment, ok := Adjust(cfg, container)
 	require.True(t, ok)
-	require.Equal(t, []string{"/host/sys/devices/system/node", "/sys/devices/system/node"}, numaBinds(adjustment.Mounts))
+	require.Equal(t, []string{
+		"/host/sys/devices/pci0000:00",
+		"/host/sys/devices/platform",
+		"/host/sys/devices/software",
+		"/host/sys/devices/system",
+		"/host/sys/devices/virtual",
+	}, binds(adjustment.Mounts), "every node entry but pci0003:00, which the layer simulates")
 
 	cfg = mergedSysConfig(t)
-	require.NoError(t, os.RemoveAll(filepath.Join(cfg.OwnSysfsPath, syslayer.SystemNodeRelPath)))
+	require.NoError(t, os.RemoveAll(filepath.Join(cfg.OwnSysfsPath, "devices")))
 	adjustment, ok = Adjust(cfg, container)
 	require.True(t, ok)
-	require.Empty(t, numaBinds(adjustment.Mounts), "a kernel without NUMA")
-	require.Len(t, adjustment.Mounts, 10, "the rest of the merged /sys still")
+	require.Equal(t, []string{"/host/sys/devices/virtual"}, binds(adjustment.Mounts), "the node's entries cannot be listed")
+
+	cfg = mergedSysConfig(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, "devices", "pci0000:00"), 0o755))
+	layerDevices := filepath.Join(syslayer.Dir(cfg.HostOverlayPath), "devices")
+	require.NoError(t, os.RemoveAll(layerDevices))
+	require.NoError(t, os.WriteFile(layerDevices, nil, 0o644))
+	adjustment, ok = Adjust(cfg, container)
+	require.True(t, ok)
+	require.Equal(t, []string{"/host/sys/devices/system", "/host/sys/devices/virtual"}, binds(adjustment.Mounts),
+		"the layer's entries cannot be listed: system keeps its bind")
+
+	cfg = mergedSysConfig(t)
+	nodeDevices := filepath.Join(cfg.OwnSysfsPath, "devices")
+	require.NoError(t, os.MkdirAll(filepath.Join(nodeDevices, "pci0000:00"), 0o755))
+	require.NoError(t, os.Chmod(nodeDevices, 0o311))
+	t.Cleanup(func() { _ = os.Chmod(nodeDevices, 0o755) })
+	if _, err := os.ReadDir(nodeDevices); err == nil {
+		t.Log("skipping the unreadable node listing: this user reads a 0311 directory")
+	} else {
+		adjustment, ok = Adjust(cfg, container)
+		require.True(t, ok)
+		require.Equal(t, []string{"/host/sys/devices/system", "/host/sys/devices/virtual"}, binds(adjustment.Mounts),
+			"the node's entries cannot be listed: system keeps its bind")
+	}
+
+	cfg = mergedSysConfig(t)
+	require.NoError(t, os.RemoveAll(filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.VirtualRelPath)))
+	adjustment, ok = Adjust(cfg, container)
+	require.True(t, ok)
+	require.Equal(t, []string{"/host/sys/devices/system", "/host/sys/devices/virtual"}, binds(adjustment.Mounts),
+		"virtual is bound back once where the layer has no virtual of its own")
+}
+
+// The node agent's NUMA simulator mounts its tree at the node's
+// devices/system/node; the bind of system is recursive, so it carries that
+// mount, and there is no separate bind for it.
+func TestTheNUMATreeComesWithTheSystemBind(t *testing.T) {
+	t.Parallel()
+	cfg := mergedSysConfig(t)
+	container := Container{Namespace: "default", Mounts: []Mount{hostSys},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+	adjustment, ok := Adjust(cfg, container)
+	require.True(t, ok)
+	var system []Mount
+	for _, m := range adjustment.Mounts {
+		require.NotEqual(t, "/host/sys/devices/system/node", m.Destination)
+		if m.Destination == "/host/sys/devices/system" {
+			system = append(system, m)
+		}
+	}
+	require.Len(t, system, 1, "system is bound back once")
+	require.Equal(t, "/sys/devices/system", system[0].Source)
+	require.Equal(t, "bind", system[0].Type)
+	require.Contains(t, system[0].Options, "rbind")
 }
 
 // A mount made under a /sys shared with the node (mountPropagation
@@ -307,7 +376,7 @@ func TestMergedSysNeedsTheMarkerAndPortsTheNodesSys(t *testing.T) {
 	cfg.NodeSysfsPath = ""
 	adjustment, ok = Adjust(cfg, container)
 	require.True(t, ok)
-	require.Len(t, adjustment.Mounts, 5, "devices, devices/virtual, devices/system/node, bus/pci/devices and bus/pci/drivers; no port")
+	require.Len(t, adjustment.Mounts, 5, "devices, the system and virtual binds, bus/pci/devices and bus/pci/drivers; no port")
 }
 
 // A marker left from another boot, or by an agent that wrote no boot ID,
@@ -355,7 +424,7 @@ func TestNoPortWithoutItsDeviceLink(t *testing.T) {
 
 	adjustment, ok := Adjust(cfg, container)
 	require.True(t, ok)
-	require.Len(t, adjustment.Mounts, 5, "devices, devices/virtual, devices/system/node, bus/pci/devices and bus/pci/drivers; no port")
+	require.Len(t, adjustment.Mounts, 5, "devices, the system and virtual binds, bus/pci/devices and bus/pci/drivers; no port")
 }
 
 // A port name goes into an overlay's lowerdir= option, where a comma would
@@ -400,61 +469,168 @@ func TestNoPortOverAnotherLinkWithItsName(t *testing.T) {
 	require.Equal(t, []string{"enp3s0f0np0", "enp3s0f1np1"}, livePorts(cfg), "the same name with netdev's alias is the port")
 }
 
-// The RDMA class overlay mounts over the node's /sys/class/infiniband, which
-// exists only once the kernel has loaded ib_core, and a missing mount point
-// would fail the container. It is stacked only where the plugin's own /sys
-// has the class and the layer has simulated devices in it.
-func TestTheRDMAClassOnlyWhereTheNodeHasIt(t *testing.T) {
+// An RDMA class is stacked over the node's own class directory where the
+// node has one and the layer has simulated entries in it, the simulated
+// entries on top so one named like the node's wins.
+func TestTheRDMAClassOverTheNodesOwn(t *testing.T) {
 	t.Parallel()
+	cfg := mergedSysConfig(t)
+	nodeClass(t, cfg, syslayer.ClassInfinibandRelPath, "net")
+	require.NoError(t, os.MkdirAll(filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.ClassInfinibandRelPath), 0o755))
+	require.Empty(t, classMounts(t, cfg), "no simulated RDMA devices to add")
+
+	simulatedClass(t, cfg, syslayer.ClassInfinibandRelPath, "mlx5_0", "../../devices/pci0003:00/0003:03:00.0/infiniband/mlx5_0")
+	require.Equal(t, []Mount{{Source: "overlay", Destination: "/host/sys/class/infiniband", Type: "overlay",
+		Options: []string{"ro", "nosuid", "nodev", "noexec",
+			"lowerdir=" + filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.ClassInfinibandRelPath) + ":/sys/class/infiniband"}}},
+		classMounts(t, cfg), "the simulated devices on top, so one named like the node's wins")
+
+	nodeClass(t, cfg, syslayer.ClassInfinibandVerbsRelPath)
+	verbs := simulatedClass(t, cfg, syslayer.ClassInfinibandVerbsRelPath, "uverbs0", "../../devices/pci0003:00/0003:03:00.0/infiniband_verbs/uverbs0")
+	mounts := classMounts(t, cfg)
+	require.Len(t, mounts, 2)
+	require.Equal(t, "/host/sys/class/infiniband_verbs", mounts[1].Destination)
+	require.Contains(t, mounts[1].Options, "lowerdir="+verbs+":/sys/class/infiniband_verbs")
+}
+
+// A node whose kernel lacks an RDMA class the layer has entries in, such as
+// Docker Desktop's without ib_core, has no mount point for that class, so
+// the layer's class directory goes over /sys/class itself. Each of the
+// node's own classes is bound back as it is, so none of its entries goes
+// stale behind the overlay, and a class with an overlay of its own, such as
+// class/net, gets that instead of a bind. Without a listing of the node's
+// classes, the container gets no overlay of /sys/class at all.
+func TestTheWholeClassWhereTheNodeLacksAnRDMAClass(t *testing.T) {
+	t.Parallel()
+	cfg := mergedSysConfig(t)
+	layer := syslayer.Dir(cfg.HostOverlayPath)
+	simulatedClass(t, cfg, syslayer.ClassInfinibandVerbsRelPath, "uverbs0", "../../devices/pci0003:00/0003:03:00.0/infiniband_verbs/uverbs0")
+	require.Empty(t, classMounts(t, cfg), "the node's classes cannot be listed")
+	require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, syslayer.ClassRelPath), 0o755))
+	require.Empty(t, classMounts(t, cfg), "the node's /sys/class lists no class")
+
+	nodeClass(t, cfg, syslayer.ClassInfinibandRelPath, "net", "block")
+	simulatedClass(t, cfg, syslayer.ClassInfinibandRelPath, "mlx5_0", "../../devices/pci0003:00/0003:03:00.0/infiniband/mlx5_0")
+	bind := func(class string) Mount {
+		return Mount{Source: "/sys/class/" + class, Destination: "/host/sys/class/" + class, Type: "bind",
+			Options: []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"}}
+	}
+	ro := []string{"ro", "nosuid", "nodev", "noexec"}
+	require.Equal(t, []Mount{
+		{Source: "overlay", Destination: "/host/sys/class", Type: "overlay",
+			Options: append(append([]string(nil), ro...), "lowerdir="+filepath.Join(layer, syslayer.ClassRelPath)+":/sys/class")},
+		bind("block"), bind("net"),
+		{Source: "overlay", Destination: "/host/sys/class/infiniband", Type: "overlay",
+			Options: append(append([]string(nil), ro...), "lowerdir="+filepath.Join(layer, syslayer.ClassInfinibandRelPath)+":/sys/class/infiniband")},
+	}, classMounts(t, cfg))
+
+	nodeClass(t, cfg, syslayer.ClassInfinibandVerbsRelPath)
+	for _, m := range classMounts(t, cfg) {
+		require.NotEqual(t, "/host/sys/class", m.Destination, "once the node has every class, each is stacked on its own")
+	}
+}
+
+// classMounts are the mounts a selected container gets under its /sys/class.
+func classMounts(t *testing.T, cfg Config) []Mount {
+	t.Helper()
 	container := Container{Namespace: "default", Mounts: []Mount{hostSys},
 		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
-	classMounts := func(cfg Config) []Mount {
+	adjustment, ok := Adjust(cfg, container)
+	require.True(t, ok)
+	var mounts []Mount
+	for _, m := range adjustment.Mounts {
+		if m.Destination == "/host/sys/class" || strings.HasPrefix(m.Destination, "/host/sys/class/") {
+			mounts = append(mounts, m)
+		}
+	}
+	return mounts
+}
+
+// nodeClass gives the plugin's own /sys, which lists the node's classes,
+// each of classes.
+func nodeClass(t *testing.T, cfg Config, classes ...string) {
+	t.Helper()
+	for _, class := range classes {
+		require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, syslayer.ClassRelPath, filepath.Base(class)), 0o755))
+	}
+}
+
+// simulatedClass puts a class link into the layer's class directory rel and
+// returns that directory.
+func simulatedClass(t *testing.T, cfg Config, rel, name, target string) string {
+	t.Helper()
+	dir := filepath.Join(syslayer.Dir(cfg.HostOverlayPath), rel)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.Symlink(target, filepath.Join(dir, name)))
+	return dir
+}
+
+// class/net is stacked over the node's so each simulated port's class link
+// leads into its NIC function, with the node's own links below. It needs a
+// link in the layer, but no port on the node: a port's link must be there
+// before its interface comes back, as after an agent restart. A link of the
+// node's own that took a port's name keeps class/net the node's. Like the
+// rest of the merged /sys, it needs the gate and the agent's marker, which a
+// node without NIC slots never writes.
+func TestClassNetWhereTheLayerHasALink(t *testing.T) {
+	t.Parallel()
+	container := Container{Namespace: "dranet", Mounts: []Mount{hostSys},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+	classNetMounts := func(cfg Config) []Mount {
 		adjustment, ok := Adjust(cfg, container)
-		require.True(t, ok)
+		require.Equal(t, cfg.NodeNetworkSurfaces, ok, "with the gate off the container is not selected")
 		var mounts []Mount
 		for _, m := range adjustment.Mounts {
-			if strings.HasPrefix(m.Destination, "/host/sys/class/") {
+			if m.Destination == "/host/sys/class/net" {
 				mounts = append(mounts, m)
 			}
 		}
 		return mounts
 	}
-	nodeClass := func(cfg Config) {
-		require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, syslayer.ClassInfinibandRelPath), 0o755))
-	}
-	simulated := func(cfg Config) {
-		dir := filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.ClassInfinibandRelPath)
+	setup := func(t *testing.T) Config {
+		t.Helper()
+		cfg := mergedSysConfig(t)
+		require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, syslayer.ClassNetRelPath), 0o755))
+		dir := filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.ClassNetRelPath)
 		require.NoError(t, os.MkdirAll(dir, 0o755))
-		require.NoError(t, os.Symlink("../../devices/pci0003:00/0003:03:00.0/infiniband/mlx5_0", filepath.Join(dir, "mlx5_0")))
+		return cfg
+	}
+	link := func(t *testing.T, cfg Config) {
+		t.Helper()
+		require.NoError(t, os.Symlink("../../devices/pci0003:00/0003:03:00.0/net/enp3s0f0np0",
+			filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.ClassNetRelPath, "enp3s0f0np0")))
 	}
 
-	cfg := mergedSysConfig(t)
-	simulated(cfg)
-	require.Empty(t, classMounts(cfg), "a node without ib_core has no mount point")
+	cfg := setup(t)
+	require.Empty(t, classNetMounts(cfg), "no class link to add")
 
-	cfg = mergedSysConfig(t)
-	nodeClass(cfg)
-	require.NoError(t, os.MkdirAll(filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.ClassInfinibandRelPath), 0o755))
-	require.Empty(t, classMounts(cfg), "no simulated RDMA devices to add")
-
-	cfg = mergedSysConfig(t)
-	nodeClass(cfg)
-	simulated(cfg)
-	require.Equal(t, []Mount{{Source: "overlay", Destination: "/host/sys/class/infiniband", Type: "overlay",
+	link(t, cfg)
+	require.Equal(t, []Mount{{Source: "overlay", Destination: "/host/sys/class/net", Type: "overlay",
 		Options: []string{"ro", "nosuid", "nodev", "noexec",
-			"lowerdir=" + filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.ClassInfinibandRelPath) + ":/sys/class/infiniband"}}},
-		classMounts(cfg), "the simulated devices on top, so one named like the node's wins")
+			"lowerdir=" + filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.ClassNetRelPath) + ":/sys/class/net"}}},
+		classNetMounts(cfg), "the ports' links on top, the node's below")
+	simulatedClass(t, cfg, syslayer.ClassInfinibandVerbsRelPath, "uverbs0", "../../devices/pci0003:00/0003:03:00.0/infiniband_verbs/uverbs0")
+	require.Len(t, classNetMounts(cfg), 1, "under an overlay of the whole class, class/net gets its overlay and no bind")
 
-	// The verbs class needs ib_uverbs on the node as well.
-	verbs := filepath.Join(syslayer.Dir(cfg.HostOverlayPath), syslayer.ClassInfinibandVerbsRelPath)
-	require.NoError(t, os.MkdirAll(verbs, 0o755))
-	require.NoError(t, os.Symlink("../../devices/pci0003:00/0003:03:00.0/infiniband_verbs/uverbs0", filepath.Join(verbs, "uverbs0")))
-	require.Len(t, classMounts(cfg), 1, "a node without ib_uverbs has no mount point for the verbs class")
-	require.NoError(t, os.MkdirAll(filepath.Join(cfg.OwnSysfsPath, syslayer.ClassInfinibandVerbsRelPath), 0o755))
-	mounts := classMounts(cfg)
-	require.Len(t, mounts, 2)
-	require.Equal(t, "/host/sys/class/infiniband_verbs", mounts[1].Destination)
-	require.Contains(t, mounts[1].Options, "lowerdir="+verbs+":/sys/class/infiniband_verbs")
+	cfg = setup(t)
+	link(t, cfg)
+	require.NoError(t, os.RemoveAll(filepath.Join(cfg.NodeSysfsPath, syslayer.NetRelPath, "enp3s0f0np0")))
+	require.Len(t, classNetMounts(cfg), 1, "no port is on the node, and its link is there before it is")
+
+	cfg = setup(t)
+	link(t, cfg)
+	require.NoError(t, os.Remove(filepath.Join(cfg.NodeSysfsPath, syslayer.NetRelPath, "enp3s0f0np0", syslayer.AliasName)))
+	require.Empty(t, classNetMounts(cfg), "a link that is not the port holds its name, and the port's link would hide it")
+
+	cfg = setup(t)
+	link(t, cfg)
+	cfg.NodeNetworkSurfaces = false
+	require.Empty(t, classNetMounts(cfg), "the gate is off")
+
+	cfg = setup(t)
+	link(t, cfg)
+	require.NoError(t, os.Remove(syslayer.ReadyPath(cfg.HostOverlayPath)))
+	require.Empty(t, classNetMounts(cfg), "no marker, as on a node without NIC slots")
 }
 
 // A container given per-port mounts records each port's interface index, so
@@ -541,4 +717,139 @@ func TestIgnoredPodSelectorKeepsTheOtherOptIns(t *testing.T) {
 		sel, _, skipped := decide(withDefaults(cfg), Container{Namespace: "default", PodLabels: labels, Mounts: []Mount{hostSys}})
 		require.True(t, !skipped && sel.hostSys, name)
 	}
+}
+
+// A selected container that mounts the node's /dev/infiniband, as dranet
+// does, sees the node agent's RDMA device files there instead, read-only,
+// so a device found through the merged /sys/class never resolves to a file
+// of the node's own. Only on a node whose RDMA devices come from its NIC
+// slots and that stages the files, only for a hostPath of /dev/infiniband,
+// and never into a mount shared with the node.
+func TestSelectedContainersGetTheSimulatedRDMADeviceFiles(t *testing.T) {
+	t.Parallel()
+	devIB := Mount{Source: "/dev/infiniband", Destination: "/dev/infiniband", Type: "bind", Options: []string{"rbind", "rslave", "rw"}}
+	devMounts := func(cfg Config, mounts ...Mount) []Mount {
+		t.Helper()
+		container := Container{Namespace: "dranet", Mounts: append([]Mount{hostSys}, mounts...),
+			PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+		adjustment, ok := Adjust(cfg, container)
+		require.True(t, ok)
+		var out []Mount
+		for _, m := range adjustment.Mounts {
+			if strings.HasPrefix(m.Destination, "/dev/") {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+	cfg := mergedSysConfig(t)
+	files := filepath.Join(cfg.HostOverlayPath, ibroot.DevRelPath)
+	require.NoError(t, os.MkdirAll(files, 0o755))
+	require.Empty(t, devMounts(cfg, devIB), "a node on the legacy path keeps its tree elsewhere")
+
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.HostOverlayPath, ibroot.File), []byte(ibroot.NICSlots+"\n"), 0o644))
+	require.Equal(t, []Mount{{Source: files, Destination: "/dev/infiniband", Type: "bind",
+		Options: []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"}}}, devMounts(cfg, devIB))
+	require.Empty(t, devMounts(cfg), "a container without the node's /dev/infiniband gets none")
+	require.Empty(t, devMounts(cfg, Mount{Source: "/dev/infiniband/uverbs0", Destination: "/dev/infiniband/uverbs0", Type: "bind"}))
+	require.Empty(t, devMounts(cfg, Mount{Source: "/dev/infiniband", Destination: "/dev/infiniband", Type: "tmpfs"}),
+		"a mount of /dev/infiniband that is not a bind of the node's gets none")
+	shared := devIB
+	shared.Options = []string{"rbind", "rshared"}
+	require.Empty(t, devMounts(cfg, shared), "a mount under a shared one would reach the node")
+	sharedSys := Container{Namespace: "dranet", Mounts: []Mount{{Source: "/sys", Destination: "/host/sys", Type: "bind", Options: []string{"rbind", "rshared", "ro"}}, devIB},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+	adjustment, ok := Adjust(cfg, sharedSys)
+	require.True(t, ok)
+	require.Empty(t, adjustment.Mounts, "a container that keeps the node's /sys keeps the node's device files too")
+
+	// A privileged container's spec carries each of the node's own device
+	// files, which the runtime makes after the mounts: one the bind has is
+	// left as it is, one it lacks would fail the container in the read-only
+	// bind, so without a placeholder for it that container keeps the node's.
+	require.NoError(t, os.WriteFile(filepath.Join(files, "uverbs0"), nil, 0o644))
+	privileged := Container{Namespace: "dranet", Mounts: []Mount{hostSys, devIB},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"},
+		IncomingDevices: []RuntimeDevice{
+			{Path: "/dev/infiniband/uverbs0", Type: "c", Major: 231, Minor: 192},
+			{Path: "/dev/infiniband", Type: "c", Major: 1, Minor: 1},
+			{Path: "/dev/infiniband1", Type: "c", Major: 1, Minor: 2},
+			{Path: "/dev/null", Type: "c", Major: 1, Minor: 3},
+		}}
+	adjustment, ok = Adjust(cfg, privileged)
+	require.True(t, ok)
+	require.Contains(t, adjustment.Mounts, Mount{Source: files, Destination: "/dev/infiniband", Type: "bind",
+		Options: []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"}}, "a device file the bind has is no clash")
+	privileged.IncomingDevices = append(privileged.IncomingDevices, RuntimeDevice{Path: "/dev/infiniband/umad0", Type: "c", Major: 231, Minor: 0})
+	adjustment, ok = Adjust(cfg, privileged)
+	require.True(t, ok)
+	for _, m := range adjustment.Mounts {
+		require.NotEqual(t, "/dev/infiniband", m.Destination, "a device file the bind lacks keeps the node's directory")
+	}
+	require.NoError(t, os.Remove(filepath.Join(files, "uverbs0")))
+
+	require.NoError(t, os.Remove(files))
+	require.Empty(t, devMounts(cfg, devIB), "a node that stages no files leaves the container the node's")
+
+	unselected := Container{Namespace: "dranet", Mounts: []Mount{hostSys, devIB}}
+	adjustment, _ = Adjust(cfg, unselected)
+	require.Empty(t, adjustment.Mounts, "only for a container that gets the merged /sys")
+}
+
+// A privileged container whose spec lists a node device file the
+// simulation lacks gets the bind once the node agent has a placeholder for
+// it: the plugin asks for exactly the lacking names, below the mount, and
+// checks the directory afterwards. An agent that refuses, says yes but
+// makes none, or isn't asked leaves the container the node's files.
+func TestPrivilegedContainersGetPlaceholdersForTheNodesOwnRDMADeviceFiles(t *testing.T) {
+	t.Parallel()
+	devIB := Mount{Source: "/dev/infiniband", Destination: "/dev/infiniband", Type: "bind", Options: []string{"rbind", "rslave", "rw"}}
+	bind := Mount{Destination: "/dev/infiniband", Type: "bind", Options: []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"}}
+	cfg := mergedSysConfig(t)
+	files := filepath.Join(cfg.HostOverlayPath, ibroot.DevRelPath)
+	bind.Source = files
+	require.NoError(t, os.MkdirAll(files, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.HostOverlayPath, ibroot.File), []byte(ibroot.NICSlots+"\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(files, "uverbs0"), nil, 0o644))
+	privileged := Container{Namespace: "dranet", Mounts: []Mount{hostSys, devIB},
+		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"},
+		IncomingDevices: []RuntimeDevice{
+			{Path: "/dev/infiniband/uverbs0", Type: "c", Major: 231, Minor: 192},
+			{Path: "/dev/infiniband/umad0", Type: "c", Major: 231, Minor: 0},
+			{Path: "/dev/infiniband/issm0", Type: "c", Major: 231, Minor: 64},
+			{Path: "/dev/null", Type: "c", Major: 1, Minor: 3},
+		}}
+	served := func(cfg Config) bool {
+		t.Helper()
+		adjustment, ok := Adjust(cfg, privileged)
+		require.True(t, ok)
+		return slices.ContainsFunc(adjustment.Mounts, func(m Mount) bool {
+			return m.Source == bind.Source && m.Destination == bind.Destination && slices.Equal(m.Options, bind.Options)
+		})
+	}
+
+	var asked [][]string
+	cfg.RDMAPlaceholders = func(names []string) error {
+		asked = append(asked, names)
+		for _, name := range names {
+			if err := os.WriteFile(filepath.Join(files, name), nil, 0o600); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	require.True(t, served(cfg), "with placeholders for the node's files, the container gets the bind")
+	require.Equal(t, [][]string{{"umad0", "issm0"}}, asked)
+	require.True(t, served(cfg))
+	require.Len(t, asked, 1, "placeholders already there need no request")
+
+	for _, name := range []string{"umad0", "issm0"} {
+		require.NoError(t, os.Remove(filepath.Join(files, name)))
+	}
+	cfg.RDMAPlaceholders = func([]string) error { return errors.New("this node stages no RDMA device files") }
+	require.False(t, served(cfg), "an agent that refuses leaves the container the node's files")
+	cfg.RDMAPlaceholders = func([]string) error { return nil }
+	require.False(t, served(cfg), "an agent that makes too few leaves the container the node's files")
+	cfg.RDMAPlaceholders = nil
+	require.False(t, served(cfg), "without an agent to ask, the container keeps the node's files")
 }

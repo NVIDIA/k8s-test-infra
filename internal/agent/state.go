@@ -436,6 +436,7 @@ type VGPUGuestSpec struct {
 // for NVLink topology and no PCI identity, so nothing is compiled here for them.
 type SwitchSpec struct {
 	PCIBusID       string
+	UUID           string
 	PCIDeviceID    uint32
 	PCISubsystemID uint32
 }

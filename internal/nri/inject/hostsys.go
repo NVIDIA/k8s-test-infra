@@ -19,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
 	"github.com/NVIDIA/k8s-test-infra/internal/procfshook"
 	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
 )
@@ -143,36 +144,58 @@ func attachProcfsHook(cfg Config, container Container, adjustment *Adjustment) {
 // PCI tree beside the node's own devices, and each simulated port's NIC:
 //
 //	<dest>/devices                   Mokka's root complexes over /sys/devices
-//	<dest>/devices/virtual           the kernel's own, bound back as it is
-//	<dest>/devices/system/node       the node's NUMA tree, bound back as it is, where the kernel has one
+//	<dest>/devices/<entry>           each of the node's own entries, bound back as it is
 //	<dest>/devices/virtual/net/<p>   per live port: its device link over the kernel's entry
 //	<dest>/bus/pci/devices           Mokka's lookup links over /sys/bus/pci/devices
 //	<dest>/bus/pci/drivers           Mokka's driver directories over /sys/bus/pci/drivers
 //	<dest>/class/infiniband          Mokka's RDMA class links over the node's, where the kernel has one
 //	<dest>/class/infiniband_verbs    Mokka's verbs class links over the node's, likewise
+//	<dest>/class/infiniband_mad      Mokka's MAD class entries over the node's, likewise
+//	<dest>/class                     Mokka's class directories over the node's, where it lacks an RDMA class
+//	<dest>/class/net                 each simulated port's class link into its NIC function, over the node's
 //
-// The kernel's virtual devices are bound back because an overlay caches its
-// lookups: a host interface deleted and created again under the same name,
-// as CNIs do, would read "stale file handle" through it. Mokka's own ports
-// get their small overlay each instead, and a port created after the
-// container started has no device link there until it restarts.
+// and, with any of them, the agent's RDMA device files over the container's
+// hostPath /dev/infiniband (see serveRDMADeviceFiles).
 //
-// The NUMA tree is bound back because an overlay does not show a lower
-// layer's submounts, and the node agent's NUMA simulator mounts its own tree
-// over the node's: through the overlay, a daemon would read the kernel's
-// nodes while bus/node/devices, outside it, links to the simulated ones. A
-// kernel built without NUMA has no such directory, and a bind of a missing
-// source fails the container, so the plugin binds it only where its own
-// /sys, which shares the node's devices/system, has one.
+// The node's own entries are bound back because an overlay caches its
+// lookups: a host device removed and created again under the same name, as a
+// CNI does with interfaces, would read "stale file handle" through it (see
+// nodeDevices). Only the simulated root complexes stay behind the overlay.
+// Mokka's own ports get their small overlay each, and a port created after
+// the container started has no device link there until it restarts. The
+// binds are recursive, so the NUMA tree the node agent's NUMA simulator
+// mounts over the node's devices/system/node shows through system, and
+// bus/node/devices, outside the overlay, still resolves.
 //
 // Each RDMA class overlay needs the node's class directory as its mount
 // point, which exists only once the kernel has loaded ib_core (ib_uverbs for
-// infiniband_verbs); sysfs takes no mkdir, and a missing mount point fails
-// the container. The plugin checks its own /sys, where a class directory
-// exists whenever the node's does, and stacks a class only where the layer
-// has simulated entries in it. A
-// simulated device named like one of the node's hides the node's there; the
-// node agent reports that.
+// infiniband_verbs, ib_umad for infiniband_mad); sysfs takes no mkdir, and a
+// missing mount point fails the container. The plugin checks its own /sys,
+// where a class directory exists whenever the node's does, and stacks a class
+// only where the layer has simulated entries in it. A simulated device named
+// like one of the node's hides the node's there; the node agent reports that.
+// Where the node lacks an RDMA class the layer has entries in, as on a kernel
+// without RDMA support such as Docker Desktop's, /sys/class itself is the
+// only mount point: the layer's class directory is stacked over the node's,
+// and each of the node's own classes is bound back as it is, so only the
+// classes the node lacks sit behind that overlay and no node entry goes stale
+// there (see nodeClasses):
+//
+//	<dest>/class                     Mokka's class directories over /sys/class
+//	<dest>/class/<class>             each of the node's own classes, bound back
+//
+// class/net links each simulated port into its function's net/<port>, as
+// the kernel links a physical NIC's netdev, so a consumer that reads the PCI
+// function from the target of /sys/class/net/<port>, such as dranet, finds
+// it; the kernel's link for a virtual link, such as a tap, leads to
+// devices/virtual/net. The node's own links show through below, a link
+// created after the container started included. It is stacked even while no
+// port is on the node, as while the agent restarts: the overlay keeps what
+// it looks up, so a port's link must be there before the port is. Like the
+// bus/pci overlays, a node link the container looked up, deleted and created
+// again reads "stale file handle" there until it restarts. A link that took
+// a port's name while the agent was down would be hidden by the port's, so
+// then class/net is left as the node's.
 //
 // The node agent writes the layer's ready marker, holding the node's boot
 // ID, only once the kernel has accepted sysfs as an overlay lower layer. A
@@ -185,16 +208,8 @@ func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
 			zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Error(err))
 		return
 	}
-	layer := syslayer.Dir(cfg.HostOverlayPath)
-	ports := livePorts(cfg)
-	_, err := os.Stat(filepath.Join(cfg.OwnSysfsPath, syslayer.SystemNodeRelPath))
-	numaTree := err == nil
-	var rdmaClasses []string
-	for _, class := range syslayer.RDMAClasses {
-		if servesClass(cfg, class) {
-			rdmaClasses = append(rdmaClasses, class)
-		}
-	}
+	plan := planSysMerge(cfg)
+	merged := false
 	for _, m := range hostSysMounts(cfg, container) {
 		dest := filepath.Clean(m.Destination)
 		if sharedWithNode(m) {
@@ -202,30 +217,208 @@ func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
 				zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.String("destination", dest))
 			continue
 		}
-		adjustment.Mounts = append(adjustment.Mounts,
-			sysOverlay(filepath.Join(layer, syslayer.DevicesRelPath), filepath.Join(nodeSysfs, "devices"), filepath.Join(dest, "devices")),
-			sysBind(filepath.Join(nodeSysfs, syslayer.VirtualRelPath), filepath.Join(dest, syslayer.VirtualRelPath)))
-		if numaTree {
-			adjustment.Mounts = append(adjustment.Mounts,
-				sysBind(filepath.Join(nodeSysfs, syslayer.SystemNodeRelPath), filepath.Join(dest, syslayer.SystemNodeRelPath)))
-		}
-		for _, port := range ports {
-			rel := filepath.Join(syslayer.NetRelPath, port)
-			adjustment.Mounts = append(adjustment.Mounts,
-				sysOverlay(filepath.Join(layer, rel), filepath.Join(nodeSysfs, rel), filepath.Join(dest, rel)))
-		}
-		stampPorts(cfg, ports, adjustment)
-		adjustment.Mounts = append(adjustment.Mounts,
-			sysOverlay(filepath.Join(layer, syslayer.PCIDevicesRelPath), filepath.Join(nodeSysfs, syslayer.PCIDevicesRelPath), filepath.Join(dest, syslayer.PCIDevicesRelPath)),
-			// Each simulated function's driver link points here.
-			sysOverlay(filepath.Join(layer, syslayer.PCIDriversRelPath), filepath.Join(nodeSysfs, syslayer.PCIDriversRelPath), filepath.Join(dest, syslayer.PCIDriversRelPath)))
-		for _, class := range rdmaClasses {
-			adjustment.Mounts = append(adjustment.Mounts,
-				sysOverlay(filepath.Join(layer, class), filepath.Join(nodeSysfs, class), filepath.Join(dest, class)))
-		}
+		merged = true
+		adjustment.Mounts = append(adjustment.Mounts, plan.deviceMounts(dest)...)
+		stampPorts(cfg, plan.ports, adjustment)
+		adjustment.Mounts = append(adjustment.Mounts, plan.classMounts(dest)...)
+	}
+	if merged {
+		serveRDMADeviceFiles(cfg, container, adjustment)
 	}
 	zap.L().Debug("serving the merged /sys to a node daemon",
-		zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Int("ports", len(ports)))
+		zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Int("ports", len(plan.ports)))
+}
+
+// sysMerge is what mergeHostSys stacks over each hostPath /sys of a
+// container, read once from the node and the layer.
+type sysMerge struct {
+	layer string
+	// ports are the live simulated ports, each with its own overlay.
+	ports []string
+	// hostEntries are the node's own /sys/devices entries, bound back.
+	hostEntries []string
+	// rdmaClasses are the RDMA classes stacked over the node's own.
+	rdmaClasses []string
+	// hostClasses are the node's own classes, bound back over an overlay of
+	// /sys/class as a whole; nil where the node lacks no RDMA class the
+	// layer has entries in.
+	hostClasses []string
+	classNet    bool
+}
+
+func planSysMerge(cfg Config) sysMerge {
+	layer := syslayer.Dir(cfg.HostOverlayPath)
+	plan := sysMerge{layer: layer, ports: livePorts(cfg), hostEntries: nodeDevices(cfg, layer), classNet: servesClassNet(cfg, layer)}
+	lacking := false
+	for _, class := range syslayer.RDMAClasses {
+		switch {
+		case servesClass(cfg, class):
+			plan.rdmaClasses = append(plan.rdmaClasses, class)
+		case layerHas(cfg, class):
+			lacking = true
+		}
+	}
+	if lacking {
+		plan.hostClasses = nodeClasses(cfg)
+	}
+	return plan
+}
+
+// overlay stacks the layer's rel over the node's at dest/rel, so the node's
+// own entries there still show beside the simulated ones.
+func (p sysMerge) overlay(dest, rel string) Mount {
+	return sysOverlay(filepath.Join(p.layer, rel), filepath.Join(nodeSysfs, rel), filepath.Join(dest, rel))
+}
+
+// deviceMounts are the mounts under dest/devices and dest/bus/pci. The node's
+// own devices entries are bound back live over the overlay, as an overlay
+// keeps what it looked up and their file handles would go stale. That bind
+// hides the layer's files of a live port under devices/virtual/net, so each
+// port gets an overlay of its own above it.
+func (p sysMerge) deviceMounts(dest string) []Mount {
+	mounts := []Mount{p.overlay(dest, syslayer.DevicesRelPath)}
+	for _, name := range p.hostEntries {
+		rel := filepath.Join(syslayer.DevicesRelPath, name)
+		mounts = append(mounts, sysBind(filepath.Join(nodeSysfs, rel), filepath.Join(dest, rel)))
+	}
+	for _, port := range p.ports {
+		mounts = append(mounts, p.overlay(dest, filepath.Join(syslayer.NetRelPath, port)))
+	}
+	return append(mounts,
+		p.overlay(dest, syslayer.PCIDevicesRelPath),
+		// Each simulated function's driver link points here.
+		p.overlay(dest, syslayer.PCIDriversRelPath))
+}
+
+// classMounts are the mounts under dest/class. An RDMA class the node lacks
+// has no directory to mount on, so then /sys/class as a whole is the mount
+// point, with the node's own classes bound back so none goes stale behind it.
+func (p sysMerge) classMounts(dest string) []Mount {
+	var mounts []Mount
+	if len(p.hostClasses) > 0 {
+		mounts = append(mounts, p.overlay(dest, syslayer.ClassRelPath))
+		for _, name := range p.hostClasses {
+			rel := filepath.Join(syslayer.ClassRelPath, name)
+			// A class with an overlay of its own below gets no bind: the
+			// runtime takes one mount per destination.
+			if (p.classNet && rel == syslayer.ClassNetRelPath) || slices.Contains(p.rdmaClasses, rel) {
+				continue
+			}
+			mounts = append(mounts, sysBind(filepath.Join(nodeSysfs, rel), filepath.Join(dest, rel)))
+		}
+	}
+	if p.classNet {
+		mounts = append(mounts, p.overlay(dest, syslayer.ClassNetRelPath))
+	}
+	for _, class := range p.rdmaClasses {
+		mounts = append(mounts, p.overlay(dest, class))
+	}
+	return mounts
+}
+
+// nodeRDMADevices is the node's directory of RDMA device files. A hostPath
+// volume of it, as dranet's chart mounts, reaches the runtime as a bind
+// mount with this source.
+const nodeRDMADevices = "/dev/infiniband"
+
+// serveRDMADeviceFiles binds the node agent's RDMA device files, read-only,
+// over each hostPath /dev/infiniband of a container that gets the merged
+// /sys, on a node whose RDMA devices come from its NIC slots. A DRA driver
+// such as dranet finds a device's files through the merged /sys/class, then
+// hands the pod the major and minor it stats under /dev/infiniband; with the
+// simulated class entries and the node's own device files, a node with its
+// own RDMA device, such as a cloud VM's uverbs0, would hand a pod that
+// requested a simulated device the node's real one. The container sees the
+// simulated files only, so it never does: their numbers are on a major no
+// real RDMA device has (package rdmadev), and a device with no file there
+// gets none. The runtime creates the pod's device nodes from those numbers,
+// so the node needs no file of its own.
+//
+// A privileged container also gets each of the node's own device files under
+// /dev/infiniband in its spec, which the runtime creates after the mounts. One
+// the bind has is left as it is; one it lacks, such as a real umad0 where the
+// profile renders no MAD class, can't be made in the read-only bind and would
+// fail the container. NRI can't take it out of the spec either: the runtime
+// drops a plugin's removal of a device it put there itself (containerd/nri
+// v0.12.5). So the plugin asks the node agent for a placeholder under each
+// such name (cfg.RDMAPlaceholders): a device file on rdmadev.Placeholder,
+// which opens no device and no class entry names, so the runtime finds the
+// name taken and the container still sees no device of the node's. Where the
+// agent makes none, the container keeps the node's files, with a warning.
+//
+// The directory is bound, not copied, so a file the agent makes later shows,
+// as long as the directory itself stays; it goes only when the node stops
+// simulating RDMA devices or the agent stops, and a container created before
+// then keeps the old, empty one until it restarts, as with the ports.
+func serveRDMADeviceFiles(cfg Config, container Container, adjustment *Adjustment) {
+	if ibroot.Read(cfg.HostOverlayPath) != ibroot.NICSlots {
+		return
+	}
+	dir := filepath.Join(cfg.HostOverlayPath, ibroot.DevRelPath)
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		zap.L().Debug("this node stages no RDMA device files; the container keeps the node's", zap.Error(err))
+		return
+	}
+	for _, m := range container.Mounts {
+		if filepath.Clean(m.Source) != nodeRDMADevices || m.Type != "bind" {
+			continue
+		}
+		dest := filepath.Clean(m.Destination)
+		if sharedWithNode(m) {
+			zap.L().Warn("not serving RDMA device files into a mount shared with the node; the container reads the node's own",
+				zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.String("destination", dest))
+			continue
+		}
+		if lacking, why := placeholdersFor(cfg, dir, dest, container.IncomingDevices); len(lacking) > 0 {
+			paths := make([]string, 0, len(lacking))
+			for _, name := range lacking {
+				paths = append(paths, filepath.Join(dest, name))
+			}
+			zap.L().Warn("not serving RDMA device files to a container whose spec lists device files the simulation lacks; the runtime can't make them in the read-only bind, so the container reads the node's own",
+				zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Strings("devices", paths), zap.Error(why))
+			continue
+		}
+		adjustment.Mounts = append(adjustment.Mounts, Mount{
+			Source:      dir,
+			Destination: dest,
+			Type:        "bind",
+			Options:     []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"},
+		})
+	}
+}
+
+// placeholdersFor asks the node agent for a placeholder under each device
+// under dest that dir lacks, and returns the ones dir still lacks, below
+// dest, with why.
+func placeholdersFor(cfg Config, dir, dest string, devices []RuntimeDevice) ([]string, error) {
+	lacking := devicesNotIn(dir, dest, devices)
+	if len(lacking) == 0 {
+		return nil, nil
+	}
+	if cfg.RDMAPlaceholders == nil {
+		return lacking, errors.New("no node agent to ask for placeholders")
+	}
+	err := cfg.RDMAPlaceholders(lacking)
+	if lacking = devicesNotIn(dir, dest, devices); len(lacking) > 0 && err == nil {
+		err = errors.New("the node agent made too few placeholders")
+	}
+	return lacking, err
+}
+
+// devicesNotIn returns the devices under dest that dir has no entry for,
+// below dest.
+func devicesNotIn(dir, dest string, devices []RuntimeDevice) []string {
+	var lacking []string
+	for _, d := range devices {
+		rel, ok := strings.CutPrefix(filepath.Clean(d.Path), dest+"/")
+		if !ok {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(dir, rel)); err != nil {
+			lacking = append(lacking, rel)
+		}
+	}
+	return lacking
 }
 
 // HostSysPortsAnnotation records, on a container that got per-port mounts,
@@ -281,6 +474,55 @@ func ParsePorts(value string) map[string]string {
 	return indexes
 }
 
+// nodeDevices lists the entries of the node's /sys/devices that each merged
+// /sys binds back over the devices overlay, as they are: every one the layer
+// does not also have, so only the simulated root complexes sit behind the
+// overlay. An overlay caches what it looks up, so a host entry left inside it
+// can read as a stale file handle once the kernel removes and re-creates it,
+// as it does with network links, SR-IOV functions, driver rebinds and CPU
+// hotplug. virtual is always bound back, though the layer has it for the
+// per-port directories mounted over it. A bind is recursive, so it also
+// carries what is mounted under an entry, such as the NUMA tree the node
+// agent mounts at system/node. The plugin's own /sys lists the node's
+// entries: sysfs namespaces the network class directories under them, not
+// the top-level entries. A simulated root complex named like one of the
+// node's keeps the node's merged under it. An entry the kernel removes
+// between this listing and the runtime's bind fails the container create,
+// which the kubelet retries.
+func nodeDevices(cfg Config, layer string) []string {
+	virtual := filepath.Base(syslayer.VirtualRelPath)
+	names := []string{virtual}
+	// Where a listing fails, system still comes back where the node has it,
+	// so the NUMA tree keeps the bind it had before.
+	fallback := func() []string {
+		if _, err := os.Stat(filepath.Join(cfg.OwnSysfsPath, syslayer.DevicesRelPath, "system")); err == nil {
+			return []string{"system", virtual}
+		}
+		return names
+	}
+	entries, err := os.ReadDir(filepath.Join(cfg.OwnSysfsPath, syslayer.DevicesRelPath))
+	if err != nil {
+		zap.L().Warn("cannot list the node's /sys/devices; binding back only its system and virtual devices", zap.Error(err))
+		return fallback()
+	}
+	simulated := map[string]bool{}
+	layered, err := os.ReadDir(filepath.Join(layer, syslayer.DevicesRelPath))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		zap.L().Warn("cannot list the layer's /sys/devices; binding back only the node's system and virtual devices", zap.Error(err))
+		return fallback()
+	}
+	for _, e := range layered {
+		simulated[e.Name()] = true
+	}
+	for _, e := range entries {
+		if name := e.Name(); name != virtual && !simulated[name] {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
 // servesClass says whether to stack the layer's class directory rel over the
 // node's: the node has it, by the plugin's own /sys, and the layer has
 // entries in it.
@@ -288,8 +530,63 @@ func servesClass(cfg Config, rel string) bool {
 	if _, err := os.Stat(filepath.Join(cfg.OwnSysfsPath, rel)); err != nil {
 		return false
 	}
+	return layerHas(cfg, rel)
+}
+
+// servesClassNet says whether to stack the layer's class/net: the layer has
+// a port's link, and no other link on the node holds a port's name. The
+// agent links no such port, but the plugin may run while the agent is down.
+func servesClassNet(cfg Config, layer string) bool {
+	if cfg.NodeSysfsPath == "" || !servesClass(cfg, syslayer.ClassNetRelPath) {
+		return false
+	}
+	entries, err := os.ReadDir(filepath.Join(layer, syslayer.ClassNetRelPath))
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		iface := filepath.Join(cfg.NodeSysfsPath, syslayer.NetRelPath, e.Name())
+		if _, err := os.Lstat(iface); err == nil && syslayer.NotAPort(iface) {
+			zap.L().Warn("an interface with a simulated port's name is not Mokka's; not stacking class/net", zap.String("port", e.Name()))
+			return false
+		}
+	}
+	return true
+}
+
+// layerHas says whether the layer's class directory rel has entries: the
+// agent leaves an empty one where it simulates no device of that class,
+// which is no reason to mount anything.
+func layerHas(cfg Config, rel string) bool {
 	entries, err := os.ReadDir(filepath.Join(syslayer.Dir(cfg.HostOverlayPath), rel))
 	return err == nil && len(entries) > 0
+}
+
+// nodeClasses lists the node's own classes, which a merged /sys stacked over
+// /sys/class as a whole binds back as they are: an overlay caches what it
+// looks up, so a node entry the kernel removes and creates again, such as a
+// network link, would read as a stale file handle through it. A class with
+// an overlay of its own, such as class/net, gets that instead. The plugin's
+// own /sys lists the node's classes, as for nodeDevices. It returns nil, and
+// the container gets no overlay of /sys/class, if the classes cannot be
+// listed: without the binds, every class of the node would be behind the
+// overlay.
+func nodeClasses(cfg Config) []string {
+	entries, err := os.ReadDir(filepath.Join(cfg.OwnSysfsPath, syslayer.ClassRelPath))
+	switch {
+	case err != nil:
+		zap.L().Warn("cannot list the node's /sys/class; selected containers get no RDMA class the node lacks", zap.Error(err))
+		return nil
+	case len(entries) == 0:
+		zap.L().Warn("the node's /sys/class lists no class; selected containers get no RDMA class the node lacks")
+		return nil
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	slices.Sort(names)
+	return names
 }
 
 // layerReady says whether the node agent marked the layer ready in the

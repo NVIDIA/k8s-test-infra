@@ -1,4 +1,0 @@
-kind: Added
-body: |-
-  mokka-capture: record GetP2PStatus for every GPU pair and P2P capability in nvml-dump.
-time: 2026-12-02T07:06:22Z

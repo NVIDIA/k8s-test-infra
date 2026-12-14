@@ -2,6 +2,9 @@
 # fixture and converted/aws-c5n-efa.nic-surfaces.tsv, in the format
 # `mokka-capture diff nic -causes` reads.
 
+- match: '^(uverbs|mad)\.(dev|devnode) '
+  cause: by design
+  note: Mokka numbers its RDMA device files on major 120, which Linux reserves for local use, so a pod never opens a node's own RDMA device; the minors keep the kernel's layout
 - match: '^node\.dev_infiniband node$'
   cause: by design
   note: udev's by-ibdev and by-path directories; each device file is compared on its own

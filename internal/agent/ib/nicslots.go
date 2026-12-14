@@ -6,8 +6,10 @@ package ib
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 	"github.com/NVIDIA/k8s-test-infra/internal/nicsysfs"
+	"github.com/NVIDIA/k8s-test-infra/internal/rdmadev"
 )
 
 // On a node whose RDMA devices come from its NIC slots (State.RDMASource),
@@ -65,9 +68,11 @@ func (s *Simulator) stageNICSlots(state *agent.State) error {
 	if !simulating {
 		devices = nil
 	}
-	if err := sysfs.RenderNICClasses(root, devices, umadOf(state.NICs.RDMA)); err != nil {
+	umad := umadOf(state.NICs.RDMA)
+	if err := s.renderClasses(root, devices, umad); err != nil {
 		return fmt.Errorf("render RDMA device classes: %w", err)
 	}
+	s.deviceFiles(root, devices, umad)
 	// The legacy tree goes; its root shows this node's instead.
 	if err := stageCompatLinks(s.host); err != nil {
 		return err
@@ -107,8 +112,9 @@ func (s *Simulator) leaveNICSlots() error {
 	h := s.host
 	s.sweep.Store(nil)
 	s.reason.Store(nil)
+	s.filesReason.Store(nil)
 	errs := []error{
-		sysfs.ClearNICClasses(h.Root),
+		s.clearDeviceFiles(),
 		fsutil.Remove(h.RootPath(ibroot.File)),
 	}
 	for rel := range compatLinks {
@@ -187,12 +193,140 @@ func (s *Simulator) reportPlaced(err error, placed, total int) {
 }
 
 // Reason says why the node shows fewer RDMA devices than its state declares,
-// or nothing.
+// and why it lacks some of their device files, or nothing.
 func (s *Simulator) Reason() string {
-	if r := s.reason.Load(); r != nil {
-		return *r
+	var reasons []string
+	for _, r := range []*string{s.reason.Load(), s.filesReason.Load()} {
+		if r != nil && *r != "" {
+			reasons = append(reasons, *r)
+		}
 	}
-	return ""
+	return strings.Join(reasons, "; ")
+}
+
+// deviceFiles stages the RDMA device files of devices, or, on a node that
+// simulates none, clears the reason it would give for lacking them.
+func (s *Simulator) deviceFiles(root string, devices []sysfs.ClassDevice, umad sysfs.UMAD) {
+	if len(devices) == 0 {
+		s.reportDeviceFiles("")
+		return
+	}
+	s.stageDeviceFiles(root, devices, umad)
+}
+
+// renderClasses renders the RDMA device classes of devices. No devices
+// clears them, device files and placeholders included.
+func (s *Simulator) renderClasses(root string, devices []sysfs.ClassDevice, umad sysfs.UMAD) error {
+	if len(devices) == 0 {
+		return s.clearDeviceFiles()
+	}
+	return sysfs.RenderNICClasses(root, devices, umad)
+}
+
+// clearDeviceFiles removes the RDMA device classes and device files, and
+// forgets the placeholders, which went with them.
+func (s *Simulator) clearDeviceFiles() error {
+	s.placeholders.mu.Lock()
+	defer s.placeholders.mu.Unlock()
+	s.placeholders.names, s.placeholders.mknod = nil, nil
+	return sysfs.ClearNICClasses(s.host.Root)
+}
+
+// stageDeviceFiles makes the RDMA device files of devices, which fail open:
+// a node without them still simulates its RDMA devices, and a pod that
+// requests one gets no device files. They take rdmadev.Major, so a kernel
+// that already has a driver on it, or whose /proc/devices can't be read to
+// tell, gets none, since a file could open that driver's device.
+func (s *Simulator) stageDeviceFiles(root string, devices []sysfs.ClassDevice, umad sysfs.UMAD) {
+	mknod := s.opts.Mknod
+	if mknod == nil {
+		mknod = rdmadev.Mknod
+	}
+	why := ""
+	procDevices, err := os.ReadFile(s.host.ProcPath("devices"))
+	switch {
+	case err != nil:
+		mknod, why = nil, fmt.Sprintf("no RDMA device files: cannot tell whether the kernel uses character major %d: %v", rdmadev.Major, err)
+	case rdmadev.InUse(procDevices, rdmadev.Major):
+		mknod, why = nil, fmt.Sprintf("no RDMA device files: the kernel has a character driver on major %d, which they would take", rdmadev.Major)
+	}
+	s.placeholders.mu.Lock()
+	if mknod == nil {
+		// The placeholders go with the device files.
+		s.placeholders.names = nil
+	}
+	err = sysfs.StageDeviceFiles(root, devices, umad, mknod, slices.Sorted(maps.Keys(s.placeholders.names)))
+	s.placeholders.root, s.placeholders.mknod = root, mknod
+	s.placeholders.mu.Unlock()
+	if err != nil {
+		why = "some RDMA device files are missing: " + err.Error()
+	}
+	s.reportDeviceFiles(why)
+}
+
+// maxPlaceholders bounds the placeholders a node keeps: a node has a few
+// RDMA device files per port, and each placeholder stands in for one.
+const maxPlaceholders = 256
+
+// MakeRDMAPlaceholders makes a placeholder under each of names that the
+// node's RDMA device files lack, and keeps it on every later render until
+// the device files are cleared. The NRI plugin asks for them while it
+// decides a container's adjustment (see package internal/nri/inject); for a
+// container picked by the host-sys label alone, such as dranet, it holds no
+// staging lock then, so the placeholders' own lock alone orders a request
+// against a render or a clear. It fails on a node that stages no device files, as one off its
+// NIC slots or whose kernel uses rdmadev.Major, and past maxPlaceholders.
+func (s *Simulator) MakeRDMAPlaceholders(names []string) error {
+	p := &s.placeholders
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.mknod == nil {
+		return errors.New("this node stages no RDMA device files")
+	}
+	added := 0
+	for _, name := range names {
+		if !p.names[name] {
+			added++
+		}
+	}
+	if len(p.names)+added > maxPlaceholders {
+		return fmt.Errorf("the node keeps %d RDMA placeholders already; %d more would pass the limit of %d", len(p.names), added, maxPlaceholders)
+	}
+	err := sysfs.MakePlaceholders(p.root, names, p.mknod)
+	if p.names == nil {
+		p.names = map[string]bool{}
+	}
+	// A request that fails part way still keeps the placeholders it made:
+	// the plugin asks for no name the directory already has, so another
+	// container may bind them before the next render would prune them.
+	for _, name := range names {
+		if err == nil || p.present(name) {
+			p.names[name] = true
+		}
+	}
+	if err != nil {
+		return err
+	}
+	zap.L().Info("made RDMA placeholders", zap.Strings("names", names))
+	return nil
+}
+
+// present says whether name is a valid placeholder name that the staged
+// directory holds.
+func (p *placeholders) present(name string) bool {
+	if rdmadev.ValidPlaceholderName(name) != nil {
+		return false
+	}
+	_, err := os.Lstat(filepath.Join(p.root, ibroot.DevRelPath, name))
+	return err == nil
+}
+
+// reportDeviceFiles logs, and keeps for /readyz, why the node lacks some of
+// its RDMA device files, once per change.
+func (s *Simulator) reportDeviceFiles(why string) {
+	if prev := s.filesReason.Swap(&why); (prev == nil || *prev != why) && why != "" {
+		zap.L().Warn(why)
+	}
 }
 
 // umadOf is what ib_umad shows under the node's RDMA software settings. A
@@ -211,7 +345,9 @@ func classDevices(devs []nicstate.RDMADevice) []sysfs.ClassDevice {
 	for _, d := range devs {
 		cd := sysfs.ClassDevice{Name: d.Name}
 		for _, p := range d.Ports {
-			cd.Ports = append(cd.Ports, sysfs.ClassPort{Number: p.Number, InfiniBand: p.Technology == v1alpha1.NICTechnologyIB})
+			// ib_umad gives a port an issm only where the driver reports a
+			// subnet-management interface: on InfiniBand without planes.
+			cd.Ports = append(cd.Ports, sysfs.ClassPort{Number: p.Number, SMI: p.Technology == v1alpha1.NICTechnologyIB && p.Planes == 0})
 		}
 		out = append(out, cd)
 	}

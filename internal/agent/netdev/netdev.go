@@ -2,23 +2,24 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package netdev simulates the network interfaces a node's NIC drivers
-// create. Each Ethernet port in State.NICs becomes one end of a veth pair in
-// the node's network namespace, with the port's name and MAC, so `ip link`
-// and netlink consumers find it as they would a real port. The other end, the
-// far end, sits where the switch would be: in one network namespace the agent
-// creates and holds only by file descriptors.
+// create. Each Ethernet port in State.NICs becomes a tap in the node's network
+// namespace, with the port's name and MAC, so `ip link` and netlink consumers
+// find it as they would a real port. The tap's file descriptor, which the
+// agent holds, sits where the switch would be. A tap rather than a veth,
+// because DRA drivers such as dranet drop every veth by default to hide pods'
+// interfaces.
 //
 // Ports live as long as the agent process. When it goes, even by SIGKILL, the
-// kernel removes the far ends' namespace and every pair with it, so nothing
-// stays on the node; the agent creates the ports again when it starts.
+// kernel closes its descriptors and deletes every tap, wherever it is, so
+// nothing stays on the node; the agent creates the ports again when it starts.
 //
 // The simulator also keeps the live-ports file (package liveports), which
-// lists a port only while its node end is in the node's namespace. A port
-// moved into another namespace, as dranet moves one into a pod, is away: it
-// leaves the file but is neither missing nor created again.
+// lists a port only while its tap is in the node's namespace. A port moved
+// into another namespace, as dranet moves one into a pod, is away: it leaves
+// the file but is neither missing nor created again.
 //
 // Each port with a switch, a scale-out port, gets that switch's LLDP
-// announcements on its far end, as a cabled switch port would send them, and
+// announcements written to its tap, as a cabled switch port would send them, and
 // one lldpd in the node's network namespace listens on the ports, so lldpcli
 // lists each scale-out port's switch as its neighbor.
 package netdev
@@ -136,11 +137,11 @@ type Simulator struct {
 	staged bool
 	want   []liveports.Port
 	// links is nil until a port is declared, so a node without Ethernet
-	// ports never gets a far ends' namespace.
+	// ports never opens its network namespace.
 	links links
-	// live are the ports whose veth exists, as the live-ports file lists
-	// them, in the order State.NICs declares them; away are the ones whose
-	// node end is in another namespace.
+	// live are the ports whose tap is in the node's namespace, as the
+	// live-ports file lists them, in the order State.NICs declares them;
+	// away are the ones whose tap is in another namespace.
 	live, away []liveports.Port
 	// written is the live-ports file's content as last written; nil
 	// before the first write.
@@ -222,7 +223,7 @@ func (s *Simulator) Name() string { return name }
 // without failing it, and the netdev component says so.
 func (s *Simulator) Ready() bool { return true }
 
-// Stage makes the node's veths match the Ethernet ports in state and lists
+// Stage makes the node's taps match the Ethernet ports in state and lists
 // the ones that exist in the live-ports file. It never fails: a port it can't
 // create is logged, reported on /readyz and recorded as a Warning Event.
 func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
@@ -266,9 +267,9 @@ func (s *Simulator) desired(state *agent.State) ([]liveports.Port, string) {
 	return ports, ""
 }
 
-// reconcile creates and deletes veths until the live ports are want, and
+// reconcile creates and deletes taps until the live ports are want, and
 // returns why each port it couldn't create isn't there. A port's line leaves
-// the live-ports file before its veth goes, and joins it after its veth
+// the live-ports file before its tap goes, and joins it after its tap
 // exists, so the file never lists a port without one.
 func (s *Simulator) reconcile(want []liveports.Port) map[string]string {
 	if s.fileChanged() {
@@ -340,20 +341,20 @@ func (s *Simulator) listLinks() (map[string]link, error) {
 	return s.links.List()
 }
 
-// keep returns the ports kept as they are: their veth exists with their MAC,
-// or is away, and their far end is this agent's. Every other link of Mokka's
+// keep returns the ports kept as they are: their tap is this agent's and is
+// in the node's namespace with their MAC, or is away. Every other link of Mokka's
 // goes.
 func keep(want []liveports.Port, existing map[string]link) map[string]bool {
 	kept := map[string]bool{}
 	for _, p := range want {
-		if l, ok := existing[p.Name]; ok && l.Paired && (l.Away || strings.EqualFold(l.MAC, p.MAC)) {
+		if l, ok := existing[p.Name]; ok && l.Held && (l.Away || strings.EqualFold(l.MAC, p.MAC)) {
 			kept[p.Name] = true
 		}
 	}
 	return kept
 }
 
-// split returns the kept ports of want whose node end is in the node's
+// split returns the kept ports of want whose tap is in the node's
 // namespace, and the ones away from it.
 func split(want []liveports.Port, kept map[string]bool, existing map[string]link) (live, away []liveports.Port) {
 	for _, p := range want {
@@ -532,7 +533,7 @@ func (s *Simulator) publish() {
 	s.board.Set(name, probe)
 }
 
-// Run keeps the ports, and their LLDP, until ctx ends. A port whose veth
+// Run keeps the ports, and their LLDP, until ctx ends. A port whose tap
 // something else deletes, or a link that kept a port from being created goes,
 // is created again here, as is every declared port the periodic check finds
 // missing; the agent's other simulators are not staged again for it. The
@@ -558,19 +559,20 @@ func (s *Simulator) Run(ctx context.Context) error {
 	}
 }
 
-// onLinkEvent announces a far end that comes up, and checks the ports when
-// a port's link, or a link in a missing port's way, goes, and when an away
-// port comes back. The event is matched by name, so one from a link already
-// replaced finds nothing missing.
+// onLinkEvent checks the ports when a port's link, or a link in a missing
+// port's way, goes, and when an away port comes back, and announces a port
+// that comes up in the node's namespace. The event is matched by name, so one
+// from a link already replaced finds nothing missing.
 func (s *Simulator) onLinkEvent(ctx context.Context, ev linkEvent) {
-	if ev.Far && ev.Running && !ev.Deleted {
-		// A new or recreated port would otherwise wait up to the 30 s
-		// announcement interval for its neighbor, and /readyz with it.
-		s.announce(ev.Name, lldpTTL)
-		return
-	}
 	if s.affectsPorts(ev) {
 		s.checkPorts(ctx)
+	}
+	if ev.Up {
+		// A new or recreated port, or one set up again after a move,
+		// would otherwise wait up to the 30 s announcement interval for
+		// its neighbor, and /readyz with it. One that comes up in another
+		// namespace, which the agent doesn't watch, gets the next one.
+		s.announce(ev.Name, lldpTTL)
 	}
 }
 
@@ -584,7 +586,7 @@ func (s *Simulator) affectsPorts(ev linkEvent) bool {
 	}
 	live, away := has(s.live), has(s.away)
 	_, failed := s.failed[ev.Name]
-	return ev.Deleted && (live || away || (failed && !ev.Far)) || !ev.Deleted && away && !ev.Far
+	return ev.Deleted && (live || away || (failed && !ev.Lost)) || !ev.Deleted && away && !ev.Lost
 }
 
 // checkPorts makes the declared ports exist again when some are missing.
@@ -596,7 +598,7 @@ func (s *Simulator) checkPorts(ctx context.Context) {
 }
 
 // missing says why the node's ports, or the live-ports file, differ from the
-// declared ones: a port that couldn't be created, a live one whose pair is
+// declared ones: a port that couldn't be created, a live one whose tap is
 // gone or moved, an away one that came back or is gone, or a file another
 // writer changed; empty when they match.
 func (s *Simulator) missing() string {
@@ -622,8 +624,8 @@ func (s *Simulator) missing() string {
 // which away port came back or is gone; s.mu is held.
 func (s *Simulator) moved(existing map[string]link) string {
 	for _, p := range s.live {
-		if l, ok := existing[p.Name]; !ok || !l.Paired || l.Away {
-			return p.Name + " has no veth pair in the node's namespace"
+		if l, ok := existing[p.Name]; !ok || !l.Held || l.Away {
+			return p.Name + " has no tap of this agent's in the node's namespace"
 		}
 	}
 	for _, p := range s.away {
@@ -675,7 +677,7 @@ func (s *Simulator) resync(ctx context.Context) {
 	}
 }
 
-// repair creates each declared port that has no link of either end, and says
+// repair creates each declared port that has no link, here or away, and says
 // whether the live-ports file, or the links in the node's namespace, still
 // differ from the declared ports, which only a reconcile may change.
 func (s *Simulator) repair() bool {
@@ -723,7 +725,7 @@ func (s *Simulator) openLinks() bool {
 	return true
 }
 
-// createAbsent creates each declared port that has no link of either end,
+// createAbsent creates each declared port that has no link, here or away,
 // adds it to existing, and returns why each other one failed; s.mu is held.
 func (s *Simulator) createAbsent(existing map[string]link) map[string]string {
 	failed := map[string]string{}
@@ -736,7 +738,7 @@ func (s *Simulator) createAbsent(existing map[string]link) map[string]string {
 			failed[p.Name] = err.Error()
 			continue
 		}
-		existing[p.Name] = link{MAC: p.MAC, Paired: true}
+		existing[p.Name] = link{MAC: p.MAC, Held: true}
 	}
 	return failed
 }
@@ -744,9 +746,9 @@ func (s *Simulator) createAbsent(existing map[string]link) map[string]string {
 // Reload is a no-op: Stage applies every State.
 func (s *Simulator) Reload(context.Context, *agent.State) error { return nil }
 
-// Discard removes every port: their lines first, then their veths, then the
-// far ends' namespace. A link whose far end isn't this agent's is left: it
-// belongs to another agent, which would otherwise lose its ports.
+// Discard removes every port: their lines first, then their taps. A link this
+// agent doesn't hold is left: it may belong to another agent, which would
+// otherwise lose its ports.
 func (s *Simulator) Discard(context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -760,7 +762,7 @@ func (s *Simulator) Discard(context.Context) error {
 	existing, err := s.links.List()
 	errs = append(errs, err)
 	for n, l := range existing {
-		if l.Paired {
+		if l.Held {
 			errs = append(errs, s.links.Delete(n))
 		}
 	}
