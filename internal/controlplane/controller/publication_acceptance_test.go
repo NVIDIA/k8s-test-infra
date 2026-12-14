@@ -401,6 +401,37 @@ func TestControllerPublishesAnInventoryEditToRacksItDoesNotRerender(t *testing.T
 	publications.requireNeverReused(t)
 }
 
+func TestControllerPublishesAProfileSwitchOnceTheRackRerenders(t *testing.T) {
+	_, mokka, publications := startPublicationAcceptance(t)
+	twoNodes := acceptanceProfile(2)
+	oneNode := acceptanceProfile(1)
+	oneNode.Name, oneNode.UID = "one-node-profile", "one-node-profile-uid"
+	inventory := acceptanceInventory()
+	inventory.Spec.RackGroups = append(inventory.Spec.RackGroups, spareRackGroup(twoNodes.Name))
+	createAcceptanceInventory(t, mokka, inventory, twoNodes, oneNode)
+	compute := rackrender.RackName(inventory.Name, inventory.UID, "compute", 0)
+	spare := rackrender.RackName(inventory.Name, inventory.UID, "spare", 0)
+	nodeOne := createAcceptancePolicy(t, mokka, "compute-node-1", 1,
+		mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"compute"}, NodeIndexes: []int32{1}}, 90)
+	before := waitForPublishedPolicies(t, mokka, compute, inventory.Generation, []types.UID{"", ""}, nodeOne.UID)
+	waitForPublishedRack(t, mokka, spare, inventory.Generation, "", "")
+	clearSettledActions(t, mokka)
+
+	// The spare rack group keeps the two-Node profile, so the cache keeps the
+	// compute rack's profile until the rack re-renders. Policy decisions see
+	// one Node per compute rack at once: compute-node-1 selects nothing.
+	edited := updateAcceptanceInventory(t, mokka, func(inventory *mokkav1alpha1.SGPUInventory) {
+		inventory.Spec.RackGroups[0].ProfileRef.Name = oneNode.Name
+	})
+
+	after := waitForPublishedRack(t, mokka, compute, edited.Generation, "")
+	require.Equal(t, before.Status.Published.Generation+1, after.Status.Published.Generation,
+		"the compute rack must be published once, after it re-renders with one Node")
+	waitForPublishedRack(t, mokka, spare, edited.Generation, "", "")
+	requireStatusUpdates(t, mokka, []string{compute, spare})
+	publications.requireNeverReused(t)
+}
+
 // startPublicationAcceptance runs a leading controller against a fake API that
 // behaves like the API server for racks, and logs every published state.
 func startPublicationAcceptance(t *testing.T) (*acceptanceNodeClient, *mokkafake.Clientset, *publicationLog) {
@@ -414,7 +445,6 @@ func startPublicationAcceptance(t *testing.T) (*acceptanceNodeClient, *mokkafake
 	return nodes, mokka, publications
 }
 
-// createAcceptanceInventory creates the profiles, then the inventory.
 func createAcceptanceInventory(
 	t *testing.T,
 	client *mokkafake.Clientset,

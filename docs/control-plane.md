@@ -369,7 +369,11 @@ kubectl -n mokka get lease control-plane.mokka.nvidia.com -o yaml
 Inventory conditions distinguish invalid input or profile references,
 materialization failures, pending or conflicting placements, and projection
 failures. A missing or invalid profile preserves the last materialized racks
-but blocks new allocations for that group. Selector overlaps leave an
+but blocks new allocations for that group. Such a rack keeps its published
+state until it re-renders with its rack group's profile. When an inventory
+edit can't be materialized for another reason, such as an invalid Node
+selector, the preserved racks still publish the new inventory generation and
+the runtime policies decided against it. Selector overlaps leave an
 unassigned Node in conflict. Foreign rack ownership and incompatible Node
 metadata are reported and never overwritten. A runtime policy's `Accepted`
 condition names the reason it does not apply.
