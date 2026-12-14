@@ -1,4 +1,6 @@
 kind: Fixed
 body: |-
-  NRI plugin: a container created while the node agent restages now waits for the staging wave, up to one second, before it fails open. A pod whose DRA claim takes a GPU and an Ethernet NIC from dranet got only the mock library's default GPUs, because the port move made the agent restage as the pod's containers were created.
+  NRI plugin: a pod whose DRA claim takes a GPU and an Ethernet NIC through dranet now gets the node's GPUs; it used to get the mock library's default GPUs.
 time: 2026-12-13T21:00:00Z
+custom:
+  Issue: "1449"

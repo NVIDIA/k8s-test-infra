@@ -107,10 +107,14 @@ const agentCheckTimeout = 500 * time.Millisecond
 // to finish. The agent restages the whole tree when a port moves into a pod,
 // as dranet does while it creates the pod's containers; on gb300 in Kind the
 // wave holds the lock for about a quarter of a second. Without a wait, the pod
-// that took the port is the one left unmocked. The bound keeps the decision, with its two agentCheckTimeout
-// requests after the wait, inside containerd's default 2 s
-// plugin_request_timeout; waitForStaging also halves what is left of a
-// shorter one.
+// that took the port is the one left unmocked.
+//
+// containerd's NRI handles one request at a time per node, so while a
+// decision waits, every other container created on the node waits behind it.
+// The same holds during the agent's first stage and its teardown, where each
+// gated container waits the whole bound. With the two agentCheckTimeout
+// requests after the wait, the worst case reaches containerd's default 2 s
+// plugin_request_timeout; waitForStaging halves what is left of a shorter one.
 const stagingWait = time.Second
 
 // waitForStaging bounds the wait for a staging wave: at most wait, and at most

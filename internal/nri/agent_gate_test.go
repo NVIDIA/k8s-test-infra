@@ -147,8 +147,7 @@ func TestContainerWaitsForAShortStagingWave(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.AgentStagedURL = server.URL + "/stagedz"
 	cfg.StagingLockPath = lockPath
-	plugin := NewPlugin(cfg)
-	plugin.stagingWait = 200 * time.Millisecond
+	plugin := NewPlugin(cfg) // the default wait: the first wave is well inside it
 	pod := &api.PodSandbox{
 		Name:        "gpu-nic",
 		Namespace:   "default",
@@ -177,6 +176,7 @@ func TestContainerWaitsForAShortStagingWave(t *testing.T) {
 	wave, err = staginggate.Exclusive(t.Context(), lockPath)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = wave.Close() })
+	plugin.stagingWait = 200 * time.Millisecond // so the wave below outlasts it quickly
 	start = time.Now()
 	adjustment, _, err = plugin.CreateContainer(t.Context(), pod, container)
 	waited := time.Since(start)

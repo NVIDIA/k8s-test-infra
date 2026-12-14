@@ -94,12 +94,20 @@ func TestSharedWithinWaitsForStaging(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 		released <- exclusive.Close()
 	}()
+	// Bounded, so a lock that is never released fails the test instead of
+	// hanging the package.
+	ctx, cancel = context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
 	start = time.Now()
-	shared, acquired, err = SharedWithin(t.Context(), path)
+	shared, acquired, err = SharedWithin(ctx, path)
 	require.NoError(t, err)
 	require.True(t, acquired, "a wave that ends within the wait must hand NRI the lock")
 	require.GreaterOrEqual(t, time.Since(start), 40*time.Millisecond, "took the lock while staging held it")
 	require.NoError(t, <-released)
+	other, acquired, err := Shared(path)
+	require.NoError(t, err)
+	require.True(t, acquired, "concurrent decisions share the lock")
+	require.NoError(t, other.Close())
 
 	// The shared lock it returns keeps the next wave out, like Shared's.
 	ctx, cancel = context.WithTimeout(t.Context(), 30*time.Millisecond)

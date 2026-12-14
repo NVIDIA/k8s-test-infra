@@ -596,7 +596,12 @@ A container created while the agent restages waits for the wave to finish, up
 to one second and never past half of what is left of containerd's
 `plugin_request_timeout`. A port that dranet moves into a pod makes the agent
 restage just as that pod's containers are created, and without the wait that
-pod would be the one left unmocked. `/readyz` never waits. While the agent is
+pod would be the one left unmocked. containerd's NRI handles one request at a
+time per node, so while a container waits, every other container created on
+the node waits behind it. The wait also applies during the agent's first stage
+and its teardown, where each such container waits the whole second. Containers
+the plugin selects only for the host `/sys` view never wait. `/readyz` never
+waits. While the agent is
 restarting or not yet staged, or a wave outlasts the wait, the plugin leaves
 the container unmodified, logs a warning naming its namespace, pod and
 container, and fails `/readyz` with the reason. Containers the plugin skips
