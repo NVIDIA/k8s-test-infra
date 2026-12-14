@@ -414,11 +414,13 @@ func validateHeterogeneousVGPUInstances(instances []VGPUInstanceConfig, types ma
 // host and resolves its type.
 func heterogeneousVGPUEntryType(i int, inst VGPUInstanceConfig, types map[string]VGPUTypeConfig) (VGPUTypeConfig, error) {
 	t, ok := types[inst.Type]
-	switch {
-	case !ok:
+	if !ok {
 		return t, fmt.Errorf("vgpu.instances[%d].type: %q is not a declared vGPU type", i, inst.Type)
-	case inst.Count < 0:
-		return t, fmt.Errorf("vgpu.instances[%d].count: %d is negative", i, inst.Count)
+	}
+	if err := validateVGPUInstanceEntry(inst); err != nil {
+		return t, fmt.Errorf("vgpu.instances[%d].%w", i, err)
+	}
+	switch {
 	case t.PlacementSize == 0:
 		return t, fmt.Errorf("vgpu.instances[%d].type: %q declares no placements, which heterogeneous_mode needs", i, inst.Type)
 	case len(inst.Placements) > max(inst.Count, 1):

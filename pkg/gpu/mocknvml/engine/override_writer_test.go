@@ -419,6 +419,12 @@ func (w *fileOverrideWriter) SetRusdPollMask(index int, mask uint64) error {
 	return w.patch(index, map[string]any{"rusd_poll_mask": formatHexID(mask)})
 }
 
+func (w *fileOverrideWriter) SetVgpuEncoderCapacity(index int, instanceID, percent uint32) error {
+	return w.patch(index, map[string]any{"virtualization": map[string]any{"vgpu": map[string]any{
+		"encoder_capacity": map[string]any{strconv.FormatUint(uint64(instanceID), 10): percent},
+	}}})
+}
+
 func (w *fileOverrideWriter) patch(index int, patch map[string]any) error {
 	return w.mutate(index, func(bucket map[string]any) error {
 		deepMergeMaps(bucket, patch)

@@ -3,7 +3,11 @@
 
 package engine
 
-import "github.com/NVIDIA/go-nvml/pkg/nvml"
+import (
+	"fmt"
+
+	"github.com/NVIDIA/go-nvml/pkg/nvml"
+)
 
 // VgpuType resolves a vGPU type ID against the visible GPUs. A type ID names
 // the same type on every GPU that declares it, so the first match answers.
@@ -61,9 +65,26 @@ func (e *Engine) VgpuInstance(id uint32) (VgpuInstance, nvml.Return) {
 // vgpuInstanceDevice returns the GPU an instance ID encodes, or nil when that
 // GPU does not exist or is hidden from the caller.
 func (s *MockServer) vgpuInstanceDevice(id uint32) *ConfigurableDevice {
-	index := int(id/vgpuInstanceIDStride) - 1
+	index := vgpuInstanceGPU(id)
 	if index < 0 || index >= len(s.configurableDevices) || !s.isDeviceVisible(index) {
 		return nil
 	}
 	return s.configurableDevices[index]
+}
+
+// SetVgpuEncoderCapacity records an instance's encoder capacity, in percent.
+// The capacity is driver state another process reads back, so it goes to the
+// override document like every other setter write.
+func (e *Engine) SetVgpuEncoderCapacity(id, percent uint32) nvml.Return {
+	if percent > maxVgpuPercent {
+		debugLog("[NVML] nvmlVgpuInstanceSetEncoderCapacity(%d, %d) -> INVALID_ARGUMENT\n", id, percent)
+		return nvml.ERROR_INVALID_ARGUMENT
+	}
+	if _, ret := e.VgpuInstance(id); ret != nvml.SUCCESS {
+		debugLog("[NVML] nvmlVgpuInstanceSetEncoderCapacity(%d) -> %d\n", id, ret)
+		return ret
+	}
+	index := vgpuInstanceGPU(id)
+	return recordSetterWrite(fmt.Sprintf("nvmlVgpuInstanceSetEncoderCapacity(%d, %d)", id, percent),
+		func(w OverrideWriter) error { return w.SetVgpuEncoderCapacity(index, id, percent) })
 }

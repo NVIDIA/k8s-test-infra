@@ -374,3 +374,26 @@ func TestVgpuHeterogeneousMode_SetSeesInstancesStartedElsewhere(t *testing.T) {
 		"devices:\n  \"0\":\n    virtualization:\n      vgpu:\n        instances:\n          - type: \"NVIDIA A100-4C\"\n"), 0o600))
 	require.Equal(t, nvml.ERROR_IN_USE, d.SetVgpuHeterogeneousMode(nvml.VgpuHeterogeneousMode{Mode: uint32(nvml.FEATURE_ENABLED)}))
 }
+
+// A type is exclusive only for the mixes its host refuses: in heterogeneous
+// mode, each heterogeneous capability that is on lifts one exclusivity.
+func TestVgpuTypeCapabilities_FollowHeterogeneousMode(t *testing.T) {
+	t.Parallel()
+	exclusivity := func(t *testing.T, v *VirtualizationConfig) [2]bool {
+		t.Helper()
+		got, ret := newVgpuEngine(t, 1, v).VgpuType(474)
+		require.Equal(t, nvml.SUCCESS, ret)
+		return [2]bool{got.Capabilities[nvml.VGPU_CAP_EXCLUSIVE_TYPE], got.Capabilities[nvml.VGPU_CAP_EXCLUSIVE_SIZE]}
+	}
+	require.Equal(t, [2]bool{true, true}, exclusivity(t, placementHost(false)), "a homogeneous GPU runs one type")
+	require.Equal(t, [2]bool{false, false}, exclusivity(t, placementHost(true)))
+
+	sizesOff := placementHost(true)
+	sizesOff.VGPU.Capabilities = map[string]uint32{"heterogeneous_timeslice_sizes": 0}
+	require.Equal(t, [2]bool{false, true}, exclusivity(t, sizesOff))
+
+	pinned := placementHost(true)
+	on := true
+	pinned.VGPU.Types[0].Capabilities = &VGPUTypeCapabilities{ExclusiveType: &on}
+	require.Equal(t, [2]bool{true, false}, exclusivity(t, pinned), "the type's own setting wins")
+}

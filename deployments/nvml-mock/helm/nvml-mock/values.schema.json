@@ -162,7 +162,7 @@
             "hostVgpuMode": { "type": "string", "enum": ["sriov", "non_sriov"] },
             "types": {
               "type": "array",
-              "description": "Host only. vGPU types every GPU supports, in profile (snake_case) form: id, name, framebuffer_mib, max_instances, and optional class, max_instances_per_vm, license, num_display_heads, resolution, frame_rate_limit, gpu_instance_profile_id, device_id, subsystem_id, and placement_size with placements and homogeneous_placements for heterogeneous mode.",
+              "description": "Host only. vGPU types every GPU supports, in profile (snake_case) form: id, name, framebuffer_mib, max_instances, and optional class, max_instances_per_vm, license, num_display_heads, resolution, frame_rate_limit, gpu_instance_profile_id, device_id, subsystem_id, bar1_mib, fb_reservation_bytes, gsp_heap_bytes, capabilities, and placement_size with placements and homogeneous_placements for heterogeneous mode.",
               "items": { "type": "object" }
             },
             "instances": {
@@ -175,7 +175,18 @@
                 "properties": {
                   "type": { "type": "string" },
                   "count": { "type": "integer", "minimum": 1 },
-                  "placements": { "type": "array", "items": { "type": "integer", "minimum": 0 } }
+                  "placements": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+                  "utilization": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "sm": { "type": "integer", "minimum": 0, "maximum": 100 },
+                      "memory": { "type": "integer", "minimum": 0, "maximum": 100 },
+                      "encoder": { "type": "integer", "minimum": 0, "maximum": 100 },
+                      "decoder": { "type": "integer", "minimum": 0, "maximum": 100 }
+                    }
+                  },
+                  "accounting_mode": { "type": "string", "enum": ["enabled", "disabled"] }
                 }
               }
             },

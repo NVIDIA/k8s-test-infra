@@ -24,6 +24,20 @@ func TestVgpuStructLayouts_MatchGoNvml(t *testing.T) {
 		"nvmlGridLicensableFeatures_t no longer matches go-nvml — ABI drift")
 	require.Equal(t, unsafe.Sizeof(nvml.FBCStats{}), fbcStatsSizeForTest(),
 		"nvmlFBCStats_t no longer matches go-nvml — ABI drift")
+	require.Equal(t, unsafe.Sizeof(nvml.VgpuInstanceUtilizationSample{}), vgpuInstanceUtilizationSampleSizeForTest(),
+		"nvmlVgpuInstanceUtilizationSample_t no longer matches go-nvml — ABI drift")
+	require.Equal(t, unsafe.Sizeof(nvml.VgpuInstanceUtilizationInfo_v1{}), vgpuInstanceUtilizationInfoSizeForTest(),
+		"nvmlVgpuInstanceUtilizationInfo_v1_t no longer matches go-nvml — ABI drift")
+	require.Equal(t, unsafe.Sizeof(nvml.VgpuInstancesUtilizationInfo_v1{}), vgpuInstancesUtilizationInfoSizeForTest(),
+		"nvmlVgpuInstancesUtilizationInfo_t no longer matches go-nvml — ABI drift")
+	require.Equal(t, unsafe.Sizeof(nvml.VgpuProcessUtilizationSample{}), vgpuProcessUtilizationSampleSizeForTest(),
+		"nvmlVgpuProcessUtilizationSample_t no longer matches go-nvml — ABI drift")
+	require.Equal(t, unsafe.Sizeof(nvml.VgpuProcessUtilizationInfo_v1{}), vgpuProcessUtilizationInfoSizeForTest(),
+		"nvmlVgpuProcessUtilizationInfo_v1_t no longer matches go-nvml — ABI drift")
+	require.Equal(t, unsafe.Sizeof(nvml.VgpuProcessesUtilizationInfo_v1{}), vgpuProcessesUtilizationInfoSizeForTest(),
+		"nvmlVgpuProcessesUtilizationInfo_t no longer matches go-nvml — ABI drift")
+	require.Equal(t, unsafe.Sizeof(nvml.VgpuTypeBar1Info_v1{}), vgpuTypeBar1InfoSizeForTest(),
+		"nvmlVgpuTypeBar1Info_t no longer matches go-nvml — ABI drift")
 }
 
 // The scheduler exports write through each struct's go-nvml twin, so its size

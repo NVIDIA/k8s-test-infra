@@ -1383,15 +1383,92 @@ _Static_assert(sizeof(nvmlUnitFanSpeeds_t) == 196,
                "nvmlUnitFanSpeeds_t must stay 196 bytes (24 fans plus count) to match the go-nvml ABI");
 typedef struct nvmlUnitInfo_st                              nvmlUnitInfo_t;
 typedef struct nvmlVgpuCreatablePlacementInfo_st            nvmlVgpuCreatablePlacementInfo_t;
-typedef struct nvmlVgpuInstanceUtilizationSample_st         nvmlVgpuInstanceUtilizationSample_t;
-typedef struct nvmlVgpuInstancesUtilizationInfo_st          nvmlVgpuInstancesUtilizationInfo_t;
+/* vGPU utilization and BAR1 — full definitions so the vGPU exports
+ * (see bridge/vgpu.go) can fill the caller's buffers. Layouts match the
+ * upstream NVML public header; sizes are pinned against go-nvml by
+ * TestVgpuStructLayouts_MatchGoNvml. */
+typedef struct nvmlVgpuInstanceUtilizationSample_st
+{
+    nvmlVgpuInstance_t vgpuInstance;
+    unsigned long long timeStamp;
+    nvmlValue_t        smUtil;
+    nvmlValue_t        memUtil;
+    nvmlValue_t        encUtil;
+    nvmlValue_t        decUtil;
+} nvmlVgpuInstanceUtilizationSample_t;
+typedef struct
+{
+    unsigned long long timeStamp;
+    nvmlVgpuInstance_t vgpuInstance;
+    nvmlValue_t        smUtil;
+    nvmlValue_t        memUtil;
+    nvmlValue_t        encUtil;
+    nvmlValue_t        decUtil;
+    nvmlValue_t        jpgUtil;
+    nvmlValue_t        ofaUtil;
+} nvmlVgpuInstanceUtilizationInfo_v1_t;
+typedef struct nvmlVgpuInstancesUtilizationInfo_st
+{
+    unsigned int                          version;
+    nvmlValueType_t                       sampleValType;
+    unsigned int                          vgpuInstanceCount;
+    unsigned long long                    lastSeenTimeStamp;
+    nvmlVgpuInstanceUtilizationInfo_v1_t *vgpuUtilArray;
+} nvmlVgpuInstancesUtilizationInfo_t;
+_Static_assert(sizeof(nvmlVgpuInstanceUtilizationSample_t) == 48,
+               "nvmlVgpuInstanceUtilizationSample_t must stay 48 bytes to match the go-nvml ABI");
+_Static_assert(sizeof(nvmlVgpuInstanceUtilizationInfo_v1_t) == 64,
+               "nvmlVgpuInstanceUtilizationInfo_v1_t must stay 64 bytes to match the go-nvml ABI");
+_Static_assert(sizeof(nvmlVgpuInstancesUtilizationInfo_t) == 32,
+               "nvmlVgpuInstancesUtilizationInfo_t must stay 32 bytes to match the go-nvml ABI");
 typedef struct nvmlVgpuMetadata_st                          nvmlVgpuMetadata_t;
 typedef struct nvmlVgpuPgpuCompatibility_st                 nvmlVgpuPgpuCompatibility_t;
 typedef struct nvmlVgpuPgpuMetadata_st                      nvmlVgpuPgpuMetadata_t;
-typedef struct nvmlVgpuProcessUtilizationSample_st          nvmlVgpuProcessUtilizationSample_t;
-typedef struct nvmlVgpuProcessesUtilizationInfo_st          nvmlVgpuProcessesUtilizationInfo_t;
+typedef struct nvmlVgpuProcessUtilizationSample_st
+{
+    nvmlVgpuInstance_t vgpuInstance;
+    unsigned int       pid;
+    char               processName[64];
+    unsigned long long timeStamp;
+    unsigned int       smUtil;
+    unsigned int       memUtil;
+    unsigned int       encUtil;
+    unsigned int       decUtil;
+} nvmlVgpuProcessUtilizationSample_t;
+typedef struct
+{
+    char               processName[64];
+    unsigned long long timeStamp;
+    nvmlVgpuInstance_t vgpuInstance;
+    unsigned int       pid;
+    unsigned int       smUtil;
+    unsigned int       memUtil;
+    unsigned int       encUtil;
+    unsigned int       decUtil;
+    unsigned int       jpgUtil;
+    unsigned int       ofaUtil;
+} nvmlVgpuProcessUtilizationInfo_v1_t;
+typedef struct nvmlVgpuProcessesUtilizationInfo_st
+{
+    unsigned int                         version;
+    unsigned int                         vgpuProcessCount;
+    unsigned long long                   lastSeenTimeStamp;
+    nvmlVgpuProcessUtilizationInfo_v1_t *vgpuProcUtilArray;
+} nvmlVgpuProcessesUtilizationInfo_t;
+_Static_assert(sizeof(nvmlVgpuProcessUtilizationSample_t) == 96,
+               "nvmlVgpuProcessUtilizationSample_t must stay 96 bytes to match the go-nvml ABI");
+_Static_assert(sizeof(nvmlVgpuProcessUtilizationInfo_v1_t) == 104,
+               "nvmlVgpuProcessUtilizationInfo_v1_t must stay 104 bytes to match the go-nvml ABI");
+_Static_assert(sizeof(nvmlVgpuProcessesUtilizationInfo_t) == 24,
+               "nvmlVgpuProcessesUtilizationInfo_t must stay 24 bytes to match the go-nvml ABI");
 typedef struct nvmlVgpuRuntimeState_st                      nvmlVgpuRuntimeState_t;
-typedef struct nvmlVgpuTypeBar1Info_st                      nvmlVgpuTypeBar1Info_t;
+typedef struct nvmlVgpuTypeBar1Info_st
+{
+    unsigned int       version;
+    unsigned long long bar1Size;
+} nvmlVgpuTypeBar1Info_t;
+_Static_assert(sizeof(nvmlVgpuTypeBar1Info_t) == 16,
+               "nvmlVgpuTypeBar1Info_t must stay 16 bytes to match the go-nvml ABI");
 typedef struct nvmlVgpuTypeIdInfo_st                        nvmlVgpuTypeIdInfo_t;
 typedef struct nvmlVgpuTypeMaxInstance_st                    nvmlVgpuTypeMaxInstance_t;
 typedef struct nvmlVgpuVersion_st                           nvmlVgpuVersion_t;

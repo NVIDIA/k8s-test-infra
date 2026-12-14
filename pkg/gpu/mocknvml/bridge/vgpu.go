@@ -23,14 +23,13 @@ import (
 // instances are plain IDs, resolved through the engine rather than the handle
 // table.
 //
-// Placements, heterogeneous mode and the device vGPU capabilities are in
-// vgpu_placement.go. Left to the generated stubs on purpose, rendering N/A in
-// nvidia-smi: mdev UUID, accounting PIDs, utilization, BAR1 and the type's
-// capability queries, and GpuPciId — the guest-side PCI address only
-// a running guest driver reports. GridLicensableFeatures _v2 and _v3 have
-// layouts of their own and no current caller; the unversioned revision is
-// answered, since a generated stub would hide the guest's license from a
-// caller built against an old header.
+// Monitoring and instance detail live in vgpu_monitoring.go, the scheduler in
+// vgpu_scheduler.go, and placements, heterogeneous mode and the device vGPU
+// capabilities in vgpu_placement.go. MIG-backed vGPU is left to the generated
+// stubs on purpose, rendering N/A in nvidia-smi. GridLicensableFeatures _v2
+// and _v3 have layouts of their own and no current caller; the unversioned
+// revision is answered, since a generated stub would hide the guest's license
+// from a caller built against an old header.
 
 func lookupVgpuDevice(device C.nvmlDevice_t) (*engine.ConfigurableDevice, C.nvmlReturn_t) {
 	dev := engine.GetEngine().LookupConfigurableDevice(unsafe.Pointer(device.handle))
@@ -459,8 +458,8 @@ func nvmlVgpuInstanceGetEccMode(vgpuInstance C.nvmlVgpuInstance_t, eccMode *C.nv
 	return C.NVML_SUCCESS
 }
 
-// No process runs in a simulated guest, so the instance's accounting is off
-// and its framebuffer, encoder and FBC counters are idle.
+// No process runs in a simulated guest, so the instance's framebuffer,
+// encoder and FBC counters are idle whatever its accounting mode.
 //
 //export nvmlVgpuInstanceGetAccountingMode
 func nvmlVgpuInstanceGetAccountingMode(vgpuInstance C.nvmlVgpuInstance_t, mode *C.nvmlEnableState_t) C.nvmlReturn_t {
@@ -470,10 +469,11 @@ func nvmlVgpuInstanceGetAccountingMode(vgpuInstance C.nvmlVgpuInstance_t, mode *
 	if mode == nil {
 		return C.NVML_ERROR_INVALID_ARGUMENT
 	}
-	if _, ret := lookupVgpuInstance(vgpuInstance); ret != C.NVML_SUCCESS {
+	inst, ret := lookupVgpuInstance(vgpuInstance)
+	if ret != C.NVML_SUCCESS {
 		return ret
 	}
-	*mode = C.nvmlEnableState_t(nvml.FEATURE_DISABLED)
+	*mode = C.nvmlEnableState_t(inst.AccountingMode())
 	return C.NVML_SUCCESS
 }
 

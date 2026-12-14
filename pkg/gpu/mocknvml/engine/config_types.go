@@ -1041,6 +1041,14 @@ type VGPUConfig struct {
 	// keyed by the capability's name without its NVML_DEVICE_VGPU_CAP_
 	// prefix, in lower case. An omitted one takes the driver's.
 	Capabilities map[string]uint32 `json:"capabilities,omitempty"`
+	// Hypervisor names the host's hypervisor. Empty is KVM, the only one
+	// that reports an instance's mdev UUID.
+	Hypervisor string `json:"hypervisor,omitempty"`
+	// EncoderCapacity holds the encoder capacity, in percent, of the
+	// instances whose ID keys it; an instance absent from it has the full
+	// 100. It is a map so nvmlVgpuInstanceSetEncoderCapacity can record one
+	// instance in the override document, whose merge replaces lists whole.
+	EncoderCapacity map[string]uint32 `json:"encoder_capacity,omitempty"`
 }
 
 // VGPUSchedulerConfig is the vGPU scheduler of a host GPU: how its running
@@ -1113,6 +1121,22 @@ type VGPUTypeConfig struct {
 	// this type, which can pack more of them than Placements allows side by
 	// side. Omitted, they are the densest packing of Placements.
 	HomogeneousPlacements []uint32 `json:"homogeneous_placements,omitempty"`
+	// BAR1MiB is the BAR1 aperture the type gives its guest; zero takes
+	// the default.
+	BAR1MiB            uint64                `json:"bar1_mib,omitzero"`
+	FBReservationBytes uint64                `json:"fb_reservation_bytes,omitzero"`
+	GSPHeapBytes       uint64                `json:"gsp_heap_bytes,omitzero"`
+	Capabilities       *VGPUTypeCapabilities `json:"capabilities,omitempty"`
+}
+
+// VGPUTypeCapabilities are the nvmlVgpuCapability_t answers for a type. A
+// field left unset takes its default.
+type VGPUTypeCapabilities struct {
+	NVLinkP2P          *bool `json:"nvlink_p2p,omitempty"`
+	GPUDirect          *bool `json:"gpudirect,omitempty"`
+	MultiVGPUExclusive *bool `json:"multi_vgpu_exclusive,omitempty"`
+	ExclusiveType      *bool `json:"exclusive_type,omitempty"`
+	ExclusiveSize      *bool `json:"exclusive_size,omitempty"`
 }
 
 // VGPUResolution is a vGPU type's maximum display resolution.
@@ -1130,6 +1154,19 @@ type VGPUInstanceConfig struct {
 	// of their type. Heterogeneous mode only; an instance without one takes
 	// the first placement still free.
 	Placements []uint32 `json:"placements,omitempty"`
+	// Utilization is what each of the entry's instances reports as busy; an
+	// instance with no guest load is idle.
+	Utilization *VGPUUtilizationConfig `json:"utilization,omitempty"`
+	// AccountingMode is "enabled" or "disabled", the default.
+	AccountingMode string `json:"accounting_mode,omitempty"`
+}
+
+// VGPUUtilizationConfig is a vGPU instance's utilization, in percent.
+type VGPUUtilizationConfig struct {
+	SM      uint32 `json:"sm,omitzero"`
+	Memory  uint32 `json:"memory,omitzero"`
+	Encoder uint32 `json:"encoder,omitzero"`
+	Decoder uint32 `json:"decoder,omitzero"`
 }
 
 // VGPUGuestConfig is what a VM learns about its host from the vGPU: the host

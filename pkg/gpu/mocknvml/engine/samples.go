@@ -93,7 +93,7 @@ func (d *ConfigurableDevice) wholeGPUUtilization(samplingType nvml.SamplingType)
 // ones newer than lastSeen. Timestamps are microseconds since the epoch.
 func sampleWindow(now time.Time, lastSeen uint64, value uint32) []nvml.Sample {
 	step := uint64(sampleInterval.Microseconds())
-	oldest := uint64(now.UnixMicro())/step*step - (sampleBufferLen-1)*step
+	oldest := latestSampleTime(now) - (sampleBufferLen-1)*step
 	samples := make([]nvml.Sample, 0, sampleBufferLen)
 	for i := range uint64(sampleBufferLen) {
 		if ts := oldest + i*step; ts > lastSeen {
@@ -103,4 +103,11 @@ func sampleWindow(now time.Time, lastSeen uint64, value uint32) []nvml.Sample {
 		}
 	}
 	return samples
+}
+
+// latestSampleTime is the newest grid point at or before now, in microseconds
+// since the epoch.
+func latestSampleTime(now time.Time) uint64 {
+	step := uint64(sampleInterval.Microseconds())
+	return uint64(now.UnixMicro()) / step * step
 }

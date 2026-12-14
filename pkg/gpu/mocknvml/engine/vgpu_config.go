@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"math/bits"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
@@ -36,7 +38,14 @@ const (
 	// gridLicenseProductMaxLength leaves room for the NUL in the 128-byte
 	// productName field of nvmlGridLicensableFeature_t.
 	gridLicenseProductMaxLength = 127
+
+	// maxVgpuPercent bounds a utilization or an encoder capacity.
+	maxVgpuPercent = 100
 )
+
+// vgpuHypervisors are the hypervisors a host can name. Only KVM has mediated
+// devices; the rest exist so a profile can make the mdev UUID unsupported.
+var vgpuHypervisors = []string{VgpuHypervisorKVM, "vmware", "citrix", "hyperv"}
 
 // Guest returns the guest block when the GPU is a vGPU guest, and nil
 // otherwise — including for mode vgpu with no block, which reports the mode
@@ -77,10 +86,13 @@ func validateVGPUConfig(config *YAMLConfig) error {
 	if err != nil {
 		return fmt.Errorf("device_defaults.virtualization.%w", err)
 	}
-	if v.Mode == VirtualizationModeHostVGPU {
-		return validateNoMIGOnVGPUHost(config)
+	if v.Mode != VirtualizationModeHostVGPU {
+		return nil
 	}
-	return nil
+	if err := validateVGPUEncoderCapacityTargets(v.VGPU); err != nil {
+		return fmt.Errorf("device_defaults.virtualization.%w", err)
+	}
+	return validateNoMIGOnVGPUHost(config)
 }
 
 // ErrMIGOnVGPUHost is why a host cannot run MIG: with MIG on, a real host runs
@@ -121,7 +133,7 @@ func validateVGPUHost(v *VirtualizationConfig, boardMiB uint64) error {
 	if err := validateVGPUTypesFitBoard(v.VGPU.Types, boardMiB); err != nil {
 		return err
 	}
-	if err := validateVGPUCapabilities(v.VGPU); err != nil {
+	if err := validateVGPUHostState(v.VGPU); err != nil {
 		return err
 	}
 	if err := validateVGPUHostInstances(v.VGPU, types, boardMiB); err != nil {
@@ -222,6 +234,59 @@ func validateVGPUSchedulerRange(r *VGPUSchedulerRange) error {
 	return nil
 }
 
+// validateVGPUHostState checks the host-wide fields that are not part of the
+// type or instance lists.
+func validateVGPUHostState(v *VGPUConfig) error {
+	if h := v.Hypervisor; h != "" && !slices.Contains(vgpuHypervisors, h) {
+		return fmt.Errorf("vgpu.hypervisor: %q is not one of %s", h, strings.Join(vgpuHypervisors, ", "))
+	}
+	for id, pct := range v.EncoderCapacity {
+		if _, ok := parseVgpuInstanceID(id); !ok {
+			return fmt.Errorf("vgpu.encoder_capacity: key %q is not a vGPU instance ID", id)
+		}
+		if pct > maxVgpuPercent {
+			return fmt.Errorf("vgpu.encoder_capacity[%s]: %d is above %d", id, pct, maxVgpuPercent)
+		}
+	}
+	return validateVGPUCapabilities(v)
+}
+
+// parseVgpuInstanceID accepts only the form vgpuInstanceID writes, so a key
+// that could never match an instance is not mistaken for one.
+func parseVgpuInstanceID(key string) (uint32, bool) {
+	id, err := strconv.ParseUint(key, 10, 32)
+	if err != nil || strconv.FormatUint(id, 10) != key ||
+		id < vgpuInstanceIDStride || id%vgpuInstanceIDStride == 0 {
+		return 0, false
+	}
+	return uint32(id), true
+}
+
+// validateVGPUEncoderCapacityTargets refuses a key naming a slot no GPU runs:
+// every GPU runs the declared instances, in slots 1 to running. The GPU the
+// key names is not checked, because the node agent sets the GPU count at
+// runtime; a key for a GPU the node does not run matches nothing.
+func validateVGPUEncoderCapacityTargets(v *VGPUConfig) error {
+	running := vgpuRunningCount(v.Instances)
+	for key := range v.EncoderCapacity {
+		id, _ := parseVgpuInstanceID(key) // the host-state check refused any other key
+		if slot := vgpuInstanceSlot(id); slot >= running {
+			return fmt.Errorf("vgpu.encoder_capacity: key %s names no running instance; GPU %d runs %d", key, vgpuInstanceGPU(id), running)
+		}
+	}
+	return nil
+}
+
+// vgpuRunningCount is how many instances each GPU runs: an entry without a
+// count is one instance.
+func vgpuRunningCount(instances []VGPUInstanceConfig) int {
+	n := 0
+	for _, inst := range instances {
+		n += max(inst.Count, 1)
+	}
+	return n
+}
+
 func validateVGPUTypes(types []VGPUTypeConfig) (map[string]VGPUTypeConfig, error) {
 	byName := make(map[string]VGPUTypeConfig, len(types))
 	ids := make(map[uint32]bool, len(types))
@@ -281,8 +346,8 @@ func validateVGPUInstances(instances []VGPUInstanceConfig, types map[string]VGPU
 		if !ok {
 			return fmt.Errorf("vgpu.instances[%d].type: %q is not a declared vGPU type", i, inst.Type)
 		}
-		if inst.Count < 0 {
-			return fmt.Errorf("vgpu.instances[%d].count: %d is negative", i, inst.Count)
+		if err := validateVGPUInstanceEntry(inst); err != nil {
+			return fmt.Errorf("vgpu.instances[%d].%w", i, err)
 		}
 		if first == "" {
 			first, declared = inst.Type, t
@@ -294,6 +359,32 @@ func validateVGPUInstances(instances []VGPUInstanceConfig, types map[string]VGPU
 		count += uint64(max(inst.Count, 1))
 		if count > uint64(declared.MaxInstances) {
 			return fmt.Errorf("vgpu.instances: %d instances of %q exceed its max_instances %d", count, first, declared.MaxInstances)
+		}
+	}
+	return nil
+}
+
+// validateVGPUInstanceEntry checks one instance entry's own fields; its
+// error is relative to the entry.
+func validateVGPUInstanceEntry(inst VGPUInstanceConfig) error {
+	if inst.Count < 0 {
+		return fmt.Errorf("count: %d is negative", inst.Count)
+	}
+	switch inst.AccountingMode {
+	case "", "enabled", "disabled":
+	default:
+		return fmt.Errorf("accounting_mode: %q is not one of enabled, disabled", inst.AccountingMode)
+	}
+	u := inst.Utilization
+	if u == nil {
+		return nil
+	}
+	for _, f := range []struct {
+		name  string
+		value uint32
+	}{{"sm", u.SM}, {"memory", u.Memory}, {"encoder", u.Encoder}, {"decoder", u.Decoder}} {
+		if f.value > maxVgpuPercent {
+			return fmt.Errorf("utilization.%s: %d is above %d", f.name, f.value, maxVgpuPercent)
 		}
 	}
 	return nil
@@ -313,6 +404,8 @@ func validateVGPUGuest(v *VGPUConfig) error {
 		{"scheduler", v.Scheduler != nil},
 		{"heterogeneous_mode", v.HeterogeneousMode},
 		{"capabilities", len(v.Capabilities) > 0},
+		{"hypervisor", v.Hypervisor != ""},
+		{"encoder_capacity", len(v.EncoderCapacity) > 0},
 	} {
 		if f.set {
 			return fmt.Errorf("vgpu.%s: only valid under mode host_vgpu", f.name)

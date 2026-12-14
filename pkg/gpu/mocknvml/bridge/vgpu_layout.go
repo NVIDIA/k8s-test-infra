@@ -210,3 +210,31 @@ func vgpuSetCapabilityForTest(handle unsafe.Pointer, capability uint32, state nv
 func placementListVersionForTest() uint32     { return placementListVersion() }
 func heterogeneousModeVersionForTest() uint32 { return heterogeneousModeVersion() }
 func placementIDVersionForTest() uint32       { return placementIDVersion() }
+
+func vgpuInstanceUtilizationSampleSizeForTest() uintptr {
+	return unsafe.Sizeof(C.nvmlVgpuInstanceUtilizationSample_t{})
+}
+
+func vgpuInstanceUtilizationInfoSizeForTest() uintptr {
+	return unsafe.Sizeof(C.nvmlVgpuInstanceUtilizationInfo_v1_t{})
+}
+
+func vgpuInstancesUtilizationInfoSizeForTest() uintptr {
+	return unsafe.Sizeof(C.nvmlVgpuInstancesUtilizationInfo_t{})
+}
+
+func vgpuProcessUtilizationSampleSizeForTest() uintptr {
+	return unsafe.Sizeof(C.nvmlVgpuProcessUtilizationSample_t{})
+}
+
+func vgpuProcessUtilizationInfoSizeForTest() uintptr {
+	return unsafe.Sizeof(C.nvmlVgpuProcessUtilizationInfo_v1_t{})
+}
+
+func vgpuProcessesUtilizationInfoSizeForTest() uintptr {
+	return unsafe.Sizeof(C.nvmlVgpuProcessesUtilizationInfo_t{})
+}
+
+func vgpuTypeBar1InfoSizeForTest() uintptr {
+	return unsafe.Sizeof(C.nvmlVgpuTypeBar1Info_t{})
+}

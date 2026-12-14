@@ -153,6 +153,12 @@ func (overrideWriter) SetMemoryLimit(index int, namespace string, limit *engine.
 	return mockctl.SetMemoryLimit(engine.ConfigOverridePath(), index, namespace, limit)
 }
 
+// SetVgpuEncoderCapacity records the capacity
+// nvmlVgpuInstanceSetEncoderCapacity applied.
+func (overrideWriter) SetVgpuEncoderCapacity(index int, instanceID, percent uint32) error {
+	return mockctl.SetVgpuEncoderCapacity(engine.ConfigOverridePath(), index, instanceID, percent)
+}
+
 // ClearAccountingPids records the clear nvmlDeviceClearAccountingPids applied.
 func (overrideWriter) ClearAccountingPids(index int) error {
 	return mockctl.ClearAccountingPids(engine.ConfigOverridePath(), index)
