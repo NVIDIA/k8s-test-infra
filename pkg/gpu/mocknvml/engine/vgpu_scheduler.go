@@ -60,6 +60,11 @@ var ErrNotVgpuHost = errors.New("the GPU is not a vGPU host")
 // NOT_SUPPORTED, which is what the header documents.
 var ErrVgpuInstancesRunning = errors.New("vGPU instances are running on the GPU")
 
+// ErrVgpuSchedulerUnsupported is why a writer refuses a scheduler state the
+// GPU's capabilities do not allow. recordSetterWrite answers it as
+// INVALID_ARGUMENT, the answer the setter gives when it can tell up front.
+var ErrVgpuSchedulerUnsupported = errors.New("the vGPU scheduler state is outside the GPU's capabilities")
+
 // vgpuSchedulerPolicies maps the config name of each policy to its NVML value,
 // in the order the capabilities report them by default.
 var vgpuSchedulerPolicies = []struct {
@@ -215,7 +220,8 @@ func (d *ConfigurableDevice) GetVgpuSchedulerCapabilities() (nvml.VgpuSchedulerC
 	return caps, ret
 }
 
-// GetVgpuSchedulerState overrides the embedded mock.
+// GetVgpuSchedulerState reports ARR enabled under every policy, because a
+// current host cannot disable it.
 func (d *ConfigurableDevice) GetVgpuSchedulerState() (nvml.VgpuSchedulerGetState, nvml.Return) {
 	_, s, ret := d.vgpuScheduler()
 	if ret != nvml.SUCCESS {
@@ -274,7 +280,8 @@ func (d *ConfigurableDevice) GetVgpuSchedulerLog() (nvml.VgpuSchedulerLog, nvml.
 	return out, nvml.SUCCESS
 }
 
-// GetVgpuSchedulerLog_v2 overrides the embedded mock.
+// GetVgpuSchedulerLog_v2 is the log of the engine the caller names. Only the
+// graphics engine keeps one, so a video encoder's is empty.
 func (d *ConfigurableDevice) GetVgpuSchedulerLog_v2(info nvml.VgpuSchedulerLogInfo_v2) (nvml.VgpuSchedulerLogInfo_v2, nvml.Return) {
 	_, s, ret := d.vgpuScheduler()
 	if ret != nvml.SUCCESS {
@@ -423,18 +430,31 @@ func (d *ConfigurableDevice) setVgpuScheduler(op string, policy, avgFactor, freq
 }
 
 // VgpuSchedulerSettable reports why the scheduler of a GPU with this config
-// cannot change, or nil when it can. A writer judges it under its lock from
-// the config the document resolves to, since another process may have turned
-// MIG on or started instances since the caller last looked.
-func (c *DeviceConfig) VgpuSchedulerSettable() error {
+// cannot change to policy, avgFactor and frequencyHz, or nil when it can. A
+// writer judges it under its lock from the config the document resolves to,
+// since another process may have turned MIG on, started instances or
+// narrowed the capabilities since the caller last looked.
+func (c *DeviceConfig) VgpuSchedulerSettable(policy string, avgFactor, frequencyHz uint32) error {
 	if !c.IsVgpuHost() {
 		return ErrNotVgpuHost
 	}
 	if c.MIGEnabled() {
 		return ErrMIGOnVGPUHost
 	}
-	if len(c.Virtualization.VGPU.Instances) > 0 {
+	vgpu := c.Virtualization.VGPU
+	if len(vgpu.Instances) > 0 {
 		return ErrVgpuInstancesRunning
+	}
+	var capsCfg *VGPUSchedulerCapabilitiesConfig
+	if vgpu.Scheduler != nil {
+		capsCfg = vgpu.Scheduler.Capabilities
+	}
+	caps := vgpuSchedulerCapabilities(capsCfg)
+	if !supportsVgpuSchedulerPolicy(caps, vgpuSchedulerPolicyValue(policy)) {
+		return fmt.Errorf("%w: policy %q", ErrVgpuSchedulerUnsupported, policy)
+	}
+	if err := checkVgpuSchedulerParams(caps, avgFactor, frequencyHz); err != nil {
+		return fmt.Errorf("%w: %w", ErrVgpuSchedulerUnsupported, err)
 	}
 	return nil
 }

@@ -295,15 +295,16 @@ func SetVirtualizationMode(path string, index int, mode string, base *engine.Dev
 
 // SetVgpuSchedulerState persists the vGPU scheduler
 // nvmlDeviceSetVgpuSchedulerState set. It refuses, under the lock, a GPU that
-// the document has since made a non-host, put in MIG mode or started instances
-// on; the errors are DeviceConfig.VgpuSchedulerSettable's.
+// the document has since made a non-host, put in MIG mode, started instances
+// on or whose capabilities it has narrowed to exclude the state; the errors
+// are DeviceConfig.VgpuSchedulerSettable's.
 func SetVgpuSchedulerState(path string, index int, policy string, avgFactor, frequencyHz uint32, base *engine.DeviceConfig) error {
 	return mutateDevice(path, func(d *Doc) error {
 		dev, err := d.resolveDevice(index, base)
 		if err != nil {
 			return err
 		}
-		if err := dev.VgpuSchedulerSettable(); err != nil {
+		if err := dev.VgpuSchedulerSettable(policy, avgFactor, frequencyHz); err != nil {
 			return err
 		}
 		d.SetFields(Target{Index: index}, map[string]any{

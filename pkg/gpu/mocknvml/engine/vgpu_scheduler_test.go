@@ -355,6 +355,36 @@ func TestVgpuScheduler_SetRefusedWhenAnotherProcessStartedInstances(t *testing.T
 	require.NotContains(t, string(data), "scheduler")
 }
 
+// Another process can narrow the capabilities after this one last read the
+// document. The write judges the state against the capabilities the document
+// holds under its lock, so it refuses rather than record a policy the GPU no
+// longer offers.
+func TestVgpuScheduler_SetRefusedWhenAnotherProcessNarrowedCapabilities(t *testing.T) {
+	persistSetterWrites(t)
+	d := newTestDeviceWithConfig(t, &DeviceConfig{Virtualization: idleVgpuHost()})
+	caps, ret := d.GetVgpuSchedulerCapabilities()
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Contains(t, caps.SupportedSchedulers, uint32(nvml.VGPU_SCHEDULER_POLICY_FIXED_SHARE),
+		"this process caches the default capabilities")
+
+	path := configOverrides.pathFn()
+	doc := "devices:\n  \"0\":\n    virtualization:\n      vgpu:\n        scheduler:\n" +
+		"          capabilities:\n            policies: [best_effort, equal_share]\n" +
+		"            frequency_hz: {min: 100, max: 200}\n"
+	require.NoError(t, os.WriteFile(path, []byte(doc), 0o600))
+
+	for name, state := range map[string]nvml.VgpuSchedulerState_v2{
+		"dropped policy":         {SchedulerPolicy: nvml.VGPU_SCHEDULER_POLICY_FIXED_SHARE},
+		"frequency out of range": {SchedulerPolicy: nvml.VGPU_SCHEDULER_POLICY_EQUAL_SHARE, Frequency: 900},
+	} {
+		state.EngineId = nvml.VGPU_SCHEDULER_ENGINE_TYPE_GRAPHICS
+		require.Equal(t, nvml.ERROR_INVALID_ARGUMENT, d.SetVgpuSchedulerState_v2(&state), name)
+	}
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "policy:", "a refused write records nothing")
+}
+
 func TestVgpuScheduler_SetTicksFailureInjection(t *testing.T) {
 	t.Parallel()
 	e := newVgpuEngineWithFailure(t, 1, idleVgpuHost(),
