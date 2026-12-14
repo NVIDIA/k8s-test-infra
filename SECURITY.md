@@ -101,6 +101,13 @@ the container runtime, to `/usr/bin`, `/usr/local/nvml-mock`,
 socket, to `/run/nvml-mock/lldpd`. `/sys`, the
 pod-resources socket and the host's root filesystem are mounted read-only.
 
+On GPU-only and NIC profiles, the [DRA GPU discovery rule](docs/components/nri-plugin.md#dra-gpu-discovery)
+allows the runtime to merge PCI entries from `/var/lib/nvml-mock/sys-layer`
+into the GPU plugin's own `/sys/devices` and `/sys/bus/pci/devices`. It uses
+read-only, `nosuid`, `nodev`, `noexec` overlays and private recursive binds of
+host device directories outside simulated roots. Submounts retain their own
+options. No procfs hook runs for this rule.
+
 On nodes whose profile declares NIC slots, with the `NodeNetworkSurfaces`
 feature gate on, the NRI plugin has the container runtime run the
 `mokka-procfs-hook` binary, as root, while it sets up a selected container:

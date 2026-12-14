@@ -199,8 +199,7 @@ var _ = Describe("GPU and nearest NIC in one DRA claim", Label("gpu-nic"), Order
 
 				// dranet publishes each simulated function with its NUMA node
 				// and pcieRoot, and on Ethernet its port's name and MAC; the GPU
-				// driver publishes the GPUs' NUMA nodes through the sysfs-root
-				// override (local/dra/dra-driver.sysfs-root.values.yaml).
+				// driver reads PCI topology through its own /sys.
 				Eventually(func(g Gomega) {
 					devs := readSliceDevices(ctx, h)
 					nics = claimableNICs(devs, node.Name, addrs)

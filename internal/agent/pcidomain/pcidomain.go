@@ -3,8 +3,8 @@
 
 // Package pcidomain moves the PCI domains a profile declares off the ones the
 // host already uses. A profile declares the PCI addresses of the hardware it
-// was captured from, and most hosts use domain 0000 too. A node with NIC
-// slots shows its simulated functions to workloads in one /sys with the
+// was captured from, and most hosts use domain 0000 too. A node serving a merged
+// /sys shows its simulated functions to workloads alongside the
 // host's, where two pci0000:00 roots would merge and a simulated function
 // would hide a host function on the same address. Such a node renders each
 // declared domain the host uses as a free one instead, keeping bus, device

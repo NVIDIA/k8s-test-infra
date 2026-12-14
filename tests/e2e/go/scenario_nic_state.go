@@ -169,7 +169,7 @@ type componentProbe struct {
 // move /readyz reports, the agent's pod has an Event for it, no rendered
 // function is left in it, and every NIC function the deployed document
 // resolves is rendered at its moved address.
-func requirePCIDomainsMoved(ctx context.Context, h *harness.Harness, pod kube.PodRef) {
+func requirePCIDomainsMoved(ctx context.Context, h *harness.Harness, pod kube.PodRef, nri bool) {
 	GinkgoHelper()
 	node, err := h.Kube.PodNode(ctx, pod.Namespace, pod.Pod)
 	Expect(err).NotTo(HaveOccurred())
@@ -183,15 +183,19 @@ func requirePCIDomainsMoved(ctx context.Context, h *harness.Harness, pod kube.Po
 	Expect(json.Unmarshal(raw, &component)).To(Succeed())
 	Expect(component.OK).To(BeTrue(), "%s degraded on %s: %s", agent.PCIDomainsComponent, agentPod, component.Reason)
 
-	switch {
-	case !config.NodeNetworkSurfaces():
-		Expect(component.Reason).To(Equal("off: "+pcidomain.OffGate), agentPod)
-		return
-	case !declaration.DeclaresSlots(deployedDocument(ctx, h)):
-		Expect(component.Reason).To(Equal("off: "+pcidomain.OffNoSlots), agentPod)
-		return
+	// NRI serves the GPU plugin's PCI tree even without network simulation.
+	if !nri {
+		if !config.NodeNetworkSurfaces() {
+			Expect(component.Reason).To(Equal("off: "+pcidomain.OffGate), agentPod)
+			return
+		}
+		if !declaration.DeclaresSlots(deployedDocument(ctx, h)) {
+			Expect(component.Reason).To(Equal("off: "+pcidomain.OffNoSlots), agentPod)
+			return
+		}
 	}
 
+	Expect(component.Reason).NotTo(HavePrefix("off:"), agentPod)
 	record := pciDomainRecord(ctx, h, pod)
 	moved := pcidomain.MapOf(agent.PCIDomainState{Remaps: record.Remaps})
 	AddReportEntry("PCI domains moved on "+node, record.Remaps)

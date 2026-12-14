@@ -43,11 +43,12 @@ that were selected. None of them brings another along.
 | Pod annotated `nvml-mock.nvidia.com/infiniband: "true"` | The overlay with the mock InfiniBand tools active |
 | Pod annotated `nvml-mock.nvidia.com/imex-channels: "true"` | The mock IMEX channel nodes, and nothing else |
 | Mounts the node's `/sys` through a `hostPath` and is labeled `nvml-mock.nvidia.com/host-sys: "true"` or matches `nri.hostSys.podSelectors`, on a node whose profile declares NIC slots | The simulated PCI tree merged into that `/sys`, and the simulated GPUs under `/proc/driver/nvidia`, and nothing else. See [Node daemons that read the node](#node-daemons-that-read-the-node) |
+| The NVIDIA DRA kubelet plugin’s `gpus` container with [Mokka’s driver root](#dra-gpu-discovery) | PCI links and their targets merged into the container’s own `/sys` |
 | The DRA driver's `compute-domain-daemon` container, in a pod labeled `resource.nvidia.com/computeDomain` | `nvidia-imex.real`, only while staged, and nothing else |
 | Anything else | Nothing |
 
-A container that matches several rows gets each of their surfaces, except the
-ComputeDomain daemon, which gets only its own row.
+A container that matches several rows gets each of their surfaces, except
+the two DRA driver containers, which each get only their own row.
 
 The DRA driver delivers the daemon's driver footprint through its own CDI
 edits, `nvidia-imex` included, so the plugin adds only what a mock node needs
@@ -91,6 +92,31 @@ annotations, it applies to every container in the pod.
     that runtime still acts on the variable. Otherwise, give such a pod the
     `devices` annotation.
 
+## DRA GPU discovery
+
+The NVIDIA Dynamic Resource Allocation (DRA) driver reads PCI topology from
+its own `/sys`. NRI selects the `gpus` container when its pod has the default
+chart label `dra-driver-nvidia-gpu-component: kubelet-plugin` and its
+`/driver-root` bind comes from Mokka's driver directory. A custom selector
+label that replaces this label disables discovery. NRI leaves explicit mounts
+of `/sys` or the affected subtrees alone, including passthrough's shared mount.
+Set `nvml-mock.nvidia.com/host-sys: "false"` on the pod to opt out.
+
+The GPU plugin and [node daemons](#the-merged-sys) share the PCI tree in
+`/var/lib/nvml-mock/sys-layer`. With NRI enabled, the agent writes
+`pci-ready` after it has copied the PCI roots and lookup links and verified
+overlay support on this boot. The separate `ready` marker controls network
+mounts. Disabling network simulation preserves PCI discovery. If the PCI
+marker is missing or stale at container creation, the GPU plugin keeps its
+original view. See [troubleshooting missing PCI attributes](../helm-chart.md#pcie-root-complex-dra-driver).
+
+Two read-only overlays merge `/sys/bus/pci/devices` and `/sys/devices`.
+Each host device directory outside the simulated roots is bound back live,
+including `system`. The agent [remaps PCI domains the host uses](node-daemon.md#pci-domains-the-host-already-uses)
+on GPU-only and NIC profiles alike. If a clash remains, the roots merge and
+a simulated entry can hide a host entry at the same path. This selection adds no network
+class mounts, device files or procfs hook.
+
 ## What happens to a container
 
 Adjustment runs as a fixed sequence, and no step can fail:
@@ -99,7 +125,9 @@ Adjustment runs as a fixed sequence, and no step can fail:
 flowchart TB
     create[containerd: CreateContainer] --> skip{Opt-out annotation or<br/>excluded namespace?}
     skip -->|yes| asis[Leave exactly as authored]
-    skip -->|no| cd{ComputeDomain<br/>daemon?}
+    skip -->|no| dra{DRA GPU plugin with<br/>mock driver root and own sysfs?}
+    dra -->|yes| pci[PCI tree, when staged]
+    dra -->|no| cd{ComputeDomain<br/>daemon?}
     cd -->|yes| daemon[nvidia-imex.real,<br/>when staged]
     cd -->|no| gpu{GPU?}
     cd -->|no| ib{infiniband<br/>annotation?}
@@ -475,8 +503,9 @@ simulated entries in `/var/lib/nvml-mock/sys-layer` and changes them only in
 place, because a running container's overlay keeps the old content of an
 entry that was replaced.
 
-The node agent reports the merged `/sys` as the `sys-overlay` component of its
-`/readyz`, which never fails the probe:
+The `sys-overlay` component of `/readyz` reports the network view for node
+daemons. It can report `off` while [DRA GPU discovery](#dra-gpu-discovery)
+is active. This component never fails the readiness probe.
 
 | Component | Means |
 |---|---|

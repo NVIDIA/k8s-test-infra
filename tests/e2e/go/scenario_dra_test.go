@@ -90,11 +90,17 @@ var _ = Describe("nvml-mock DRA", Label("dra"), Ordered, func() {
 				assertions.WaitResourceSlicePerNode(ctx, h.Kube, draGPUDriver, p.ExpectedGPUs(), config.ReadyTimeout(), config.PollInterval())
 			})
 
-			// #1373. The kubelet plugin reads the PCI tree through the driver
-			// root only, so these attributes prove the node agent mirrors it
-			// there. The install points NVIDIA_DRA_SYSFS_ROOT at it through the
-			// interim local/dra/dra-driver.sysfs-root.values.yaml.
+			// Leave the driver's sysfs root at its default: the plugin must
+			// resolve both attributes through its own /sys (#1522).
 			It("publishes pcieRoot and numaNode for every profile GPU", Label("dra-topology"), func(ctx SpecContext) {
+				plugins, err := h.Kube.RunningPodNames(ctx, draNamespace, "dra-driver-nvidia-gpu-component=kubelet-plugin")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(plugins).NotTo(BeEmpty())
+				for _, name := range plugins {
+					ref := kube.PodRef{Namespace: draNamespace, Pod: name, Container: "gpus"}
+					_, err := h.Kube.ExecSh(ctx, ref, `test -z "${NVIDIA_DRA_SYSFS_ROOT:-}"`)
+					Expect(err).NotTo(HaveOccurred(), "%s must use its own /sys", name)
+				}
 				assertions.WaitResourceSliceTopology(ctx, h.Kube, draGPUDriver, p.GPUNUMANodes(), config.ReadyTimeout(), config.PollInterval())
 			})
 

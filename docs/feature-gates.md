@@ -51,8 +51,9 @@ On those nodes, it also gives each PCI function, GPUs included, the files the
 kernel adds (`modalias`, `uevent`, and the `subsystem` and `driver` links) and
 serves `/sys/bus/pci/drivers` to the containers it serves the PCI tree to. A
 GPU-only node renders the same with the gate on or off. Off, the PCI tree holds
-only GPUs and NVSwitches, in the domains the profile declares, without kernel
-files or driver links, containers see the host's `/sys/bus/pci/drivers`, and
+only GPUs and NVSwitches without kernel files or driver links. NRI still
+enables PCI domain remapping for GPU discovery independently of this gate.
+Containers see the host's `/sys/bus/pci/drivers`, and
 the agent removes what the gate rendered, creates no network interface and
 runs no `lldpd`. It keeps
 the run-time values software set on the RDMA devices in

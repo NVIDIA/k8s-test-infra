@@ -321,7 +321,10 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		zap.String("numa_system_reserved_memory", cmd.String("numa-system-reserved-memory")),
 	)
 
-	enrichers := nodeEnrichers(h, features.Enabled(features.NodeNetworkSurfaces), ibMode != ib.ModeOff, cmd.Bool("numa-simulation"))
+	enrichers := nodeEnrichers(h, pcidomain.Options{
+		NetworkSurfaces: features.Enabled(features.NodeNetworkSurfaces),
+		NRI:             cmd.String("staging-lock-path") != "",
+	}, ibMode != ib.ModeOff, cmd.Bool("numa-simulation"))
 
 	events, stopEvents := podEvents(log)
 	defer stopEvents()
@@ -384,14 +387,14 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 }
 
 // nodeEnrichers is the agent's enricher chain. PCI domains move first: it
-// reads the NodeNetworkSurfaces gate (networkGate), the only part that does,
+// reads the NodeNetworkSurfaces gate, the only part that does,
 // into State.NetworkSurfaces, and every later enricher and simulator reads
 // that and the addresses the node renders. The RDMA source is decided once
 // per State, gate on or off, so pcibus and ib, which stage concurrently, never
 // disagree on it, and /readyz always says which path the node runs. With NUMA
 // disabled, nothing reads the node's CPU and memory layout.
-func nodeEnrichers(h *host.Host, networkGate, ibSimulated, numaSimulation bool) []agent.Enricher {
-	enrichers := []agent.Enricher{pcidomain.NewEnricher(h, networkGate), rdmasource.NewEnricher(ibSimulated)}
+func nodeEnrichers(h *host.Host, pci pcidomain.Options, ibSimulated, numaSimulation bool) []agent.Enricher {
+	enrichers := []agent.Enricher{pcidomain.NewEnricher(h, pci), rdmasource.NewEnricher(ibSimulated)}
 	if numaSimulation {
 		enrichers = append(enrichers, numatopology.NewEnricher(h))
 	}

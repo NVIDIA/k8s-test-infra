@@ -31,10 +31,9 @@
 // an entry is removed only when the rendered tree no longer has it, or, for a
 // port's device link, when the port is no longer live.
 //
-// Everything here is on only for a node whose profile declares NIC slots,
-// with the NodeNetworkSurfaces gate on. It works in Apply, after the Stage
-// barrier, because it copies the PCI tree pcibus renders and reads the ports
-// the netdev simulator creates, both during Stage.
+// FinishStage copies the PCI tree for the GPU plugin under the staging lock.
+// Apply adds the network surfaces only on nodes with NIC slots and the
+// NodeNetworkSurfaces gate on. Each has its own current-boot marker.
 package sysoverlay
 
 import (
@@ -159,8 +158,10 @@ type Simulator struct {
 	staged   bool
 	timer    *time.Timer
 
-	// work serializes the passes that change the layer: Apply and a retry.
-	work sync.Mutex
+	// work serializes FinishStage, Apply and retries and guards both PCI flags.
+	pciWanted bool
+	pciReady  bool
+	work      sync.Mutex
 }
 
 var (
@@ -230,9 +231,7 @@ func (s *Simulator) publish() {
 	s.opts.Board.Set(name, probe)
 }
 
-// Stage implements agent.Simulator. The layer copies what other simulators
-// stage, in parallel with this one, so Apply keeps it, after the barrier.
-// Until then, a retry leaves the layer alone.
+// Stage suspends retries until the agent applies a successful wave.
 func (s *Simulator) Stage(context.Context, *agent.State) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -240,10 +239,8 @@ func (s *Simulator) Stage(context.Context, *agent.State) error {
 	return nil
 }
 
-// Apply keeps the layer on a node that serves the merged /sys, and empties
-// it on one that doesn't. It never fails: a node without the layer still
-// serves its GPUs, and the Board says so. The NRI plugin decides on the layer
-// without the staging lock, which is why every change is made in place.
+// Apply maintains the network view independently of PCI discovery. The
+// health board reports failures so the node can still serve its GPUs.
 func (s *Simulator) Apply(_ context.Context, state *agent.State) error {
 	s.work.Lock()
 	defer s.work.Unlock()
@@ -258,6 +255,9 @@ func (s *Simulator) Apply(_ context.Context, state *agent.State) error {
 		s.withdraw("the profile declares no NIC slots")
 	default:
 		s.serve()
+	}
+	if s.retryPCI() {
+		s.scheduleRetry(true)
 	}
 	s.publish()
 	return nil
@@ -295,7 +295,7 @@ func (s *Simulator) serve() {
 		s.unserved(err)
 		return
 	}
-	if err := markReady(s.host.Root, s.host.ProcPath(syslayer.BootIDRelPath)); err != nil {
+	if err := markReady(syslayer.ReadyPath(s.host.Root), s.host.ProcPath(syslayer.BootIDRelPath)); err != nil {
 		s.unserved(fmt.Errorf("mark the layer ready: %w", err))
 		return
 	}
@@ -384,11 +384,25 @@ func (s *Simulator) retryServe() {
 	}
 	s.work.Lock()
 	defer s.work.Unlock()
-	if !s.retryPending() {
-		return
+	if s.retryPending() {
+		// A late netdev directory lives under a PCI root. Refresh the
+		// shared tree even if the GPU lookup links were already complete.
+		s.pciReady = false
+		s.serve()
+		s.publish()
+	} else if s.retryPCI() {
+		s.preparePCI()
 	}
-	s.serve()
-	s.publish()
+	if s.retryPCI() {
+		s.scheduleRetry(true)
+	}
+}
+
+// The PCI view can need a retry even when the network view is off.
+func (s *Simulator) retryPCI() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.staged && !s.stopped && s.pciWanted && !s.pciReady
 }
 
 // retryPending says whether a retry has work left: the node still serves the
@@ -409,12 +423,11 @@ func (s *Simulator) retryPending() bool {
 // they follow only once those are whole; complete says so.
 func (s *Simulator) render(layer string) (complete bool, err error) {
 	rendered := func(rel string) string { return filepath.Join(s.host.Root, rel) }
-	isRootComplex := func(name string) bool { return strings.HasPrefix(name, "pci") }
-	if err := syncTree(rendered(pcisysfs.SysDevicesRelPath), filepath.Join(layer, syslayer.DevicesRelPath), isRootComplex); err != nil {
-		return false, fmt.Errorf("copy the root complexes: %w", err)
+	complete, err = s.renderPCI(layer)
+	if !complete {
+		return false, err
 	}
-	return true, errors.Join(
-		syncTree(rendered(pcisysfs.PCIDevicesRelPath), filepath.Join(layer, syslayer.PCIDevicesRelPath), func(string) bool { return true }),
+	return true, errors.Join(err,
 		syncTree(rendered(pcisysfs.PCIDriversRelPath), filepath.Join(layer, syslayer.PCIDriversRelPath), func(string) bool { return true }),
 		s.linkRDMAClasses(layer),
 		s.linkClassNets(layer),
@@ -773,14 +786,13 @@ func (s *Simulator) deviceLink(function string) (string, error) {
 	return filepath.Join("../../..", rel), nil
 }
 
-// withdraw stops serving: it removes the marker, so the plugin emits no
-// overlay, and empties the layer, keeping its top-level directories, which
-// running consumers have as lower layers.
+// withdraw removes the network marker and network entries. Keep PCI roots
+// and links in place while the GPU plugin uses them as lower layers.
 func (s *Simulator) withdraw(reason string) {
 	if s.setOff(reason) {
 		zap.L().Info("not serving the merged /sys to node daemons", zap.String("reason", reason))
 	}
-	if err := clearLayer(s.host.Root); err != nil {
+	if err := clearLayer(s.host.Root, s.pciWanted); err != nil {
 		zap.L().Warn("withdrawing the sysfs layer", zap.Error(err))
 	}
 }
@@ -897,25 +909,32 @@ func makeTopDirs(layer string) error {
 // markReady writes the node's boot ID, read from bootIDPath, into the
 // marker, so the plugin trusts it only in the boot whose kernel accepted the
 // overlay. It rewrites a marker from another boot.
-func markReady(root, bootIDPath string) error {
+func markReady(marker, bootIDPath string) error {
 	boot, err := syslayer.ReadBootID(bootIDPath)
 	if err != nil {
 		return fmt.Errorf("read the node's boot ID: %w", err)
 	}
-	if syslayer.CheckReady(root, boot) == nil {
+	if syslayer.CheckMarker(marker, boot) == nil {
 		return nil
 	}
-	return fsutil.WriteInPlace(syslayer.ReadyPath(root), syslayer.ReadyMarker(boot), 0o644)
+	return fsutil.WriteInPlace(marker, syslayer.ReadyMarker(boot), 0o644)
 }
 
-func clearLayer(root string) error {
+func clearLayer(root string, keepPCI bool) error {
 	layer := syslayer.Dir(root)
 	errs := []error{}
 	if err := os.Remove(syslayer.ReadyPath(root)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		errs = append(errs, err)
 	}
 	none := func(string) bool { return false }
-	for _, rel := range append([]string{syslayer.DevicesRelPath, syslayer.PCIDevicesRelPath, syslayer.PCIDriversRelPath, syslayer.ClassNetRelPath}, syslayer.RDMAClasses...) {
+	keep := none
+	if keepPCI {
+		keep = isRootComplex
+	} else {
+		errs = append(errs, fsutil.PruneDir(filepath.Join(layer, syslayer.PCIDevicesRelPath), none))
+	}
+	errs = append(errs, fsutil.PruneDir(filepath.Join(layer, syslayer.DevicesRelPath), keep))
+	for _, rel := range append([]string{syslayer.PCIDriversRelPath, syslayer.ClassNetRelPath}, syslayer.RDMAClasses...) {
 		errs = append(errs, fsutil.PruneDir(filepath.Join(layer, rel), none))
 	}
 	return errors.Join(errs...)

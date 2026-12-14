@@ -49,7 +49,7 @@ func boot(prefix string, gate bool) *node {
 	h := host.New(prefix)
 	return &node{
 		h: h, pci: pcibus.New(h, pcibus.Options{}), ib: ib.New(h, ib.Options{Mode: ib.ModeSysfs}),
-		enrich: []agent.Enricher{pcidomain.NewEnricher(h, gate), rdmasource.NewEnricher(true)},
+		enrich: []agent.Enricher{pcidomain.NewEnricher(h, pcidomain.Options{NetworkSurfaces: gate}), rdmasource.NewEnricher(true)},
 	}
 }
 
@@ -650,7 +650,7 @@ func TestRDMAOffTierShowsNoRDMADevices(t *testing.T) {
 	require.NotEmpty(t, classNames(t, h.Root, nicsysfs.ClassInfiniband))
 
 	n := &node{h: h, pci: pcibus.New(h, pcibus.Options{}), ib: ib.New(h, ib.Options{Mode: ib.ModeOff}),
-		enrich: []agent.Enricher{pcidomain.NewEnricher(h, true), rdmasource.NewEnricher(false)}}
+		enrich: []agent.Enricher{pcidomain.NewEnricher(h, pcidomain.Options{NetworkSurfaces: true}), rdmasource.NewEnricher(false)}}
 	state := gb300State(t, "[]")
 	for _, e := range n.enrich {
 		require.NoError(t, e.Enrich(t.Context(), state))

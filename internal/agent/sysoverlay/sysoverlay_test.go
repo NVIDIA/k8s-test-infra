@@ -366,7 +366,10 @@ func TestRetriesAPortWithoutItsNetdevDirectory(t *testing.T) {
 	f.ports(port("enp3s0f0np0", nicBDF), port(late, nicBDF1))
 	sim := f.simulator(true)
 
-	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	state := nicNode()
+	state.Devices = []agent.DeviceSpec{{PCIBusID: gpuBDF}}
+	sim.FinishStage(state)
+	require.NoError(t, sim.Apply(t.Context(), state))
 	require.FileExists(t, syslayer.ReadyPath(f.host.Root), "the layer serves without the class link")
 	require.FileExists(t, f.layer(filepath.Join(syslayer.NetRelPath, late, syslayer.DeviceLinkName, "vendor")))
 	require.NoFileExists(t, f.layer(filepath.Join(syslayer.ClassNetRelPath, late)))

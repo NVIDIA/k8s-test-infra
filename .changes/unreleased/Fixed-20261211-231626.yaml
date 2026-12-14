@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  **Breaking:** nvml-mock: GPU-only nodes with NRI can now remap PCI domains that the host uses. Read GPU addresses from NVML instead of assuming captured addresses.
+  The NVIDIA DRA GPU plugin publishes pcieRoot and numaNode with NRI without setting NVIDIA_DRA_SYSFS_ROOT.
+time: 2026-12-11T23:16:26Z
+custom:
+  Issue: "1522"

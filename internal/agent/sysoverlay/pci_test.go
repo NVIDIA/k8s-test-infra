@@ -1,0 +1,86 @@
+// Copyright 2026 NVIDIA CORPORATION
+// SPDX-License-Identifier: Apache-2.0
+
+package sysoverlay
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/agent"
+	"github.com/NVIDIA/k8s-test-infra/internal/staginggate"
+	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
+)
+
+func TestPCIOutlivesNetworkWithdrawal(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.lock = filepath.Join(t.TempDir(), staginggate.FileName)
+	sim := f.simulator(true)
+	state := nicNode()
+	state.Devices = []agent.DeviceSpec{{PCIBusID: gpuBDF}}
+	pci := syslayer.PCIReadyPath(f.host.Root)
+	network := syslayer.ReadyPath(f.host.Root)
+	lookup := f.layer("bus/pci/devices/" + gpuBDF)
+	vendor := filepath.Join(lookup, "vendor")
+	require.NoError(t, sim.Stage(t.Context(), state))
+	sim.FinishStage(state)
+	require.NoError(t, syslayer.CheckMarker(pci, thisBoot))
+	require.NoFileExists(t, network)
+	before := inode(t, vendor)
+	require.NoError(t, sim.Apply(t.Context(), state))
+	require.NoError(t, syslayer.CheckReady(f.host.Root, thisBoot))
+	require.Equal(t, before, inode(t, vendor))
+	require.FileExists(t, f.layer("class/net/enp3s0f0np0/address"))
+
+	state.NetworkSurfaces = false
+	require.NoError(t, os.RemoveAll(f.host.RootPath("sys/devices", nicRC)))
+	require.NoError(t, os.Remove(f.host.RootPath("sys/bus/pci/devices", nicBDF)))
+	require.NoError(t, sim.Stage(t.Context(), state))
+	sim.FinishStage(state)
+	require.NoFileExists(t, network)
+	require.NoError(t, sim.Apply(t.Context(), state))
+	require.NoError(t, syslayer.CheckMarker(pci, thisBoot))
+	require.Equal(t, before, inode(t, vendor))
+	require.NoDirExists(t, f.layer("devices/"+nicRC))
+	require.NoDirExists(t, f.layer("devices/virtual"))
+	require.NoFileExists(t, f.layer("class/net/enp3s0f0np0"))
+	require.NoDirExists(t, f.layer("bus/pci/drivers/mlx5_core"))
+	require.Equal(t, 1, f.probed)
+
+	require.NoError(t, sim.Discard(t.Context()))
+	require.NoError(t, os.RemoveAll(f.host.RootPath("sys")))
+	require.Equal(t, "0x10de\n", read(t, vendor))
+	require.NoError(t, syslayer.CheckMarker(pci, thisBoot))
+
+	empty := &agent.State{}
+	sim = f.simulator(false)
+	sim.FinishStage(empty)
+	require.NoError(t, sim.Apply(t.Context(), empty))
+	require.NoFileExists(t, pci)
+	require.NoDirExists(t, f.layer("devices/"+gpuRC))
+}
+
+func TestPCIProbeRetriesWithNetworkGateOff(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.lock = filepath.Join(t.TempDir(), staginggate.FileName)
+	lock, err := staginggate.Exclusive(t.Context(), f.lock)
+	require.NoError(t, err)
+	f.setRefuse(errors.New("overlay unavailable"))
+	sim := f.simulator(false)
+	state := &agent.State{Devices: []agent.DeviceSpec{{PCIBusID: gpuBDF}}}
+	sim.FinishStage(state)
+	require.NoError(t, sim.Apply(t.Context(), state))
+	pci := syslayer.PCIReadyPath(f.host.Root)
+	require.NoFileExists(t, pci)
+	f.setRefuse(nil)
+	require.NoError(t, lock.Close())
+	require.Eventually(t, func() bool { return syslayer.CheckMarker(pci, thisBoot) == nil }, 5*time.Second, time.Millisecond)
+	require.NoFileExists(t, syslayer.ReadyPath(f.host.Root))
+}

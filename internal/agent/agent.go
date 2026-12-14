@@ -312,9 +312,9 @@ func (a *Agent) reconcile(ctx context.Context, state *State) error {
 	// Open the gate only after the lock is released, so NRI can always take its
 	// shared side once /stagedz passes. Apply publishes nothing NRI needs: the
 	// cri simulator withdraws NRI's CDI spec during Stage, and NRI falls back to
-	// raw device nodes until Apply republishes it; sysoverlay's marker is
-	// missing until its layer is whole, and NRI serves the node's /sys until
-	// then. A failed Apply is not retried
+	// raw device nodes until Apply republishes it. The GPU plugin's PCI view
+	// is staged already. Node daemons wait for the separate network marker
+	// before receiving any network mounts. A failed Apply is not retried
 	// until the state changes, so it must not keep the gate shut.
 	a.staged.Store(true)
 
@@ -410,6 +410,11 @@ func (a *Agent) stage(ctx context.Context, state *State) error {
 		return errors.Join(stageErrs...)
 	}
 
+	for _, sim := range a.simulators {
+		if finalizer, ok := sim.(StageFinalizer); ok {
+			finalizer.FinishStage(state)
+		}
+	}
 	a.setLive(health.OK())
 	return nil
 }

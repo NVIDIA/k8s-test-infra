@@ -127,7 +127,7 @@ func TestReadyzListsTheComponentsAfterTheFirstReconcile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := host.New(t.TempDir())
 			a := agent.New(agent.Config{
-				Enrichers: nodeEnrichers(h, tc.gate, true, false),
+				Enrichers: nodeEnrichers(h, pcidomain.Options{NetworkSurfaces: tc.gate}, true, false),
 				Source:    &oneState{state: &agent.State{NICsDeclared: tc.declared}},
 				Log:       zap.NewNop(),
 			})

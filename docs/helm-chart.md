@@ -1380,14 +1380,14 @@ discovery and monitoring. Some host-level subsystems are not mocked:
 
 | What's Missing | Affected Consumer | Impact |
 |----------------|-------------------|--------|
-| `/sys/bus/pci/devices/{busID}` sysfs entries **in a container the mock does not serve** | Any Go consumer | Go's `os` package issues raw syscalls that the `LD_PRELOAD` shim cannot intercept, so a Go binary reads the host's real sysfs. Containers served the `nvidia.com/gpu` CDI spec get the tree bind-mounted at the kernel paths instead; ones reached only by the NRI plugin still see the host's — see [PCI sysfs in containers](#pci-sysfs-in-containers) |
-| The host's other device classes and PCI drivers **in a container the mock does serve** | Anything reading `/sys/devices` or `/sys/bus/pci/drivers` | `/sys/devices` is replaced wholesale, so CPU topology and the container's namespaced sysfs are not visible there. On a node with NIC slots and the `NodeNetworkSurfaces` gate on, `/sys/bus/pci/drivers` is replaced too, so the host's driver bindings aren't visible. Tracked in [#689](https://github.com/NVIDIA/k8s-test-infra/issues/689) |
+| `/sys/bus/pci/devices/{busID}` sysfs entries **in a container the mock does not serve** | Any Go consumer | Go's `os` package issues raw syscalls that the `LD_PRELOAD` shim cannot intercept. The container needs the tree mounted at the kernel paths — see [PCI sysfs in containers](#pci-sysfs-in-containers) and [PCIe Root Complex](#pcie-root-complex-dra-driver) |
+| The host's other device classes and PCI drivers **in a container using the GPU CDI sysfs mounts** | Anything reading `/sys/devices` or `/sys/bus/pci/drivers` | `/sys/devices` is replaced wholesale, so CPU topology and the container's namespaced sysfs are not visible there. On a node with NIC slots and the `NodeNetworkSurfaces` gate on, `/sys/bus/pci/drivers` is replaced too, so the host's driver bindings aren't visible. Tracked in [#689](https://github.com/NVIDIA/k8s-test-infra/issues/689) |
 | `/sys/bus/pci/devices/{busID}/numa_node` **in a container the mock does not serve** | Device plugin | NUMA-aware topology hints unavailable there; scheduling works but NUMA affinity not enforced. A served device plugin does get the hints — the renderer writes `numa_node` for every device |
 | `/sys/bus/pci/devices/*/vendor,device,class` **as NFD reads them** (`/host-sys/…`, fixed at link time) | NFD (Node Feature Discovery) | PCI feature labels not auto-detected. `pci-10de.present` is created by NFD from a feature file nvml-mock drops in `nodeLabels.featuresDir` — see [Node Labels](#node-labels) |
 
 ### PCIe Root Complex (DRA driver)
 
-When using the DRA driver with nvml-mock, you will see warnings like:
+If the GPU kubelet plugin cannot see the simulated PCI tree, it logs:
 
 ```
 W0319 11:41:21.314205       1 nvlib.go:491] error getting PCIe root for device 0,
@@ -1398,19 +1398,15 @@ W0319 11:41:21.314205       1 nvlib.go:491] error getting PCIe root for device 0
 
 The driver resolves PCIe root complex topology by `readlink()`-ing
 `/sys/bus/pci/devices/{busID}`, and it is a Go binary, so `libmockfs.so` cannot
-redirect that read to the rendered tree. A container served the `nvidia.com/gpu`
-CDI spec gets the tree at that path and resolves the root; one the mock does not
-serve reads the node's real sysfs and logs the warning above. The GPU kubelet
-plugin is such a container: with `PassthroughSupport` off it sees the node only
-through the driver root. GPUs are fully allocatable either way; only the
-`resource.kubernetes.io/pcieRoot` and `numaNode` attributes are affected.
-
-The driver root mirrors a node root and carries the tree at `sys/`, so the
-plugin publishes both attributes once `NVIDIA_DRA_SYSFS_ROOT=/driver-root/sys`
-points it there. A real node does not set that variable, so it is an interim
-override, not part of the default install; the
-[DRA guide](guides/dra.md#optional-pcie-roots-and-numa-nodes-interim-override)
-shows it.
+redirect that read to the rendered tree. The
+[NRI plugin](components/nri-plugin.md#dra-gpu-discovery) merges
+the tree at the kernel paths for the `gpus` container. If the attributes are
+missing, check that NRI is running, `nvidiaDriverRoot` points to Mokka's driver
+root and the container does not mount the host's `/sys`. NRI adds mounts only
+at container creation. If the DRA plugin started before Mokka was ready,
+restart the GPU kubelet plugin DaemonSet after the Mokka rollout finishes,
+then [check the ResourceSlices](guides/dra.md#step-4--check-the-resourceslices).
+GPUs remain allocatable without the attributes.
 
 **What its absence blocks:** DRA topology-aware scheduling that uses `pcieRoot`
 to align devices on the same PCIe root complex — for example, co-scheduling a GPU
@@ -1419,7 +1415,7 @@ locality. Without `pcieRoot`, ResourceClaims that express cross-device topology
 constraints cannot be validated.
 
 The `dra-topology` e2e spec checks both attributes against the pinned driver
-version with that override applied; topology-aware scheduling on them is tracked
+version; topology-aware scheduling on them is tracked
 in [#265](https://github.com/NVIDIA/k8s-test-infra/issues/265). Note the upstream
 constraint the shape of the tree has to satisfy: `deviceattribute` rejects a
 symlink whose resolved target does not start with `devices/pci`, so the mock's
