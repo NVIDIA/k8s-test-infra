@@ -630,6 +630,59 @@ func TestShippedProfiles_MultiNodeNVLink(t *testing.T) {
 	}
 }
 
+// A switch in its own tray is not on the compute tray's PCIe bus, so its
+// address is arbitrary, and a low one is where the GPUs of a node with a small
+// bus numbering sit: a VM puts them on 0000:01 and up. A profile adapted to
+// such a node keeps the switches and rewrites the GPU addresses, and a switch
+// left on a low bus then collides with a GPU and the profile is rejected.
+// Switches with a device_id are PCIe endpoints of an HGX baseboard and keep
+// the addresses that board gives them.
+func TestShippedProfiles_OffTraySwitchesStayClearOfLowBuses(t *testing.T) {
+	t.Parallel()
+
+	globs := []string{
+		"../../../../deployments/nvml-mock/helm/nvml-mock/profiles/*.yaml",
+		"../configs/*.yaml",
+	}
+	for _, glob := range globs {
+		paths, err := filepath.Glob(glob)
+		require.NoError(t, err)
+		require.NotEmptyf(t, paths, "no profiles matched %q", glob)
+
+		for _, path := range paths {
+			if strings.HasSuffix(path, ".mig.yaml") {
+				continue
+			}
+			t.Run(filepath.Base(path), func(t *testing.T) {
+				t.Parallel()
+
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+
+				var yc YAMLConfig
+				require.NoError(t, yaml.Unmarshal(data, &yc), "yaml decode")
+				if yc.NVLink == nil {
+					return
+				}
+				for _, sw := range yc.NVLink.Switches {
+					if sw.DeviceID != 0 {
+						return
+					}
+				}
+
+				// The GPUs of a VM: one per bus, from 0000:01.
+				for i := range yc.Devices {
+					if yc.Devices[i].PCI == nil {
+						yc.Devices[i].PCI = &PCIConfig{}
+					}
+					yc.Devices[i].PCI.BusID = fmt.Sprintf("0000:%02x:00.0", i+1)
+				}
+				require.NoError(t, ValidateUniqueBDFs(&yc))
+			})
+		}
+	}
+}
+
 // TestLoadYAMLConfig_ShippedConfigsResolveTheirMIGTable is the end-to-end
 // check that the split arrives: each standalone config finds its own
 // mock-nvml-config-<board>.mig.yaml with no environment set, and comes out
