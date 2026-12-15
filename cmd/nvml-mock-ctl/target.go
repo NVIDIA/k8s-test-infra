@@ -70,17 +70,14 @@ func pathOr(path, def string) string {
 	return path
 }
 
-// mutation applies one command's change to the override document. It runs with
-// the file lock held, between the load and the atomic write.
-type mutation func(doc *mockctl.Doc, target mockctl.Target, base *engine.DeviceConfig) error
-
-// mutate is the read-modify-write every mutating command shares. The whole
-// resulting document is validated, not just the patch, so a bad value in any
-// bucket fails the command instead of reaching a consumer process.
-func mutate(cmd *cli.Command, apply mutation) error {
+// mutate is the read-modify-write every mutating command shares. It resolves
+// the target and leaves the locked cycle to mockctl.Mutate, which validates the
+// whole resulting document, not just the patch, so a bad value in any bucket
+// fails the command instead of reaching a consumer process.
+func mutate(cmd *cli.Command, apply mockctl.Mutation) error {
 	path := configOverridePath(cmd)
 	cfg := loadConfig(cmd)
-	base := deviceDefaults(cfg)
+	base := mockctl.DeviceDefaults(cfg)
 
 	spec := cmd.String("gpu")
 	target := mockctl.Target{All: true} // no --gpu (reset only) means everything
@@ -91,25 +88,11 @@ func mutate(cmd *cli.Command, apply mutation) error {
 		}
 	}
 
-	unlock, err := mockctl.LockOverride(path)
-	if err != nil {
-		return failf("lock: %v", err)
-	}
-	defer unlock()
-
-	doc, err := mockctl.Load(path)
-	if err != nil {
-		return failf("load: %v", err)
-	}
-
-	if err := apply(doc, target, base); err != nil {
+	if err := mockctl.Mutate(path, base, target, apply); err != nil {
+		if errors.Is(err, mockctl.ErrOverrideIO) {
+			return failf("%v", err)
+		}
 		return err
-	}
-	if err := validateDoc(doc, base); err != nil {
-		return fmt.Errorf("invalid config override: %w", err)
-	}
-	if err := mockctl.WriteAtomic(path, doc); err != nil {
-		return failf("write: %v", err)
 	}
 
 	fprintf(cmd.Root().Writer, "ok: %s applied to %s\n", cmd.Name, gpuLabel(spec))
@@ -135,63 +118,19 @@ func setPatch(cmd *cli.Command, patch map[string]any) error {
 	return applyPatch(cmd, func(*engine.DeviceConfig) map[string]any { return patch })
 }
 
-// validateDoc runs the schema merge for the shared bucket and every per-device
-// bucket, so a bad value anywhere fails the command.
-func validateDoc(doc *mockctl.Doc, base *engine.DeviceConfig) error {
-	if doc.All != nil {
-		if err := mockctl.Validate(base, doc.All); err != nil {
-			return fmt.Errorf("all: %w", err)
-		}
-	}
-	for idx, patch := range doc.Devices {
-		if err := mockctl.Validate(base, patch); err != nil {
-			return fmt.Errorf("device %s: %w", idx, err)
-		}
-	}
-	return nil
-}
-
 // loadConfig loads the pristine profile so `--gpu` can resolve UUIDs and the
-// index bounds check knows the real device count. NumDevices is resolved the
-// same way the engine's LoadConfig does: the device-list length, unless
-// system.num_devices (which the node agent stamps from GPU_COUNT) overrides it — so
-// the bounds check matches the count the running engine actually serves even
-// when gpu.count differs from the profile's device list. A load failure is
-// non-fatal (UUID resolution and the bounds check degrade to best-effort) but
-// is surfaced as a warning instead of being swallowed silently.
+// index bounds check knows the real device count (see mockctl.LoadConfig). A
+// load failure is non-fatal (UUID resolution and the bounds check degrade to
+// best-effort) but is surfaced as a warning instead of being swallowed silently.
 func loadConfig(cmd *cli.Command) *engine.Config {
 	path := configPath(cmd)
-	yc, err := engine.LoadYAMLConfig(path)
+	cfg, err := mockctl.LoadConfig(path)
 	if err != nil {
 		fprintf(cmd.Root().ErrWriter,
 			"warning: could not load config %q: %v; UUID resolution and --gpu bounds checks are disabled\n", path, err)
 		return nil
 	}
-	numDevices := len(yc.Devices)
-	if numDevices == 0 {
-		numDevices = 8 // engine default when no device list is present
-	}
-	if yc.System.NumDevices > 0 {
-		numDevices = yc.System.NumDevices // system.num_devices wins, matching the engine
-	}
-	return &engine.Config{YAMLConfig: yc, NumDevices: numDevices, DriverVersion: yc.System.DriverVersion}
-}
-
-func deviceDefaults(cfg *engine.Config) *engine.DeviceConfig {
-	if cfg == nil || cfg.YAMLConfig == nil {
-		return &engine.DeviceConfig{}
-	}
-	dd := cfg.YAMLConfig.DeviceDefaults
-	return &dd
-}
-
-// baseFanCount reports the fan count declared by the base config so the fan
-// command can preserve a multi-fan count instead of collapsing it to 1.
-func baseFanCount(base *engine.DeviceConfig) int {
-	if base != nil && base.Fan != nil {
-		return base.Fan.Count
-	}
-	return 0
+	return cfg
 }
 
 func gpuLabel(spec string) string {

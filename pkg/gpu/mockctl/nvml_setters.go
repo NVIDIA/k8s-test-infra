@@ -605,26 +605,13 @@ func nvlinkTarget(index int, allDevices bool) Target {
 
 // mutateDevice runs mutate against the document under the flock every writer of
 // this file takes, re-reading inside the lock so a concurrent injection cannot
-// interleave. A mutate that returns an error leaves the file untouched.
+// interleave. A mutate that returns an error leaves the file untouched. A
+// failure to lock, load or write matches ErrOverrideIO.
 func mutateDevice(path string, mutate func(*Doc) error) error {
 	if path == "" {
 		return errNoOverrideDocument
 	}
-
-	unlock, err := LockOverride(path)
-	if err != nil {
-		return fmt.Errorf("lock %s: %w", path, err)
-	}
-	defer unlock()
-
-	doc, err := Load(path)
-	if err != nil {
-		return err
-	}
-	if err := mutate(doc); err != nil {
-		return err
-	}
-	return WriteAtomic(path, doc)
+	return readModifyWrite(path, mutate)
 }
 
 // PowerLimitPatch builds an override patch that caps the device at milliwatts,
