@@ -95,6 +95,6 @@ func resetRuntimeOverrides(h *host.Host, log *zap.Logger) error {
 			return err
 		}
 	}
-	log.Info("reset runtime overrides from previous pod lifetime", zap.Strings("paths", paths))
+	log.Info("reset runtime overrides from a previous agent run", zap.Strings("paths", paths))
 	return nil
 }
