@@ -616,6 +616,28 @@ func TestResolveTargetSerialAndBDFNeedTheProfile(t *testing.T) {
 	})
 }
 
+// An empty target is malformed, not a lookup: it must not reach the UUID
+// match, where a GPU whose profile declares no uuid has the empty UUID. The
+// fault API is the first caller that can pass one, and answers it 400.
+func TestResolveTargetRefusesAnEmptySpec(t *testing.T) {
+	t.Parallel()
+
+	for name, cfg := range map[string]*engine.Config{
+		"a GPU without a uuid": {NumDevices: 2, YAMLConfig: &engine.YAMLConfig{
+			Devices: []engine.DeviceOverride{{Index: 1}},
+		}},
+		"no config": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := ResolveTarget("", cfg)
+			require.EqualError(t, err,
+				"empty GPU target (want 'all', an index, a GPU UUID, serial:<serial> or bdf:<bus id>)")
+			require.NotErrorIs(t, err, ErrUnknownTarget)
+		})
+	}
+}
+
 // The index and UUID errors read exactly as they always have, and now also
 // match ErrUnknownTarget, so a caller can tell an unknown GPU from a malformed
 // target without parsing the text.
