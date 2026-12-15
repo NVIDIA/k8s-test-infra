@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  node-agent: Repeating an unchanged control-plane configuration with empty lists no longer causes poll backoff after an agent restart.
+time: 2026-12-02T16:10:10Z
+custom:
+  Issue: "1086"

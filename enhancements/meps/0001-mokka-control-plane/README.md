@@ -304,6 +304,13 @@ received and applied state. A temporary API or control-plane failure therefore
 does not erase working node state. Poll failure or silence does not release
 capacity; Kubernetes Node identity and lifecycle drive release.
 
+The [node-agent delivery contract](node-agent-delivery.md) defines the versioned
+request, response, payload and error semantics. The shared types and validation,
+agent polling client, and persistent checkpoint are implemented. The server
+endpoint, its durable publication prerequisites, and chart rollout are not yet
+available. See the [control-plane source prerequisites](../../../docs/tools/node-agent.md#control-plane-source)
+for manual deployment with a compatible endpoint.
+
 ### Control Plane State
 
 Kubernetes resources are authoritative:

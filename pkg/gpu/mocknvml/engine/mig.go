@@ -457,11 +457,6 @@ func (d *ConfigurableDevice) SetMigMode(mode int) (nvml.Return, nvml.Return) {
 	return nvml.SUCCESS, nvml.SUCCESS
 }
 
-// MIGEnabled reports whether a GPU with this config has MIG mode on.
-func (c *DeviceConfig) MIGEnabled() bool {
-	return c.MIG != nil && c.MIG.ModeCurrent == migModeEnabled
-}
-
 // migModeSettable returns the device's MIG state when SetMigMode may switch it
 // to mode, and the error SetMigMode answers otherwise.
 func (d *ConfigurableDevice) migModeSettable(mode int) (*migState, nvml.Return) {
@@ -780,6 +775,10 @@ func (st *migState) newMigDeviceLocked(
 	debugLog("[MIG] device %d: MIG device gi=%d ci=%d uuid=%s\n", parent.index, id.giID, id.ciID, id.uuid)
 	return dev
 }
+
+// MIGDeviceUUIDStem returns the partition UUID for a fixed pair of instance
+// IDs so callers can tell whether two parents would name the same partitions.
+func MIGDeviceUUIDStem(parentUUID string) string { return migDeviceUUID(parentUUID, 0, 0) }
 
 // migDeviceUUID derives a MIG device's UUID from its parent and instance IDs.
 //

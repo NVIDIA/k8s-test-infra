@@ -26,22 +26,6 @@ const (
 	defaultKeyRotationAttackerAdvantage = 60
 )
 
-// ConfidentialComputeConfig is the profile's confidential_compute block. Every
-// field is optional; the zero value is CC off.
-type ConfidentialComputeConfig struct {
-	// Mode is off (default), on or devtools.
-	Mode string `json:"mode,omitempty"`
-	// MultiGPUMode is none (default), protected_pcie or nvle.
-	MultiGPUMode string `json:"multi_gpu_mode,omitempty"`
-	// CPUCaps is none (default), amd_sev, intel_tdx, amd_sev_snp or amd_snp_vtom.
-	CPUCaps string `json:"cpu_caps,omitempty"`
-	// KeyRotationAttackerAdvantage is 50..65; zero means the default.
-	KeyRotationAttackerAdvantage uint64 `json:"key_rotation_attacker_advantage,omitzero"`
-	// UnprotectedMemKiB is the unprotected size every GPU's memory allocator
-	// reports while CC is on; zero leaves the whole framebuffer protected.
-	UnprotectedMemKiB uint64 `json:"unprotected_mem_kib,omitzero"`
-}
-
 // CoCoSpec is the resolved node-wide CC state. The uint32 fields hold
 // the NVML constants so getters copy them straight into the C structs.
 type CoCoSpec struct {

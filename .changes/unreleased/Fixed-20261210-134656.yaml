@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  node-agent: reject nonregular delivery token files without waiting on them, while still following projected Secret symlinks.
+time: 2026-12-10T13:46:56Z

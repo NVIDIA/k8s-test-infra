@@ -362,7 +362,7 @@ func (w *fileOverrideWriter) SetVgpuSchedulerState(index int, policy string, avg
 	if err != nil {
 		return err
 	}
-	avgFactor, frequencyHz, err = dev.VgpuSchedulerSettable(policy, avgFactor, frequencyHz)
+	avgFactor, frequencyHz, err = VgpuSchedulerSettable(dev, policy, avgFactor, frequencyHz)
 	if err != nil {
 		return err
 	}

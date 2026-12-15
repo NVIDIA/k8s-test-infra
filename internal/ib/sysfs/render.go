@@ -108,8 +108,8 @@ func render(o Options) (*tree, error) {
 		return nil, fmt.Errorf("infiniband: hca_count is 0 (gpu_count=%d, hcas_per_gpu=%d)", o.GPUCount, ib.HCAsPerGPU)
 	}
 
-	if hcaCount > maxGUIDHCAs {
-		return nil, fmt.Errorf("infiniband: hca_count=%d exceeds mock GUID capacity %d", hcaCount, maxGUIDHCAs)
+	if hcaCount > config.MaxHCAs {
+		return nil, fmt.Errorf("infiniband: hca_count=%d exceeds mock GUID capacity %d", hcaCount, config.MaxHCAs)
 	}
 
 	placements, err := placeHCAs(hcaCount, o.GPUs, o.Occupied)
@@ -514,7 +514,6 @@ func isHexString(s string) bool {
 }
 
 const (
-	maxGUIDHCAs    = 256
 	lidBase        = 0x0100
 	lidUnicastHi   = 0xbfff
 	maxUnicastLIDs = lidUnicastHi - lidBase + 1
@@ -522,7 +521,7 @@ const (
 	// The GUID encoding caps HCAs two orders of magnitude below the unicast
 	// LID range, so hcaCount is bounded on GUIDs alone. Widening the encoding
 	// past the LID range breaks the build rather than letting hcaLID collide.
-	_ = uint(maxUnicastLIDs - maxGUIDHCAs)
+	_ = uint(maxUnicastLIDs - config.MaxHCAs)
 )
 
 // hcaIdentity packs node id and HCA index into the lower 32 bits of the GUID,

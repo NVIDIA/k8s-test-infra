@@ -141,10 +141,10 @@ func (s *Server) Listen() (net.Listener, error) {
 	return ln, nil
 }
 
-// Serve accepts connections on ln until ctx is canceled. It does not close ln:
-// the caller binds it and therefore retires it, which is what lets a supervisor
-// withdraw readiness before the socket goes away.
-func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+// Serve accepts connections on ln until ctx is canceled. The caller owns ln
+// and must close it on return, including if startup fails. If non-nil, serving
+// is called once startup succeeds, immediately before accepting connections.
+func (s *Server) Serve(ctx context.Context, ln net.Listener, serving func()) error {
 	if s.cfg.Fabric {
 		if _, err := s.startFabric(ctx); err != nil {
 			return err
@@ -159,6 +159,9 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		_ = ln.Close()
 	}()
 
+	if serving != nil {
+		serving()
+	}
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -181,7 +184,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = ln.Close() }()
-	return s.Serve(ctx, ln)
+	return s.Serve(ctx, ln, nil)
 }
 
 // logStartup announces the listener and its port inventory. Emitted

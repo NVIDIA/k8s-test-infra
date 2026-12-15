@@ -327,7 +327,6 @@ func TestRDMARuntimeValuesSurviveARerender(t *testing.T) {
 		write(t, n.h.Root)
 		// An edit that changes nothing about the NICs: the legacy block,
 		// which a slotted node ignores, and a GPU attribute.
-		state.Generation++
 		state.NodeShape.Network.FWVersion = "99.99.9999"
 		state.Devices[0].Name += " (edited)"
 		ino := func(rel string) os.FileInfo {

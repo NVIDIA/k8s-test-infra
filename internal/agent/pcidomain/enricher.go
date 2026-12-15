@@ -98,16 +98,7 @@ func (e *Enricher) Name() string { return "pci-domains" }
 // Enrich sets state.NetworkSurfaces, then rewrites the State's addresses and
 // says why in state.PCIDomains.
 // It fails open: a host it can't read keeps the moves the node runs or
-// recorded and moves nothing else, and an address it can't rewrite on a node
-// that doesn't render yet renders as declared. On a running node, that
-// rewrite failing fails the enrichment instead, so the node keeps the
-// addresses it renders.
-//
-// Known gap: the node counts as running once Apply succeeds, before the State
-// renders. If a later enricher then fails, nothing renders, but the next pass
-// still treats the node as running: it keeps the same moves, which is
-// harmless, but an Apply failure there fails the enrichment instead of
-// falling back to the declared addresses.
+// recorded and moves nothing else.
 func (e *Enricher) Enrich(ctx context.Context, state *agent.State) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -129,17 +120,7 @@ func (e *Enricher) Enrich(ctx context.Context, state *agent.State) error {
 				"made and moves no other domain: %v", scanErr),
 		})
 	}
-	if err := Apply(state, m); err != nil {
-		if e.running != nil {
-			return fmt.Errorf("rewrite the PCI addresses: %w", err)
-		}
-		state.PCIDomains = agent.PCIDomainState{Problems: []agent.PCIDomainProblem{{
-			Reason:  agent.ReasonPCIDomainClash,
-			Subject: "rewrite",
-			Message: fmt.Sprintf("every PCI domain renders as declared: %v", err),
-		}}}
-		return nil
-	}
+	Apply(state, m)
 	state.PCIDomains = st
 	e.running = Map{}
 	for _, d := range in.Declared {

@@ -71,7 +71,13 @@ func startCommand() *cli.Command {
 		Usage: "start the node agent",
 		Flags: []cli.Flag{
 			features.CLIFlag(),
-			&cli.BoolFlag{Name: "numa-simulation", Usage: "simulate the host NUMA topology and configure and restart kubelet", Sources: cli.EnvVars("MOKKA_NUMA_SIMULATION")},
+			&cli.StringFlag{Name: "config-source", Value: "file", Usage: "configuration source (file or control-plane)"},
+			&cli.StringFlag{Name: "control-plane-url", Usage: "HTTPS origin of an authenticated node state endpoint"},
+			&cli.StringFlag{Name: "control-plane-ca", Usage: "optional PEM file containing the delivery server's issuing CA"},
+			&cli.StringFlag{Name: "control-plane-token-file", Usage: "path to the rotating Mokka delivery bearer token, not the Kubernetes API token"},
+			&cli.StringFlag{Name: "control-plane-checkpoint-dir", Usage: "existing agent-owned persistent 0700 directory for the last applied snapshot"},
+			&cli.DurationFlag{Name: "control-plane-poll-interval", Value: 30 * time.Second, Usage: "interval between successful control-plane polls"},
+			&cli.BoolFlag{Name: "numa-simulation", Usage: "simulate the host NUMA topology and configure and restart kubelet (file mode only)", Sources: cli.EnvVars("MOKKA_NUMA_SIMULATION")},
 			&cli.StringFlag{Name: "numa-memory-manager-policy", Value: "none", Usage: "Memory Manager policy (none or static)", Sources: cli.EnvVars("MOKKA_NUMA_MEMORY_MANAGER_POLICY")},
 			&cli.StringFlag{Name: "numa-system-reserved-cpu", Usage: "system CPU reservation instead of an explicit reserved CPU list", Sources: cli.EnvVars("MOKKA_NUMA_SYSTEM_RESERVED_CPU")},
 			&cli.StringFlag{Name: "numa-system-reserved-memory", Value: "256Mi", Usage: "system memory reservation when Memory Manager is Static", Sources: cli.EnvVars("MOKKA_NUMA_SYSTEM_RESERVED_MEMORY")},
@@ -214,7 +220,7 @@ func startCommand() *cli.Command {
 				Name:    "container-runtime-restart",
 				Value:   string(cri.RestartSystemd),
 				Sources: cli.EnvVars("MOKKA_AGENT_CONTAINER_RUNTIME_RESTART"),
-				Usage:   "how the container runtime picks up a configuration change: systemd, or none to leave the restart to the operator",
+				Usage:   "how the container runtime picks up a configuration change: systemd, or none to leave the restart to the operator (none is unsupported with --config-source=control-plane and --container-runtime=containerd)",
 			},
 			// The runtime's own defaults apply when these are empty, so the
 			// same flags serve every runtime.
@@ -253,17 +259,35 @@ func startCommand() *cli.Command {
 	}
 }
 
-func runStart(ctx context.Context, cmd *cli.Command) error {
+func validateDeliveryRuntime(cmd *cli.Command) error {
+	// Delivery must verify that containerd loaded its configuration before
+	// acknowledging an assignment, which it cannot do after a manual restart.
+	if cmd.String("config-source") == "control-plane" && cmd.String("container-runtime") == "containerd" &&
+		cmd.String("container-runtime-restart") == string(cri.RestartNone) {
+		return errors.New("--container-runtime-restart=none is not supported with --config-source=control-plane and --container-runtime=containerd; use --container-runtime-restart=systemd")
+	}
+	return nil
+}
+
+func startLogger(cmd *cli.Command) (*zap.Logger, error) {
 	level, err := logging.ParseLevel(cmd.String("log-level"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	format, err := logging.ParseFormat(cmd.String("log-format"))
 	if err != nil {
+		return nil, err
+	}
+	return logging.NewLogger(logging.Config{Level: level, Format: format}), nil
+}
+
+func runStart(ctx context.Context, cmd *cli.Command) error {
+	log, err := startLogger(cmd)
+	if err != nil {
 		return err
 	}
-
-	log := logging.NewLogger(logging.Config{Level: level, Format: format})
+	restoreLogger := zap.ReplaceGlobals(log)
+	defer restoreLogger()
 	defer func() { _ = log.Sync() }()
 
 	if err := features.ConfigureFromCLI(cmd, log); err != nil {
@@ -271,8 +295,9 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	configPath := cmd.String("config")
-	if configPath == "" {
-		return errors.New("--config is required")
+	fileSource, deliveredSource, err := agentSources(cmd, log)
+	if err != nil {
+		return err
 	}
 
 	ibMode, err := ib.ParseMode(cmd.String("ib-mode"))
@@ -295,8 +320,19 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
-	// TODO: we should consider keeping runtime state in /var/ dir so it naturally gets reset on container restart
-	if err := resetRuntimeOverrides(h, log); err != nil {
+	fabricOpts := fabricmanager.Options{InitDelay: cmd.Duration("fabricmanager-init-delay")}
+	if deliveredSource != nil {
+		fabricOpts.DeliveryStateDir = source.LocalFabricStateDir()
+		// Check exclusivity before any poll or cold withdrawal, and hold the
+		// checkpoint lock through the agent's shutdown cleanup.
+		reservation, err := source.ReserveDeliveryHostAssets(cmd.String("control-plane-checkpoint-dir"), func() error {
+			return checkDeliveryHostAssets(h, cmd)
+		})
+		if err != nil {
+			return err
+		}
+		defer func() { _ = reservation.Close() }()
+	} else if err := resetRuntimeOverrides(h, log); err != nil {
 		return err
 	}
 
@@ -338,25 +374,13 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 
 	// Fail-open surfaces publish their /readyz components here.
 	board := health.NewBoard()
-	netdevSim, err := netdev.New(h, netdev.Options{
-		Enabled:         features.Enabled(features.NodeNetworkSurfaces),
-		Events:          events,
-		Board:           board,
-		StagingLockPath: cmd.String("staging-lock-path"),
-		LLDPSocket:      cmd.String("lldpd-socket"),
-		LLDPSocketGroup: cmd.Int("lldpd-socket-group"),
-		NodeName:        nodeName(),
-	})
-	if err != nil {
-		return err
-	}
 	ibSim := ib.New(h, ib.Options{
 		Mode:    ibMode,
 		TCPPort: cmd.Int("ib-fabric-port"),
 		Fabric:  cmd.Bool("ib-fabric"),
 	})
 	simulators, err := buildSimulators(cmd, h, board, simulatorDeps{
-		events: events, pluginLock: pluginLock, ib: ibSim, cri: criOpts, netdev: netdevSim,
+		events: events, pluginLock: pluginLock, ib: ibSim, cri: criOpts, fabric: fabricOpts,
 	})
 	if err != nil {
 		return err
@@ -365,7 +389,8 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		Board:           board,
 		Simulators:      simulators,
 		Enrichers:       enrichers,
-		Source:          source.NewFileSource(configPath, cmd.String("topology"), resyncInterval, log),
+		Source:          fileSource,
+		Delivery:        deliveredSource,
 		Log:             log,
 		ShutdownTimeout: shutdownTimeout,
 		StagingLockPath: cmd.String("staging-lock-path"),
@@ -433,11 +458,15 @@ type simulatorDeps struct {
 	pluginLock string
 	ib         *ib.Simulator
 	cri        crisim.Options
-	netdev     agent.Simulator
+	fabric     fabricmanager.Options
 }
 
-func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps simulatorDeps) ([]agent.Simulator, error) {
-	numaSimulator, err := numa.New(h, numa.Options{
+func fileModeNUMA(cmd *cli.Command, h *host.Host) ([]agent.Simulator, error) {
+	// Even a disabled NUMA simulator restores prior file-mode state on Apply.
+	if cmd.String("config-source") != "file" {
+		return nil, nil
+	}
+	sim, err := numa.New(h, numa.Options{
 		Enabled:              cmd.Bool("numa-simulation"),
 		Policy:               cmd.String("numa-topology-manager-policy"),
 		CPUManagerPolicy:     cmd.String("numa-cpu-manager-policy"),
@@ -449,7 +478,26 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 	if err != nil {
 		return nil, err
 	}
+	return []agent.Simulator{sim}, nil
+}
 
+func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps simulatorDeps) ([]agent.Simulator, error) {
+	netdevSim, err := netdev.New(h, netdev.Options{
+		Enabled:         features.Enabled(features.NodeNetworkSurfaces),
+		Events:          deps.events,
+		Board:           board,
+		StagingLockPath: cmd.String("staging-lock-path"),
+		LLDPSocket:      cmd.String("lldpd-socket"),
+		LLDPSocketGroup: cmd.Int("lldpd-socket-group"),
+		NodeName:        nodeName(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	numaSims, err := fileModeNUMA(cmd, h)
+	if err != nil {
+		return nil, err
+	}
 	surfaces, err := failOpenSurfaces(h, board, surfaceOptions{
 		PCIDiscovery:    cmd.Bool("pci-discovery"),
 		Enabled:         features.Enabled(features.NodeNetworkSurfaces),
@@ -461,11 +509,10 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 	if err != nil {
 		return nil, err
 	}
-	return append([]agent.Simulator{
-		numaSimulator,
+	sims := append(numaSims,
 		gpudriver.New(h),
 		pcibus.New(h, pcibus.Options{}),
-		deps.netdev,
+		netdevSim,
 		crisim.New(h, deps.cri),
 		imex.New(h, imex.Options{
 			ProvidedDir:     cmd.String("imex-provided-dir"),
@@ -475,11 +522,10 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 		migcaps.New(h),
 		nvlink.New(h),
 		kernellog.New(h, kernellog.Options{Path: cmd.String("kernel-log")}),
-		fabricmanager.New(h, fabricmanager.Options{
-			InitDelay: cmd.Duration("fabricmanager-init-delay"),
-		}),
+		fabricmanager.New(h, deps.fabric),
 		deps.ib,
-	}, surfaces...), nil
+	)
+	return append(sims, surfaces...), nil
 }
 
 // surfaceOptions are the settings the fail-open surfaces share.

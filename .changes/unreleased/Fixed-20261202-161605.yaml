@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  node-agent: Sparse file profiles keep declared GPU UUIDs and reject PCI address conflicts before they can hide a GPU or switch from the host view.
+time: 2026-12-02T16:16:05Z
+custom:
+  Issue: "1086"

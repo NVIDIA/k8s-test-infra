@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  node-agent: Control-plane delivery now waits for the full-tier InfiniBand listener to serve the assigned configuration and retries if it cannot start.
+time: 2026-12-02T16:14:59Z
+custom:
+  Issue: "1086"

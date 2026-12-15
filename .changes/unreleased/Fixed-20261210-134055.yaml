@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  node-agent: retract old CDI specs before restaging a delivered assignment so failed staging does not publish missing GPU devices.
+time: 2026-12-10T13:40:55Z

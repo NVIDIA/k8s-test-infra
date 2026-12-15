@@ -12,7 +12,6 @@ package engine
 // a simulated allocation fail.
 
 import (
-	"maps"
 	"math"
 	"path"
 	"strings"
@@ -111,15 +110,6 @@ func memoryLimitFor(limits map[string]*MemoryLimitConfig, cgroup string) *Memory
 		}
 	}
 	return nil
-}
-
-// mergeMemoryLimits lays a device's declared limits over the defaults', cgroup
-// by cgroup, into a new map: the defaults' map is shared by every device.
-func mergeMemoryLimits(defaults, device map[string]*MemoryLimitConfig) map[string]*MemoryLimitConfig {
-	merged := make(map[string]*MemoryLimitConfig, len(defaults)+len(device))
-	maps.Copy(merged, defaults)
-	maps.Copy(merged, device)
-	return merged
 }
 
 // validMemoryLimits applies the header's rules: the soft limit may not exceed

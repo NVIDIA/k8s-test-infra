@@ -10,24 +10,28 @@ import (
 	"time"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
+	ibconfig "github.com/NVIDIA/k8s-test-infra/internal/ib/config"
 	"github.com/NVIDIA/k8s-test-infra/internal/ibroot"
 	"github.com/NVIDIA/k8s-test-infra/internal/migcaps"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+	nvmlconfig "github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/config"
 )
 
 // State is the compiled desired simulation state the agent reconciles toward.
 // It maps 1:1 to what MEP-0001's Control Plane will emit, except for the
 // fields an Enricher fills from this node.
 type State struct {
-	Generation int64
-	Node       NodeMeta
-	Software   SoftwareVersions
-	NodeShape  NodeShape
-	Devices    []DeviceSpec
-	Switches   []SwitchSpec
-	Fabric     FabricState
-	IMEX       IMEXState
-	MIG        MIGState
+	// Delivery counters are unset for file-mode observations.
+	AssignmentRevision     int64
+	RackDeliveryGeneration int64
+	Node                   NodeMeta
+	Software               SoftwareVersions
+	NodeShape              NodeShape
+	Devices                []DeviceSpec
+	Switches               []SwitchSpec
+	Fabric                 FabricState
+	IMEX                   IMEXState
+	MIG                    MIGState
 	// NICs is the node's resolved NIC state (MEP-0016): empty for a profile
 	// without NIC slots. With the NodeNetworkSurfaces feature gate on, pcibus
 	// renders its PCI functions, with its RDMA devices and netdevs, in place of
@@ -65,12 +69,13 @@ type State struct {
 	// no RDMA devices from either source. On the NIC slots its netdevs and
 	// PCI functions still render.
 	RDMAOff bool
-	// ConfigRaw holds the raw YAML profile bytes so gpudriver can write the
-	// engine config without re-deriving it from the narrower State fields.
-	// TODO(https://github.com/NVIDIA/k8s-test-infra/issues/717): replace with Profile/Runtime *config.YAMLConfig split — Profile carries
-	// the static hardware model, Runtime carries operational overrides (GPU_COUNT,
-	// faults, fabric) written by GPU_COUNT env, MEP-0001 CP, and nvml-mock-ctl.
-	ConfigRaw []byte
+	// NVML and Infiniband are the typed baselines. Simulators treat them as
+	// read-only; host-specific rendering must not change the source snapshot.
+	NVML       *nvmlconfig.YAMLConfig
+	Infiniband *ibconfig.Infiniband
+	// IgnoreProfileOverlays prevents the engine from layering chart topology
+	// or MIG tables onto an already resolved delivery. Runtime overrides still apply.
+	IgnoreProfileOverlays bool
 	// TopologyRaw holds the cluster ComputeDomain topology document verbatim.
 	// It stays raw because the document describes every node and the mock NVML
 	// engine picks this node's entry by NODE_NAME at load time, so there is no

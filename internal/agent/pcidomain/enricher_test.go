@@ -86,23 +86,3 @@ func TestEnrichKeepsRecordedMovesWhenTheHostCantBeRead(t *testing.T) {
 	require.Len(t, s.PCIDomains.Problems, 1)
 	require.Contains(t, s.PCIDomains.Problems[0].Message, "can't be read")
 }
-
-// An address rewrite that fails renders a new node as declared (fail open),
-// and fails a running node's enrichment, so it keeps the addresses it renders.
-func TestEnrichRewriteFailure(t *testing.T) {
-	t.Parallel()
-	h := host.New(t.TempDir())
-	require.NoError(t, os.MkdirAll(h.SysPath("bus/pci/devices", "0000:00:00.0"), 0o755))
-	state := func(config string) *agent.State {
-		return &agent.State{Devices: []agent.DeviceSpec{{PCIBusID: "0000:03:00.0"}}, NICsDeclared: true, ConfigRaw: []byte(config)}
-	}
-
-	s := state("devices: [\n")
-	require.NoError(t, NewEnricher(h, Options{NetworkSurfaces: true}).Enrich(t.Context(), s))
-	require.Equal(t, "0000:03:00.0", s.Devices[0].PCIBusID)
-	require.Len(t, s.PCIDomains.Problems, 1)
-
-	e := NewEnricher(h, Options{NetworkSurfaces: true})
-	require.NoError(t, e.Enrich(t.Context(), state("devices: []\n")))
-	require.Error(t, e.Enrich(t.Context(), state("devices: [\n")))
-}

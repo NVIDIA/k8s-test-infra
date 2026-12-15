@@ -87,17 +87,7 @@ func (VgpuInstance) LicenseInfo() nvml.VgpuLicenseInfo {
 // the vGPU getters, so a GPU that claims the mode with no vGPU block, as a
 // runtime override can leave it, is not one.
 func (d *ConfigurableDevice) IsVgpuHost() bool {
-	return isVgpuHost(d.cfg().Virtualization)
-}
-
-// IsVgpuHost reports whether a GPU with this config runs the vGPU manager, the
-// same answer ConfigurableDevice.IsVgpuHost gives once the config is in force.
-func (c *DeviceConfig) IsVgpuHost() bool {
-	return isVgpuHost(c.Virtualization)
-}
-
-func isVgpuHost(v *VirtualizationConfig) bool {
-	return v != nil && v.Mode == VirtualizationModeHostVGPU && v.VGPU != nil
+	return d.cfg().IsVgpuHost()
 }
 
 // vgpuHost returns the host block, or NOT_SUPPORTED for a GPU without the
@@ -107,7 +97,7 @@ func (d *ConfigurableDevice) vgpuHost() (*VirtualizationConfig, nvml.Return) {
 		return nil, ret
 	}
 	v := d.cfg().Virtualization
-	if !isVgpuHost(v) {
+	if !v.IsVgpuHost() {
 		return nil, nvml.ERROR_NOT_SUPPORTED
 	}
 	return v, nvml.SUCCESS
