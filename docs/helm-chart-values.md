@@ -23,7 +23,7 @@ Kubernetes: `>= 1.28.0-0`
 | allocationWatcher.resources.requests.memory | string | `"32Mi"` | Memory request for the allocation watcher. |
 | allocationWatcher.usedFractionPerClaim | float | `0.5` | Fraction of usable GPU memory attributed to each claim. |
 | controlPlane.affinity | object | `{}` | Affinity rules for scheduling control-plane pods. |
-| controlPlane.enabled | bool | `false` | Enable the Mokka control-plane service. |
+| controlPlane.enabled | bool | `false` | Enable the Mokka control-plane service, which is in development and not ready for use. |
 | controlPlane.image.digest | string | `""` | Immutable digest; when set, it takes precedence over the tag. |
 | controlPlane.image.pullPolicy | string | `"IfNotPresent"` | Kubernetes image pull policy for the control plane. |
 | controlPlane.image.repository | string | `"ghcr.io/nvidia/mokka-control-plane"` | Control-plane image repository. |

@@ -3,6 +3,12 @@
 
 # Mokka control plane
 
+!!! warning "In development"
+
+    The control plane is in development and not ready for use. Its API, its
+    behavior and the Node metadata it writes can change in any release,
+    without migration.
+
 The Stage 1 control plane turns `SGPURackProfile` and `SGPUInventory` resources
 into control-plane-owned `SGPURack` resources, assigns eligible Kubernetes Nodes
 to logical rack Nodes, and projects the assignment onto those Nodes. It also
