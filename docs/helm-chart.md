@@ -712,9 +712,10 @@ and NRI a regular container, which orders them:
 - **Termination.** Kubernetes stops NRI before the node agent, so the plugin
   disconnects before the agent removes the staged driver tree.
 
-While both run, NRI checks the node agent before each adjustment and leaves new
-containers unmodified while the agent is restarting or restaging; see
-[Failing open](components/nri-plugin.md#failing-open).
+While both run, NRI checks the node agent before each adjustment. A container
+created while the agent holds the staging lock waits up to a second for it;
+past that, and while the agent is restarting, NRI leaves new containers
+unmodified; see [Failing open](components/nri-plugin.md#failing-open).
 
 If a cluster administrator has explicitly disabled the `SidecarContainers`
 feature gate, set `nri.nativeSidecar=false`. That setting, and Kubernetes 1.28,
@@ -838,15 +839,18 @@ such as `conf.d/60-nri.toml`.
 Guidance:
 
 - **Leave it at the default unless you have evidence.** The plugin's
-  `CreateContainer` path does a `stat` of the topology document, a directory
-  read of the device directory, and one `stat` per device node — all against
-  the hostPath-mounted overlay, and nothing else. On a healthy node that is
-  well under 2s. A raised timeout does not make injection more reliable; it
-  widens the window in which each container creation blocks on a plugin that
-  may already be wedged.
-- **Those filesystem calls are the realistic wedge.** They are the only
-  blocking operations in the handler, so an overlay backed by a hung mount is
-  how this plugin stops answering while staying alive and connected.
+  `CreateContainer` path waits up to 1s for a node-agent staging wave to
+  finish (at most half of what is left of the request), asks the agent's
+  `/stagedz` and, for RDMA containers, its placeholder endpoint (500 ms each at
+  most), then does a `stat` of the topology document, a directory read of the
+  device directory, and one `stat` per device node against the hostPath-mounted
+  overlay. Outside a staging wave that is well under 2s on a healthy node. A
+  raised timeout does not make injection more reliable; it widens the window in
+  which each container creation blocks on a plugin that may already be wedged.
+- **The filesystem calls are the realistic wedge.** They are the only blocking
+  operations in the handler with no bound of their own, so an overlay backed by
+  a hung mount is how this plugin stops answering while staying alive and
+  connected.
 - **Raising it widens the wedge threshold automatically.** No chart change is
   needed, and none should be made — `nri.livenessProbe` tuning and
   `plugin_request_timeout` are not independent knobs.

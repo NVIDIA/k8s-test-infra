@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  NRI plugin: a pod whose DRA claim takes a GPU and an Ethernet NIC through dranet now gets the node's GPUs; it used to get the mock library's default GPUs.
+time: 2026-12-13T21:00:00Z
+custom:
+  Issue: "1449"

@@ -227,7 +227,8 @@ func (a *Agent) Run(ctx context.Context) error {
 
 func (a *Agent) reconcileLoop(ctx context.Context) error {
 	updates := a.source.Watch(ctx)
-	requeues := a.requeues(ctx)
+	requeues := merge(ctx, requeueChannels(a.simulators))
+	livePortsChanged := merge(ctx, livePortsChangedChannels(a.simulators))
 	var latest *State // the last fully enriched State
 	var pending pendingState
 	for {
@@ -240,6 +241,8 @@ func (a *Agent) reconcileLoop(ctx context.Context) error {
 			if latest != nil {
 				a.reconcileLogged(ctx, latest)
 			}
+		case <-livePortsChanged:
+			a.followLivePorts(ctx)
 		case <-pending.retry:
 			latest = a.enrichOrRetry(ctx, &pending, latest)
 		case u, ok := <-updates:
@@ -267,21 +270,52 @@ func (a *Agent) reconcileLogged(ctx context.Context, state *State) {
 	}
 }
 
-// requeues merges every Requeuer's requests into one channel. Requests that
-// arrive while one is pending coalesce, since one reconcile serves them all.
-func (a *Agent) requeues(ctx context.Context) <-chan struct{} {
-	merged := make(chan struct{}, 1)
+// followLivePorts has every LivePortsFollower follow the live-ports file.
+// Before the first successful Stage wave, or after one that failed, there is
+// nothing to follow: the next reconcile's Apply reads the file anyway. It runs
+// on the reconcile loop, so it never overlaps a Stage wave and needs no lock.
+func (a *Agent) followLivePorts(ctx context.Context) {
+	if !a.staged.Load() {
+		return
+	}
 	for _, sim := range a.simulators {
-		r, ok := sim.(Requeuer)
-		if !ok {
-			continue
+		if f, ok := sim.(LivePortsFollower); ok {
+			f.FollowLivePorts(ctx)
 		}
+	}
+}
+
+func requeueChannels(sims []Simulator) []<-chan struct{} {
+	var chans []<-chan struct{}
+	for _, sim := range sims {
+		if r, ok := sim.(Requeuer); ok {
+			chans = append(chans, r.Requeue())
+		}
+	}
+	return chans
+}
+
+func livePortsChangedChannels(sims []Simulator) []<-chan struct{} {
+	var chans []<-chan struct{}
+	for _, sim := range sims {
+		if c, ok := sim.(LivePortsChanger); ok {
+			chans = append(chans, c.LivePortsChanged())
+		}
+	}
+	return chans
+}
+
+// merge merges requests into one channel. Requests that arrive while one is
+// pending coalesce, since one pass serves them all.
+func merge(ctx context.Context, chans []<-chan struct{}) <-chan struct{} {
+	merged := make(chan struct{}, 1)
+	for _, c := range chans {
 		go func() {
 			for {
 				select {
 				case <-ctx.Done():
 					return
-				case <-r.Requeue():
+				case <-c:
 					select {
 					case merged <- struct{}{}:
 					default:

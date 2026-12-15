@@ -58,21 +58,65 @@ func Exclusive(ctx context.Context, path string) (*Lock, error) {
 	}
 }
 
-// Shared returns acquired=false while staging is in progress. NRI must then
-// fail open rather than block container creation behind a long staging wave.
+// sharedRetryInterval paces SharedWithin's attempts. It is finer than
+// retryInterval: a container creation waits on it, and a short staging wave
+// should cost it little more than the wave itself.
+const sharedRetryInterval = 5 * time.Millisecond
+
+// Shared returns acquired=false while staging is in progress, without
+// waiting.
 func Shared(path string) (lock *Lock, acquired bool, err error) {
 	file, err := os.Open(filepath.Clean(path))
 	if err != nil {
 		return nil, false, fmt.Errorf("open staging lock %s: %w", path, err)
 	}
-	if err := unix.Flock(int(file.Fd()), unix.LOCK_SH|unix.LOCK_NB); err != nil {
+	acquired, err = trySharedLock(file, path)
+	if !acquired {
 		_ = file.Close()
-		if errors.Is(err, unix.EWOULDBLOCK) {
-			return nil, false, nil
-		}
-		return nil, false, fmt.Errorf("lock staged tree %s: %w", path, err)
+		return nil, false, err
 	}
 	return &Lock{file: file}, true, nil
+}
+
+// SharedWithin waits for a staging wave in progress to finish, and returns
+// acquired=false if it still runs when ctx ends. NRI then fails open: ctx
+// bounds how long a container creation waits behind a long wave.
+func SharedWithin(ctx context.Context, path string) (lock *Lock, acquired bool, err error) {
+	file, err := os.Open(filepath.Clean(path))
+	if err != nil {
+		return nil, false, fmt.Errorf("open staging lock %s: %w", path, err)
+	}
+	ticker := time.NewTicker(sharedRetryInterval)
+	defer ticker.Stop()
+	for {
+		acquired, err := trySharedLock(file, path)
+		if acquired {
+			return &Lock{file: file}, true, nil
+		}
+		if err != nil {
+			_ = file.Close()
+			return nil, false, err
+		}
+		select {
+		case <-ctx.Done():
+			_ = file.Close()
+			return nil, false, nil
+		case <-ticker.C:
+		}
+	}
+}
+
+// trySharedLock takes the shared side of file's lock without waiting. It
+// returns acquired=false and no error while staging holds the lock.
+func trySharedLock(file *os.File, path string) (acquired bool, err error) {
+	err = unix.Flock(int(file.Fd()), unix.LOCK_SH|unix.LOCK_NB)
+	if errors.Is(err, unix.EWOULDBLOCK) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("lock staged tree %s: %w", path, err)
+	}
+	return true, nil
 }
 
 // Close releases the lock and its file descriptor.

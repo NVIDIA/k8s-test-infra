@@ -72,9 +72,9 @@ const checkInterval = 30 * time.Second
 const lockTimeout = 10 * time.Second
 
 var (
-	_ agent.Simulator = (*Simulator)(nil)
-	_ agent.Daemon    = (*Simulator)(nil)
-	_ agent.Requeuer  = (*Simulator)(nil)
+	_ agent.Simulator        = (*Simulator)(nil)
+	_ agent.Daemon           = (*Simulator)(nil)
+	_ agent.LivePortsChanger = (*Simulator)(nil)
 )
 
 // Options configures the simulator.
@@ -110,10 +110,9 @@ type Simulator struct {
 	events agent.Events
 	// board is where the netdev component of /readyz goes.
 	board *health.Board
-	// requeue asks the agent to reconcile again after Run changed the
-	// live-ports file, so the parts that read it during a reconcile see
-	// the change.
-	requeue chan struct{}
+	// liveFileChanged tells the agent that Run changed the live-ports file,
+	// so the parts that read it follow the change.
+	liveFileChanged chan struct{}
 	// open opens the links, and exclusive takes the staging lock; tests
 	// replace them.
 	open      func(events chan<- linkEvent) (links, error)
@@ -186,13 +185,13 @@ func New(h *host.Host, opts Options) (*Simulator, error) {
 			NodeNetNS: opts.NodeNetNS, Socket: opts.LLDPSocket,
 			SocketGroup: opts.LLDPSocketGroup, SystemName: opts.NodeName,
 		}),
-		timing:       defaultLLDPTiming,
-		now:          time.Now,
-		requeue:      make(chan struct{}, 1),
-		linkEvents:   make(chan linkEvent, 256),
-		check:        checkInterval,
-		portsChanged: make(chan struct{}, 1),
-		exclusive:    exclusive,
+		timing:          defaultLLDPTiming,
+		now:             time.Now,
+		liveFileChanged: make(chan struct{}, 1),
+		linkEvents:      make(chan linkEvent, 256),
+		check:           checkInterval,
+		portsChanged:    make(chan struct{}, 1),
+		exclusive:       exclusive,
 	}
 	s.open = func(ev chan<- linkEvent) (links, error) { return openLinks(opts.NodeNetNS, ev) }
 	return s, nil
@@ -211,10 +210,10 @@ type noEvents struct{}
 func (noEvents) Warning(string, string) {}
 func (noEvents) Normal(string, string)  {}
 
-// Requeue delivers a value each time Run changes the live-ports file, as
-// when it creates a lost port again; requests coalesce until the agent takes
-// one.
-func (s *Simulator) Requeue() <-chan struct{} { return s.requeue }
+// LivePortsChanged delivers a value each time Run changes the live-ports
+// file, as when a port moves or it creates a lost port again; values coalesce
+// until the agent takes one.
+func (s *Simulator) LivePortsChanged() <-chan struct{} { return s.liveFileChanged }
 
 // Name returns the simulator's stable identifier.
 func (s *Simulator) Name() string { return name }
@@ -640,8 +639,9 @@ func (s *Simulator) moved(existing map[string]link) string {
 // has no link at all on its own, which changes no file, and reconciles under
 // the staging lock, as Stage does, only when the live-ports file has to
 // change: NRI makes no decision while the lock is held, so a port that stays
-// blocked must not take it on every check. A changed file then requeues, so
-// the parts that read it during a reconcile see the ports it now lists.
+// blocked must not take it on every check. A changed file then tells the
+// agent, so the parts that read it link the ports it now lists, without a
+// reconcile that would hold the lock while restaging the whole tree.
 func (s *Simulator) resync(ctx context.Context) {
 	if !s.repair() {
 		return
@@ -671,7 +671,7 @@ func (s *Simulator) resync(ctx context.Context) {
 	s.publish()
 	if !bytes.Equal(before, s.written) {
 		select {
-		case s.requeue <- struct{}{}:
+		case s.liveFileChanged <- struct{}{}:
 		default:
 		}
 	}

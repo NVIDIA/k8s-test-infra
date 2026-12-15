@@ -461,33 +461,33 @@ func TestADeletedPortIsCreatedAgain(t *testing.T) {
 	require.True(t, component(s, name).OK)
 }
 
-// A port Run adds to the live-ports file requeues, so the parts that read
-// the file during a reconcile see it; one it creates again without changing
-// the file doesn't.
-func TestAPortThatJoinsTheFileLaterRequeues(t *testing.T) {
+// A port Run adds to the live-ports file tells the agent, so the parts that
+// read the file follow it; one it creates again without changing the file
+// doesn't.
+func TestAPortThatJoinsTheFileLaterTellsTheAgent(t *testing.T) {
 	t.Parallel()
 	s, fake, _ := newSim(t, true)
 	s.check = 10 * time.Millisecond
 	fake.setForeign("enp3s0f0np0", true)
 	require.NoError(t, s.Stage(t.Context(), ethernetState()))
 	runSim(t, s)
-	requeued := func() bool {
+	changed := func() bool {
 		select {
-		case <-s.Requeue():
+		case <-s.LivePortsChanged():
 			return true
 		default:
 			return false
 		}
 	}
-	require.Never(t, requeued, 50*time.Millisecond, time.Millisecond, "Stage's own file doesn't requeue")
+	require.Never(t, changed, 50*time.Millisecond, time.Millisecond, "Stage's own file isn't a change")
 
 	fake.setForeign("enp3s0f0np0", false)
-	require.Eventually(t, requeued, time.Second, time.Millisecond)
+	require.Eventually(t, changed, time.Second, time.Millisecond)
 	require.Len(t, readPorts(t, s), 2)
 
 	fake.set("enP22p1s0f0np0", nil)
 	require.Eventually(t, func() bool { return fake.creates("enP22p1s0f0np0") == 2 }, time.Second, time.Millisecond)
-	require.Never(t, requeued, 50*time.Millisecond, time.Millisecond, "the file still lists it")
+	require.Never(t, changed, 50*time.Millisecond, time.Millisecond, "the file still lists it")
 
 	// A leftover link beside a deleted port takes a reconcile to remove,
 	// which lists the same ports.
@@ -495,7 +495,7 @@ func TestAPortThatJoinsTheFileLaterRequeues(t *testing.T) {
 	fake.set("enP22p1s0f0np0", nil)
 	require.Eventually(t, func() bool { return !slices.Contains(fake.names(), "enpstray") }, time.Second, time.Millisecond)
 	require.Equal(t, 3, fake.creates("enP22p1s0f0np0"))
-	require.Never(t, requeued, 50*time.Millisecond, time.Millisecond, "a reconcile that leaves the file as it was")
+	require.Never(t, changed, 50*time.Millisecond, time.Millisecond, "a reconcile that leaves the file as it was")
 }
 
 // Without the agent's board, the netdev component would never reach /readyz.
