@@ -25,6 +25,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // socketDir returns a fresh directory for a Unix socket. Socket paths stay
@@ -433,4 +436,30 @@ func TestServeWithoutListeners(t *testing.T) {
 
 	require.NoError(t, srv.Serve(t.Context()))
 	require.Nil(t, srv.TCPAddr())
+}
+
+// The HTTP servers' own errors, such as a client's failed TLS handshake, go
+// to the agent's log at warn, not to stderr in another format.
+func TestServerErrorsAreLogged(t *testing.T) {
+	// Not parallel: the test replaces the global logger.
+	core, logs := observer.New(zapcore.WarnLevel)
+	t.Cleanup(zap.ReplaceGlobals(zap.New(core)))
+	srv, roots := tlsServer(t, staged(t, "h100"), "")
+	dialer := &tls.Dialer{
+		NetDialer: &net.Dialer{Timeout: 10 * time.Second},
+		Config:    &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS11},
+	}
+
+	conn, err := dialer.DialContext(t.Context(), "tcp", srv.TCPAddr().String())
+	if err == nil {
+		_ = conn.Close()
+	}
+	require.Error(t, err)
+
+	handshake := func() []observer.LoggedEntry {
+		return logs.FilterMessageSnippet("http: TLS handshake error from 127.0.0.1:").AllUntimed()
+	}
+	require.Eventually(t, func() bool { return len(handshake()) > 0 }, 5*time.Second, 10*time.Millisecond)
+	require.Len(t, handshake(), 1)
+	require.Equal(t, zapcore.WarnLevel, handshake()[0].Level)
 }
