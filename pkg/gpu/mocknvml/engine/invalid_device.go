@@ -553,11 +553,11 @@ func newInvalidDevice() *invalidDevice {
 	d.GetSupportedEventTypesFunc = func() (uint64, nvml.Return) {
 		return 0, nvml.ERROR_INVALID_ARGUMENT
 	}
-	d.GetSupportedGraphicsClocksFunc = func(_ int) (int, uint32, nvml.Return) {
-		return 0, 0, nvml.ERROR_INVALID_ARGUMENT
+	d.GetSupportedGraphicsClocksFunc = func(_ int) ([]uint32, nvml.Return) {
+		return nil, nvml.ERROR_INVALID_ARGUMENT
 	}
-	d.GetSupportedMemoryClocksFunc = func() (int, uint32, nvml.Return) {
-		return 0, 0, nvml.ERROR_INVALID_ARGUMENT
+	d.GetSupportedMemoryClocksFunc = func() ([]uint32, nvml.Return) {
+		return nil, nvml.ERROR_INVALID_ARGUMENT
 	}
 	d.GetSupportedPerformanceStatesFunc = func() ([]nvml.Pstates, nvml.Return) {
 		return nil, nvml.ERROR_INVALID_ARGUMENT

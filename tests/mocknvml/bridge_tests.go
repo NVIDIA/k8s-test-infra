@@ -773,7 +773,7 @@ func testCoCoMemory(deviceCount int) []testResult {
 
 // Field ids the simulated driver answers for the "Clocks Event Reasons
 // Counters" and for power smoothing. They are stated literally rather than
-// named after go-nvml constants: go-nvml v0.13.4 follows the CUDA 13 header,
+// named after go-nvml constants: go-nvml (v0.13.4 on) follows the CUDA 13 header,
 // which numbers the three slowdown causes 269-271 and power smoothing 251-268,
 // while the driver the mock simulates (and the nvidia-smi it bundles) has the
 // causes at 251-253 and power smoothing at 256-273. engine/throttle_counters.go
