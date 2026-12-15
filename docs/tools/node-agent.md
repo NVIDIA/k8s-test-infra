@@ -73,11 +73,22 @@ simulator, so no flag shadows them. The chart sets them — see
   because a nil document would retract the topology already staged on the node.
 - A read error on either document keeps the cached state, so a briefly
   unreadable ConfigMap does not tear the node's mock GPUs down.
-- Before the first reconcile, the runtime overrides `nvml-mock-ctl` writes are
-  cleared at both locations the mock NVML engine resolves:
+- Before the first reconcile, the agent clears the runtime overrides
+  `nvml-mock-ctl` writes at both locations the mock NVML engine resolves,
   `<host-root>/var/lib/nvml-mock/config/overrides.yaml` and
-  `<host-root>/var/lib/nvml-mock/driver/config/overrides.yaml`. Restarting the
-  pod is therefore the way back to the pristine profile.
+  `<host-root>/var/lib/nvml-mock/driver/config/overrides.yaml`, as often as its
+  mode calls for:
+    - `--mode=node` clears them on every start. Restarting the pod is
+      therefore the way back to the pristine profile.
+    - `--mode=standalone` keeps them across agent restarts, together with the
+      Xids already announced on `--kernel-log`, which it records in
+      `<host-root>/var/lib/nvml-mock/kernellog/announced.json` so a restarted
+      agent does not print them again. It clears both after a host reboot (a
+      new boot ID in `<host-root>/proc/sys/kernel/random/boot_id`) or a
+      change to the `--config` profile. To tell, it records the boot ID and
+      the profile's SHA-256 in
+      `<host-root>/var/lib/nvml-mock/standalone/boot`. A boot ID it cannot
+      read counts as a new boot.
 
 ## Usage
 
