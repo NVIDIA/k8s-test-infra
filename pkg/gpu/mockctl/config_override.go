@@ -674,9 +674,10 @@ func resolveSerial(serial string, cfg *engine.Config) (Target, error) {
 	}
 }
 
-// resolveBDF finds the GPU at the given PCI bus ID. Both sides are compared
-// as numbers, so the width of the domain and the case of the digits do not
-// matter.
+// resolveBDF finds the GPU the engine serves at the given PCI bus ID: the
+// profile's pci.bus_id, or the base mock's address for a GPU that declares
+// none. Both sides are compared as numbers, so the width of the domain and the
+// case of the digits do not matter.
 func resolveBDF(busID string, cfg *engine.Config) (Target, error) {
 	want, ok := parseBDF(busID)
 	if !ok {
@@ -687,9 +688,9 @@ func resolveBDF(busID string, cfg *engine.Config) (Target, error) {
 	}
 
 	for i := range cfg.NumDevices {
-		// The profile's bus ID is read the way the engine reads it to serve
-		// the device, so any spelling the engine accepts can match.
-		domain, bus, device, function, err := engine.ParsePCIBusID(cfg.GetDevicePCIBusID(i))
+		// The served bus ID is read the way the engine reads it to serve the
+		// device, so any spelling the engine accepts can match.
+		domain, bus, device, function, err := engine.ParsePCIBusID(servedBusID(cfg, i))
 		if err == nil && [4]uint32{domain, bus, device, function} == want {
 			return Target{Index: i}, nil
 		}
