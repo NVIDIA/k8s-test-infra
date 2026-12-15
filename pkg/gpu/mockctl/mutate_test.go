@@ -159,6 +159,29 @@ func TestMutateTagsIOErrors(t *testing.T) {
 	})
 }
 
+// TestMutateRefusesAnEmptyPath pins that an empty path is refused before the
+// document is touched. Locking it would create .lock in the working directory,
+// which is / for a systemd service, and only the final rename would fail, as an
+// I/O error that names neither.
+func TestMutateRefusesAnEmptyPath(t *testing.T) {
+	// Not parallel: the test changes the working directory.
+	t.Chdir(t.TempDir())
+
+	applied := false
+	err := Mutate("", &engine.DeviceConfig{}, Target{Index: 0},
+		func(*Doc, Target, *engine.DeviceConfig) error {
+			applied = true
+			return nil
+		})
+
+	require.EqualError(t, err, "no override document configured")
+	require.NotErrorIs(t, err, ErrOverrideIO)
+	require.False(t, applied, "a mutation must not run against a document without a path")
+	left, err := os.ReadDir(".")
+	require.NoError(t, err)
+	require.Empty(t, left, "an empty path must leave nothing in the working directory")
+}
+
 // TestNVMLSettersTagIOErrors pins that the NVML setters run Mutate's locked
 // cycle rather than a copy of it: a document they cannot lock or read fails the
 // same way, tagged ErrOverrideIO, with the failed step in front of the cause.
