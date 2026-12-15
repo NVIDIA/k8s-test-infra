@@ -70,7 +70,13 @@ func Mutate(path string, base *engine.DeviceConfig, target Target, apply Mutatio
 // readModifyWrite runs modify against the document at path with the lock held
 // from the load through the atomic write. A modify error leaves the file
 // untouched and comes back unchanged.
+//
+// An empty path is refused before the lock: locking it would create .lock in
+// the working directory, and only the final rename would fail.
 func readModifyWrite(path string, modify func(*Doc) error) error {
+	if path == "" {
+		return errNoOverrideDocument
+	}
 	unlock, err := LockOverride(path)
 	if err != nil {
 		return &overrideIOError{op: "lock", cause: err}
