@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -220,6 +221,23 @@ func TestTokenFileIsTrimmed(t *testing.T) {
 	}
 }
 
+// An empty token admits no request, not even one whose bearer token is empty
+// too. New refuses an empty token file; this guards the handler on its own.
+func TestEmptyTokenAdmitsNothing(t *testing.T) {
+	t.Parallel()
+	h := requireToken("", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/v1/gpus", http.NoBody)
+	req.Header.Set("Authorization", "Bearer ")
+	rec := httptest.NewRecorder()
+
+	h.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+	require.Equal(t, "missing or wrong bearer token", errorOf(t, rec))
+}
+
 // A socket left behind by an agent that crashed is removed, and the new agent
 // binds and serves in its place.
 func TestListenRecoversStaleSocket(t *testing.T) {
@@ -340,6 +358,70 @@ func TestTLSEndToEnd(t *testing.T) {
 	require.NoFileExists(t, socket)
 	_, err = net.DialTimeout("tcp", srv.TCPAddr().String(), time.Second)
 	require.Error(t, err, "the TCP listener must be closed")
+}
+
+// tlsServer serves cfg's profile on the socket at socket, when not empty, and
+// over TLS on a free loopback port with the token s3cret, and returns the
+// server and a pool that trusts its certificate.
+func tlsServer(t *testing.T, cfg Config, socket string) (*Server, *x509.CertPool) {
+	t.Helper()
+	dir := t.TempDir()
+	cert, key, roots := selfSigned(t, dir)
+	cfg.Socket = socket
+	cfg.Addr = "127.0.0.1:0"
+	cfg.TLSCert, cfg.TLSKey = cert, key
+	cfg.TokenFile = writeFile(t, dir, "token", "s3cret\n")
+	srv, err := New(cfg)
+	require.NoError(t, err)
+	require.NoError(t, srv.Listen())
+	serve(t, srv)
+	return srv, roots
+}
+
+// The TLS listener refuses a client that offers no version newer than TLS 1.1
+// and accepts TLS 1.2.
+func TestTLSRefusesVersionsBelow12(t *testing.T) {
+	t.Parallel()
+	srv, roots := tlsServer(t, staged(t, "h100"), "")
+	dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second}}
+
+	dialer.Config = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS11}
+	conn, err := dialer.DialContext(t.Context(), "tcp", srv.TCPAddr().String())
+	if err == nil {
+		_ = conn.Close()
+	}
+	require.EqualError(t, err, "remote error: tls: protocol version not supported")
+
+	dialer.Config = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12}
+	conn, err = dialer.DialContext(t.Context(), "tcp", srv.TCPAddr().String())
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+}
+
+// A TCP address that cannot be bound fails Listen, and the socket bound before
+// it is closed and its file removed: a failure leaves nothing bound.
+func TestListenFailureLeavesNothingBound(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cert, key, _ := selfSigned(t, dir)
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = taken.Close() })
+	socket := filepath.Join(socketDir(t), "api.sock")
+
+	cfg := staged(t, "h100")
+	cfg.Socket = socket
+	cfg.Addr = taken.Addr().String()
+	cfg.TLSCert, cfg.TLSKey = cert, key
+	cfg.TokenFile = writeFile(t, dir, "token", "s3cret\n")
+	srv, err := New(cfg)
+	require.NoError(t, err)
+
+	err = srv.Listen()
+	require.ErrorIs(t, err, syscall.EADDRINUSE)
+	require.ErrorContains(t, err, "--api-addr "+cfg.Addr+": ")
+	require.NoFileExists(t, socket)
+	require.Nil(t, srv.TCPAddr())
 }
 
 // Without a socket or an address nothing binds, and Serve returns at once.

@@ -4,13 +4,16 @@
 package faultapi
 
 import (
+	"crypto/tls"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -407,4 +410,39 @@ func TestMutationIsLogged(t *testing.T) {
 		"listener": "unix",
 		"remote":   "192.0.2.1:1234",
 	}, entries[0].ContextMap())
+}
+
+// A change over TLS is logged as one from the tcp listener, with the client's
+// loopback address.
+func TestTCPChangeIsLogged(t *testing.T) {
+	// Not parallel: the test replaces the global logger.
+	core, logs := observer.New(zapcore.InfoLevel)
+	t.Cleanup(zap.ReplaceGlobals(zap.New(core)))
+	srv, roots := tlsServer(t, staged(t, "h100"), "")
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+		},
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+		"https://"+srv.TCPAddr().String()+"/v1/gpus/1/fail", strings.NewReader(`{"mode":"lost"}`))
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer s3cret")
+
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	entries := logs.FilterMessage("fault API change").AllUntimed()
+	require.Len(t, entries, 1)
+	fields := entries[0].ContextMap()
+	require.Equal(t, "tcp", fields["listener"])
+	require.Equal(t, []any{1}, fields["gpus"])
+	remote, ok := fields["remote"].(string)
+	require.True(t, ok, "remote is %T", fields["remote"])
+	host, _, err := net.SplitHostPort(remote)
+	require.NoError(t, err)
+	require.Equal(t, "127.0.0.1", host)
 }
