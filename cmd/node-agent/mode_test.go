@@ -48,7 +48,7 @@ func startMode(t *testing.T, args ...string) (*cli.Command, []featuregate.Featur
 }
 
 // A host without Kubernetes is its own root, and no NFD reads the feature file
-// there.
+// there. The fault API serves on the host's Unix socket.
 func TestModeStandaloneDefaults(t *testing.T) {
 	t.Parallel()
 
@@ -57,17 +57,20 @@ func TestModeStandaloneDefaults(t *testing.T) {
 	require.Equal(t, "/", cmd.String("host-root"))
 	require.Equal(t, "/", cmd.String("host-fs"))
 	require.False(t, cmd.Bool("nfd-features"))
+	require.Equal(t, "/run/mokka/api.sock", cmd.String("api-socket"))
 	require.Equal(t, []featuregate.Feature{features.NodeNetworkSurfaces}, disabled)
 }
 
-// The mode changes defaults only: a flag the operator sets wins.
+// The mode changes defaults only: a flag the operator sets wins, even set
+// empty, which is how a standalone host turns the fault API's socket off.
 func TestModeKeepsExplicitFlags(t *testing.T) {
 	t.Parallel()
 
-	cmd, _ := startMode(t, "--mode=standalone", "--host-root=/srv", "--nfd-features")
+	cmd, _ := startMode(t, "--mode=standalone", "--host-root=/srv", "--nfd-features", "--api-socket=")
 
 	require.Equal(t, "/srv", cmd.String("host-root"))
 	require.True(t, cmd.Bool("nfd-features"))
+	require.Empty(t, cmd.String("api-socket"))
 }
 
 // A flag's environment variable sets it as the flag does, so the mode keeps
@@ -80,7 +83,8 @@ func TestModeKeepsEnv(t *testing.T) {
 	require.Equal(t, "/x", cmd.String("host-root"))
 }
 
-// Node mode, the default, keeps every current default and every gate.
+// Node mode, the default, keeps every current default and every gate, and
+// opens no fault API listener in the pod.
 func TestModeNodeUnchanged(t *testing.T) {
 	t.Parallel()
 
@@ -96,6 +100,7 @@ func TestModeNodeUnchanged(t *testing.T) {
 			require.Equal(t, "/host", cmd.String("host-root"))
 			require.Equal(t, "/host", cmd.String("host-fs"))
 			require.True(t, cmd.Bool("nfd-features"))
+			require.Empty(t, cmd.String("api-socket"))
 			require.Empty(t, disabled)
 		})
 	}
