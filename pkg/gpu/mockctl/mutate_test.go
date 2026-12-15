@@ -159,6 +159,35 @@ func TestMutateTagsIOErrors(t *testing.T) {
 	})
 }
 
+// TestNVMLSettersTagIOErrors pins that the NVML setters run Mutate's locked
+// cycle rather than a copy of it: a document they cannot lock or read fails the
+// same way, tagged ErrOverrideIO, with the failed step in front of the cause.
+func TestNVMLSettersTagIOErrors(t *testing.T) {
+	t.Parallel()
+
+	t.Run("lock: the parent is a regular file", func(t *testing.T) {
+		t.Parallel()
+		parent := filepath.Join(t.TempDir(), "not-a-dir")
+		require.NoError(t, os.WriteFile(parent, nil, 0o600))
+
+		err := SetPersistenceMode(filepath.Join(parent, "overrides.yaml"), 0, true)
+
+		require.ErrorIs(t, err, ErrOverrideIO)
+		require.EqualError(t, err, "lock: mkdir "+parent+": not a directory")
+	})
+
+	t.Run("load: the document is a directory", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "overrides.yaml")
+		require.NoError(t, os.Mkdir(path, 0o755))
+
+		err := SetPersistenceMode(path, 0, true)
+
+		require.ErrorIs(t, err, ErrOverrideIO)
+		require.EqualError(t, err, "load: read "+path+": is a directory")
+	})
+}
+
 // TestLoadConfigNumDevices pins the device count a target's bounds check uses:
 // the count the running engine serves, which system.num_devices overrides.
 func TestLoadConfigNumDevices(t *testing.T) {
