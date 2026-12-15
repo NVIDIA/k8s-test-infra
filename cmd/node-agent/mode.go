@@ -37,19 +37,23 @@ func parseMode(s string) (agentMode, error) {
 }
 
 // configureGatesAndMode applies --feature-gates and then --mode, whose
-// defaults may turn off a gate --feature-gates left alone. It runs before
-// anything reads a flag a mode defaults.
-func configureGatesAndMode(cmd *cli.Command, log *zap.Logger) error {
+// defaults may turn off a gate --feature-gates left alone, and returns the
+// mode. It runs before anything reads a flag a mode defaults.
+func configureGatesAndMode(cmd *cli.Command, log *zap.Logger) (agentMode, error) {
 	if err := features.ConfigureFromCLI(cmd, log); err != nil {
-		return err
+		return "", err
 	}
 
 	m, err := parseMode(cmd.String("mode"))
 	if err != nil {
-		return err
+		return "", err
 	}
 
-	return applyModeDefaults(cmd, m, features.DisableUnlessSet)
+	if err := applyModeDefaults(cmd, m, features.DisableUnlessSet); err != nil {
+		return "", err
+	}
+
+	return m, nil
 }
 
 // applyModeDefaults sets mode m's default on each flag the operator set

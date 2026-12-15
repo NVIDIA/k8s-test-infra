@@ -45,7 +45,6 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/logging"
 	"github.com/NVIDIA/k8s-test-infra/internal/rdmadev"
 	"github.com/NVIDIA/k8s-test-infra/internal/staginggate"
-	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mockctl"
 	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/engine"
 )
 
@@ -298,7 +297,8 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	log := logging.NewLogger(logging.Config{Level: level, Format: format})
 	defer func() { _ = log.Sync() }()
 
-	if err := configureGatesAndMode(cmd, log); err != nil {
+	m, err := configureGatesAndMode(cmd, log)
+	if err != nil {
 		return err
 	}
 
@@ -328,7 +328,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	// TODO: we should consider keeping runtime state in /var/ dir so it naturally gets reset on container restart
-	if err := resetRuntimeOverrides(h, log); err != nil {
+	if err := resetForMode(h, m, configPath, log); err != nil {
 		return err
 	}
 
@@ -391,7 +391,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		Fabric:  cmd.Bool("ib-fabric"),
 	})
 	simulators, err := buildSimulators(cmd, h, board, simulatorDeps{
-		events: events, pluginLock: pluginLock, ib: ibSim, cri: criOpts, netdev: netdevSim,
+		mode: m, events: events, pluginLock: pluginLock, ib: ibSim, cri: criOpts, netdev: netdevSim,
 	})
 	if err != nil {
 		return err
@@ -495,6 +495,8 @@ func servePlaceholders(ctx context.Context, addr string, makePlaceholders func([
 // simulatorDeps are what the simulators take from the agent's setup beyond
 // the command line.
 type simulatorDeps struct {
+	// mode is --mode as runStart parsed it.
+	mode       agentMode
 	events     agent.Events
 	pluginLock string
 	ib         *ib.Simulator
@@ -527,6 +529,14 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 	if err != nil {
 		return nil, err
 	}
+
+	kernelLogOpts := kernellog.Options{Path: cmd.String("kernel-log")}
+	if deps.mode == modeStandalone {
+		// A standalone restart within one boot keeps the faults, so the next
+		// agent must not print their Xids again.
+		kernelLogOpts.StateFile = h.RootPath(kernellog.StateRelPath)
+	}
+
 	return append([]agent.Simulator{
 		numaSimulator,
 		gpudriver.New(h),
@@ -540,7 +550,7 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 		}),
 		migcaps.New(h),
 		nvlink.New(h),
-		kernellog.New(h, kernellog.Options{Path: cmd.String("kernel-log")}),
+		kernellog.New(h, kernelLogOpts),
 		fabricmanager.New(h, fabricmanager.Options{
 			InitDelay: cmd.Duration("fabricmanager-init-delay"),
 		}),
@@ -659,26 +669,6 @@ func newRuntime(name string, opts cri.RuntimeOptions) (cri.Runtime, error) {
 	default:
 		return nil, fmt.Errorf("unsupported container runtime %q (supported: containerd)", name)
 	}
-}
-
-// resetRuntimeOverrides clears the runtime override documents nvml-mock-ctl and
-// the allocation watcher publish. They are node-local and ephemeral, so a pod
-// restart is the documented way to return simulated GPU state to the pristine
-// profile. Both locations the mock NVML engine resolves are cleared; the paths
-// are derived here rather than via engine.ConfigOverridePathFor because that
-// helper short-circuits on MOCK_NVML_OVERRIDES and would mask the other one.
-func resetRuntimeOverrides(h *host.Host, log *zap.Logger) error {
-	paths := []string{
-		h.RootPath("config/overrides.yaml"),
-		h.RootPath("driver/config/overrides.yaml"),
-	}
-	for _, p := range paths {
-		if err := mockctl.ResetOverrides(p); err != nil {
-			return err
-		}
-	}
-	log.Info("reset runtime overrides from previous pod lifetime", zap.Strings("paths", paths))
-	return nil
 }
 
 // newFileSource watches the profile and, when --identity-derive is node, makes
