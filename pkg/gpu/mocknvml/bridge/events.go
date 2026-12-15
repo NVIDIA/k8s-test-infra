@@ -101,8 +101,8 @@ func nvmlDeviceGetSupportedEventTypes(device C.nvmlDevice_t, eventTypes *C.ulong
 
 // pendingXidClaim is the engine call pollPendingXid consults. A variable only
 // so tests can drive delivery without the engine singleton.
-var pendingXidClaim = func() (unsafe.Pointer, uint64, bool) {
-	return engine.GetEngine().PendingXidEvent()
+var pendingXidClaim = func() (engine.PendingEvent, bool) {
+	return engine.GetEngine().PendingEvent()
 }
 
 // anyDeviceLost is the engine call waitForXid consults to fail a wait with
@@ -113,43 +113,61 @@ var anyDeviceLost = func() bool {
 }
 
 // pendingXid is the payload of the next undelivered Xid critical error
-// (produced by failure injection), the fields every nvmlEventData_t layout
-// shares.
+// (produced by failure injection or listed under `events:`): the fields every
+// nvmlEventData_t layout shares, plus the instance ids the current one adds.
 type pendingXid struct {
-	device C.nvmlDevice_t
-	xid    uint64
+	device            C.nvmlDevice_t
+	xid               uint64
+	gpuInstanceID     uint32
+	computeInstanceID uint32
 }
 
 // pollPendingXid claims the next pending Xid and hands it to fill, which
 // writes it in the caller's layout. Returns true when an event was delivered.
 func pollPendingXid(fill func(pendingXid)) bool {
-	handle, xid, ok := pendingXidClaim()
+	event, ok := pendingXidClaim()
 	if !ok {
 		return false
 	}
-	var ev pendingXid
+	fill(newPendingXid(event))
+	return true
+}
+
+// newPendingXid converts a claimed event into the bridge's payload.
+func newPendingXid(event engine.PendingEvent) pendingXid {
+	ev := pendingXid{
+		xid:               event.Data,
+		gpuInstanceID:     instanceIDOrWholeGPU(event.GPUInstanceID),
+		computeInstanceID: instanceIDOrWholeGPU(event.ComputeInstanceID),
+	}
 	// The engine returns the C block it allocated for this device, so this
 	// is the same pointer-to-pointer conversion device.go's handle lookup
 	// helpers do.
-	ev.device.handle = (*C.struct_nvmlDevice_st)(handle)
-	ev.xid = xid
-	fill(ev)
-	return true
+	ev.device.handle = (*C.struct_nvmlDevice_st)(event.Handle)
+	return ev
+}
+
+// instanceIDOrWholeGPU reports an instance id the event leaves unset as
+// 0xFFFFFFFF. Real NVML reports that for both instance ids on events that are
+// not scoped to a MIG instance. Consumers such as the DRA driver and the
+// device plugin key off that sentinel to attribute the Xid to the whole GPU;
+// (0, 0) would name MIG GI 0 / CI 0 instead and be dropped on a GPU without
+// MIG enabled.
+func instanceIDOrWholeGPU(id *uint32) uint32 {
+	if id == nil {
+		return nvmlNoMIGInstanceID
+	}
+	return *id
 }
 
 func fillEventData(data *C.nvmlEventData_t) func(pendingXid) {
 	return func(ev pendingXid) {
 		*data = C.nvmlEventData_t{
-			device:    ev.device,
-			eventType: C.NVML_EVENT_TYPE_XID_CRITICAL_ERROR,
-			eventData: C.ulonglong(ev.xid),
-			// Real NVML reports 0xFFFFFFFF for both instance ids on events
-			// that are not scoped to a MIG instance. Consumers such as the DRA
-			// driver and the device plugin key off that sentinel to attribute
-			// the Xid to the whole GPU; (0, 0) would name MIG GI 0 / CI 0
-			// instead and be dropped on a GPU without MIG enabled.
-			gpuInstanceId:     C.uint(nvmlNoMIGInstanceID),
-			computeInstanceId: C.uint(nvmlNoMIGInstanceID),
+			device:            ev.device,
+			eventType:         C.NVML_EVENT_TYPE_XID_CRITICAL_ERROR,
+			eventData:         C.ulonglong(ev.xid),
+			gpuInstanceId:     C.uint(ev.gpuInstanceID),
+			computeInstanceId: C.uint(ev.computeInstanceID),
 		}
 	}
 }
@@ -348,13 +366,13 @@ func eventSetWaitWithPendingXidForTest(xid uint64, timeoutms uint32, availableAf
 	claimed := false
 
 	restore := pendingXidClaim
-	pendingXidClaim = func() (unsafe.Pointer, uint64, bool) {
+	pendingXidClaim = func() (engine.PendingEvent, bool) {
 		out.claimCount++
 		if claimed || time.Now().Before(available) {
-			return nil, 0, false
+			return engine.PendingEvent{}, false
 		}
 		claimed = true
-		return handle, xid, true
+		return engine.PendingEvent{Handle: handle, Data: xid}, true
 	}
 	defer func() { pendingXidClaim = restore }()
 
@@ -391,13 +409,13 @@ func eventSetWaitUnversionedWithPendingXidForTest(xid uint64) (out xidDelivery, 
 
 	restore := pendingXidClaim
 	claimed := false
-	pendingXidClaim = func() (unsafe.Pointer, uint64, bool) {
+	pendingXidClaim = func() (engine.PendingEvent, bool) {
 		out.claimCount++
 		if claimed {
-			return nil, 0, false
+			return engine.PendingEvent{}, false
 		}
 		claimed = true
-		return handle, xid, true
+		return engine.PendingEvent{Handle: handle, Data: xid}, true
 	}
 	defer func() { pendingXidClaim = restore }()
 
@@ -439,8 +457,8 @@ func eventSetWaitWhenLostForTest(
 ) uint32 {
 	restoreClaim := pendingXidClaim
 	restoreLost := anyDeviceLost
-	pendingXidClaim = func() (unsafe.Pointer, uint64, bool) {
-		return nil, 0, false
+	pendingXidClaim = func() (engine.PendingEvent, bool) {
+		return engine.PendingEvent{}, false
 	}
 	available := time.Now().Add(lostAfter)
 	anyDeviceLost = func() bool {
@@ -463,13 +481,13 @@ func eventSetWaitWithPendingXidAndLostForTest(xid uint64, timeoutms uint32) (fir
 	claimed := false
 	restoreClaim := pendingXidClaim
 	restoreLost := anyDeviceLost
-	pendingXidClaim = func() (unsafe.Pointer, uint64, bool) {
+	pendingXidClaim = func() (engine.PendingEvent, bool) {
 		first.claimCount++
 		if claimed {
-			return nil, 0, false
+			return engine.PendingEvent{}, false
 		}
 		claimed = true
-		return handle, xid, true
+		return engine.PendingEvent{Handle: handle, Data: xid}, true
 	}
 	anyDeviceLost = func() bool { return true }
 	defer func() {

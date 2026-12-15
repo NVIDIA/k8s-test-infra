@@ -21,6 +21,8 @@ import (
 
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
 	"github.com/stretchr/testify/require"
+
+	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/engine"
 )
 
 // schedulerSlack absorbs wakeup jitter on a loaded CI machine. Every timing
@@ -225,13 +227,13 @@ func eventSetWaitV3WithPendingXid(xid uint64, timeoutms uint32, availableAfter t
 	claimed := false
 
 	restore := pendingXidClaim
-	pendingXidClaim = func() (unsafe.Pointer, uint64, bool) {
+	pendingXidClaim = func() (engine.PendingEvent, bool) {
 		out.claimCount++
 		if claimed || time.Now().Before(available) {
-			return nil, 0, false
+			return engine.PendingEvent{}, false
 		}
 		claimed = true
-		return nil, xid, true
+		return engine.PendingEvent{Data: xid}, true
 	}
 	defer func() { pendingXidClaim = restore }()
 

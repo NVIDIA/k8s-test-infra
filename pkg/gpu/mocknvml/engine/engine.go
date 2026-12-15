@@ -691,34 +691,31 @@ func (e *Engine) GetConfig() *Config {
 	return e.config
 }
 
-// PendingXidEvent claims the next undelivered Xid critical-error event
-// from any visible device that has tripped failure injection with a `xid:` block
-// configured. It returns the device handle (auto-registering one if the
-// caller hasn't resolved a handle for that device yet), the Xid code,
-// and true on success. When no event is pending it returns (nil, 0,
-// false) and the bridge layer reports NVML_ERROR_TIMEOUT to the
-// nvmlEventSetWait caller.
+// PendingEvent claims the next undelivered Xid critical-error event from any
+// visible device: the Xid a tripped failure injector raised with a `xid:`
+// block configured, then each event the device's `events:` list names, in
+// list order. It returns the event with the device handle (auto-registering
+// one if the caller hasn't resolved a handle for that device yet) and true.
+// When no event is pending it returns false and the bridge layer reports
+// NVML_ERROR_TIMEOUT to the nvmlEventSetWait caller.
 //
-// Each tripped Xid is delivered at most once for the lifetime of the
-// engine, matching real NVML semantics where a single Xid critical
-// error fires exactly once per occurrence.
-func (e *Engine) PendingXidEvent() (unsafe.Pointer, uint64, bool) {
+// Each event is delivered at most once for the lifetime of the device, which
+// survives nvmlShutdown: a tripped Xid once per trip, a configured event once
+// per id. This matches real NVML semantics, where a single Xid critical error
+// fires exactly once per occurrence.
+func (e *Engine) PendingEvent() (PendingEvent, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	if e.initCount == 0 || e.server == nil {
-		return nil, 0, false
+		return PendingEvent{}, false
 	}
 
 	for index, dev := range e.server.configurableDevices {
 		if dev == nil || !e.server.isDeviceVisible(index) {
 			continue
 		}
-		fi := dev.failureInjector()
-		if fi == nil {
-			continue
-		}
-		xid, ok := fi.ClaimXid()
+		event, ok := dev.claimPendingEvent()
 		if !ok {
 			continue
 		}
@@ -726,13 +723,13 @@ func (e *Engine) PendingXidEvent() (unsafe.Pointer, uint64, bool) {
 		// NVML clients will have resolved one already (events fire after
 		// the workload has discovered the GPU); if not, register on the
 		// fly so the C-side struct still references valid memory.
-		handle := e.handles.HandleFor(dev)
-		if handle == nil {
-			handle = e.handles.Register(dev)
+		event.Handle = e.handles.HandleFor(dev)
+		if event.Handle == nil {
+			event.Handle = e.handles.Register(dev)
 		}
-		return handle, xid, true
+		return event, true
 	}
-	return nil, 0, false
+	return PendingEvent{}, false
 }
 
 // AnyDeviceLost reports whether any visible device is lost / fallen_off_bus.

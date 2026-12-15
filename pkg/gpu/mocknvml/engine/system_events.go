@@ -54,7 +54,7 @@ type systemEventSet struct {
 //
 // The mock runs no background thread — a library loaded into an arbitrary
 // consumer process must not spawn one — so state is sampled on the wait path,
-// the same way PendingXidEvent samples the failure injectors. The consequence
+// the same way PendingEvent samples the failure injectors. The consequence
 // is that only transitions visible between two samples are reported: a GPU that
 // is failed and recovered inside one poll interval nets out to no event. A
 // consumer looping on the wait samples every waitPollInterval, well inside the

@@ -376,7 +376,7 @@ func TestFailureInjection_GetViolationStatus_StaysSpecCompliantAfterTrip(t *test
 	// monitoring stacks that read it per spec misinterpreted the Xid.
 	// The Xid is now delivered via the NVML event set
 	// (NVML_EVENT_TYPE_XID_CRITICAL_ERROR) — see
-	// TestEngine_PendingXidEvent_DeliveredOnceAfterTrip below.
+	// TestEngine_PendingEvent_DeliveredOnceAfterTrip below.
 	dev := newTestDeviceWithConfig(t, withFailure(&FailureInjectionConfig{
 		Mode:       FailureModeECCUncorrectable, // doesn't return error from getters
 		AfterCalls: 2,
@@ -419,7 +419,7 @@ func TestFailureInjection_GetViolationStatus_LostModeReturnsError(t *testing.T) 
 // Engine event-set delivery (NVML_EVENT_TYPE_XID_CRITICAL_ERROR)
 // =============================================================================
 
-func TestEngine_PendingXidEvent_NoneWhenHealthy(t *testing.T) {
+func TestEngine_PendingEvent_NoneWhenHealthy(t *testing.T) {
 	cfg := &Config{
 		NumDevices:    1,
 		DriverVersion: "550.163",
@@ -438,14 +438,14 @@ func TestEngine_PendingXidEvent_NoneWhenHealthy(t *testing.T) {
 	require.Equal(t, nvml.SUCCESS, ret, "engine init failed")
 	t.Cleanup(func() { _ = e.Shutdown() })
 
-	_, _, ok := e.PendingXidEvent()
+	_, ok := e.PendingEvent()
 	require.False(t, ok, "healthy engine must not have pending Xid events")
 }
 
-func TestEngine_PendingXidEvent_DeliveredOnceAfterTrip(t *testing.T) {
+func TestEngine_PendingEvent_DeliveredOnceAfterTrip(t *testing.T) {
 	// Two devices: one with a Xid configured, one without. Only the
 	// first should ever produce an event; once delivered, repeated
-	// PendingXidEvent calls return (0, 0, false).
+	// PendingEvent calls report no event.
 	cfg := &Config{
 		NumDevices:    2,
 		DriverVersion: "550.163",
@@ -469,9 +469,9 @@ func TestEngine_PendingXidEvent_DeliveredOnceAfterTrip(t *testing.T) {
 	t.Cleanup(func() { _ = e.Shutdown() })
 
 	// Before any guarded call trips the device, no event is queued —
-	// PendingXidEvent must not synthesize one out of mere config.
-	_, _, ok := e.PendingXidEvent()
-	require.False(t, ok, "pre-trip: PendingXidEvent must report no event")
+	// PendingEvent must not synthesize one out of mere config.
+	_, ok := e.PendingEvent()
+	require.False(t, ok, "pre-trip: PendingEvent must report no event")
 
 	// Trip device 0 with a single guarded call (AfterCalls=1).
 	h0, _ := e.DeviceGetHandleByIndex(0)
@@ -480,19 +480,19 @@ func TestEngine_PendingXidEvent_DeliveredOnceAfterTrip(t *testing.T) {
 	require.Equal(t, nvml.SUCCESS, ret, "trip call: expected SUCCESS (ecc_uncorrectable doesn't error)")
 
 	// First wait delivers the Xid event with the right device handle.
-	gotHandle, gotXid, ok := e.PendingXidEvent()
+	got, ok := e.PendingEvent()
 	require.True(t, ok, "post-trip: expected pending Xid event, got none")
-	require.Equal(t, uint64(79), gotXid, "Xid")
-	require.NotZero(t, gotHandle, "expected non-zero device handle")
-	require.Equal(t, h0, gotHandle, "expected device handle for index 0")
+	require.Equal(t, uint64(79), got.Data, "Xid")
+	require.NotZero(t, got.Handle, "expected non-zero device handle")
+	require.Equal(t, h0, got.Handle, "expected device handle for index 0")
 
 	// Second wait must NOT redeliver the same Xid (matches real NVML
 	// where each critical Xid fires exactly once per occurrence).
-	_, _, ok = e.PendingXidEvent()
+	_, ok = e.PendingEvent()
 	require.False(t, ok, "Xid must be delivered at most once; got duplicate event")
 }
 
-func TestEngine_PendingXidEvent_NoEventWithoutXidConfig(t *testing.T) {
+func TestEngine_PendingEvent_NoEventWithoutXidConfig(t *testing.T) {
 	// Device trips into ecc_uncorrectable but has no `xid:` block. We
 	// surface ECC counters via GetTotalEccErrors; we must NOT fabricate
 	// a Xid event from a Xid-less config.
@@ -523,7 +523,7 @@ func TestEngine_PendingXidEvent_NoEventWithoutXidConfig(t *testing.T) {
 	_, ret = dev.GetTemperature(nvml.TEMPERATURE_GPU)
 	require.Equal(t, nvml.SUCCESS, ret, "trip call")
 
-	_, _, ok := e.PendingXidEvent()
+	_, ok := e.PendingEvent()
 	require.False(t, ok, "Xid-less config must produce no event")
 }
 
@@ -867,20 +867,20 @@ func TestVisibility_FailureEvents(t *testing.T) {
 			for _, visible := range [][]int{{1}, {}} {
 				e.SetVisibleDevicesForTesting(visible)
 				require.False(t, e.AnyDeviceLost(), "hidden GPU must not fail event waits")
-				h, xid, ok := e.PendingXidEvent()
+				event, ok := e.PendingEvent()
 				require.False(t, ok)
-				require.Nil(t, h)
-				require.Zero(t, xid)
+				require.Nil(t, event.Handle)
+				require.Zero(t, event.Data)
 			}
 
 			// Filtering must leave the hidden event pending for when the GPU is visible.
 			e.SetVisibleDevicesForTesting([]int{0})
 			require.Equal(t, lost, e.AnyDeviceLost())
-			h, xid, ok := e.PendingXidEvent()
+			event, ok := e.PendingEvent()
 			require.True(t, ok)
-			require.Equal(t, hidden, h)
-			require.Equal(t, uint64(79), xid)
-			_, _, ok = e.PendingXidEvent()
+			require.Equal(t, hidden, event.Handle)
+			require.Equal(t, uint64(79), event.Data)
+			_, ok = e.PendingEvent()
 			require.False(t, ok)
 			e.SetVisibleDevicesForTesting(nil)
 			require.Equal(t, lost, e.AnyDeviceLost())

@@ -107,6 +107,11 @@ type ConfigurableDevice struct {
 	// on refresh. Read via failureInjector().
 	failure atomic.Pointer[failureInjector]
 
+	// deliveredEvents records which configured events (DeviceConfig.Events)
+	// this process has delivered. Deliberately NOT reset on config refresh: a
+	// rewritten list must not replay what a consumer already received.
+	deliveredEvents eventLedger
+
 	// throttle accrues per-cause clocks-event time. Created on first read
 	// (see throttleAccrual) and deliberately NOT swapped on config refresh:
 	// the time a GPU has already spent throttled is not something a runtime
