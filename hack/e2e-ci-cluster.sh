@@ -87,9 +87,29 @@ sudo sysctl -w fs.inotify.max_user_instances=8192 fs.inotify.max_user_watches=52
 echo "::endgroup::"
 
 # PROFILE and KIND_CLUSTER_CONFIG pass through to make, so a job picks its
-# cluster shape without its own script.
-echo "::group::Create Kind cluster (profile ${PROFILE:-default})"
-# Same command a laptop dev runs (local/kind/default.kind.yaml, context
-# kind-mokka).
-make cluster-create
+# cluster shape without its own script. Same default as the Makefile.
+readonly SRC_CONFIG="${KIND_CLUSTER_CONFIG:-local/kind/${PROFILE:-default}.kind.yaml}"
+readonly CI_CONFIG="${RUNNER_TEMP}/kind-cluster.yaml"
+
+echo "::group::Create Kind cluster (profile ${PROFILE:-default}, ${SRC_CONFIG})"
+# CI clusters run etcd without fsync. Image builds on the runner can delay an
+# fsync past the apiserver's 2s etcd health check, and `tilt ci` exits on the
+# first failed /livez or /readyz. A CI cluster is thrown away after the job,
+# so etcd needs no durability. Developer clusters keep fsync: they live across
+# Docker restarts, where unsynced etcd writes would be lost. So the patch goes
+# into a copy of the config here, never into the shared config files.
+if grep -q '^kubeadmConfigPatches:' "${SRC_CONFIG}"; then
+  echo "ERROR: ${SRC_CONFIG} has its own top-level kubeadmConfigPatches; merge the etcd patch below into it" >&2
+  exit 1
+fi
+cat "${SRC_CONFIG}" - > "${CI_CONFIG}" <<'EOF'
+kubeadmConfigPatches:
+  - |
+    kind: ClusterConfiguration
+    etcd:
+      local:
+        extraArgs:
+          unsafe-no-fsync: "true"
+EOF
+make cluster-create KIND_CLUSTER_CONFIG="${CI_CONFIG}"
 echo "::endgroup::"
