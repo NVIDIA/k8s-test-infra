@@ -34,6 +34,17 @@ The last two are the most involved: ComputeDomain needs a four-worker cluster
 with containerd NRI enabled, and NVSentinel pulls the GPU Operator,
 cert-manager and NVSentinel before it can start.
 
+## Network
+
+Simulated NICs on profiles with NIC slots, such as `gb300` and `vrnvl72`.
+These need Mokka 0.10.0 or later, or a build from main.
+
+| Guide | What it shows |
+|---|---|
+| [Simulated NICs: what each consumer sees](nic-surfaces.md) | Which NIC surfaces NFD, the Network Operator, dranet and other consumers read, how they get them, and where each works. Start here |
+| [NIC nodes for the Network Operator](nfd.md#nic-nodes-for-the-nvidia-network-operator) | NFD labels the nodes with simulated NICs, and the Network Operator places its components on those nodes only |
+| [A GPU and its nearest NIC in one claim](dra.md#optional-a-gpu-and-its-nearest-nic-in-one-claim) | One DRA claim for a GPU and an RDMA NIC on the same NUMA node, with dranet beside the NVIDIA DRA driver. Continues the DRA guide |
+
 ## Tasks
 
 Things you do *with* Mokka, whichever consumer you are running.

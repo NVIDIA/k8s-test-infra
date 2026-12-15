@@ -307,3 +307,4 @@ $ kind delete cluster --name mokka-nfd
 | Mokka chart values | [Installation](../helm-chart.md) |
 | GPU allocation through the NVIDIA device plugin | [NVIDIA Device Plugin](device-plugin.md) |
 | NFD label behavior in the chart | [Helm chart reference](../helm-chart.md#node-labels) |
+| Which NIC surfaces NFD and other consumers see | [Simulated NICs: what each consumer sees](nic-surfaces.md) |
