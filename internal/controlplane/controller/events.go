@@ -421,7 +421,6 @@ func (r *eventRouter) routeInventoryRacks(inventory *mokkav1alpha1.SGPUInventory
 	}
 }
 
-// routeTargetRacks queues the racks of a runtime policy's target inventory.
 func (r *eventRouter) routeTargetRacks(inventoryName string) {
 	object, exists, err := r.inventories.GetByKey(inventoryName)
 	if err != nil {

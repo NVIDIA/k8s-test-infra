@@ -40,9 +40,10 @@ type Manifest struct {
 }
 
 // RackManifest lists the exact revision of every input of a rack's runtime
-// state. evaluation must decide the inventory's runtime policies against these
-// inventory and profile observations. It returns an error wrapping
-// ErrStaleInputs while they are not the ones the rack was rendered from.
+// state. It returns an error wrapping ErrStaleInputs while the inventory and
+// profile are not the ones the rack was rendered from. The caller must build
+// evaluation from these same inventory and profile objects: RackManifest can
+// only check that evaluation has the inventory's UID.
 func RackManifest(
 	rack *mokkav1alpha1.SGPURack,
 	inventory *mokkav1alpha1.SGPUInventory,
