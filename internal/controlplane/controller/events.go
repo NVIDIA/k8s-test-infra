@@ -282,8 +282,9 @@ type eventRouter struct {
 	invalidate         func()
 	invalidateCapacity func()
 	capacityWakeup     func() string
-	observeRackStatus  func(*mokkav1alpha1.SGPURack)
-	forgetRackStatus   func(string, types.UID)
+	// observeRackStatus reports whether the leader wrote the rack's status.
+	observeRackStatus func(*mokkav1alpha1.SGPURack) bool
+	forgetRackStatus  func(string, types.UID)
 }
 
 func newEventRouter(
@@ -604,10 +605,16 @@ func (r *eventRouter) rackUpdate(oldObject, newObject any) {
 		return
 	}
 	zap.L().Debug("Received informer event", eventFields("SGPURack", "update", newRack)...)
-	if r.observeRackStatus != nil {
-		r.observeRackStatus(newRack)
-	}
+	written := r.observeRackStatus != nil && r.observeRackStatus(newRack)
 	if rackUnchanged(oldRack, newRack) {
+		// A published state the leader did not write may come from a previous
+		// leader that was still writing from older caches, and no revision
+		// shows an older accepted-policy set; or the record was lost. Only the
+		// rack's status reconcile publishes the current state again: informers
+		// never resync.
+		if !written && !equality.Semantic.DeepEqual(oldRack.Status.Published, newRack.Status.Published) {
+			r.queues.addStatus(statusKey{kind: statusRack, name: newRack.Name, uid: newRack.UID})
+		}
 		return
 	}
 	if rackCapacityUnchanged(oldRack, newRack) {

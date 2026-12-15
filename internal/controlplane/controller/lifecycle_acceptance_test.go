@@ -17,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -906,45 +907,7 @@ func installAcceptanceAPIReactors(t *testing.T, client *mokkafake.Clientset) {
 	t.Helper()
 	var nextRackUID atomic.Int64
 	installAcceptanceRackCreateReactor(t, client, &nextRackUID)
-	client.PrependReactor("update", "sgpuracks", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		if action.GetSubresource() != "" {
-			return false, nil, nil
-		}
-		update := action.(k8stesting.UpdateActionImpl)
-		require.Equal(t, sgpuinventory.RackFieldManager, update.GetUpdateOptions().FieldManager)
-		desired := update.GetObject().(*mokkav1alpha1.SGPURack).DeepCopy()
-		resource := mokkav1alpha1.SchemeGroupVersion.WithResource("sgpuracks")
-		stored, err := client.Tracker().Get(resource, "", desired.Name)
-		if err != nil {
-			return true, nil, err
-		}
-		current := stored.(*mokkav1alpha1.SGPURack)
-		if desired.ResourceVersion != current.ResourceVersion {
-			return true, nil, apierrors.NewConflict(
-				mokkav1alpha1.Resource("sgpuracks"), desired.Name, errors.New("rack resource version changed"),
-			)
-		}
-		desired.Status = current.Status
-		desired.ResourceVersion += "a"
-		setAcceptanceRackManagedFields(desired)
-		err = client.Tracker().Update(resource, desired, "")
-		return true, desired, err
-	})
-	client.PrependReactor("update", "sgpuracks", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		if action.GetSubresource() != "status" {
-			return false, nil, nil
-		}
-		candidate := action.(k8stesting.UpdateAction).GetObject().(*mokkav1alpha1.SGPURack)
-		resource := mokkav1alpha1.SchemeGroupVersion.WithResource("sgpuracks")
-		stored, err := client.Tracker().Get(resource, "", candidate.Name)
-		if err != nil {
-			return true, nil, err
-		}
-		updated := stored.(*mokkav1alpha1.SGPURack).DeepCopy()
-		updated.Status = candidate.Status
-		err = client.Tracker().Update(resource, updated, "")
-		return true, updated, err
-	})
+	installAcceptanceRackUpdateReactors(t, client)
 	client.PrependReactor("update", "sgpuinventories", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		if action.GetSubresource() != "status" {
 			return false, nil, nil
@@ -977,6 +940,60 @@ func installAcceptanceAPIReactors(t *testing.T, client *mokkafake.Clientset) {
 	})
 }
 
+// installAcceptanceRackUpdateReactors makes rack updates behave like the API
+// server's: an update of an older resourceVersion conflicts, and a spec change
+// advances the generation.
+func installAcceptanceRackUpdateReactors(t *testing.T, client *mokkafake.Clientset) {
+	t.Helper()
+	resource := mokkav1alpha1.SchemeGroupVersion.WithResource("sgpuracks")
+	conflict := func(name string) error {
+		return apierrors.NewConflict(mokkav1alpha1.Resource("sgpuracks"), name, errors.New("rack resource version changed"))
+	}
+	client.PrependReactor("update", "sgpuracks", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.GetSubresource() != "" {
+			return false, nil, nil
+		}
+		update := action.(k8stesting.UpdateActionImpl)
+		require.Equal(t, sgpuinventory.RackFieldManager, update.GetUpdateOptions().FieldManager)
+		desired := update.GetObject().(*mokkav1alpha1.SGPURack).DeepCopy()
+		stored, err := client.Tracker().Get(resource, "", desired.Name)
+		if err != nil {
+			return true, nil, err
+		}
+		current := stored.(*mokkav1alpha1.SGPURack)
+		if desired.ResourceVersion != current.ResourceVersion {
+			return true, nil, conflict(desired.Name)
+		}
+		desired.Status = current.Status
+		desired.Generation = current.Generation
+		if !equality.Semantic.DeepEqual(desired.Spec, current.Spec) {
+			desired.Generation++
+		}
+		desired.ResourceVersion += "a"
+		setAcceptanceRackManagedFields(desired)
+		err = client.Tracker().Update(resource, desired, "")
+		return true, desired, err
+	})
+	client.PrependReactor("update", "sgpuracks", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.GetSubresource() != "status" {
+			return false, nil, nil
+		}
+		candidate := action.(k8stesting.UpdateAction).GetObject().(*mokkav1alpha1.SGPURack)
+		stored, err := client.Tracker().Get(resource, "", candidate.Name)
+		if err != nil {
+			return true, nil, err
+		}
+		updated := stored.(*mokkav1alpha1.SGPURack).DeepCopy()
+		if candidate.ResourceVersion != updated.ResourceVersion {
+			return true, nil, conflict(candidate.Name)
+		}
+		updated.Status = candidate.Status
+		updated.ResourceVersion += "a"
+		err = client.Tracker().Update(resource, updated, "")
+		return true, updated, err
+	})
+}
+
 func installAcceptanceRackCreateReactor(
 	t *testing.T,
 	client *mokkafake.Clientset,
@@ -996,6 +1013,7 @@ func installAcceptanceRackCreateReactor(
 			return true, nil, err
 		}
 		desired.UID = types.UID(fmt.Sprintf("uid-%s-%d", desired.Name, nextRackUID.Add(1)))
+		desired.Generation = 1
 		desired.ResourceVersion = "1"
 		setAcceptanceRackManagedFields(desired)
 		err := client.Tracker().Create(resource, desired, "")
@@ -1151,7 +1169,7 @@ type acceptanceNodeClient struct {
 	ownedAnnotations   map[string]map[string]struct{}
 	foreignLabels      map[string]map[string]struct{}
 	foreignAnnotations map[string]map[string]struct{}
-	watcher            *watch.RaceFreeFakeWatcher
+	watchers           []*watch.RaceFreeFakeWatcher
 	nextRV             int64
 	patches            int
 	nextPatchBarrier   *acceptancePatchBarrier
@@ -1186,32 +1204,35 @@ func (c *acceptanceNodeClient) List(context.Context, metav1.ListOptions) (*corev
 	return list, nil
 }
 
+// Watch opens a stream of its own for each call, as the API server does, so
+// controllers that overlap during a leader change each see every event. Events
+// are sent while the client is locked, so each stream receives the writes in
+// the order they happened. The initial events are sent before Watch returns,
+// into a fake watcher that holds 100 events and panics when one does not fit,
+// so a stream starts with at most 99 eligible Nodes and the bookmark.
 func (c *acceptanceNodeClient) Watch(_ context.Context, options metav1.ListOptions) (watch.Interface, error) {
 	c.mu.Lock()
-	if c.watcher == nil {
-		c.watcher = watch.NewRaceFreeFake()
-	}
-	watcher := c.watcher
-	initial := make([]*corev1.Node, 0, len(c.nodes))
+	defer c.mu.Unlock()
+	watcher := watch.NewRaceFreeFake()
+	c.watchers = append(slices.DeleteFunc(c.watchers, (*watch.RaceFreeFakeWatcher).IsStopped), watcher)
 	if options.SendInitialEvents != nil && *options.SendInitialEvents {
 		for _, node := range c.nodes {
 			if node.Labels[allocate.EligibleNodeLabel] == "true" {
-				initial = append(initial, node.DeepCopy())
+				watcher.Add(node.DeepCopy())
 			}
 		}
-	}
-	c.mu.Unlock()
-	if options.SendInitialEvents != nil && *options.SendInitialEvents {
-		go func() {
-			for _, node := range initial {
-				watcher.Add(node)
-			}
-			watcher.Action(watch.Bookmark, &corev1.Node{ObjectMeta: metav1.ObjectMeta{
-				ResourceVersion: "1", Annotations: map[string]string{metav1.InitialEventsAnnotationKey: "true"},
-			}})
-		}()
+		watcher.Action(watch.Bookmark, &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+			ResourceVersion: "1", Annotations: map[string]string{metav1.InitialEventsAnnotationKey: "true"},
+		}})
 	}
 	return watcher, nil
+}
+
+// notify sends an event to every open watch. The caller holds c.mu.
+func (c *acceptanceNodeClient) notify(event watch.EventType, node *corev1.Node) {
+	for _, watcher := range c.watchers {
+		watcher.Action(event, node.DeepCopy())
+	}
 }
 
 func (c *acceptanceNodeClient) Get(_ context.Context, name string, _ metav1.GetOptions) (*corev1.Node, error) {
@@ -1275,11 +1296,8 @@ func (c *acceptanceNodeClient) Patch(
 	c.patches++
 	updated.ResourceVersion = strconv.FormatInt(c.nextRV, 10)
 	c.nodes[name] = updated
-	watcher := c.watcher
+	c.notify(watch.Modified, updated)
 	c.mu.Unlock()
-	if watcher != nil {
-		watcher.Modify(updated.DeepCopy())
-	}
 	return updated.DeepCopy(), nil
 }
 
@@ -1300,22 +1318,20 @@ func (c *acceptanceNodeClient) create(node *corev1.Node) {
 		c.ownedAnnotations[node.Name] = map[string]struct{}{sgpumetadata.AssignmentAnnotation: {}}
 	}
 	setAcceptanceManagedFields(c.nodes[node.Name], c.ownedLabels[node.Name], c.ownedAnnotations[node.Name])
-	watcher := c.watcher
-	c.mu.Unlock()
-	if watcher != nil && node.Labels[allocate.EligibleNodeLabel] == "true" {
-		watcher.Add(node.DeepCopy())
+	if node.Labels[allocate.EligibleNodeLabel] == "true" {
+		c.notify(watch.Added, node)
 	}
+	c.mu.Unlock()
 }
 
 func (c *acceptanceNodeClient) replace(name string, replacement *corev1.Node) {
 	c.mu.Lock()
 	old := c.nodes[name]
 	delete(c.nodes, name)
-	watcher := c.watcher
-	c.mu.Unlock()
-	if watcher != nil && old != nil && old.Labels[allocate.EligibleNodeLabel] == "true" {
-		watcher.Delete(old.DeepCopy())
+	if old != nil && old.Labels[allocate.EligibleNodeLabel] == "true" {
+		c.notify(watch.Deleted, old)
 	}
+	c.mu.Unlock()
 	c.create(replacement)
 }
 
@@ -1331,11 +1347,8 @@ func (c *acceptanceNodeClient) update(name string, mutate func(*corev1.Node)) {
 	c.nextRV++
 	updated.ResourceVersion = strconv.FormatInt(c.nextRV, 10)
 	c.nodes[name] = updated
-	watcher := c.watcher
+	c.notify(watch.Modified, updated)
 	c.mu.Unlock()
-	if watcher != nil {
-		watcher.Modify(updated.DeepCopy())
-	}
 }
 
 func (c *acceptanceNodeClient) delete(name string) {
@@ -1346,11 +1359,10 @@ func (c *acceptanceNodeClient) delete(name string) {
 	delete(c.ownedAnnotations, name)
 	delete(c.foreignLabels, name)
 	delete(c.foreignAnnotations, name)
-	watcher := c.watcher
-	c.mu.Unlock()
-	if watcher != nil && old != nil && old.Labels[allocate.EligibleNodeLabel] == "true" {
-		watcher.Delete(old.DeepCopy())
+	if old != nil && old.Labels[allocate.EligibleNodeLabel] == "true" {
+		c.notify(watch.Deleted, old)
 	}
+	c.mu.Unlock()
 }
 
 func (c *acceptanceNodeClient) snapshot(name string) *corev1.Node {
@@ -1390,11 +1402,8 @@ func (c *acceptanceNodeClient) coOwn(name string, labelKeys, annotationKeys []st
 	c.nextRV++
 	updated.ResourceVersion = strconv.FormatInt(c.nextRV, 10)
 	c.nodes[name] = updated
-	watcher := c.watcher
+	c.notify(watch.Modified, updated)
 	c.mu.Unlock()
-	if watcher != nil {
-		watcher.Modify(updated.DeepCopy())
-	}
 }
 
 func findCondition(conditions []metav1.Condition, conditionType string) *metav1.Condition {

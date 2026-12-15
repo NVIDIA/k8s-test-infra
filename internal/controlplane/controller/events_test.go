@@ -202,3 +202,56 @@ func TestRackBindingReleaseRoutesOnlyCurrentExactNodePlacement(t *testing.T) {
 		})
 	}
 }
+
+func TestRackStatusOnlyUpdateRequeuesAPublicationOfAnotherWriter(t *testing.T) {
+	t.Parallel()
+
+	published := &mokkav1alpha1.SGPURackPublication{Generation: 7, RackSpecGeneration: 3}
+	next := &mokkav1alpha1.SGPURackPublication{Generation: 8, RackSpecGeneration: 4}
+	tests := []struct {
+		name          string
+		before, after *mokkav1alpha1.SGPURackPublication
+		// own reports that the leader wrote the updated status.
+		own      bool
+		requeued bool
+	}{
+		{name: "the leader's first publication", after: published, own: true},
+		{name: "the leader publishes the next generation", before: published, after: next, own: true},
+		{name: "another writer publishes the next generation", before: published, after: next, requeued: true},
+		{name: "the record disappears", before: published, requeued: true},
+		{
+			name:     "the record goes back to a lower generation",
+			before:   published,
+			after:    &mokkav1alpha1.SGPURackPublication{Generation: 1, RackSpecGeneration: 3},
+			requeued: true,
+		},
+		{name: "another writer leaves the record alone", before: published, after: published},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			queues := newQueues(0)
+			t.Cleanup(queues.shutdown)
+			router := newEventRouter(
+				cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{}),
+				cache.NewIndexer(cache.MetaNamespaceKeyFunc, sgpuinventory.Indexers()),
+				nodecatalog.New(),
+				newPlacementRegistry(),
+				queues,
+			)
+			router.observeRackStatus = func(*mokkav1alpha1.SGPURack) bool { return tt.own }
+			rack := testRack(testNode())
+			rack.Status.Published = tt.before
+			updated := rack.DeepCopy()
+			updated.Status.Published = tt.after
+
+			router.rackUpdate(rack, updated)
+
+			want := []statusKey{}
+			if tt.requeued {
+				want = append(want, statusKey{kind: statusRack, name: rack.Name, uid: rack.UID})
+			}
+			require.Equal(t, want, drainQueue(queues.status))
+		})
+	}
+}

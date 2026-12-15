@@ -137,6 +137,56 @@ func (m Manifest) ChangedSince(published *mokkav1alpha1.SGPURackPublication) boo
 		!slices.Equal(sortedByUID(m.AcceptedPolicies), sortedByUID(published.AcceptedPolicies))
 }
 
+// Behind reports whether published records a newer revision of an input than
+// the manifest: the same inventory, profile or accepted policy at a higher
+// generation. A manifest listed from caches that lag the writer of published
+// stays behind until they catch up. A policy that only one side lists has no
+// revision to compare, so it never makes the manifest behind. The rack spec
+// generation is not compared: published is read with the rack it is stored
+// on, and a writer records that rack's own generation, so a later one means a
+// record copied from an earlier rack of the same name or edited by hand, and
+// the manifest replaces it.
+func (m Manifest) Behind(published *mokkav1alpha1.SGPURackPublication) bool {
+	if published == nil {
+		return false
+	}
+
+	inventory, profile := published.InventoryRef, published.ProfileRef
+	if (inventory.UID == m.InventoryRef.UID && inventory.Generation > m.InventoryRef.Generation) ||
+		(profile.UID == m.ProfileRef.UID && profile.Generation > m.ProfileRef.Generation) {
+		return true
+	}
+
+	listed := make(map[types.UID]int64, len(m.AcceptedPolicies))
+	for _, policy := range m.AcceptedPolicies {
+		listed[policy.UID] = policy.Generation
+	}
+
+	return slices.ContainsFunc(published.AcceptedPolicies, func(policy mokkav1alpha1.SGPURackDependency) bool {
+		generation, ok := listed[policy.UID]
+		return ok && policy.Generation > generation
+	})
+}
+
+// Next returns the published state that records the manifest. It returns
+// published itself while the manifest has not changed since or is behind it,
+// so a later generation never records an older revision of an inventory,
+// profile or policy that published also names. Otherwise it returns the
+// manifest under the next published generation, which starts at 1. The caller
+// owns the result.
+func (m Manifest) Next(published *mokkav1alpha1.SGPURackPublication) *mokkav1alpha1.SGPURackPublication {
+	if !m.ChangedSince(published) || m.Behind(published) {
+		return published.DeepCopy()
+	}
+
+	var generation int64
+	if published != nil {
+		generation = published.Generation
+	}
+
+	return m.Publication(generation + 1)
+}
+
 // Publication returns the published state that records the manifest under a
 // published generation.
 func (m Manifest) Publication(generation int64) *mokkav1alpha1.SGPURackPublication {

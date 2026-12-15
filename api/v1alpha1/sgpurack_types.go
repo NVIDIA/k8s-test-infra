@@ -294,8 +294,9 @@ const RackConditionReady = "Ready"
 // the published state was computed from. It holds no runtime state itself.
 type SGPURackPublication struct {
 	// Generation grows whenever a binding in the rack or an input in its
-	// manifest changes, and is never reused for this rack UID. Readers order
-	// rack state by it.
+	// manifest changes. Readers order a Node's rack state by the Node's
+	// assignment generation first and by this generation second. If this
+	// published state is lost, the generation starts again at 1.
 	// +kubebuilder:validation:Minimum=1
 	Generation int64 `json:"generation"`
 
