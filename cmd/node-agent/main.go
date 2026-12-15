@@ -68,201 +68,220 @@ func newCLI() *cli.Command {
 
 func startCommand() *cli.Command {
 	return &cli.Command{
-		Name:  "start",
-		Usage: "start the node agent",
-		Flags: []cli.Flag{
-			features.CLIFlag(),
-			&cli.BoolFlag{Name: "numa-simulation", Usage: "simulate the host NUMA topology and configure and restart kubelet", Sources: cli.EnvVars("MOKKA_NUMA_SIMULATION")},
-			&cli.StringFlag{Name: "numa-memory-manager-policy", Value: "none", Usage: "Memory Manager policy (none or static)", Sources: cli.EnvVars("MOKKA_NUMA_MEMORY_MANAGER_POLICY")},
-			&cli.StringFlag{Name: "numa-system-reserved-cpu", Usage: "system CPU reservation instead of an explicit reserved CPU list", Sources: cli.EnvVars("MOKKA_NUMA_SYSTEM_RESERVED_CPU")},
-			&cli.StringFlag{Name: "numa-system-reserved-memory", Value: "256Mi", Usage: "system memory reservation when Memory Manager is Static", Sources: cli.EnvVars("MOKKA_NUMA_SYSTEM_RESERVED_MEMORY")},
-			&cli.StringFlag{Name: "numa-cpu-manager-policy", Value: "none", Usage: "CPU Manager policy (none or static)", Sources: cli.EnvVars("MOKKA_NUMA_CPU_MANAGER_POLICY")},
-			&cli.StringFlag{Name: "numa-reserved-cpus", Usage: "CPU IDs reserved for system processes; static defaults to the first simulated-zone CPU", Sources: cli.EnvVars("MOKKA_NUMA_RESERVED_CPUS")},
-			&cli.StringFlag{Name: "numa-topology-manager-policy", Value: "single-numa-node", Usage: "kubelet topology policy for NUMA simulation", Sources: cli.EnvVars("MOKKA_NUMA_TOPOLOGY_MANAGER_POLICY")},
-
-			&cli.StringFlag{
-				Name:    "log-level",
-				Value:   "info",
-				Sources: cli.EnvVars("MOKKA_LOG_LEVEL"),
-			},
-			&cli.StringFlag{
-				Name:    "log-format",
-				Value:   "json",
-				Sources: cli.EnvVars("MOKKA_LOG_FORMAT"),
-			},
-			&cli.StringFlag{
-				Name:    "config",
-				Usage:   "path to mock-nvml YAML profile",
-				Sources: cli.EnvVars("MOKKA_AGENT_CONFIG"),
-			},
-			&cli.StringFlag{
-				Name:    "topology",
-				Usage:   "path to the cluster ComputeDomain topology document; unset where the cluster declares no topology",
-				Sources: cli.EnvVars("MOKKA_AGENT_TOPOLOGY"),
-			},
-			&cli.StringFlag{
-				Name:    "identity-derive",
-				Usage:   "make GPU UUIDs, serials and rack position unique per node: '' keeps the profile's, 'node' derives them from the NODE_NAME environment variable",
-				Sources: cli.EnvVars(engine.EnvIdentityDerive),
-				Action:  validateIdentityDerive,
-			},
-			&cli.StringFlag{
-				Name:    "host-root",
-				Value:   "/host",
-				Sources: cli.EnvVars("MOKKA_AGENT_HOST_ROOT"),
-			},
-			&cli.StringFlag{
-				Name:    "payload-root",
-				Value:   "/",
-				Sources: cli.EnvVars("MOKKA_AGENT_PAYLOAD_ROOT"),
-				Usage:   "absolute directory holding the image layout the mock libraries, nvidia-smi and shims are staged from: / in the node agent's image, or where a release tarball is unpacked",
-			},
-			&cli.StringFlag{
-				Name:    "health-addr",
-				Value:   ":9090",
-				Sources: cli.EnvVars("MOKKA_AGENT_HEALTH_ADDR"),
-			},
-			&cli.StringFlag{
-				Name:    "rdma-placeholders-addr",
-				Usage:   "loopback address and port for the NRI plugin's requests for RDMA placeholders; empty serves none",
-				Sources: cli.EnvVars("MOKKA_AGENT_RDMA_PLACEHOLDERS_ADDR"),
-			},
-			&cli.StringFlag{
-				Name:    "ib-mode",
-				Value:   "off",
-				Usage:   "InfiniBand simulation tier: off, sysfs (render only) or full (adds the mock-ib daemon)",
-				Sources: cli.EnvVars("MOCK_IB"),
-			},
-			&cli.IntFlag{
-				Name:    "ib-fabric-port",
-				Value:   18515,
-				Usage:   "TCP port for the cross-pod mock-ib fabric relay",
-				Sources: cli.EnvVars("MOCK_IB_PING_PORT"),
-			},
-			&cli.BoolFlag{
-				Name:    "ib-fabric",
-				Usage:   "enable the cross-pod fabric relay; required for multi-node ibping and iblinkinfo",
-				Sources: cli.EnvVars("MOCK_IB_PING_FABRIC"),
-			},
-			// Not rooted at --host-root: the deployment grants the kernel log
-			// as a device mount at its own path, rather than through /host.
-			&cli.StringFlag{
-				Name:    "kernel-log",
-				Value:   kernellog.DefaultPath,
-				Usage:   "kernel log to announce injected Xids on, as a driver's printk does ('' announces nowhere)",
-				Sources: cli.EnvVars("MOCK_NVML_KMSG"),
-			},
-			// Not rooted at --host-root: the deployment mounts the socket's
-			// host directory at the same path, where node daemons look.
-			&cli.StringFlag{
-				Name:    "lldpd-socket",
-				Value:   netdev.DefaultLLDPSocket,
-				Usage:   "control socket of the node's lldpd, which lists each simulated Ethernet port's switch",
-				Sources: cli.EnvVars("MOKKA_LLDPD_SOCKET"),
-			},
-			&cli.IntFlag{
-				Name:    "lldpd-socket-group",
-				Usage:   "numeric group that may use the lldpd socket, with mode 0660",
-				Sources: cli.EnvVars("MOKKA_LLDPD_SOCKET_GROUP"),
-			},
-			&cli.DurationFlag{
-				Name:    "fabricmanager-init-delay",
-				Usage:   "withhold fabric readiness for this long, simulating NVSwitch registration latency",
-				Sources: cli.EnvVars("MOCK_FABRICMANAGER_INIT_DELAY"),
-			},
-			// The node's /lib/modules must be mounted at the same path.
-			&cli.BoolFlag{
-				Name:    "load-rdma-modules",
-				Sources: cli.EnvVars("MOKKA_LOAD_RDMA_MODULES"),
-				Usage:   "load ib_core, ib_uverbs and ib_umad on a node whose kernel lacks /sys/class/infiniband, infiniband_verbs or infiniband_mad, so selected containers get the simulated RDMA classes (NodeNetworkSurfaces)",
-			},
-			&cli.StringFlag{
-				Name:    "stale-ports-path",
-				Sources: cli.EnvVars("MOKKA_STALE_PORTS_PATH"),
-				Usage:   "file where the NRI plugin lists the running selected containers that need a restart to see their re-created ports; each change is a Warning Event ('' watches none)",
-			},
-			&cli.BoolFlag{
-				Name:    "pci-discovery",
-				Sources: cli.EnvVars("MOKKA_AGENT_PCI_DISCOVERY"),
-				Usage:   "prepare the merged PCI tree for NRI discovery selectors",
-			},
-			// Empty disables the gate; the chart sets it when NRI is enabled.
-			// It must sit outside the injected overlay, or any workload could
-			// hold the lock and stall staging.
-			&cli.StringFlag{
-				Name:    "staging-lock-path",
-				Sources: cli.EnvVars("MOKKA_AGENT_STAGING_LOCK_PATH"),
-				Usage:   "lock file NRI shares while deciding adjustments; staging and teardown take it exclusively ('' disables)",
-			},
-			&cli.StringFlag{
-				Name:    "imex-provided-dir",
-				Value:   imex.DefaultProvidedDir,
-				Sources: cli.EnvVars("MOKKA_IMEX_PROVIDED_DIR"),
-				Usage:   "directory holding the pinned IMEX archive under its NVIDIA file name; staged on multi-node NVLink profiles",
-			},
-			&cli.DurationFlag{
-				Name:    "imex-download-timeout",
-				Value:   imex.DefaultDownloadTimeout,
-				Sources: cli.EnvVars("MOKKA_IMEX_DOWNLOAD_TIMEOUT"),
-				Usage:   "time limit of one IMEX archive download attempt while the IMEXDownload feature gate is on",
-			},
-			&cli.DurationFlag{
-				Name:    "shutdown-timeout",
-				Value:   30 * time.Second,
-				Sources: cli.EnvVars("MOKKA_AGENT_SHUTDOWN_TIMEOUT"),
-				Usage:   "maximum time to wait for simulators to revoke and discard on SIGINT/SIGTERM",
-			},
-			&cli.DurationFlag{
-				Name:    "resync-interval",
-				Value:   1 * time.Minute,
-				Sources: cli.EnvVars("MOKKA_AGENT_RESYNC_INTERVAL"),
-				Usage:   "re-read --config and --topology this often regardless of filesystem events; 0 relies on events alone",
-			},
-			&cli.StringFlag{
-				Name:    "container-runtime",
-				Sources: cli.EnvVars("MOKKA_AGENT_CONTAINER_RUNTIME"),
-				Usage:   "set up the nvidia handler in this container runtime (containerd), reverted when the agent stops; '' leaves the container runtime alone",
-			},
-			&cli.StringFlag{
-				Name:    "container-runtime-restart",
-				Value:   string(cri.RestartSystemd),
-				Sources: cli.EnvVars("MOKKA_AGENT_CONTAINER_RUNTIME_RESTART"),
-				Usage:   "how the container runtime picks up a configuration change: systemd, or none to leave the restart to the operator",
-			},
-			// The runtime's own defaults apply when these are empty, so the
-			// same flags serve every runtime.
-			&cli.StringFlag{
-				Name:    "container-runtime-config",
-				Sources: cli.EnvVars("MOKKA_AGENT_CONTAINER_RUNTIME_CONFIG"),
-				Usage:   "the container runtime's main configuration file on the host ('' takes the runtime's default)",
-			},
-			&cli.StringFlag{
-				Name:    "container-runtime-config-dir",
-				Sources: cli.EnvVars("MOKKA_AGENT_CONTAINER_RUNTIME_CONFIG_DIR"),
-				Usage:   "the container runtime's config dir on the host, where Mokka's config file goes ('' takes the runtime's default)",
-			},
-			&cli.StringFlag{
-				Name:    "container-runtime-systemd-unit",
-				Sources: cli.EnvVars("MOKKA_AGENT_CONTAINER_RUNTIME_SYSTEMD_UNIT"),
-				Usage:   "the systemd unit that runs the container runtime ('' takes the runtime's default)",
-			},
-			&cli.StringFlag{
-				Name:    "container-runtime-nri-socket",
-				Sources: cli.EnvVars("MOKKA_AGENT_CONTAINER_RUNTIME_NRI_SOCKET"),
-				Usage:   "turn NRI on in the container runtime at this socket on the host, where the NRI plugin connects ('' leaves NRI as the node has it)",
-			},
-			// The host's whole root filesystem, which the host's own systemctl
-			// runs chrooted into. The chart mounts it read-only at /host, the
-			// same path as --host-root, with what the agent writes mounted
-			// read-write inside it.
-			&cli.StringFlag{
-				Name:    "host-fs",
-				Value:   "/host",
-				Sources: cli.EnvVars("MOKKA_AGENT_HOST_FS"),
-				Usage:   "the host's root filesystem; systemctl runs chrooted into it to restart the container runtime",
-			},
-		},
+		Name:   "start",
+		Usage:  "start the node agent",
+		Flags:  startFlags(),
 		Action: runStart,
+	}
+}
+
+// startFlags returns the start command's flags.
+func startFlags() []cli.Flag {
+	return []cli.Flag{
+		features.CLIFlag(),
+		&cli.BoolFlag{Name: "numa-simulation", Usage: "simulate the host NUMA topology and configure and restart kubelet", Sources: cli.EnvVars("MOKKA_NUMA_SIMULATION")},
+		&cli.StringFlag{Name: "numa-memory-manager-policy", Value: "none", Usage: "Memory Manager policy (none or static)", Sources: cli.EnvVars("MOKKA_NUMA_MEMORY_MANAGER_POLICY")},
+		&cli.StringFlag{Name: "numa-system-reserved-cpu", Usage: "system CPU reservation instead of an explicit reserved CPU list", Sources: cli.EnvVars("MOKKA_NUMA_SYSTEM_RESERVED_CPU")},
+		&cli.StringFlag{Name: "numa-system-reserved-memory", Value: "256Mi", Usage: "system memory reservation when Memory Manager is Static", Sources: cli.EnvVars("MOKKA_NUMA_SYSTEM_RESERVED_MEMORY")},
+		&cli.StringFlag{Name: "numa-cpu-manager-policy", Value: "none", Usage: "CPU Manager policy (none or static)", Sources: cli.EnvVars("MOKKA_NUMA_CPU_MANAGER_POLICY")},
+		&cli.StringFlag{Name: "numa-reserved-cpus", Usage: "CPU IDs reserved for system processes; static defaults to the first simulated-zone CPU", Sources: cli.EnvVars("MOKKA_NUMA_RESERVED_CPUS")},
+		&cli.StringFlag{Name: "numa-topology-manager-policy", Value: "single-numa-node", Usage: "kubelet topology policy for NUMA simulation", Sources: cli.EnvVars("MOKKA_NUMA_TOPOLOGY_MANAGER_POLICY")},
+
+		&cli.StringFlag{
+			Name:    "log-level",
+			Value:   "info",
+			Sources: cli.EnvVars("MOKKA_LOG_LEVEL"),
+		},
+		&cli.StringFlag{
+			Name:    "log-format",
+			Value:   "json",
+			Sources: cli.EnvVars("MOKKA_LOG_FORMAT"),
+		},
+		&cli.StringFlag{
+			Name:    "config",
+			Usage:   "path to mock-nvml YAML profile",
+			Sources: cli.EnvVars("MOKKA_AGENT_CONFIG"),
+		},
+		&cli.StringFlag{
+			Name:    "topology",
+			Usage:   "path to the cluster ComputeDomain topology document; unset where the cluster declares no topology",
+			Sources: cli.EnvVars("MOKKA_AGENT_TOPOLOGY"),
+		},
+		&cli.StringFlag{
+			Name:    "identity-derive",
+			Usage:   "make GPU UUIDs, serials and rack position unique per node: '' keeps the profile's, 'node' derives them from the NODE_NAME environment variable",
+			Sources: cli.EnvVars(engine.EnvIdentityDerive),
+			Action:  validateIdentityDerive,
+		},
+		&cli.StringFlag{
+			Name:    "mode",
+			Value:   string(modeNode),
+			Sources: cli.EnvVars("MOKKA_AGENT_MODE"),
+			Usage:   "where the agent runs: node, in a pod on a Kubernetes node, or standalone, as a service on a host without Kubernetes, which defaults --host-root and --host-fs to /, --nfd-features to false and the NodeNetworkSurfaces feature gate to off",
+		},
+		&cli.StringFlag{
+			Name:    "host-root",
+			Value:   "/host",
+			Sources: cli.EnvVars("MOKKA_AGENT_HOST_ROOT"),
+		},
+		&cli.StringFlag{
+			Name:    "payload-root",
+			Value:   "/",
+			Sources: cli.EnvVars("MOKKA_AGENT_PAYLOAD_ROOT"),
+			Usage:   "absolute directory holding the image layout the mock libraries, nvidia-smi and shims are staged from: / in the node agent's image, or where a release tarball is unpacked",
+		},
+		&cli.BoolFlag{
+			Name:  "nfd-features",
+			Value: true,
+			// The help shows a bool flag's default only from DefaultText.
+			DefaultText: "true",
+			Sources:     cli.EnvVars("MOKKA_AGENT_NFD_FEATURES"),
+			Usage:       "write the NFD local-source feature file, from which NFD labels the node feature.node.kubernetes.io/pci-10de.present=true",
+		},
+		&cli.StringFlag{
+			Name:    "health-addr",
+			Value:   ":9090",
+			Sources: cli.EnvVars("MOKKA_AGENT_HEALTH_ADDR"),
+		},
+		&cli.StringFlag{
+			Name:    "rdma-placeholders-addr",
+			Usage:   "loopback address and port for the NRI plugin's requests for RDMA placeholders; empty serves none",
+			Sources: cli.EnvVars("MOKKA_AGENT_RDMA_PLACEHOLDERS_ADDR"),
+		},
+		&cli.StringFlag{
+			Name:    "ib-mode",
+			Value:   "off",
+			Usage:   "InfiniBand simulation tier: off, sysfs (render only) or full (adds the mock-ib daemon)",
+			Sources: cli.EnvVars("MOCK_IB"),
+		},
+		&cli.IntFlag{
+			Name:    "ib-fabric-port",
+			Value:   18515,
+			Usage:   "TCP port for the cross-pod mock-ib fabric relay",
+			Sources: cli.EnvVars("MOCK_IB_PING_PORT"),
+		},
+		&cli.BoolFlag{
+			Name:    "ib-fabric",
+			Usage:   "enable the cross-pod fabric relay; required for multi-node ibping and iblinkinfo",
+			Sources: cli.EnvVars("MOCK_IB_PING_FABRIC"),
+		},
+		// Not rooted at --host-root: the deployment grants the kernel log
+		// as a device mount at its own path, rather than through /host.
+		&cli.StringFlag{
+			Name:    "kernel-log",
+			Value:   kernellog.DefaultPath,
+			Usage:   "kernel log to announce injected Xids on, as a driver's printk does ('' announces nowhere)",
+			Sources: cli.EnvVars("MOCK_NVML_KMSG"),
+		},
+		// Not rooted at --host-root: the deployment mounts the socket's
+		// host directory at the same path, where node daemons look.
+		&cli.StringFlag{
+			Name:    "lldpd-socket",
+			Value:   netdev.DefaultLLDPSocket,
+			Usage:   "control socket of the node's lldpd, which lists each simulated Ethernet port's switch",
+			Sources: cli.EnvVars("MOKKA_LLDPD_SOCKET"),
+		},
+		&cli.IntFlag{
+			Name:    "lldpd-socket-group",
+			Usage:   "numeric group that may use the lldpd socket, with mode 0660",
+			Sources: cli.EnvVars("MOKKA_LLDPD_SOCKET_GROUP"),
+		},
+		&cli.DurationFlag{
+			Name:    "fabricmanager-init-delay",
+			Usage:   "withhold fabric readiness for this long, simulating NVSwitch registration latency",
+			Sources: cli.EnvVars("MOCK_FABRICMANAGER_INIT_DELAY"),
+		},
+		// The node's /lib/modules must be mounted at the same path.
+		&cli.BoolFlag{
+			Name:    "load-rdma-modules",
+			Sources: cli.EnvVars("MOKKA_LOAD_RDMA_MODULES"),
+			Usage:   "load ib_core, ib_uverbs and ib_umad on a node whose kernel lacks /sys/class/infiniband, infiniband_verbs or infiniband_mad, so selected containers get the simulated RDMA classes (NodeNetworkSurfaces)",
+		},
+		&cli.StringFlag{
+			Name:    "stale-ports-path",
+			Sources: cli.EnvVars("MOKKA_STALE_PORTS_PATH"),
+			Usage:   "file where the NRI plugin lists the running selected containers that need a restart to see their re-created ports; each change is a Warning Event ('' watches none)",
+		},
+		&cli.BoolFlag{
+			Name:    "pci-discovery",
+			Sources: cli.EnvVars("MOKKA_AGENT_PCI_DISCOVERY"),
+			Usage:   "prepare the merged PCI tree for NRI discovery selectors",
+		},
+		// Empty disables the gate; the chart sets it when NRI is enabled.
+		// It must sit outside the injected overlay, or any workload could
+		// hold the lock and stall staging.
+		&cli.StringFlag{
+			Name:    "staging-lock-path",
+			Sources: cli.EnvVars("MOKKA_AGENT_STAGING_LOCK_PATH"),
+			Usage:   "lock file NRI shares while deciding adjustments; staging and teardown take it exclusively ('' disables)",
+		},
+		&cli.StringFlag{
+			Name:    "imex-provided-dir",
+			Value:   imex.DefaultProvidedDir,
+			Sources: cli.EnvVars("MOKKA_IMEX_PROVIDED_DIR"),
+			Usage:   "directory holding the pinned IMEX archive under its NVIDIA file name; staged on multi-node NVLink profiles",
+		},
+		&cli.DurationFlag{
+			Name:    "imex-download-timeout",
+			Value:   imex.DefaultDownloadTimeout,
+			Sources: cli.EnvVars("MOKKA_IMEX_DOWNLOAD_TIMEOUT"),
+			Usage:   "time limit of one IMEX archive download attempt while the IMEXDownload feature gate is on",
+		},
+		&cli.DurationFlag{
+			Name:    "shutdown-timeout",
+			Value:   30 * time.Second,
+			Sources: cli.EnvVars("MOKKA_AGENT_SHUTDOWN_TIMEOUT"),
+			Usage:   "maximum time to wait for simulators to revoke and discard on SIGINT/SIGTERM",
+		},
+		&cli.DurationFlag{
+			Name:    "resync-interval",
+			Value:   1 * time.Minute,
+			Sources: cli.EnvVars("MOKKA_AGENT_RESYNC_INTERVAL"),
+			Usage:   "re-read --config and --topology this often regardless of filesystem events; 0 relies on events alone",
+		},
+		&cli.StringFlag{
+			Name:    "container-runtime",
+			Sources: cli.EnvVars("MOKKA_AGENT_CONTAINER_RUNTIME"),
+			Usage:   "set up the nvidia handler in this container runtime (containerd), reverted when the agent stops; '' leaves the container runtime alone",
+		},
+		&cli.StringFlag{
+			Name:    "container-runtime-restart",
+			Value:   string(cri.RestartSystemd),
+			Sources: cli.EnvVars("MOKKA_AGENT_CONTAINER_RUNTIME_RESTART"),
+			Usage:   "how the container runtime picks up a configuration change: systemd, or none to leave the restart to the operator",
+		},
+		// The runtime's own defaults apply when these are empty, so the
+		// same flags serve every runtime.
+		&cli.StringFlag{
+			Name:    "container-runtime-config",
+			Sources: cli.EnvVars("MOKKA_AGENT_CONTAINER_RUNTIME_CONFIG"),
+			Usage:   "the container runtime's main configuration file on the host ('' takes the runtime's default)",
+		},
+		&cli.StringFlag{
+			Name:    "container-runtime-config-dir",
+			Sources: cli.EnvVars("MOKKA_AGENT_CONTAINER_RUNTIME_CONFIG_DIR"),
+			Usage:   "the container runtime's config dir on the host, where Mokka's config file goes ('' takes the runtime's default)",
+		},
+		&cli.StringFlag{
+			Name:    "container-runtime-systemd-unit",
+			Sources: cli.EnvVars("MOKKA_AGENT_CONTAINER_RUNTIME_SYSTEMD_UNIT"),
+			Usage:   "the systemd unit that runs the container runtime ('' takes the runtime's default)",
+		},
+		&cli.StringFlag{
+			Name:    "container-runtime-nri-socket",
+			Sources: cli.EnvVars("MOKKA_AGENT_CONTAINER_RUNTIME_NRI_SOCKET"),
+			Usage:   "turn NRI on in the container runtime at this socket on the host, where the NRI plugin connects ('' leaves NRI as the node has it)",
+		},
+		// The host's whole root filesystem, which the host's own systemctl
+		// runs chrooted into. The chart mounts it read-only at /host, the
+		// same path as --host-root, with what the agent writes mounted
+		// read-write inside it.
+		&cli.StringFlag{
+			Name:    "host-fs",
+			Value:   "/host",
+			Sources: cli.EnvVars("MOKKA_AGENT_HOST_FS"),
+			Usage:   "the host's root filesystem; systemctl runs chrooted into it to restart the container runtime",
+		},
 	}
 }
 
@@ -279,7 +298,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	log := logging.NewLogger(logging.Config{Level: level, Format: format})
 	defer func() { _ = log.Sync() }()
 
-	if err := features.ConfigureFromCLI(cmd, log); err != nil {
+	if err := configureGatesAndMode(cmd, log); err != nil {
 		return err
 	}
 
@@ -314,10 +333,12 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	log.Info("starting node agent",
+		zap.String("mode", cmd.String("mode")),
 		zap.String("config", configPath),
 		zap.String("topology", cmd.String("topology")),
 		zap.String("host_root", cmd.String("host-root")),
 		zap.String("payload_root", h.Payload),
+		zap.Bool("nfd_features", cmd.Bool("nfd-features")),
 		zap.String("health_addr", cmd.String("health-addr")),
 		zap.String("ib_mode", string(ibMode)),
 		zap.Bool("ib_fabric", cmd.Bool("ib-fabric")),
@@ -509,7 +530,7 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 	return append([]agent.Simulator{
 		numaSimulator,
 		gpudriver.New(h),
-		pcibus.New(h, pcibus.Options{}),
+		pcibus.New(h, pcibus.Options{SkipNFD: !cmd.Bool("nfd-features")}),
 		deps.netdev,
 		crisim.New(h, deps.cri),
 		imex.New(h, imex.Options{
