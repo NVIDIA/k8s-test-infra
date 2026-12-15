@@ -10,6 +10,7 @@ import (
 	"go.uber.org/zap"
 	"k8s.io/component-base/featuregate"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/faultapi"
 	"github.com/NVIDIA/k8s-test-infra/internal/features"
 )
 
@@ -65,11 +66,13 @@ func applyModeDefaults(cmd *cli.Command, m agentMode, disableGate func(featurega
 		return nil
 	}
 
-	// The host is the agent's own root, and no NFD reads the feature file.
+	// The host is the agent's own root, no NFD reads the feature file, and
+	// tests on the host change its GPUs through the fault API's socket.
 	for _, d := range []struct{ flag, value string }{
 		{"host-root", "/"},
 		{"host-fs", "/"},
 		{"nfd-features", "false"},
+		{"api-socket", faultapi.DefaultSocket},
 	} {
 		if cmd.IsSet(d.flag) {
 			continue

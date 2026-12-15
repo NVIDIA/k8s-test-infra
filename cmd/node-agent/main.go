@@ -40,6 +40,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/source"
 	"github.com/NVIDIA/k8s-test-infra/internal/cri"
 	"github.com/NVIDIA/k8s-test-infra/internal/cri/containerd"
+	"github.com/NVIDIA/k8s-test-infra/internal/faultapi"
 	"github.com/NVIDIA/k8s-test-infra/internal/features"
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
 	"github.com/NVIDIA/k8s-test-infra/internal/logging"
@@ -116,7 +117,7 @@ func startFlags() []cli.Flag {
 			Name:    "mode",
 			Value:   string(modeNode),
 			Sources: cli.EnvVars("MOKKA_AGENT_MODE"),
-			Usage:   "where the agent runs: node, in a pod on a Kubernetes node, or standalone, as a service on a host without Kubernetes, which defaults --host-root and --host-fs to /, --nfd-features to false and the NodeNetworkSurfaces feature gate to off",
+			Usage:   "where the agent runs: node, in a pod on a Kubernetes node, or standalone, as a service on a host without Kubernetes, which defaults --host-root and --host-fs to /, --nfd-features to false, --api-socket to " + faultapi.DefaultSocket + " and the NodeNetworkSurfaces feature gate to off",
 		},
 		&cli.StringFlag{
 			Name:    "host-root",
@@ -141,6 +142,33 @@ func startFlags() []cli.Flag {
 			Name:    "health-addr",
 			Value:   ":9090",
 			Sources: cli.EnvVars("MOKKA_AGENT_HEALTH_ADDR"),
+		},
+		// Not rooted at --host-root: the socket is bound at the path given,
+		// which in standalone mode is on the host itself.
+		&cli.StringFlag{
+			Name:    "api-socket",
+			Sources: cli.EnvVars("MOKKA_AGENT_API_SOCKET"),
+			Usage:   "Unix socket, mode 0660, the fault API serves on without a token; --mode=standalone defaults it to " + faultapi.DefaultSocket + " ('' serves none)",
+		},
+		&cli.StringFlag{
+			Name:    "api-addr",
+			Sources: cli.EnvVars("MOKKA_AGENT_API_ADDR"),
+			Usage:   "TCP address the fault API serves on over TLS, each request with the bearer token; needs --api-tls-cert, --api-tls-key and --api-token-file ('' serves none)",
+		},
+		&cli.StringFlag{
+			Name:    "api-tls-cert",
+			Sources: cli.EnvVars("MOKKA_AGENT_API_TLS_CERT"),
+			Usage:   "PEM certificate the fault API presents on --api-addr",
+		},
+		&cli.StringFlag{
+			Name:    "api-tls-key",
+			Sources: cli.EnvVars("MOKKA_AGENT_API_TLS_KEY"),
+			Usage:   "PEM private key of --api-tls-cert",
+		},
+		&cli.StringFlag{
+			Name:    "api-token-file",
+			Sources: cli.EnvVars("MOKKA_AGENT_API_TOKEN_FILE"),
+			Usage:   "file holding the bearer token a request on --api-addr carries, without surrounding whitespace",
 		},
 		&cli.StringFlag{
 			Name:    "rdma-placeholders-addr",
@@ -285,16 +313,10 @@ func startFlags() []cli.Flag {
 }
 
 func runStart(ctx context.Context, cmd *cli.Command) error {
-	level, err := logging.ParseLevel(cmd.String("log-level"))
+	log, err := newLogger(cmd)
 	if err != nil {
 		return err
 	}
-	format, err := logging.ParseFormat(cmd.String("log-format"))
-	if err != nil {
-		return err
-	}
-
-	log := logging.NewLogger(logging.Config{Level: level, Format: format})
 	defer func() { _ = log.Sync() }()
 
 	m, err := configureGatesAndMode(cmd, log)
@@ -327,6 +349,11 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
+	api, err := faultAPI(cmd, h, shutdownTimeout)
+	if err != nil {
+		return err
+	}
+
 	// Node mode clears the runtime state on every start, standalone mode only
 	// on a new boot or a profile change (resetForMode).
 	// TODO: in node mode, consider keeping that state in the container's own
@@ -343,6 +370,8 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		zap.String("payload_root", h.Payload),
 		zap.Bool("nfd_features", cmd.Bool("nfd-features")),
 		zap.String("health_addr", cmd.String("health-addr")),
+		zap.String("api_socket", cmd.String("api-socket")),
+		zap.String("api_addr", cmd.String("api-addr")),
 		zap.String("ib_mode", string(ibMode)),
 		zap.Bool("ib_fabric", cmd.Bool("ib-fabric")),
 		zap.Duration("shutdown_timeout", shutdownTimeout),
@@ -418,6 +447,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	g, gctx := errgroup.WithContext(signalCtx)
 	g.Go(func() error { return healthSrv.Run(gctx) })
 	g.Go(func() error { return a.Run(gctx) })
+	g.Go(func() error { return api.Serve(gctx) })
 	g.Go(func() error {
 		servePlaceholders(gctx, cmd.String("rdma-placeholders-addr"), ibSim.MakeRDMAPlaceholders, board)
 		return nil
@@ -427,6 +457,20 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		return nil
 	})
 	return g.Wait()
+}
+
+// newLogger returns the logger --log-level and --log-format configure.
+func newLogger(cmd *cli.Command) (*zap.Logger, error) {
+	level, err := logging.ParseLevel(cmd.String("log-level"))
+	if err != nil {
+		return nil, err
+	}
+	format, err := logging.ParseFormat(cmd.String("log-format"))
+	if err != nil {
+		return nil, err
+	}
+
+	return logging.NewLogger(logging.Config{Level: level, Format: format}), nil
 }
 
 // hostAndCRIOptions returns the host the simulators write to and the cri
@@ -444,6 +488,33 @@ func hostAndCRIOptions(cmd *cli.Command) (*host.Host, crisim.Options, error) {
 	}
 
 	return h, criOpts, nil
+}
+
+// faultAPI returns the fault API that --api-socket and --api-addr configure,
+// with its listeners bound, so a bad TLS setup or another agent on the socket
+// fails the start before the agent resets or stages anything. The API reads
+// the profile the gpudriver simulator stages and writes the override document
+// beside it.
+func faultAPI(cmd *cli.Command, h *host.Host, shutdownTimeout time.Duration) (*faultapi.Server, error) {
+	api, err := faultapi.New(faultapi.Config{
+		Socket:          cmd.String("api-socket"),
+		Addr:            cmd.String("api-addr"),
+		TLSCert:         cmd.String("api-tls-cert"),
+		TLSKey:          cmd.String("api-tls-key"),
+		TokenFile:       cmd.String("api-token-file"),
+		ConfigPath:      h.RootPath("driver/config/config.yaml"),
+		OverridesPath:   h.RootPath("driver/config/overrides.yaml"),
+		ShutdownTimeout: shutdownTimeout,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if err := api.Listen(); err != nil {
+		return nil, err
+	}
+
+	return api, nil
 }
 
 // newHost returns the host the simulators write to under --host-root, staging
