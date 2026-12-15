@@ -186,7 +186,8 @@ nvml-mock-ctl watch-allocations [--socket PATH] [--interval D] [--used-fraction 
   address, e.g. `--gpu bdf:0000:1b:00.0`. The domain has four hex digits, as in
   sysfs, or eight, as in NVML, and case does not matter. The short form
   `BB:DD.F`, e.g. `--gpu bdf:1b:00.0`, means domain `0000`, as it does in a
-  profile.
+  profile. A GPU whose profile declares no `pci.bus_id` answers to the address
+  the mock serves it at, the one `nvidia-smi` shows.
 
 `serial:` and `bdf:` need the profile that `--config` names, and fail without
 it. Every form names only a GPU the node serves: when `system.num_devices` is
