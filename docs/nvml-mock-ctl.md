@@ -143,7 +143,8 @@ GLOBAL OPTIONS:
    --help, -h       show help
 ```
 
-Every mutating command takes `--gpu <idx|all|uuid>`; `reset` applies to every
+Every mutating command takes
+`--gpu <idx|all|uuid|serial:<serial>|bdf:<bus id>>`; `reset` applies to every
 device without it, and `status` reports every override. The global flags are
 accepted on either side of the command, but `--gpu` and the command's own flags
 must follow it.
@@ -167,16 +168,26 @@ nvml-mock-ctl reset [--gpu <t>]
 nvml-mock-ctl watch-allocations [--socket PATH] [--interval D] [--used-fraction F]
 ```
 
-### Targeting: `--gpu <idx|all|uuid>`
+### Targeting: `--gpu <idx|all|uuid|serial:<serial>|bdf:<bus id>>`
 
-- **index** — a device index, e.g. `--gpu 0`.
-- **`all`** — the shared `all` bucket; applies to every device unless a
+- **index**: a device index, e.g. `--gpu 0`.
+- **`all`**: the shared `all` bucket; applies to every device unless a
   per-device override wins.
-- **UUID** — a GPU UUID, e.g. `--gpu GPU-12345678-...`. UUID targeting resolves
+- **UUID**: a GPU UUID, e.g. `--gpu GPU-12345678-...`. UUID targeting resolves
   the UUID to an index using the profile config, so it **only works for devices
   that declare an explicit `uuid:` in the YAML**. Devices whose UUID is
-  auto-generated (no `uuid:` in the profile) cannot be targeted by UUID — use
+  auto-generated (no `uuid:` in the profile) cannot be targeted by UUID; use
   the index instead.
+- **`serial:<serial>`**: the GPU with this serial in the profile, e.g.
+  `--gpu serial:1562821083901`. A serial that several GPUs share fails as
+  ambiguous: the two GPUs of a GB200 superchip report one board serial, so
+  name each of those by its bus ID.
+- **`bdf:<bus id>`**: the GPU whose `pci.bus_id` in the profile is this PCI
+  address, e.g. `--gpu bdf:0000:1b:00.0`. The domain has four hex digits, as in
+  sysfs, or eight, as in NVML, and case does not matter.
+
+`serial:` and `bdf:` need the profile that `--config` names, and fail without
+it.
 
 ### `fail` — inject or clear a failure
 
