@@ -203,8 +203,9 @@ func busID(c *capture, gpu int) (string, string) {
 	return s, ""
 }
 
-// supportedClocks copies the supported clock table from smi-q.xml: the dump
-// cannot list it, since the getters take a buffer size.
+// supportedClocks copies the supported clock table from smi-q.xml. Dumps taken
+// before go-nvml v0.13.5-0 cannot list it: that wrapper called the getters with
+// an empty buffer and recorded only ERROR_INSUFFICIENT_SIZE and the count.
 func (g *generator) supportedClocks(s *section) {
 	why := "the dump has no table"
 	if r, ok := g.c.call(0, "GetSupportedMemoryClocks"); ok {

@@ -2,7 +2,8 @@
  * NVML Type Definitions for Mock Library
  *
  * This header provides ABI-compatible type definitions extracted from nvml.h
- * (go-nvml's pkg/nvml/nvml.h, version 13.0.39).
+ * (go-nvml's pkg/nvml/nvml.h, version 13.0.39; the "NVML additions" sections
+ * below name the later go-nvml release each one comes from).
  *
  * We include types only, not function prototypes, to avoid conflicts with
  * CGo-generated function declarations.
@@ -1700,6 +1701,94 @@ typedef struct
  * from go-nvml's pkg/nvml/nvml.h.
  */
 typedef struct nvmlPerfMetricsSamples_v1_st nvmlPerfMetricsSamples_v1_t;
+
+/*
+ * NVML additions (go-nvml v0.13.5-0, NVML 13.5.37). Each function taking these
+ * types is a NOT_SUPPORTED stub in stubs_generated.go today. The bodies are
+ * copied from go-nvml's pkg/nvml/nvml.h, field for field, so a later real
+ * implementation starts from the right layout; the asserts pin the sizes.
+ */
+typedef struct nvmlGpuUptime_v1_st
+{
+    unsigned int uptime;
+} nvmlGpuUptime_v1_t;
+_Static_assert(sizeof(nvmlGpuUptime_v1_t) == 4, "nvmlGpuUptime_v1_t is 4 bytes");
+
+typedef struct nvmlNvLinkInfo_v3_st
+{
+    unsigned int             isNvleEnabled;
+    nvmlNvlinkFirmwareInfo_t firmwareInfo;
+    unsigned int             isNvleReady;
+} nvmlNvLinkInfo_v3_t;
+_Static_assert(sizeof(nvmlNvLinkInfo_v3_t) == 1612,
+               "nvmlNvLinkInfo_v3_t is 1612 bytes: isNvleEnabled(4) + firmwareInfo(1604) + isNvleReady(4)");
+
+#define NVML_NVLINK_MAX_REMAP_TABLE_ENTRIES_V2  4096
+#define NVML_NVLINK_REMAP_TABLE_ENTRIES_CHUNK   128
+
+typedef struct nvmlNvlinkGetRemapTableInfo_v1_st
+{
+    unsigned int alid;
+    unsigned int flaRemapTabAddr[NVML_NVLINK_MAX_REMAP_TABLE_ENTRIES_V2];
+    unsigned int gpaRemapTabAddr[NVML_NVLINK_MAX_REMAP_TABLE_ENTRIES_V2];
+    unsigned int remapTabSize;
+} nvmlNvlinkGetRemapTableInfo_v1_t;
+_Static_assert(sizeof(nvmlNvlinkGetRemapTableInfo_v1_t) == 32776,
+               "nvmlNvlinkGetRemapTableInfo_v1_t is 32776 bytes: alid(4) + 2 x 4096 x 4 + remapTabSize(4)");
+
+typedef struct nvmlNvlinkSetNvleReady_v1_st
+{
+    unsigned char bNvleReady;
+} nvmlNvlinkSetNvleReady_v1_t;
+_Static_assert(sizeof(nvmlNvlinkSetNvleReady_v1_t) == 1, "nvmlNvlinkSetNvleReady_v1_t is 1 byte");
+
+typedef struct nvmlNvlinkLockRemapTable_v1_st
+{
+    unsigned char bRemapTableLocked;
+    unsigned char bRemapTableLockDisabled;
+} nvmlNvlinkLockRemapTable_v1_t;
+_Static_assert(sizeof(nvmlNvlinkLockRemapTable_v1_t) == 2, "nvmlNvlinkLockRemapTable_v1_t is 2 bytes");
+
+#define NVML_NVLINK_NVLE_PRIVATE_INFO_SIZE 256
+
+typedef struct nvmlNvlinkNvlePrivateInfo_v1_st
+{
+    unsigned char data[NVML_NVLINK_NVLE_PRIVATE_INFO_SIZE];
+    unsigned int  size;
+} nvmlNvlinkNvlePrivateInfo_v1_t;
+_Static_assert(sizeof(nvmlNvlinkNvlePrivateInfo_v1_t) == 260,
+               "nvmlNvlinkNvlePrivateInfo_v1_t is 260 bytes: data(256) + size(4)");
+
+#define NVML_NVLINK_NVLE_AES_256_GCM_KEY_SIZE_BYTES 32
+
+typedef struct nvmlNvlinkSetupNvleEncryptionKey_v1_st
+{
+    unsigned char                  nvleKey[NVML_NVLINK_NVLE_AES_256_GCM_KEY_SIZE_BYTES];
+    unsigned int                   localGpuAlid;
+    unsigned int                   remoteGpuAlid;
+    nvmlNvlinkNvlePrivateInfo_v1_t localGpuNvlePrivateInfo;
+    nvmlNvlinkNvlePrivateInfo_v1_t remoteGpuNvlePrivateInfo;
+} nvmlNvlinkSetupNvleEncryptionKey_v1_t;
+_Static_assert(sizeof(nvmlNvlinkSetupNvleEncryptionKey_v1_t) == 560,
+               "nvmlNvlinkSetupNvleEncryptionKey_v1_t is 560 bytes: key(32) + 2 ALIDs(8) + 2 x private info(260)");
+
+#define NVML_CC_SYSTEM_TDISP_STATE_DISABLED  0
+#define NVML_CC_SYSTEM_TDISP_STATE_NOT_READY 1
+#define NVML_CC_SYSTEM_TDISP_STATE_READY     2
+
+typedef struct nvmlSystemConfComputeSettings_v2_st
+{
+    unsigned int version;
+    unsigned int environment;
+    unsigned int ccFeature;
+    unsigned int devToolsMode;
+    unsigned int multiGpuMode;
+    unsigned int tdispState;
+} nvmlSystemConfComputeSettings_v2_t;
+_Static_assert(sizeof(nvmlSystemConfComputeSettings_v2_t) == 24,
+               "nvmlSystemConfComputeSettings_v2_t is 24 bytes: v1's 5 fields + tdispState");
+_Static_assert(offsetof(nvmlSystemConfComputeSettings_v2_t, multiGpuMode) == offsetof(nvmlSystemConfComputeSettings_v1_t, multiGpuMode),
+               "v2 extends v1 at the end");
 
 /*
  * Structured GPU Operational Events (NVML 13.4): the nvmlEventSetWait_v3
