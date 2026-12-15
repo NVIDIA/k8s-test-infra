@@ -11,7 +11,10 @@ import (
 	"github.com/urfave/cli/v3"
 	"k8s.io/component-base/featuregate"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcibus"
 	"github.com/NVIDIA/k8s-test-infra/internal/features"
+	"github.com/NVIDIA/k8s-test-infra/internal/health"
 )
 
 // startMode parses args through the real start command and applies the mode's
@@ -109,6 +112,47 @@ func TestModeFromEnv(t *testing.T) {
 	require.Equal(t, "/", cmd.String("host-root"))
 	require.True(t, cmd.Bool("nfd-features"))
 	require.Equal(t, []featuregate.Feature{features.NodeNetworkSurfaces}, disabled)
+}
+
+// --nfd-features reaches the pcibus simulator the agent builds: standalone
+// writes no NFD feature file unless the flag is set, and node mode writes it.
+func TestBuildSimulatorsWiresNFDFeatures(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		write bool
+	}{
+		{name: "standalone", args: []string{"--mode=standalone"}, write: false},
+		{name: "standalone with --nfd-features", args: []string{"--mode=standalone", "--nfd-features"}, write: true},
+		{name: "node", args: []string{"--mode=node"}, write: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cmd, _ := startMode(t, tc.args...)
+			h := host.New(t.TempDir())
+			sims, err := buildSimulators(cmd, h, health.NewBoard(), simulatorDeps{})
+			require.NoError(t, err)
+
+			var pci *pcibus.Simulator
+			for _, sim := range sims {
+				if p, ok := sim.(*pcibus.Simulator); ok {
+					pci = p
+				}
+			}
+			require.NotNil(t, pci, "the agent builds a pcibus simulator")
+			require.NoError(t, pci.Apply(t.Context(), nil))
+
+			file := h.EtcPath("kubernetes/node-feature-discovery/features.d/nvml-mock.features")
+			if tc.write {
+				require.FileExists(t, file)
+			} else {
+				require.NoFileExists(t, file)
+			}
+		})
+	}
 }
 
 func TestParseModeRejectsUnknown(t *testing.T) {
