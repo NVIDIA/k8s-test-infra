@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -238,9 +239,16 @@ func (s *Server) Serve(ctx context.Context) error {
 		return nil
 	}
 
+	// The servers' own errors, such as a client's failed TLS handshake or a
+	// handler's panic, go to the agent's log, not to stderr in another format.
+	errorLog, err := zap.NewStdLogAt(zap.L(), zapcore.WarnLevel)
+	if err != nil {
+		return fmt.Errorf("fault API error log: %w", err)
+	}
+
 	g, gctx := errgroup.WithContext(ctx)
 	for _, l := range listeners {
-		srv := &http.Server{Handler: l.handler, ReadHeaderTimeout: 5 * time.Second}
+		srv := &http.Server{Handler: l.handler, ReadHeaderTimeout: 5 * time.Second, ErrorLog: errorLog}
 		g.Go(func() error {
 			zap.L().Info("serving the fault API",
 				zap.String("network", l.ln.Addr().Network()), zap.String("addr", l.ln.Addr().String()))
