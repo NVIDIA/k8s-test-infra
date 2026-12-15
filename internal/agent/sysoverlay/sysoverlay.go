@@ -160,10 +160,12 @@ type Simulator struct {
 	staged   bool
 	timer    *time.Timer
 
-	// work serializes FinishStage, Apply and retries and guards both PCI flags.
+	// work serializes the passes that change the layer: Apply and a retry.
+	work sync.Mutex
+
+	// FinishStage also holds work when updating these PCI flags.
 	pciWanted bool
 	pciReady  bool
-	work      sync.Mutex
 }
 
 var (
