@@ -38,10 +38,26 @@ func TestMetricsPatch(t *testing.T) {
 
 		merged, err := engine.MergeDeviceConfig(base, patch)
 		require.NoError(t, err)
-		require.Equal(t, 91, merged.Thermal.TemperatureGPU_C)
-		require.Equal(t, 91, merged.DynamicMetrics.Temperature.BaseC)
-		require.Equal(t, uint32(350500), merged.Power.CurrentDrawMW)
-		require.Equal(t, uint32(350500), merged.DynamicMetrics.Power.BaseMW)
+		require.Equal(t, &engine.ThermalConfig{TemperatureGPU_C: 91}, merged.Thermal)
+		require.Equal(t, &engine.PowerConfig{CurrentDrawMW: 350500}, merged.Power)
+		require.Equal(t, &engine.DynamicMetricsConfig{
+			Temperature: &engine.DynamicTemperatureConfig{BaseC: 91},
+			Power:       &engine.DynamicPowerConfig{BaseMW: 350500},
+		}, merged.DynamicMetrics)
+	})
+
+	// The same watts must publish the same milliwatts from either writer, so
+	// the conversion rounds to the nearest milliwatt as the CLI's power verb does.
+	t.Run("power rounds to the nearest milliwatt", func(t *testing.T) {
+		t.Parallel()
+		base := &engine.DeviceConfig{}
+
+		patch, err := Metrics{PowerW: new(350.0006)}.Patch(base)
+		require.NoError(t, err)
+
+		merged, err := engine.MergeDeviceConfig(base, patch)
+		require.NoError(t, err)
+		require.Equal(t, &engine.PowerConfig{CurrentDrawMW: 350001}, merged.Power)
 	})
 
 	t.Run("fan, utilization, clocks, throttle and pstate", func(t *testing.T) {
