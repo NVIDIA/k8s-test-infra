@@ -40,6 +40,9 @@ func Adjust(cfg Config, container Container) (Adjustment, bool) {
 	}
 
 	adjustment := build(cfg, container, sel)
+	if sel == (selection{pciDiscovery: true}) && len(adjustment.Mounts) == 0 {
+		return Adjustment{}, false
+	}
 	zap.L().Debug("injecting container",
 		zap.String("namespace", container.Namespace),
 		zap.Int("mounts", len(adjustment.Mounts)),
@@ -72,6 +75,8 @@ func build(cfg Config, container Container, sel selection) Adjustment {
 	if sel.hostSys {
 		mergeHostSys(cfg, container, &adjustment)
 		attachProcfsHook(cfg, container, &adjustment)
+	} else if sel.pciDiscovery {
+		adjustment.Mounts = append(adjustment.Mounts, pciDiscoveryMounts(cfg)...)
 	}
 	return adjustment
 }
@@ -105,7 +110,7 @@ func Gated(cfg Config, container Container) bool {
 	case sel.workload != nil:
 		return !sel.workload.ungated
 	default:
-		return sel.gpu() || sel.infiniband || sel.imex
+		return sel.gpu() || sel.infiniband || sel.imex || sel.pciDiscovery
 	}
 }
 
@@ -126,7 +131,8 @@ type selection struct {
 	imex       bool
 	// hostSys: a node daemon that reads the node through a hostPath /sys and
 	// opted in to the simulated node there. See hostSysSelected.
-	hostSys bool
+	hostSys      bool
+	pciDiscovery bool
 	// workload is set for a container a specialized workload recognizes. Such
 	// a container is routed before the opt-in checks: the DRA ComputeDomain
 	// daemon carries no allocation or annotation at CreateContainer.
@@ -155,7 +161,8 @@ func decide(cfg Config, container Container) (sel selection, reason string, skip
 		imex:       container.annotated(cfg.ImexChannelAnnotation, "true"),
 		hostSys:    hostSysSelected(cfg, container),
 	}
-	if !sel.gpu() && !sel.infiniband && !sel.imex && !sel.hostSys {
+	sel.pciDiscovery = !sel.hostSys && pciDiscoverySelected(cfg, container)
+	if sel == (selection{}) {
 		return sel, "no GPU allocation and no opt-in", true
 	}
 	if hasOverlay(cfg, container) {

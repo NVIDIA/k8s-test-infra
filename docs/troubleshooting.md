@@ -128,10 +128,11 @@ only to containers that hold a GPU allocation from the device plugin or the
 NVIDIA DRA driver, or whose pod carries the `nvml-mock.nvidia.com/devices:
 "true"` annotation. The `nvml-mock.nvidia.com/infiniband` and
 `nvml-mock.nvidia.com/imex-channels` annotations add only their own surface,
-never GPUs. A pod that requested no GPU and has no annotation is left untouched
-by design. A device plugin that runs without `--pass-device-specs=true` or the
+never GPUs. A [PCI discovery selector](components/nri-plugin.md#pci-discovery)
+can make PCI devices visible in sysfs without granting GPU access.
+A device plugin that runs without `--pass-device-specs=true` or the
 `cdi-cri` strategy leaves no allocation the plugin can recognise, so its pods
-also receive nothing.
+also receive no mock GPUs.
 
 The NRI plugin fails open: when it cannot inject, containers are created
 without the mock rather than failing. That makes a silent window possible, so

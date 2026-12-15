@@ -100,10 +100,8 @@ func stateOnSecondSocket() *agent.State {
 	}
 }
 
-// The DRA kubelet plugin mounts only the driver root and reads the tree from
-// $NVIDIA_DRA_SYSFS_ROOT through an os.DirFS, the access path this test takes.
-// It resolves the PCIe root from the BDF link's target and the NUMA node from
-// the file behind it (#1373).
+// A reader confined to the driver root must be able to resolve both the
+// PCIe root from the BDF link and the NUMA node from the file behind it.
 func TestStage_RendersTreeUnderDriverRoot(t *testing.T) {
 	h := testHost(t)
 	sim := New(h, Options{})

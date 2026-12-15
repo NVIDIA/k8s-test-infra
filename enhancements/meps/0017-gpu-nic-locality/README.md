@@ -80,7 +80,7 @@ and a static Go reader can't see the GPU UUIDs in `/proc/driver/nvidia`.
   `nvidia-smi topo -m` to the capture. On `vrnvl72` it also checks
   `rdma_topo topology`'s NUMA groups and each NIC's RDMA device, netdev and
   LLDP neighbor ([D28](#d28-what-ci-checks-on-vrnvl72)).
-- GPU-only users see no change: their addresses, links and processes stay as
+- By default GPU-only users see no change: their addresses, links and processes stay as
   they are. One output changes: in `nvidia-smi topo -m`, `b200` and `l40s`
   GPU pairs on different NUMA nodes read `SYS`, as their profiles declare,
   instead of `PIX` ([D20](#d20-gpu-only-nodes)).
@@ -216,7 +216,7 @@ node_exporter metrics are unchanged, and their GPUs keep their PCI addresses
 | | **Enablement and health** | |
 | D18 | How the network surfaces are enabled | On for every profile with NIC slots; the beta gate `NodeNetworkSurfaces` turns them off |
 | D19 | One rule for which nodes get the surfaces | Decided with D18: `State.NetworkSurfaces`, set once by the first enricher |
-| D20 | GPU-only nodes | Decided with D18: nothing changes |
+| D20 | GPU-only nodes | Unchanged by default. PCI discovery is optional |
 | D21 | Health reporting | Six `/readyz` components, always listed; off reads `off: <why>` |
 | D22 | One health board | Decided with D21: one required `Options.Board`, no fallbacks |
 | | **Testing and CI** | |
@@ -325,7 +325,7 @@ How the move works:
 |---|---|---|
 | Where | **A `pcidomain` enricher, first in the agent's chain, rewrites every address, the derived interface names and their references, and mock NVML's engine config.** No simulator changes | The control plane can't see the host's `/sys`; translating at render time needs about eight writers to agree |
 | Trigger | **The host uses the domain at all** | With a clash-only rule, two `pci0000:00` roots merge in an overlay, and DRA gives a host NIC and a simulated NIC the same `pcieRoot` |
-| When | **Only on nodes with the network surfaces ([D19](#d19-one-rule-for-which-nodes-get-the-surfaces))**, where the merged `/sys` would otherwise mix host and mock entries in one domain | GPU-only nodes get no merged view, so their bus IDs, board IDs and DRA attributes keep the captured addresses |
+| When | **On nodes with [network surfaces](#d19-one-rule-for-which-nodes-get-the-surfaces) or configured [PCI discovery](#d13-which-containers-get-the-simulated-surfaces)** | Both views merge host and simulated roots. Enabling NRI alone leaves GPU-only addresses unchanged. |
 
 The new domain is the lowest four-hex-digit one that the host doesn't use,
 the profile doesn't declare, and that keeps every derived interface name
@@ -495,6 +495,15 @@ need a restart ([D11](#d11-link-lifecycle-across-agent-restarts)).
 | Any container with a hostPath `/sys` | Like a real node: no opt-in | NFD labels every NIC-declaring node `pci-15b3.present` for GPU-only users |
 | Every container (MEP-0005 draft) | Matches a real node for kernel state | A hook on every container creation; doesn't cover hostPath `/sys` |
 
+**PCI discovery amendment.** A separate list, `nri.hostSys.pciDiscovery.podSelectors`,
+selects eligible containers in a pod for discovery through their own `/sys`.
+It requires neither a hostPath nor NIC slots. The existing hostPath rule
+takes precedence when both apply. The new rule uses only the shared layer's
+`devices` and `bus/pci/devices` views. It leaves explicit mounts intact and
+adds no driver bindings, network classes or procfs hook. Only selectors
+enable this rule. Its boot marker is independent of the network marker so
+restaging PCI discovery cannot interrupt node daemon startup.
+
 The selectors are empty by default, and the label set to `"false"` keeps a pod
 out even when a selector matches it. `kube-system` and Mokka's own pods are
 always excluded, as in MEP-0005. The agent reads the real host `/sys`, for
@@ -652,7 +661,8 @@ adjustment.
 | A chart value per profile | Fine-grained | Several switches for one behaviour; not how Mokka stages features |
 
 "All of it" is the NIC tree, taps, `lldpd`, hostPath delivery, the procfs
-hook and the domain move. One field decides which nodes get them
+hook and their domain move. PCI discovery can also require the same move
+independently of this gate. One field decides which nodes get the network surfaces
 ([D19](#d19-one-rule-for-which-nodes-get-the-surfaces)), and GPU-only nodes
 don't change ([D20](#d20-gpu-only-nodes)).
 
@@ -668,7 +678,15 @@ component says why.
 
 #### D20. GPU-only nodes
 
-Decided with D18: nothing changes on a GPU-only node. On a node with the
+A GPU-only node keeps the captured addresses by default. With NRI enabled,
+a nonempty PCI discovery selector list activates [D5](#d5-pci-addresses-on-a-host-that-uses-the-same-domain)
+on nodes with PCI topology before a matching pod starts. This choice is
+node-wide because mock NVML and every sysfs view must agree. It creates
+no network devices. Removing the selectors restores the default on the next
+rollout. Restart consumers after either change to refresh their mounts and
+any cached device addresses.
+
+On a node with the
 surfaces, every rendered PCI function, GPUs included, gets the kernel files
 its consumers need (`config`, `modalias`, `uevent`, `subsystem`); GPU
 functions get a `driver` link, since Topograph keeps only GPUs bound to

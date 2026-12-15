@@ -35,7 +35,7 @@ outlive a reconcile.
 | `ib` | The RDMA device classes (`/sys/class/infiniband`, `infiniband_mad`, `infiniband_verbs`, `/dev/infiniband`), the IB shims and CLI tools, and the `mock-ib` daemon serving UMAD and verbs. On a node whose RDMA devices come from its NIC slots, the devices sit on their NICs' PCI functions; see [RDMA devices on their NICs](#rdma-devices-on-their-nics) |
 | `kernellog` | Announces injected Xids on the node's kernel log, the way a driver's printk does                                                                         |
 | `netdev` | On a profile with NIC slots, a [network interface per Ethernet port](#network-ports) in the node's network namespace, the live-ports file that lists them, and an `lldpd` that lists each scale-out port's [LLDP neighbor](#lldp-neighbors) |
-| `sys-overlay` | On profiles with NIC slots, with the `NodeNetworkSurfaces` [feature gate](../feature-gates.md) on: the layer of the [merged `/sys`](nri-plugin.md#the-merged-sys), a copy of `pcibus`' rendered PCI tree that the NRI plugin stacks over the `/sys` of selected node daemons. Kept in `Apply`, after `pcibus` renders the tree |
+| `sys-overlay` | Keeps a shared PCI tree for [PCI discovery](nri-plugin.md#pci-discovery). With NIC slots and the `NodeNetworkSurfaces` [feature gate](../feature-gates.md) enabled, `Apply` adds the network entries for [selected node daemons](nri-plugin.md#the-merged-sys) |
 | `procfs-hook` | On profiles with NIC slots, with the `NodeNetworkSurfaces` [feature gate](../feature-gates.md) on: the [procfs hook](mokka-procfs-hook.md) binary the NRI plugin injects into [selected node daemons](nri-plugin.md#node-daemons-that-read-the-node), and copies of the node's own `/proc/driver` entries beside the simulated `nvidia/` |
 
 ### Which nvidia-smi a node runs
@@ -201,6 +201,7 @@ implements its staging, publication, and daemon interfaces.
 | `Enricher` | the PCI domain enricher, first; then the NUMA topology enricher, registered only with NUMA simulation enabled | `Enrich` reads the node and never changes it. It writes the state fields it owns; the PCI domain enricher also rewrites every address and name derived from one, so it runs before anything reads them |
 | `StagePreparer` | `numa` | `PrepareStage` restores a changed host setup before any simulator stages files, under the staging lock |
 | `Simulator` | all simulators | `Stage` writes artifacts that are not yet externally visible. Idempotent, re-runs on every state change |
+| `StageFinalizer` | `sys-overlay` | `FinishStage` prepares the PCI view after all simulators stage successfully, before the agent unlocks the tree for NRI |
 | `Applier` | `numa`, `gpudriver`, `pcibus`, `cri`, `sys-overlay` | `Apply` publishes artifacts that something *outside* the node acts on — containerd, NFD, the GPU Operator validator |
 | `Daemon` | `fabricmanager`, `ib`, `kernellog`, `netdev`, `procfs-hook` | `Run` supervises a long-lived process; `Reload` delivers later state to it without a restart |
 
@@ -219,7 +220,8 @@ flowchart LR
     prepared -->|yes| stage[Stage<br/>all simulators, in parallel]
     stage --> barrier{{All staged?}}
     barrier -->|no| fail[Report failing simulators<br/>no daemon starts, no Apply]
-    barrier -->|yes| daemons[Supervise<br/>start once, or Reload]
+    barrier -->|yes| finish[FinishStage<br/>then release staging lock]
+    finish --> daemons[Supervise<br/>start once, or Reload]
     daemons --> apply[Apply<br/>appliers, in parallel]
 ```
 
@@ -235,13 +237,19 @@ ever sees a state with some of those fields missing.
 ### PCI domains the host already uses
 
 A profile declares the PCI addresses of the hardware it was captured from, and
-most hosts use domain `0000` too. A node whose profile declares NIC slots
-shows its simulated functions to workloads in one `/sys` with the host's, where
-a simulated function would hide a host function on the same address and two
-`pci0000:00` root complexes would merge. So, on such a node with the
-`NodeNetworkSurfaces` [feature gate](../feature-gates.md) on, the PCI domain
-enricher runs first and renders each declared domain the host uses at all as a
-free one. Bus, device and function numbers stay. The free domain is the lowest
+most hosts use domain `0000` too. In a merged `/sys`, a simulated function could
+hide a host function at the same address. Even distinct functions could
+appear under the same PCIe root. The PCI domain enricher runs before the
+simulators and moves each declared domain the host uses to a free one when
+either of these conditions holds.
+
+- NRI is enabled, `nri.hostSys.pciDiscovery.podSelectors` is nonempty and the
+  node has PCI topology. This applies even before a pod matches. NVML and
+  sysfs must agree on addresses across the entire node.
+- The profile declares NIC slots and the
+  `NodeNetworkSurfaces` [feature gate](../feature-gates.md) is on.
+
+Bus, device and function numbers stay. The free domain is the lowest
 four-hex-digit domain that neither the host nor the profile uses and that
 keeps every interface name derived from an address within 15 characters, so
 on `gb300`, on Docker Desktop and most hosts, `0000` renders as `0001`. The
@@ -255,8 +263,9 @@ address (`enp3s0f0np0` becomes `enP1p3s0f0np0`). The node agent's own
 container reads the rewritten profile too, so `nvidia-smi` and `nvml-mock-ctl`
 run there show the moved addresses. A GPU without a declared `board_id`
 reports the board ID mock NVML derives from its address, so a moved GPU's
-board ID moves with it. GPU-only profiles keep their declared addresses
-whatever the host uses.
+board ID moves with it. GPU-only nodes keep their declared addresses by
+default. When discovery is enabled, use the addresses reported by NVML on each node
+instead of hard-coding the profile's PCI domain.
 
 `pcibus` records the moves in `/var/lib/nvml-mock/pci-domains.yaml`, with the
 declared domains they were chosen for, and a restarted agent keeps them while
@@ -474,7 +483,7 @@ Both probes are served on port 9091 and answer different questions:
 | Probe | Passes when | Reports |
 |---|---|---|
 | `/healthz` | the last `Stage` wave completed without error | the simulators that failed. Recovers on the next successful staging |
-| `/readyz` | every simulator reports itself ready | which simulator is not serving. Fail-open surfaces report under their own component without failing the probe, since the node still serves its GPUs: `nics` says why the profile's NIC declaration was ignored, if it was, `pcibus` why the NIC functions don't render beside the GPUs, if they don't, `ib` which RDMA devices it leaves out because `pcibus` couldn't place them, `rdma-source` where the RDMA devices come from, `pci-domains` what the node did about declared PCI domains the host uses, `procfs-hook` whether selected node daemons get `/proc/driver`, and `sys-overlay` whether they get the merged `/sys`. Each sets a component on the agent's `health.Board`, as does `netdev`: `ok: true` while the surface is whole, `ok: false` with a reason while it is degraded, and `ok: true` with a reason starting `off:` on a node without it, such as `off: the profile declares no NIC slots` |
+| `/readyz` | every simulator reports itself ready | which simulator is not serving. Fail-open surfaces report under their own component without failing the probe, since the node still serves its GPUs: `nics` says why the profile's NIC declaration was ignored, if it was, `pcibus` why the NIC functions don't render beside the GPUs, if they don't, `ib` which RDMA devices it leaves out because `pcibus` couldn't place them, `rdma-source` where the RDMA devices come from, `pci-domains` what the node did about declared PCI domains the host uses, `pci-discovery` whether the shared PCI tree is ready for selected containers, `procfs-hook` whether selected node daemons get `/proc/driver`, and `sys-overlay` whether they get the merged `/sys`. Each sets a component on the agent's `health.Board`, as does `netdev`: `ok: true` while the surface is whole, `ok: false` with a reason while it is degraded, and `ok: true` with a reason starting `off:` on a node without it, such as `off: the profile declares no NIC slots` |
 
 Neither consults the state source. Liveness reflects what staging did, not
 whether new state can be fetched — so an unreachable source leaves the node

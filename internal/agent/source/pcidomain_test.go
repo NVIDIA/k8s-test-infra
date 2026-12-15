@@ -44,7 +44,7 @@ func remapNode(t *testing.T, h *host.Host, enricher *pcidomain.Enricher, profile
 	// The file source sets it; the enricher rewrites it with the State.
 	state.ConfigRaw = doc
 	if enricher == nil {
-		enricher = pcidomain.NewEnricher(h, gate)
+		enricher = pcidomain.NewEnricher(h, pcidomain.Options{NetworkSurfaces: gate})
 	}
 	require.NoError(t, enricher.Enrich(t.Context(), state))
 	require.NoError(t, rdmasource.NewEnricher(true).Enrich(t.Context(), state))
@@ -97,7 +97,7 @@ func requireTreeAvoids(t *testing.T, h *host.Host, state *agent.State, hostDomai
 	t.Helper()
 	entries, err := os.ReadDir(h.RootPath("sys/bus/pci/devices"))
 	require.NoError(t, err)
-	require.Len(t, entries, len(state.Devices)+nicTreeSize(&state.NICs))
+	require.Len(t, entries, len(state.Devices)+len(state.Switches)+nicTreeSize(&state.NICs))
 	for _, e := range entries {
 		require.NotContains(t, hostDomains, domainOf(t, e.Name()), e.Name())
 	}
@@ -234,9 +234,32 @@ func requireEngineMoved(t *testing.T, state *agent.State, hostDomain uint16) {
 	}
 }
 
-// A GPU-only profile keeps its addresses, whatever the host uses, as does a
-// slotted profile with the gate off; the component says why.
-func TestPCIDomainsStayOffTheGPUOnlyProfilesAndWithTheGateOff(t *testing.T) {
+func TestGPUOnlyMergedPCIMovesOffHostDomains(t *testing.T) {
+	for _, gate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("network gate %v", gate), func(t *testing.T) {
+			h := host.New(t.TempDir())
+			declared, _ := remapNode(t, host.New(t.TempDir()), nil, "h100", gate)
+			domain := domainOf(t, declared.Devices[0].PCIBusID)
+			start := func() *agent.State {
+				e := pcidomain.NewEnricher(h, pcidomain.Options{NetworkSurfaces: gate, PCIDiscovery: true})
+				state, _ := remapNode(t, h, e, "h100", gate, domain)
+				return state
+			}
+			state := start()
+			require.False(t, state.NetworkSurfaces)
+			moved := pcidomain.MapOf(state.PCIDomains)
+			require.Contains(t, moved, domain)
+			require.Empty(t, state.PCIDomains.Problems)
+			requireTreeAvoids(t, h, state, domain)
+			requireEngineMoved(t, state, domain)
+			requireRootsKept(t, declared, state, moved)
+			require.Equal(t, moved, pcidomain.Recorded(h.RootPath(pcidomain.RecordFile), pcidomain.Declared(declared)))
+			require.Equal(t, moved, pcidomain.MapOf(start().PCIDomains))
+		})
+	}
+}
+
+func TestPCIDomainsStayDeclaredWithoutAMergedView(t *testing.T) {
 	for _, tc := range []struct {
 		profile string
 		gate    bool

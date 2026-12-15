@@ -997,3 +997,34 @@ func TestReadinessShowsTheBoardWithoutFailing(t *testing.T) {
 
 	require.True(t, New(Config{Log: zap.NewNop()}).Readiness().OK, "an agent without one gets its own")
 }
+
+type finalizingSimulator struct {
+	*mockSimApplier
+	finish func()
+}
+
+func (s finalizingSimulator) FinishStage(*State) { s.finish() }
+
+func TestFinishStageRunsOnlyAfterSuccessUnderLock(t *testing.T) {
+	t.Parallel()
+	lockPath := t.TempDir() + "/" + staginggate.FileName
+	renderer := &mockSimApplier{name: "renderer"}
+	renderer.stageFailN.Store(1)
+	var a *Agent
+	finished := false
+	overlay := finalizingSimulator{&mockSimApplier{name: "overlay"}, func() {
+		require.Equal(t, int32(2), renderer.stageCalls.Load())
+		require.False(t, a.Staged().OK)
+		require.Zero(t, renderer.applyCalls.Load())
+		_, acquired, err := staginggate.Shared(lockPath)
+		require.NoError(t, err)
+		require.False(t, acquired)
+		finished = true
+	}}
+	a = New(Config{Simulators: []Simulator{overlay, renderer}, StagingLockPath: lockPath, Log: zap.NewNop()})
+	require.Error(t, a.reconcile(t.Context(), &State{}))
+	require.False(t, finished)
+	require.NoError(t, a.reconcile(t.Context(), &State{}))
+	require.True(t, finished)
+	require.True(t, a.Staged().OK)
+}

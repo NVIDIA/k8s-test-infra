@@ -125,9 +125,10 @@ Kubernetes: `>= 1.28.0-0`
 | nri.cdiSpecDir | string | `"/var/run/cdi"` | Host directory containing staged CDI specifications. |
 | nri.deviceAnnotation | string | `"nvml-mock.nvidia.com/devices"` | Pod annotation enabling mock GPU device injection. |
 | nri.deviceInjectionMode | string | `"raw"` | Device injection mode: raw nodes or CDI references. |
-| nri.enabled | bool | `true` | Enable node-wide container injection through the NRI plugin. Inject the mock into containers that hold a GPU allocation or opt in by annotation. Needs containerd NRI enabled on the node: containerd 2.x enables it by default, containerd 1.7 does not. Set false where it is off; otherwise the node pod stays NotReady. |
+| nri.enabled | bool | `true` | Enable node-wide container injection through the NRI plugin. Serve GPU allocations, annotated workloads and selected sysfs consumers. Needs containerd NRI enabled on the node, which nodeAgent.containerRuntime turns on. Without it, containerd 2.x enables NRI by default and 1.7 does not: set false where it is off, or the node pod stays NotReady. |
 | nri.excludedNamespaces | list | `[]` | Namespaces excluded from NRI injection. |
 | nri.healthPort | int | `8080` | NRI plugin health and readiness port. |
+| nri.hostSys.pciDiscovery.podSelectors | list | `[]` | Kubernetes label selectors (matchLabels, matchExpressions) for pods that need host and simulated PCI devices in their own `/sys`. No hostPath or network simulation is required. With NRI enabled, a nonempty list can remap conflicting PCI domains node-wide before any pod matches. Empty disables discovery. Example: `[{matchLabels: {app: inventory}}]`. |
 | nri.hostSys.podSelectors | list | `[]` | Kubernetes label selectors (matchLabels, matchExpressions) for pods selected as if they carried `nvml-mock.nvidia.com/host-sys: "true"`, for charts that cannot add it. The label set to "false" still keeps a pod out. Empty selects none. Example: `[{matchLabels: {app.kubernetes.io/name: node-inventory}}]`. |
 | nri.image | object | `{}` | Optional container image overrides for the NRI plugin. |
 | nri.imexChannelAnnotation | string | `"nvml-mock.nvidia.com/imex-channels"` | Pod annotation enabling IMEX channel injection. |

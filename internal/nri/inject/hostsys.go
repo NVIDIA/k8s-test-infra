@@ -206,7 +206,7 @@ func attachProcfsHook(cfg Config, container Container, adjustment *Adjustment) {
 // the current boot nothing is mounted: a node rebooted onto a kernel that
 // refuses the overlay keeps the old marker until the agent probes again.
 func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
-	if err := layerReady(cfg); err != nil {
+	if err := layerReady(cfg, syslayer.ReadyPath(cfg.HostOverlayPath)); err != nil {
 		zap.L().Debug("this node serves no merged /sys; the container reads the node's",
 			zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Error(err))
 		return
@@ -294,6 +294,12 @@ func (p sysMerge) overlay(dest, rel string) Mount {
 // hides the layer's files of a live port under devices/virtual/net, so each
 // port gets an overlay of its own above it.
 func (p sysMerge) deviceMounts(dest string) []Mount {
+	return append(p.pciMounts(dest), p.overlay(dest, syslayer.PCIDriversRelPath))
+}
+
+// pciMounts keeps the PCI lookup links and their targets together. Only the
+// network view adds port links and PCI driver bindings.
+func (p sysMerge) pciMounts(dest string) []Mount {
 	mounts := []Mount{p.overlay(dest, syslayer.DevicesRelPath)}
 	for _, name := range p.hostEntries {
 		rel := filepath.Join(syslayer.DevicesRelPath, name)
@@ -302,10 +308,7 @@ func (p sysMerge) deviceMounts(dest string) []Mount {
 	for _, port := range p.ports {
 		mounts = append(mounts, p.overlay(dest, filepath.Join(syslayer.NetRelPath, port)))
 	}
-	return append(mounts,
-		p.overlay(dest, syslayer.PCIDevicesRelPath),
-		// Each simulated function's driver link points here.
-		p.overlay(dest, syslayer.PCIDriversRelPath))
+	return append(mounts, p.overlay(dest, syslayer.PCIDevicesRelPath))
 }
 
 // classMounts are the mounts under dest/class. An RDMA class the node lacks
@@ -722,12 +725,12 @@ func nodeClasses(cfg Config) []string {
 
 // layerReady says whether the node agent marked the layer ready in the
 // node's current boot.
-func layerReady(cfg Config) error {
+func layerReady(cfg Config, marker string) error {
 	boot, err := syslayer.ReadBootID(cfg.BootIDPath)
 	if err != nil {
 		return fmt.Errorf("read the node's boot ID: %w", err)
 	}
-	return syslayer.CheckReady(cfg.HostOverlayPath, boot)
+	return syslayer.CheckMarker(marker, boot)
 }
 
 // livePorts lists the ports the agent gave a device link whose interface

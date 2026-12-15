@@ -168,6 +168,11 @@ func startCommand() *cli.Command {
 				Sources: cli.EnvVars("MOKKA_STALE_PORTS_PATH"),
 				Usage:   "file where the NRI plugin lists the running selected containers that need a restart to see their re-created ports; each change is a Warning Event ('' watches none)",
 			},
+			&cli.BoolFlag{
+				Name:    "pci-discovery",
+				Sources: cli.EnvVars("MOKKA_AGENT_PCI_DISCOVERY"),
+				Usage:   "prepare the merged PCI tree for NRI discovery selectors",
+			},
 			// Empty disables the gate; the chart sets it when NRI is enabled.
 			// It must sit outside the injected overlay, or any workload could
 			// hold the lock and stall staging.
@@ -321,7 +326,10 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		zap.String("numa_system_reserved_memory", cmd.String("numa-system-reserved-memory")),
 	)
 
-	enrichers := nodeEnrichers(h, features.Enabled(features.NodeNetworkSurfaces), ibMode != ib.ModeOff, cmd.Bool("numa-simulation"))
+	enrichers := nodeEnrichers(h, pcidomain.Options{
+		NetworkSurfaces: features.Enabled(features.NodeNetworkSurfaces),
+		PCIDiscovery:    cmd.Bool("pci-discovery"),
+	}, ibMode != ib.ModeOff, cmd.Bool("numa-simulation"))
 
 	events, stopEvents := podEvents(log)
 	defer stopEvents()
@@ -384,14 +392,14 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 }
 
 // nodeEnrichers is the agent's enricher chain. PCI domains move first: it
-// reads the NodeNetworkSurfaces gate (networkGate), the only part that does,
+// reads the NodeNetworkSurfaces gate, the only part that does,
 // into State.NetworkSurfaces, and every later enricher and simulator reads
 // that and the addresses the node renders. The RDMA source is decided once
 // per State, gate on or off, so pcibus and ib, which stage concurrently, never
 // disagree on it, and /readyz always says which path the node runs. With NUMA
 // disabled, nothing reads the node's CPU and memory layout.
-func nodeEnrichers(h *host.Host, networkGate, ibSimulated, numaSimulation bool) []agent.Enricher {
-	enrichers := []agent.Enricher{pcidomain.NewEnricher(h, networkGate), rdmasource.NewEnricher(ibSimulated)}
+func nodeEnrichers(h *host.Host, pci pcidomain.Options, ibSimulated, numaSimulation bool) []agent.Enricher {
+	enrichers := []agent.Enricher{pcidomain.NewEnricher(h, pci), rdmasource.NewEnricher(ibSimulated)}
 	if numaSimulation {
 		enrichers = append(enrichers, numatopology.NewEnricher(h))
 	}
@@ -443,6 +451,7 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 	}
 
 	surfaces, err := failOpenSurfaces(h, board, surfaceOptions{
+		PCIDiscovery:    cmd.Bool("pci-discovery"),
 		Enabled:         features.Enabled(features.NodeNetworkSurfaces),
 		PluginLockPath:  deps.pluginLock,
 		Events:          deps.events,
@@ -475,6 +484,7 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 
 // surfaceOptions are the settings the fail-open surfaces share.
 type surfaceOptions struct {
+	PCIDiscovery bool
 	// Enabled is the NodeNetworkSurfaces gate.
 	Enabled bool
 	// PluginLockPath is the NRI plugin's lifetime lock; empty without one.
@@ -506,6 +516,7 @@ func failOpenSurfaces(h *host.Host, board *health.Board, opts surfaceOptions) ([
 		loadModule = sysoverlay.Modprobe
 	}
 	sysOverlay, err := sysoverlay.New(h, sysoverlay.Options{
+		PCIDiscovery:    opts.PCIDiscovery,
 		Enabled:         opts.Enabled,
 		Events:          opts.Events,
 		Board:           board,

@@ -183,15 +183,22 @@ func requirePCIDomainsMoved(ctx context.Context, h *harness.Harness, pod kube.Po
 	Expect(json.Unmarshal(raw, &component)).To(Succeed())
 	Expect(component.OK).To(BeTrue(), "%s degraded on %s: %s", agent.PCIDomainsComponent, agentPod, component.Reason)
 
-	switch {
-	case !config.NodeNetworkSurfaces():
-		Expect(component.Reason).To(Equal("off: "+pcidomain.OffGate), agentPod)
-		return
-	case !declaration.DeclaresSlots(deployedDocument(ctx, h)):
-		Expect(component.Reason).To(Equal("off: "+pcidomain.OffNoSlots), agentPod)
-		return
+	// A configured discovery selector enables remapping before any pod matches.
+	args, err := h.Kube.KubectlCombined(ctx, "get", "pod", agentPod, "-n", nvmlMockNamespace, "-o",
+		`jsonpath={.spec.initContainers[?(@.name=="node-agent")].command}{.spec.containers[?(@.name=="node-agent")].command}`)
+	Expect(err).NotTo(HaveOccurred())
+	if !strings.Contains(args, "--pci-discovery") {
+		if !config.NodeNetworkSurfaces() {
+			Expect(component.Reason).To(Equal("off: "+pcidomain.OffGate), agentPod)
+			return
+		}
+		if !declaration.DeclaresSlots(deployedDocument(ctx, h)) {
+			Expect(component.Reason).To(Equal("off: "+pcidomain.OffNoSlots), agentPod)
+			return
+		}
 	}
 
+	Expect(component.Reason).NotTo(HavePrefix("off:"), agentPod)
 	record := pciDomainRecord(ctx, h, pod)
 	moved := pcidomain.MapOf(agent.PCIDomainState{Remaps: record.Remaps})
 	AddReportEntry("PCI domains moved on "+node, record.Remaps)

@@ -105,8 +105,15 @@ func TestHostSysPodSelectors(t *testing.T) {
 	require.Equal(t, "app.kubernetes.io/name=node-inventory", cfg.Inject.HostSysPodSelectors[0].String())
 	require.NoError(t, cfg.InvalidHostSysPodSelectors)
 
+	cfg, err = runCLI(`--pci-discovery-pod-selectors=[{},{"matchLabels":{"app":"scan"}}]`)
+	require.NoError(t, err)
+	require.Len(t, cfg.Inject.PCIDiscoveryPodSelectors, 1)
+	require.Empty(t, cfg.Inject.HostSysPodSelectors)
+	require.ErrorContains(t, cfg.InvalidHostSysPodSelectors, "PCI discovery")
+
 	cfg, err = runCLI()
 	require.NoError(t, err)
+	require.Empty(t, cfg.Inject.PCIDiscoveryPodSelectors)
 	require.Empty(t, cfg.Inject.HostSysPodSelectors, "nothing is selected by default")
 	require.NoError(t, cfg.InvalidHostSysPodSelectors)
 

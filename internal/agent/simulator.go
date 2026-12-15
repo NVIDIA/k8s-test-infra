@@ -32,6 +32,13 @@ type StagePreparer interface {
 	PrepareStage(ctx context.Context, state *State) error
 }
 
+// StageFinalizer publishes optional surfaces that depend on other simulators'
+// staged files. It runs after a successful Stage wave under the staging lock,
+// before NRI can select mounts. Unavailable surfaces must fail open.
+type StageFinalizer interface {
+	FinishStage(state *State)
+}
+
 // Applier is implemented by simulators whose staged artifacts something outside
 // the node acts on (containerd, NFD, the GPU Operator validator).
 // gpudriver, pcibus, cri, numa and sysoverlay implement this interface.

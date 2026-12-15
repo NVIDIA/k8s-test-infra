@@ -9,7 +9,7 @@ and how to keep workloads out.
 ## What the plugin does
 
 The plugin runs as the `nvml-mock-nri` container in the node DaemonSet. As each
-container is created, it adds the mock driver to the ones that should have it:
+container is created, the plugin checks which resources to provide.
 
 - A container holding a GPU allocation from the NVIDIA device plugin or the
   NVIDIA DRA driver gets the mock driver and keeps exactly its allocated GPUs.
@@ -17,7 +17,10 @@ container is created, it adds the mock driver to the ones that should have it:
   monitoring agent, gets every mock GPU on the node without a GPU request.
 - InfiniBand and IMEX channels are selected separately, each by its own
   annotation.
-- Every other container is left exactly as authored.
+- [PCI discovery](../components/nri-plugin.md#pci-discovery) merges host and
+  simulated PCI devices in selected containers' own `/sys`. The separate
+  [node daemon rule](../components/nri-plugin.md#node-daemons-that-read-the-node)
+  serves consumers that mount the host's `/sys`.
 
 [Which containers are injected](../components/nri-plugin.md#which-containers-are-injected)
 holds the full rules, and [Annotations](../components/nri-plugin.md#annotations)
@@ -116,8 +119,11 @@ kubectl -n default delete pod nri-check
 | Skip a namespace | Add it to `nri.excludedNamespaces` |
 | Turn the plugin off | `helm upgrade nvml-mock ... -n mokka --reuse-values --set nri.enabled=false` |
 
-Turning the plugin off affects only containers created afterwards. Running
-containers keep what they were given until they restart.
+Running containers keep their mounts until they restart. If you configured
+[PCI discovery](../components/nri-plugin.md#pci-discovery), toggling NRI can
+also change simulated PCI addresses across the node. Restart affected
+consumers after the rollout, including the
+[DRA kubelet plugin](../helm-chart.md#pcie-root-complex-dra-driver).
 
 ## When it does not inject
 

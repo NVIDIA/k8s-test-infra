@@ -495,8 +495,19 @@
         "hostSys": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Node daemons that mount the node's /sys and opt in to the simulated node there.",
+          "description": "Select node daemons with a hostPath /sys and pods that need PCI discovery in their own /sys independently.",
           "properties": {
+            "pciDiscovery": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "podSelectors": {
+                  "type": "array",
+                  "description": "Kubernetes label selectors for merged PCI discovery in each eligible container’s own /sys. Empty disables discovery. With NRI enabled, a nonempty list can remap conflicting PCI domains node-wide, even without NICs.",
+                  "items": { "$ref": "#/properties/nri/properties/hostSys/properties/podSelectors/items" }
+                }
+              }
+            },
             "podSelectors": {
               "type": "array",
               "description": "Kubernetes label selectors; a pod matching any is selected as if it carried the nvml-mock.nvidia.com/host-sys label. Each needs a matchLabels entry or an In or Exists expression: one that is empty, or made only of NotIn and DoesNotExist terms, would select nearly every pod. Keys and values follow Kubernetes' label rules.",

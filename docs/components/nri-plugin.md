@@ -28,13 +28,10 @@ For where it sits in the wider system, see the
 
 ## Which containers are injected
 
-The plugin injects only containers that were given GPUs or explicitly asked for
-a mock surface. Everything else on the node is left exactly as authored, just as
-a real GPU node gives nothing to a pod that requested no GPU.
-
-It makes four independent selections — GPU, InfiniBand, IMEX and
-[node daemons](#node-daemons-that-read-the-node) — and adds only the surfaces
-that were selected. None of them brings another along.
+The plugin checks GPU allocations, pod annotations, and the rules for
+[node daemons](#node-daemons-that-read-the-node) and [PCI discovery](#pci-discovery).
+A PCI discovery selector lets a container read PCI topology without
+allocating GPUs or adding device files.
 
 | Container | Receives |
 |---|---|
@@ -43,11 +40,13 @@ that were selected. None of them brings another along.
 | Pod annotated `nvml-mock.nvidia.com/infiniband: "true"` | The overlay with the mock InfiniBand tools active |
 | Pod annotated `nvml-mock.nvidia.com/imex-channels: "true"` | The mock IMEX channel nodes, and nothing else |
 | Mounts the node's `/sys` through a `hostPath` and is labeled `nvml-mock.nvidia.com/host-sys: "true"` or matches `nri.hostSys.podSelectors`, on a node whose profile declares NIC slots | The simulated PCI tree merged into that `/sys`, and the simulated GPUs under `/proc/driver/nvidia`, and nothing else. See [Node daemons that read the node](#node-daemons-that-read-the-node) |
+| Matches a [PCI discovery selector](#pci-discovery) and has no conflicting mounts | PCI links and their targets merged into the container’s own `/sys` |
 | The DRA driver's `compute-domain-daemon` container, in a pod labeled `resource.nvidia.com/computeDomain` | `nvidia-imex.real`, only while staged, and nothing else |
 | Anything else | Nothing |
 
-A container that matches several rows gets each of their surfaces, except the
-ComputeDomain daemon, which gets only its own row.
+A container that matches several rows gets each of their surfaces, except
+the ComputeDomain daemon, which gets only its own row. The full node daemon view
+takes precedence when both sysfs rules match.
 
 The DRA driver delivers the daemon's driver footprint through its own CDI
 edits, `nvidia-imex` included, so the plugin adds only what a mock node needs
@@ -91,6 +90,36 @@ annotations, it applies to every container in the pod.
     that runtime still acts on the variable. Otherwise, give such a pod the
     `devices` annotation.
 
+## PCI discovery
+
+Set `nri.hostSys.pciDiscovery.podSelectors` to give eligible containers in
+matching pods a merged PCI view in their own `/sys`. An omitted or empty list
+selects nothing. The [DRA guide](../guides/dra.md#step-2--install-mokka)
+shows how to select the NVIDIA kubelet plugin without changing its chart.
+
+Each selector follows the [node daemon selector rules](#node-daemons-that-read-the-node).
+Any match selects the whole pod, including sidecars. The `host-sys` label
+alone cannot enable discovery. Its value `"false"` still excludes the pod.
+The full node daemon view takes precedence when both rules apply.
+NRI leaves explicit mounts at `/sys` or over the affected paths alone,
+including the bidirectional mount used for passthrough.
+
+Selected containers and [node daemons](#the-merged-sys) share the PCI tree in
+`/var/lib/nvml-mock/sys-layer`. With discovery configured, the agent writes
+`pci-ready` after it has copied the PCI roots and lookup links and verified
+overlay support on this boot. The separate `ready` marker controls network
+mounts. Disabling network simulation preserves PCI discovery. If the PCI
+marker is missing or stale at container creation, the container keeps its
+original view. See [troubleshooting missing PCI attributes](../helm-chart.md#pcie-root-complex-dra-driver).
+
+Two read-only overlays merge `/sys/bus/pci/devices` and `/sys/devices`.
+Each host device directory outside the simulated roots is bound back live,
+including `system`. The agent [remaps PCI domains the host uses](node-daemon.md#pci-domains-the-host-already-uses)
+on GPU-only and NIC profiles alike. If a clash remains, the roots merge and
+a simulated entry can hide a host entry at the same path. PCI discovery adds no
+`/sys/bus/pci/drivers` overlay, network class mounts, device files or procfs
+hook. It does not simulate binding or unbinding devices.
+
 ## What happens to a container
 
 Adjustment runs as a fixed sequence, and no step can fail:
@@ -105,6 +134,8 @@ flowchart TB
     cd -->|no| ib{infiniband<br/>annotation?}
     cd -->|no| imex{imex-channels<br/>annotation?}
     cd -->|no| hostsys{hostPath /sys and<br/>host-sys label or selector?}
+    hostsys -->|no full view| discovery{PCI discovery selector<br/>and no conflicting mounts?}
+    discovery -->|yes| pci[PCI tree, when staged]
     gpu -->|allocation| keep[Overlay, mock NVML;<br/>keep the allocated GPUs]
     gpu -->|devices annotation,<br/>no allocation| all[Overlay, mock NVML +<br/>every mock GPU, raw or CDI]
     ib -->|yes| fabric[Overlay, mock InfiniBand]
@@ -121,8 +152,8 @@ Any of these leaves the container exactly as authored:
 - the pod carries `nvml-mock.nvidia.com/inject: "false"`;
 - its namespace is in the excluded list;
 - it holds no GPU allocation, carries none of the `devices`, `infiniband`
-  and `imex-channels` annotations, and is not
-  [selected as a node daemon](#node-daemons-that-read-the-node);
+  and `imex-channels` annotations, and qualifies for neither
+  [the node daemon view](#node-daemons-that-read-the-node) nor [PCI discovery](#pci-discovery);
 - it already mounts the overlay at the destination path.
 
 That last check is what makes re-adjustment safe. A container that already has
@@ -190,9 +221,9 @@ nothing, and the plugin logs a warning.
 
 Node daemons such as Topograph, NFD and node_exporter read the node itself:
 the node's `/sys` through a `hostPath` volume, and `/proc` from their own
-container. The overlay never reaches them, so the selections above cannot
-either. On a node whose profile declares NIC slots, the plugin serves them the
-simulated node instead, under one rule:
+container. With `NodeNetworkSurfaces` enabled and NIC slots in the profile,
+the plugin merges the simulated devices into the mounted host tree when
+both conditions hold.
 
 - the container mounts the node's `/sys` through a `hostPath`, at any path;
 - and its pod carries the label `nvml-mock.nvidia.com/host-sys: "true"`, or
@@ -224,7 +255,8 @@ The list is empty by default. Each selector needs a `matchLabels` entry or an
 `/sys`, so the chart refuses it, as it does keys and values that break
 Kubernetes' label rules. A selector the plugin can't use is ignored, and named
 in the `host-sys-pod-selectors` component of its `/readyz`, which never fails
-the probe. GPU-only users opt nothing in, so they see no change.
+the probe. On a GPU-only node this rule has no effect. Use
+[PCI discovery](#pci-discovery) for a consumer that reads its own `/sys`.
 
 A selected container gets the simulated GPUs at `/proc/driver/nvidia`, beside
 the node's own `/proc/driver` entries, so a static Go binary that reads
@@ -235,8 +267,8 @@ the container before it starts. The mount is read-only.
 
 The node agent installs the hook only on a node whose profile declares NIC
 slots, with the `NodeNetworkSurfaces` [feature gate](../feature-gates.md) on.
-Elsewhere the plugin finds no hook and adds nothing, so a GPU-only profile
-behaves as before.
+On GPU-only profiles, the plugin skips the procfs hook even when PCI
+discovery is enabled.
 
 A container selected only as a node daemon is decided without waiting for the
 [staging lock](#failing-open), so a daemon created while the agent restages
@@ -475,8 +507,10 @@ simulated entries in `/var/lib/nvml-mock/sys-layer` and changes them only in
 place, because a running container's overlay keeps the old content of an
 entry that was replaced.
 
-The node agent reports the merged `/sys` as the `sys-overlay` component of its
-`/readyz`, which never fails the probe:
+The `sys-overlay` component of `/readyz` reports the network view for node
+daemons. It can report `off` while [PCI discovery](#pci-discovery)
+is active. The separate `pci-discovery` component reports PCI preparation failures.
+Neither component fails the readiness probe.
 
 | Component | Means |
 |---|---|
@@ -588,6 +622,9 @@ One pod label, or a match on `nri.hostSys.podSelectors`, selects a node daemon:
 | Label | Effect |
 |---|---|
 | `nvml-mock.nvidia.com/host-sys: "true"`, or labels that match `nri.hostSys.podSelectors` | With a `hostPath` mount of the node's `/sys`, on a node whose profile declares NIC slots: receive the simulated PCI tree in that `/sys` and the simulated GPUs at `/proc/driver/nvidia`. See [Node daemons that read the node](#node-daemons-that-read-the-node) |
+
+For a consumer that reads its own `/sys`, configure
+[`nri.hostSys.pciDiscovery.podSelectors`](#pci-discovery) separately.
 
 ## Failing open
 

@@ -48,13 +48,14 @@ func nicNode() *agent.State {
 }
 
 type fixture struct {
-	t      *testing.T
-	host   *host.Host
-	mu     sync.Mutex // guards probed and refuse, which a retry reads
-	probed int
-	refuse error
-	events *events
-	lock   string
+	discovery bool
+	t         *testing.T
+	host      *host.Host
+	mu        sync.Mutex // guards probed and refuse, which a retry reads
+	probed    int
+	refuse    error
+	events    *events
+	lock      string
 	// load stands in for modprobe; nil loads no module.
 	load func(module string) error
 }
@@ -90,7 +91,7 @@ func (f *fixture) simulator(enabled bool) *Simulator {
 }
 
 func (f *fixture) newSimulator(enabled bool) *Simulator {
-	sim, err := New(f.host, Options{Enabled: enabled, Events: f.events, Board: health.NewBoard(), ProbeRetry: time.Millisecond, StagingLockPath: f.lock, LoadModule: f.load, Probe: func(layer, node string) error {
+	sim, err := New(f.host, Options{PCIDiscovery: f.discovery, Enabled: enabled, Events: f.events, Board: health.NewBoard(), ProbeRetry: time.Millisecond, StagingLockPath: f.lock, LoadModule: f.load, Probe: func(layer, node string) error {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.probed++
@@ -412,7 +413,10 @@ func TestRetriesAPortWithoutItsNetdevDirectory(t *testing.T) {
 	f.ports(port("enp3s0f0np0", nicBDF), port(late, nicBDF1))
 	sim := f.simulator(true)
 
-	require.NoError(t, sim.Apply(t.Context(), nicNode()))
+	state := nicNode()
+	state.Devices = []agent.DeviceSpec{{PCIBusID: gpuBDF}}
+	sim.FinishStage(state)
+	require.NoError(t, sim.Apply(t.Context(), state))
 	require.FileExists(t, syslayer.ReadyPath(f.host.Root), "the layer serves without the class link")
 	require.FileExists(t, f.layer(filepath.Join(syslayer.NetRelPath, late, syslayer.DeviceLinkName, "vendor")))
 	require.NoFileExists(t, f.layer(filepath.Join(syslayer.ClassNetRelPath, late)))

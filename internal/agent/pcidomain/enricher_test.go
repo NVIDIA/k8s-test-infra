@@ -31,7 +31,7 @@ func TestEnrichSetsNetworkSurfaces(t *testing.T) {
 		{declared: true, kept: true},
 	} {
 		s := &agent.State{NICsDeclared: tc.declared, NICsKept: tc.kept, NICError: tc.nicError}
-		require.NoError(t, NewEnricher(host.New(t.TempDir()), tc.gate).Enrich(t.Context(), s))
+		require.NoError(t, NewEnricher(host.New(t.TempDir()), Options{NetworkSurfaces: tc.gate}).Enrich(t.Context(), s))
 		require.Equal(t, tc.want, s.NetworkSurfaces, "%+v", tc)
 	}
 }
@@ -50,12 +50,12 @@ func TestEnrichKeepsTheMoveAcrossARejectedDeclaration(t *testing.T) {
 		}
 	}
 
-	never := NewEnricher(h, true)
+	never := NewEnricher(h, Options{NetworkSurfaces: true})
 	s := state(false, false, "nics.slots: not a list")
 	require.NoError(t, never.Enrich(t.Context(), s))
 	require.Equal(t, agent.PCIDomainState{Off: OffNoSlots}, s.PCIDomains)
 
-	e := NewEnricher(h, true)
+	e := NewEnricher(h, Options{NetworkSurfaces: true})
 	s = state(true, false, "")
 	require.NoError(t, e.Enrich(t.Context(), s))
 	require.Equal(t, "0001:03:00.0", s.Devices[0].PCIBusID)
@@ -80,7 +80,7 @@ func TestEnrichKeepsRecordedMovesWhenTheHostCantBeRead(t *testing.T) {
 	require.NoError(t, os.WriteFile(h.RootPath(RecordFile), []byte("declared: [\"0000\", \"0008\"]\nremaps: [{from: \"0000\", to: \"0002\"}]\n"), 0o644))
 
 	s := &agent.State{Devices: []agent.DeviceSpec{{PCIBusID: "0000:03:00.0"}, {PCIBusID: "0008:06:00.0"}}, NICsDeclared: true}
-	require.NoError(t, NewEnricher(h, true).Enrich(t.Context(), s))
+	require.NoError(t, NewEnricher(h, Options{NetworkSurfaces: true}).Enrich(t.Context(), s))
 	require.Equal(t, "0002:03:00.0", s.Devices[0].PCIBusID)
 	require.Equal(t, "0008:06:00.0", s.Devices[1].PCIBusID)
 	require.Len(t, s.PCIDomains.Problems, 1)
@@ -98,11 +98,11 @@ func TestEnrichRewriteFailure(t *testing.T) {
 	}
 
 	s := state("devices: [\n")
-	require.NoError(t, NewEnricher(h, true).Enrich(t.Context(), s))
+	require.NoError(t, NewEnricher(h, Options{NetworkSurfaces: true}).Enrich(t.Context(), s))
 	require.Equal(t, "0000:03:00.0", s.Devices[0].PCIBusID)
 	require.Len(t, s.PCIDomains.Problems, 1)
 
-	e := NewEnricher(h, true)
+	e := NewEnricher(h, Options{NetworkSurfaces: true})
 	require.NoError(t, e.Enrich(t.Context(), state("devices: []\n")))
 	require.Error(t, e.Enrich(t.Context(), state("devices: [\n")))
 }

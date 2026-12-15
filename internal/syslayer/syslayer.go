@@ -3,7 +3,7 @@
 
 // Package syslayer is the layout of Mokka's sysfs layer: the directory the
 // node agent keeps and the NRI plugin stacks over a selected container's
-// hostPath /sys (MEP-0014, "ports" mode).
+// hostPath /sys or its own /sys.
 //
 // The layer only adds entries to the node's sysfs; nothing of the node's is
 // copied into it. A simulated RDMA device named like one of the node's own
@@ -27,6 +27,7 @@
 //	                             node's own classes bound back
 //	class/net/<port>             each simulated port's class link into its NIC
 //	                             function's net/<port>, over /sys/class/net
+//	pci-ready                    the boot ID for PCI discovery independently of network mounts
 //	ready                        the node's boot ID, written once the kernel has accepted
 //	                             sysfs as an overlay lower layer; the plugin emits no
 //	                             overlay without a marker from the node's current boot
@@ -107,6 +108,10 @@ var RDMAClasses = []string{ClassInfinibandRelPath, ClassInfinibandVerbsRelPath, 
 // the terminating NUL.
 const maxPortName = 15
 
+// PCIReadyPath marks complete PCI lookup links and roots for PCI discovery.
+// The network marker may exist even when a link still needs a retry.
+func PCIReadyPath(root string) string { return filepath.Join(Dir(root), "pci-ready") }
+
 // Dir is the layer directory below root, the agent's host path.
 func Dir(root string) string { return filepath.Join(root, RelPath) }
 
@@ -158,7 +163,12 @@ func ReadyMarker(bootID string) []byte { return []byte(bootID + "\n") }
 // CheckReady says whether the layer below root is marked ready in the boot
 // bootID: nil if so, the read error or ErrStaleMarker if not.
 func CheckReady(root, bootID string) error {
-	data, err := os.ReadFile(ReadyPath(root))
+	return CheckMarker(ReadyPath(root), bootID)
+}
+
+// CheckMarker checks a PCI or network marker against the current boot.
+func CheckMarker(path, bootID string) error {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}

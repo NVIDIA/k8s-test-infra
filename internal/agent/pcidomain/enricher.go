@@ -70,22 +70,26 @@ const (
 	OffNoSlots = "the profile declares no NIC slots"
 )
 
-// Enricher moves the State's declared PCI domains off the host's, on a node
-// whose profile declares NIC slots: only such a node shows its simulated
-// functions in one /sys with the host's.
+// Options identifies the consumers that can merge simulated PCI functions
+// with the host's. PCI discovery works independently of network simulation.
+type Options struct {
+	NetworkSurfaces bool
+	PCIDiscovery    bool
+}
+
+// Enricher moves declared PCI domains off the host's before either merged view renders.
 type Enricher struct {
-	sys     string // the host's /sys
-	record  string // RecordFile
-	enabled bool
+	sys    string // the host's /sys
+	record string // RecordFile
+	opts   Options
 	// running is the domain each declared domain renders as since the node
-	// first rendered NICs; nil until then.
+	// first merged PCI devices with the host's. It is nil until then.
 	running Map
 }
 
-// NewEnricher returns an Enricher that scans the host's PCI functions through
-// h. enabled is the NodeNetworkSurfaces feature gate.
-func NewEnricher(h *host.Host, enabled bool) *Enricher {
-	return &Enricher{sys: h.SysPath(), record: h.RootPath(RecordFile), enabled: enabled}
+// NewEnricher returns an Enricher that scans the host's PCI functions through h.
+func NewEnricher(h *host.Host, opts Options) *Enricher {
+	return &Enricher{sys: h.SysPath(), record: h.RootPath(RecordFile), opts: opts}
 }
 
 // Name identifies the enricher in errors.
@@ -109,7 +113,7 @@ func (e *Enricher) Enrich(ctx context.Context, state *agent.State) error {
 		return err
 	}
 	// The first enricher, so every later one and every simulator reads it.
-	state.NetworkSurfaces = e.enabled && (state.NICsDeclared || state.NICsKept)
+	state.NetworkSurfaces = e.opts.NetworkSurfaces && (state.NICsDeclared || state.NICsKept)
 	if off := e.off(state); off != "" {
 		state.PCIDomains, e.running = agent.PCIDomainState{Off: off}, nil
 		return nil
@@ -169,7 +173,9 @@ func (e *Enricher) input(state *agent.State) (Input, error) {
 // off is why the move doesn't apply to state; empty when it does.
 func (e *Enricher) off(state *agent.State) string {
 	switch {
-	case !e.enabled:
+	case e.opts.PCIDiscovery && state.HasPCITopology():
+		return ""
+	case !e.opts.NetworkSurfaces:
 		return OffGate
 	case state.NetworkSurfaces:
 		return ""
