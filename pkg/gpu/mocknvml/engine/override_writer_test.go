@@ -362,7 +362,8 @@ func (w *fileOverrideWriter) SetVgpuSchedulerState(index int, policy string, avg
 	if err != nil {
 		return err
 	}
-	if err := dev.VgpuSchedulerSettable(policy, avgFactor, frequencyHz); err != nil {
+	avgFactor, frequencyHz, err = dev.VgpuSchedulerSettable(policy, avgFactor, frequencyHz)
+	if err != nil {
 		return err
 	}
 	return w.patch(index, map[string]any{"virtualization": map[string]any{"vgpu": map[string]any{"scheduler": map[string]any{

@@ -839,8 +839,21 @@ func TestSetVgpuSchedulerState(t *testing.T) {
 		path := overridePath(t)
 		base := idleVgpuHost()
 		require.ErrorIs(t, SetVgpuSchedulerState(path, 0, "fixed_share", 0, 0, base), engine.ErrVgpuSchedulerUnsupported)
-		require.ErrorIs(t, SetVgpuSchedulerState(path, 0, "equal_share", 61, 0, base), engine.ErrVgpuSchedulerUnsupported)
 		requireNoDocument(t, path)
+	})
+
+	t.Run("clamps the parameters into the capabilities", func(t *testing.T) {
+		t.Parallel()
+		path := overridePath(t)
+		base := idleVgpuHost()
+		require.NoError(t, SetVgpuSchedulerState(path, 0, "equal_share", 61, 2000, base))
+
+		doc, err := Load(path)
+		require.NoError(t, err)
+		cfg, err := engine.MergeDeviceConfig(base, doc.Devices["0"])
+		require.NoError(t, err)
+		require.Equal(t, uint32(60), cfg.Virtualization.VGPU.Scheduler.AvgFactor)
+		require.Equal(t, uint32(960), cfg.Virtualization.VGPU.Scheduler.FrequencyHz)
 	})
 
 	t.Run("refused off a host", func(t *testing.T) {

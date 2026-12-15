@@ -134,12 +134,9 @@ func validateVGPUScheduler(s *VGPUSchedulerConfig) error {
 		return err
 	}
 	caps := vgpuSchedulerCapabilities(s.Capabilities)
-	policy := vgpuSchedulerPolicyValue(s.Policy)
-	if policy == nvml.VGPU_SCHEDULER_POLICY_UNKNOWN {
-		return fmt.Errorf("vgpu.scheduler.policy: %q is not one of best_effort, equal_share, fixed_share", s.Policy)
-	}
-	if !supportsVgpuSchedulerPolicy(caps, policy) {
-		return fmt.Errorf("vgpu.scheduler.policy: %q is not in capabilities.policies", s.Policy)
+	policy, err := validateVGPUSchedulerPolicy(caps, s.Policy)
+	if err != nil {
+		return err
 	}
 	if policy == nvml.VGPU_SCHEDULER_POLICY_BEST_EFFORT && (s.AvgFactor != 0 || s.FrequencyHz != 0) {
 		return errors.New("vgpu.scheduler: avg_factor and frequency_hz apply to equal_share and fixed_share only")
@@ -151,6 +148,23 @@ func validateVGPUScheduler(s *VGPUSchedulerConfig) error {
 		return fmt.Errorf("vgpu.scheduler.log: %d entries exceed the %d NVML reports", len(s.Log), nvml.SCHEDULER_SW_MAX_LOG_ENTRIES)
 	}
 	return nil
+}
+
+// validateVGPUSchedulerPolicy resolves the configured policy and checks the
+// capabilities offer it. An omitted policy is named in the error as the
+// best_effort it stands for.
+func validateVGPUSchedulerPolicy(caps nvml.VgpuSchedulerCapabilities, name string) (uint32, error) {
+	policy := vgpuSchedulerPolicyValue(name)
+	switch {
+	case policy == nvml.VGPU_SCHEDULER_POLICY_UNKNOWN:
+		return 0, fmt.Errorf("vgpu.scheduler.policy: %q is not one of best_effort, equal_share, fixed_share", name)
+	case supportsVgpuSchedulerPolicy(caps, policy):
+		return policy, nil
+	case name == "":
+		return 0, fmt.Errorf("vgpu.scheduler.policy: %q (the default) is not in capabilities.policies", vgpuSchedulerBestEffort)
+	default:
+		return 0, fmt.Errorf("vgpu.scheduler.policy: %q is not in capabilities.policies", name)
+	}
 }
 
 func validateVGPUSchedulerCapabilities(c *VGPUSchedulerCapabilitiesConfig) error {

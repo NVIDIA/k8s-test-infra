@@ -190,6 +190,10 @@ func TestValidateVGPU_RejectsInconsistentBlocks(t *testing.T) {
 			v.VGPU.Scheduler = &VGPUSchedulerConfig{Policy: "fixed_share",
 				Capabilities: &VGPUSchedulerCapabilitiesConfig{Policies: []string{"best_effort"}}}
 		}, `device_defaults.virtualization.vgpu.scheduler.policy: "fixed_share" is not in capabilities.policies`},
+		"default scheduler policy outside the capabilities": {vgpuHostYAML, func(v *VirtualizationConfig) {
+			v.VGPU.Scheduler = &VGPUSchedulerConfig{
+				Capabilities: &VGPUSchedulerCapabilitiesConfig{Policies: []string{"equal_share"}}}
+		}, `device_defaults.virtualization.vgpu.scheduler.policy: "best_effort" (the default) is not in capabilities.policies`},
 		"best effort with ARR parameters": {vgpuHostYAML, func(v *VirtualizationConfig) {
 			v.VGPU.Scheduler = &VGPUSchedulerConfig{AvgFactor: 10}
 		}, "device_defaults.virtualization.vgpu.scheduler: avg_factor and frequency_hz apply to equal_share and fixed_share only"},

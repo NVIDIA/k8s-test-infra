@@ -165,7 +165,8 @@ type OverrideWriter interface {
 
 	// SetVgpuSchedulerState records the vGPU scheduler of a host GPU: the
 	// policy by its config name, and the averaging factor and frequency, zero
-	// for the driver default. The rest of the vGPU block is left alone.
+	// for the driver default and otherwise clamped into the capabilities. The
+	// rest of the vGPU block is left alone.
 	//
 	// It refuses with the error DeviceConfig.VgpuSchedulerSettable returns
 	// for the document merged over base, judged under the write's lock:

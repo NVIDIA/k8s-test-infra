@@ -250,9 +250,11 @@ by `engineId`, always report `best_effort` with no parameters and no log. An
 
 **Setting it.** `nvmlDeviceSetVgpuSchedulerState` and its `_v2` succeed only
 while no instance runs on the GPU and MIG is off, and return
-`NVML_ERROR_NOT_SUPPORTED` otherwise. The getters return
-`NVML_ERROR_NOT_SUPPORTED` while MIG is on as well. A policy the capabilities leave out, or a parameter outside its
-range, returns `NVML_ERROR_INVALID_ARGUMENT`. A parameter of `0` asks for its
+`NVML_ERROR_NOT_SUPPORTED` otherwise, before any argument is checked. The
+getters return `NVML_ERROR_NOT_SUPPORTED` while MIG is on as well. A policy the
+capabilities leave out returns `NVML_ERROR_INVALID_ARGUMENT`. An averaging
+factor or frequency outside its range is clamped into it, as the driver does
+for `nvidia-smi vgpu set-scheduler-state`. A parameter of `0` asks for its
 default, and `best_effort` takes none. The v1 call also refuses a round-robin
 policy that asks for ARR off. On a video encoder engine, the `_v2` set accepts
 only `best_effort`, which changes nothing.

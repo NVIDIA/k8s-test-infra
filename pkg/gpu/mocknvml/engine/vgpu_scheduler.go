@@ -60,10 +60,10 @@ var ErrNotVgpuHost = errors.New("the GPU is not a vGPU host")
 // NOT_SUPPORTED, which is what the header documents.
 var ErrVgpuInstancesRunning = errors.New("vGPU instances are running on the GPU")
 
-// ErrVgpuSchedulerUnsupported is why a writer refuses a scheduler state the
-// GPU's capabilities do not allow. recordSetterWrite answers it as
+// ErrVgpuSchedulerUnsupported is why a writer refuses a scheduler policy the
+// GPU's capabilities do not offer. recordSetterWrite answers it as
 // INVALID_ARGUMENT, the answer the setter gives when it can tell up front.
-var ErrVgpuSchedulerUnsupported = errors.New("the vGPU scheduler state is outside the GPU's capabilities")
+var ErrVgpuSchedulerUnsupported = errors.New("the vGPU scheduler policy is not in the GPU's capabilities")
 
 // vgpuSchedulerPolicies maps the config name of each policy to its NVML value,
 // in the order the capabilities report them by default.
@@ -187,8 +187,8 @@ func (d *ConfigurableDevice) vgpuScheduler() (nvml.VgpuSchedulerCapabilities, vg
 	return caps, state, nvml.SUCCESS
 }
 
-// checkVgpuSchedulerParams checks a share policy's parameters against the
-// capabilities. Zero asks for the default, which is always in range.
+// checkVgpuSchedulerParams checks a profile's share policy parameters against
+// the capabilities. Zero asks for the default, which is always in range.
 func checkVgpuSchedulerParams(caps nvml.VgpuSchedulerCapabilities, avgFactor, frequency uint32) error {
 	if avgFactor != 0 && (avgFactor < caps.MinAvgFactorForARR || avgFactor > caps.MaxAvgFactorForARR) {
 		return fmt.Errorf("avg_factor: %d is outside %d..%d", avgFactor, caps.MinAvgFactorForARR, caps.MaxAvgFactorForARR)
@@ -197,6 +197,19 @@ func checkVgpuSchedulerParams(caps nvml.VgpuSchedulerCapabilities, avgFactor, fr
 		return fmt.Errorf("frequency_hz: %d is outside %d..%d", frequency, caps.MinFrequencyForARR, caps.MaxFrequencyForARR)
 	}
 	return nil
+}
+
+// clampVgpuSchedulerParams brings a set's share policy parameters into the
+// capabilities, as the driver does rather than refuse them. Zero asks for the
+// default and stays zero.
+func clampVgpuSchedulerParams(caps nvml.VgpuSchedulerCapabilities, avgFactor, frequency uint32) (uint32, uint32) {
+	if avgFactor != 0 {
+		avgFactor = clampUint32(avgFactor, caps.MinAvgFactorForARR, caps.MaxAvgFactorForARR)
+	}
+	if frequency != 0 {
+		frequency = clampUint32(frequency, caps.MinFrequencyForARR, caps.MaxFrequencyForARR)
+	}
+	return avgFactor, frequency
 }
 
 func clampUint32(v, lo, hi uint32) uint32 {
@@ -341,6 +354,9 @@ func (d *ConfigurableDevice) SetVgpuSchedulerState(state *nvml.VgpuSchedulerSetS
 	frequency := binary.NativeEndian.Uint32(state.SchedulerParams[4:8])
 	op := fmt.Sprintf("nvmlDeviceSetVgpuSchedulerState(policy=%d, arrMode=%d, avgFactor=%d, frequency=%d)",
 		state.SchedulerPolicy, state.EnableARRMode, avgFactor, frequency)
+	if ret := d.vgpuSchedulerSettable(op); ret != nvml.SUCCESS {
+		return ret
+	}
 	if state.SchedulerPolicy != nvml.VGPU_SCHEDULER_POLICY_BEST_EFFORT {
 		switch state.EnableARRMode {
 		case nvml.VGPU_SCHEDULER_ARR_DEFAULT, nvml.VGPU_SCHEDULER_ARR_ENABLE:
@@ -363,13 +379,13 @@ func (d *ConfigurableDevice) SetVgpuSchedulerState_v2(state *nvml.VgpuSchedulerS
 	}
 	op := fmt.Sprintf("nvmlDeviceSetVgpuSchedulerState_v2(engine=%d, policy=%d, avgFactor=%d, frequency=%d)",
 		state.EngineId, state.SchedulerPolicy, state.AvgFactor, state.Frequency)
+	if ret := d.vgpuSchedulerSettable(op); ret != nvml.SUCCESS {
+		return ret
+	}
 	switch state.EngineId {
 	case nvml.VGPU_SCHEDULER_ENGINE_TYPE_GRAPHICS:
 		return d.setVgpuScheduler(op, state.SchedulerPolicy, state.AvgFactor, state.Frequency)
 	case nvml.VGPU_SCHEDULER_ENGINE_TYPE_NVENC0, nvml.VGPU_SCHEDULER_ENGINE_TYPE_NVENC1:
-		if ret := d.vgpuSchedulerSettable(op); ret != nvml.SUCCESS {
-			return ret
-		}
 		if state.SchedulerPolicy != nvml.VGPU_SCHEDULER_POLICY_BEST_EFFORT {
 			debugLog("[NVML] %s -> INVALID_ARGUMENT (a video engine runs best effort only)\n", op)
 			return nvml.ERROR_INVALID_ARGUMENT
@@ -401,13 +417,11 @@ func (d *ConfigurableDevice) vgpuSchedulerSettable(op string) nvml.Return {
 	return nvml.SUCCESS
 }
 
-// setVgpuScheduler validates a graphics-engine write against the
-// capabilities and records it. Best effort takes no parameters, so they are
-// cleared; a zero parameter of a share policy asks for the driver default.
+// setVgpuScheduler validates a graphics-engine write on a settable GPU against
+// the capabilities and records it. Best effort takes no parameters, so they
+// are cleared; a zero parameter of a share policy asks for the driver default,
+// and one outside its range is clamped into it.
 func (d *ConfigurableDevice) setVgpuScheduler(op string, policy, avgFactor, frequency uint32) nvml.Return {
-	if ret := d.vgpuSchedulerSettable(op); ret != nvml.SUCCESS {
-		return ret
-	}
 	caps, _, ret := d.vgpuScheduler()
 	if ret != nvml.SUCCESS {
 		return ret
@@ -420,30 +434,28 @@ func (d *ConfigurableDevice) setVgpuScheduler(op string, policy, avgFactor, freq
 	if policy == nvml.VGPU_SCHEDULER_POLICY_BEST_EFFORT {
 		avgFactor, frequency = 0, 0
 	}
-	if err := checkVgpuSchedulerParams(caps, avgFactor, frequency); err != nil {
-		debugLog("[NVML] %s -> INVALID_ARGUMENT (%v)\n", op, err)
-		return nvml.ERROR_INVALID_ARGUMENT
-	}
+	avgFactor, frequency = clampVgpuSchedulerParams(caps, avgFactor, frequency)
 	return recordSetterWrite(op, func(w OverrideWriter) error {
 		return w.SetVgpuSchedulerState(d.PhysicalIndex(), name, avgFactor, frequency, d.BaseConfig())
 	})
 }
 
 // VgpuSchedulerSettable reports why the scheduler of a GPU with this config
-// cannot change to policy, avgFactor and frequencyHz, or nil when it can. A
-// writer judges it under its lock from the config the document resolves to,
-// since another process may have turned MIG on, started instances or
-// narrowed the capabilities since the caller last looked.
-func (c *DeviceConfig) VgpuSchedulerSettable(policy string, avgFactor, frequencyHz uint32) error {
+// cannot change to policy, or nil when it can, along with the averaging
+// factor and frequency clamped into the capabilities. A writer judges it
+// under its lock from the config the document resolves to, since another
+// process may have turned MIG on, started instances or narrowed the
+// capabilities since the caller last looked.
+func (c *DeviceConfig) VgpuSchedulerSettable(policy string, avgFactor, frequencyHz uint32) (uint32, uint32, error) {
 	if !c.IsVgpuHost() {
-		return ErrNotVgpuHost
+		return 0, 0, ErrNotVgpuHost
 	}
 	if c.MIGEnabled() {
-		return ErrMIGOnVGPUHost
+		return 0, 0, ErrMIGOnVGPUHost
 	}
 	vgpu := c.Virtualization.VGPU
 	if len(vgpu.Instances) > 0 {
-		return ErrVgpuInstancesRunning
+		return 0, 0, ErrVgpuInstancesRunning
 	}
 	var capsCfg *VGPUSchedulerCapabilitiesConfig
 	if vgpu.Scheduler != nil {
@@ -451,10 +463,8 @@ func (c *DeviceConfig) VgpuSchedulerSettable(policy string, avgFactor, frequency
 	}
 	caps := vgpuSchedulerCapabilities(capsCfg)
 	if !supportsVgpuSchedulerPolicy(caps, vgpuSchedulerPolicyValue(policy)) {
-		return fmt.Errorf("%w: policy %q", ErrVgpuSchedulerUnsupported, policy)
+		return 0, 0, fmt.Errorf("%w: policy %q", ErrVgpuSchedulerUnsupported, policy)
 	}
-	if err := checkVgpuSchedulerParams(caps, avgFactor, frequencyHz); err != nil {
-		return fmt.Errorf("%w: %w", ErrVgpuSchedulerUnsupported, err)
-	}
-	return nil
+	avgFactor, frequencyHz = clampVgpuSchedulerParams(caps, avgFactor, frequencyHz)
+	return avgFactor, frequencyHz, nil
 }
