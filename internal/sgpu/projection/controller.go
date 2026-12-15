@@ -363,14 +363,17 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 	}
 
 	// The release replaces the assignment with the tombstone that fences its
-	// generation, and drops the labels in the same write. While another manager
-	// holds a label value or the annotation, it drops only the labels Mokka alone
-	// owns and keeps the assignment, so the binding stays identifiable on the
-	// Node until the other manager lets go.
+	// generation, and drops the labels in the same write. A tombstone tells
+	// every later leader that the release is done, so while another manager
+	// owns one of these fields or a label has another value, the write drops
+	// only the labels Mokka alone owns and keeps the assignment until the other
+	// manager lets go.
 	annotations := map[string]any{sgpumetadata.AssignmentAnnotation: tombstone}
-	held := slices.Concat(incompatible, foreignOwnedFields(node, []managedMetadataField{
+	held := sortedUnique(slices.Concat(incompatible, foreignOwnedFields(node, []managedMetadataField{
+		{section: "labels", key: sgpumetadata.AssignedLabel},
+		{section: "labels", key: sgpumetadata.CliqueLabel},
 		{section: "annotations", key: sgpumetadata.AssignmentAnnotation},
-	}))
+	})))
 	if len(held) > 0 {
 		annotations = nil
 		if encoded != "" {

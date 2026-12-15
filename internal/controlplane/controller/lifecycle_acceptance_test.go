@@ -1529,6 +1529,40 @@ func (c *acceptanceNodeClient) coOwn(name string, labelKeys, annotationKeys []st
 	c.mu.Unlock()
 }
 
+// disown ends the other managers' ownership of the Node's metadata the way
+// their next apply without those keys does: a key Mokka does not own goes
+// with it.
+func (c *acceptanceNodeClient) disown(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	node := c.nodes[name]
+	if node == nil {
+		return
+	}
+
+	updated := node.DeepCopy()
+	for key := range c.foreignLabels[name] {
+		if _, owned := c.ownedLabels[name][key]; !owned {
+			delete(updated.Labels, key)
+		}
+	}
+	for key := range c.foreignAnnotations[name] {
+		if _, owned := c.ownedAnnotations[name][key]; !owned {
+			delete(updated.Annotations, key)
+		}
+	}
+	delete(c.foreignLabels, name)
+	delete(c.foreignAnnotations, name)
+	updated.ManagedFields = slices.DeleteFunc(updated.ManagedFields, func(entry metav1.ManagedFieldsEntry) bool {
+		return entry.Manager != sgpuprojection.FieldManager
+	})
+
+	c.nextRV++
+	updated.ResourceVersion = strconv.FormatInt(c.nextRV, 10)
+	c.nodes[name] = updated
+	c.notify(watch.Modified, updated)
+}
+
 func findCondition(conditions []metav1.Condition, conditionType string) *metav1.Condition {
 	for i := range conditions {
 		if conditions[i].Type == conditionType {

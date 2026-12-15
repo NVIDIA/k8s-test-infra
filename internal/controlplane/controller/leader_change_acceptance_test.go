@@ -178,6 +178,51 @@ func TestNextLeaderFinishesAReleaseStoppedBeforeTheBindingCleared(t *testing.T) 
 	}
 }
 
+func TestNextLeaderKeepsAReleaseWhileAnotherManagerHoldsALabel(t *testing.T) {
+	tests := []struct {
+		name  string
+		label string
+	}{
+		{name: "the assigned label", label: sgpumetadata.AssignedLabel},
+		{name: "the clique label", label: sgpumetadata.CliqueLabel},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			plane := startLeaderChange(t)
+			plane.nodes.create(acceptanceNode("node", "node-uid", 1))
+			waitForAssignment(t, plane.nodes, plane.mokka, "node", plane.compute, 1)
+			assignment := plane.nodes.snapshot("node").Annotations[sgpumetadata.AssignmentAnnotation]
+			// Another manager applies the label with the same value, so no Mokka
+			// write can remove it.
+			plane.nodes.coOwn("node", []string{tt.label}, nil)
+			patches := plane.nodes.patchCalls()
+			plane.nodes.update("node", func(node *corev1.Node) { node.Labels["pool"] = "none" })
+			require.Eventually(t, func() bool { return plane.nodes.patchCalls() > patches },
+				10*time.Second, 20*time.Millisecond, "the previous leader must start the release")
+			plane.stopLeader()
+			patches = plane.nodes.patchCalls()
+
+			plane.startLeader(t)
+
+			require.Never(t, func() bool {
+				slot := getAcceptanceRack(t.Context(), t, plane.mokka, plane.compute).Spec.NodeByIndex(0)
+				return slot == nil || !slot.BoundTo("node", "node-uid") || plane.nodes.patchCalls() != patches
+			}, 500*time.Millisecond, 10*time.Millisecond,
+				"the next leader must neither clear the binding nor write the Node while another manager holds a label")
+			node := plane.nodes.snapshot("node")
+			require.NotEmpty(t, node.Labels[tt.label])
+			require.Equal(t, assignment, node.Annotations[sgpumetadata.AssignmentAnnotation],
+				"the Node must keep its assignment while the release waits")
+
+			plane.nodes.disown("node")
+
+			waitForRelease(t, plane.nodes, "node", 2)
+			waitForPublishedRack(t, plane.mokka, plane.compute, acceptanceInventory().Generation, "")
+			requireAssignmentHistory(t, plane, "node", []int64{1, 2})
+		})
+	}
+}
+
 func TestNextLeaderLeavesAFinishedTransitionAsItIs(t *testing.T) {
 	tests := []struct {
 		name     string
