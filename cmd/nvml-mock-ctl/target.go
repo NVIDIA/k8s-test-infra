@@ -32,11 +32,11 @@ import (
 func gpuFlag() cli.Flag {
 	return &cli.StringFlag{
 		Name:     "gpu",
-		Usage:    "target device: an index, 'all', or a GPU UUID",
+		Usage:    "target device: an index, 'all', a GPU UUID, serial:<serial> or bdf:<bus id>",
 		Required: true,
 		Validator: func(spec string) error {
 			if strings.TrimSpace(spec) == "" {
-				return errors.New("--gpu needs a target: an index, 'all', or a GPU UUID")
+				return errors.New("--gpu needs a target: an index, 'all', a GPU UUID, serial:<serial> or bdf:<bus id>")
 			}
 			return nil
 		},
@@ -48,7 +48,7 @@ func gpuFlag() cli.Flag {
 func optionalGPUFlag() cli.Flag {
 	return &cli.StringFlag{
 		Name:  "gpu",
-		Usage: "target device: an index, 'all', or a GPU UUID (default: every device)",
+		Usage: "target device: an index, 'all', a GPU UUID, serial:<serial> or bdf:<bus id> (default: every device)",
 	}
 }
 

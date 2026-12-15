@@ -563,10 +563,42 @@ func Validate(base *engine.DeviceConfig, patch map[string]any) error {
 	return err
 }
 
-// ResolveTarget interprets a --gpu spec: "all", a device index, or a UUID.
-// A numeric index is bounds-checked against cfg.NumDevices when available, so
-// a typo like `--gpu 8` on an 8-GPU node fails loudly instead of silently
-// writing overrides to a bucket no device ever reads.
+var (
+	// ErrUnknownTarget marks a target that names no GPU: an index out of
+	// range, or a UUID, serial or bus ID that no device of the profile has.
+	ErrUnknownTarget = errors.New("unknown GPU")
+
+	// ErrAmbiguousTarget marks a target that names more than one GPU, as the
+	// serial that the two GPUs of a GB200 superchip share does.
+	ErrAmbiguousTarget = errors.New("ambiguous GPU")
+)
+
+// targetError is a target that names no single GPU. Its text is the whole
+// message, so the index and UUID errors read as nvml-mock-ctl has always
+// printed them; Unwrap gives the sentinel that classifies it.
+type targetError struct {
+	kind error
+	msg  string
+}
+
+func (e *targetError) Error() string { return e.msg }
+
+func (e *targetError) Unwrap() error { return e.kind }
+
+// targetErrorf is a targetError of the given kind.
+func targetErrorf(kind error, format string, args ...any) error {
+	return &targetError{kind: kind, msg: fmt.Sprintf(format, args...)}
+}
+
+// ResolveTarget interprets a --gpu spec: "all", a device index, a UUID,
+// "serial:<serial>" or "bdf:<bus id>". A numeric index is bounds-checked
+// against cfg.NumDevices when available, so a typo like `--gpu 8` on an 8-GPU
+// node fails loudly instead of silently writing overrides to a bucket no
+// device ever reads.
+//
+// A target that names no GPU matches ErrUnknownTarget, and a serial that
+// several GPUs share matches ErrAmbiguousTarget. A malformed serial or bus ID
+// matches neither: it is the caller's mistake, whatever the profile holds.
 //
 //nolint:cyclop // existing complexity; refactor deferred
 func ResolveTarget(spec string, cfg *engine.Config) (Target, error) {
@@ -575,9 +607,15 @@ func ResolveTarget(spec string, cfg *engine.Config) (Target, error) {
 	}
 	if idx, err := strconv.Atoi(spec); err == nil {
 		if cfg != nil && cfg.NumDevices > 0 && (idx < 0 || idx >= cfg.NumDevices) {
-			return Target{}, fmt.Errorf("--gpu index %d out of range [0,%d)", idx, cfg.NumDevices)
+			return Target{}, targetErrorf(ErrUnknownTarget, "--gpu index %d out of range [0,%d)", idx, cfg.NumDevices)
 		}
 		return Target{Index: idx}, nil
+	}
+	if serial, ok := strings.CutPrefix(spec, "serial:"); ok {
+		return resolveSerial(serial, cfg)
+	}
+	if busID, ok := strings.CutPrefix(spec, "bdf:"); ok {
+		return resolveBDF(busID, cfg)
 	}
 	if cfg != nil && cfg.YAMLConfig != nil {
 		for _, dev := range cfg.YAMLConfig.Devices {
@@ -586,7 +624,96 @@ func ResolveTarget(spec string, cfg *engine.Config) (Target, error) {
 			}
 		}
 	}
-	return Target{}, fmt.Errorf("cannot resolve --gpu %q (not 'all', an index, or a known UUID)", spec)
+	return Target{}, targetErrorf(ErrUnknownTarget, "cannot resolve --gpu %q (not 'all', an index, or a known UUID)", spec)
+}
+
+// resolveSerial finds the GPU with the given serial, as the profile declares
+// it. The two GPUs of a GB200 superchip report one board serial, so a serial
+// that several GPUs share fails instead of picking one of them.
+func resolveSerial(serial string, cfg *engine.Config) (Target, error) {
+	// Malformed, not unknown: an empty serial must never match a GPU whose
+	// profile leaves the serial unset.
+	if serial == "" {
+		return Target{}, errors.New(`serial target needs a serial after "serial:"`)
+	}
+	if err := requireProfile(cfg); err != nil {
+		return Target{}, err
+	}
+
+	var matches []int
+	for i := range cfg.NumDevices {
+		if cfg.GetDeviceConfig(i).Serial == serial {
+			matches = append(matches, i)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return Target{}, targetErrorf(ErrUnknownTarget, "no GPU has serial %q", serial)
+	case 1:
+		return Target{Index: matches[0]}, nil
+	default:
+		gpus := make([]string, len(matches))
+		for k, i := range matches {
+			gpus[k] = strconv.Itoa(i)
+		}
+		return Target{}, targetErrorf(ErrAmbiguousTarget,
+			"serial %q matches GPUs %s; use bdf:<bus id>", serial, strings.Join(gpus, ", "))
+	}
+}
+
+// resolveBDF finds the GPU at the given PCI bus ID. Both sides are compared
+// as numbers, so the width of the domain and the case of the digits do not
+// matter.
+func resolveBDF(busID string, cfg *engine.Config) (Target, error) {
+	want, ok := parseBDF(busID)
+	if !ok {
+		return Target{}, fmt.Errorf("bdf target %q is not a PCI bus ID (expected DDDD:BB:DD.F or DDDDDDDD:BB:DD.F)", busID)
+	}
+	if err := requireProfile(cfg); err != nil {
+		return Target{}, err
+	}
+
+	for i := range cfg.NumDevices {
+		// The profile's bus ID is read the way the engine reads it to serve
+		// the device, so any spelling the engine accepts can match.
+		domain, bus, device, function, err := engine.ParsePCIBusID(cfg.GetDevicePCIBusID(i))
+		if err == nil && [4]uint32{domain, bus, device, function} == want {
+			return Target{Index: i}, nil
+		}
+	}
+	return Target{}, targetErrorf(ErrUnknownTarget, "no GPU has bus ID %q", busID)
+}
+
+// parseBDF reads a bus ID as DDDD:BB:DD.F, the way sysfs spells it, or with
+// the eight-digit domain of NVML's busId, in either case. It is stricter than
+// engine.ParsePCIBusID, which also takes BB:DD.F and ignores trailing text:
+// a target is input to check, not a profile to interpret.
+func parseBDF(busID string) ([4]uint32, bool) {
+	domain, rest, _ := strings.Cut(busID, ":")
+	bus, rest, _ := strings.Cut(rest, ":")
+	device, function, _ := strings.Cut(rest, ".")
+	if (len(domain) != 4 && len(domain) != 8) || len(bus) != 2 || len(device) != 2 || len(function) != 1 {
+		return [4]uint32{}, false
+	}
+
+	var addr [4]uint32
+	for i, field := range [...]string{domain, bus, device, function} {
+		n, err := strconv.ParseUint(field, 16, 32)
+		if err != nil {
+			return [4]uint32{}, false
+		}
+		addr[i] = uint32(n)
+	}
+	return addr, true
+}
+
+// requireProfile fails a serial or bdf target when no profile is loaded:
+// serials and bus IDs exist only in the profile.
+func requireProfile(cfg *engine.Config) error {
+	if cfg == nil || cfg.YAMLConfig == nil {
+		return targetErrorf(ErrUnknownTarget, "serial and bdf targets need the profile")
+	}
+	return nil
 }
 
 // mergeInto recursively merges src into dst. Nested maps are merged; all other

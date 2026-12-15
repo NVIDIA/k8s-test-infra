@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  nvml-mock-ctl: --gpu accepts serial:<serial> and bdf:<bus id>. A serial that two GPUs share, as on GB200 superchips, fails as ambiguous
+time: 2026-12-15T18:07:07Z
