@@ -8,6 +8,9 @@ publishes **ResourceSlices** describing the devices on each node, and a workload
 asks for what it needs through a **ResourceClaim**. Mokka lets you exercise that
 path without hardware.
 
+To claim a GPU together with the NIC nearest to it, follow Steps 1 to 4, then
+[a GPU and its nearest NIC in one claim](#optional-a-gpu-and-its-nearest-nic-in-one-claim).
+
 ## Prerequisites
 
 - [Docker](https://docs.docker.com/get-started/get-docker/) and
@@ -350,3 +353,4 @@ kind delete cluster --name mokka-dra
 | The operator stack instead of DRA | [NVIDIA GPU Operator](gpu-operator.md) |
 | NVLink fabric identity for ComputeDomains | [ComputeDomain](compute-domain/README.md) |
 | Driving this from CI | [Use in CI/CD](ci-cd.md) |
+| Which NIC surfaces dranet and other consumers see | [Simulated NICs: what each consumer sees](nic-surfaces.md) |
