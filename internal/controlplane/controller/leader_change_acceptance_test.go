@@ -36,15 +36,14 @@ func TestNextLeaderFinishesABindingStoppedBeforeTheRackPublishedIt(t *testing.T)
 	plane := startLeaderChange(t)
 	waitForPublishedRack(t, plane.mokka, plane.compute, acceptanceInventory().Generation, "")
 	// The binding reaches the rack's spec, but not its published state.
-	stopping := failRackUpdates(plane.mokka, "status")
-	stopping.Store(true)
+	plane.rackStatusUpdatesFail.Store(true)
 	plane.nodes.create(acceptanceNode("node", "node-uid", 1))
 	require.Eventually(t, func() bool {
 		slot := getAcceptanceRack(t.Context(), t, plane.mokka, plane.compute).Spec.NodeByIndex(0)
 		return slot != nil && slot.BoundTo("node", "node-uid") && slot.NodeRef.AssignmentGeneration == 1
 	}, 10*time.Second, 20*time.Millisecond, "the previous leader must bind the Node")
 	plane.stopLeader()
-	stopping.Store(false)
+	plane.rackStatusUpdatesFail.Store(false)
 	rack := getAcceptanceRack(t.Context(), t, plane.mokka, plane.compute)
 	require.NotEqual(t, rack.Generation, rack.Status.Published.RackSpecGeneration,
 		"the previous leader must stop before the rack publishes the binding")
@@ -154,12 +153,11 @@ func TestNextLeaderFinishesAReleaseStoppedBeforeTheBindingCleared(t *testing.T) 
 			waitForAssignment(t, plane.nodes, plane.mokka, "node", plane.compute, 1)
 			// The release writes its tombstone on the Node, but the rack
 			// update that clears the binding never arrives.
-			stopping := failRackUpdates(plane.mokka, "")
-			stopping.Store(true)
+			plane.rackSpecUpdatesFail.Store(true)
 			plane.nodes.update("node", func(node *corev1.Node) { node.Labels["pool"] = "none" })
 			waitForRelease(t, plane.nodes, "node", 2)
 			plane.stopLeader()
-			stopping.Store(false)
+			plane.rackSpecUpdatesFail.Store(false)
 			slot := getAcceptanceRack(t.Context(), t, plane.mokka, plane.compute).Spec.NodeByIndex(0)
 			require.True(t, slot != nil && slot.BoundTo("node", "node-uid") && slot.NodeRef.AssignmentGeneration == 1,
 				"the previous leader must stop before it clears the binding")
@@ -256,18 +254,24 @@ func TestNextLeaderRereadsANodeThatChangesDuringItsWrite(t *testing.T) {
 // leaderChange runs the acceptance control plane with a compute and a spare
 // rack of one Node each, and lets a test stop the leader and start the next.
 type leaderChange struct {
-	nodes      *acceptanceNodeClient
-	mokka      *mokkafake.Clientset
-	states     *rackStateLog
-	compute    string
-	spare      string
-	stopLeader func()
+	nodes                 *acceptanceNodeClient
+	mokka                 *mokkafake.Clientset
+	states                *rackStateLog
+	compute               string
+	spare                 string
+	stopLeader            func()
+	rackSpecUpdatesFail   *atomic.Bool
+	rackStatusUpdatesFail *atomic.Bool
 }
 
 func startLeaderChange(t *testing.T) *leaderChange {
 	t.Helper()
 	plane := &leaderChange{nodes: newAcceptanceNodeClient(), mokka: mokkafake.NewSimpleClientset()}
 	installAcceptanceAPIReactors(t, plane.mokka)
+	// The fake client adds a reactor without the lock that its calls take, so
+	// the reactors must be in place before a leader calls it.
+	plane.rackSpecUpdatesFail = failRackUpdates(plane.mokka, "")
+	plane.rackStatusUpdatesFail = failRackUpdates(plane.mokka, "status")
 	plane.states = watchRackStates(t, plane.mokka)
 	plane.startLeader(t)
 	profile := acceptanceProfile(1)
