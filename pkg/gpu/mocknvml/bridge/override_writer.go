@@ -187,6 +187,12 @@ func (overrideWriter) SetVirtualizationMode(index int, mode string, base *engine
 	return mockctl.SetVirtualizationMode(engine.ConfigOverridePath(), index, mode, base)
 }
 
+// SetVgpuSchedulerState records the scheduler nvmlDeviceSetVgpuSchedulerState
+// applied.
+func (overrideWriter) SetVgpuSchedulerState(index int, policy string, avgFactor, frequencyHz uint32, base *engine.DeviceConfig) error {
+	return mockctl.SetVgpuSchedulerState(engine.ConfigOverridePath(), index, policy, avgFactor, frequencyHz, base)
+}
+
 // SetApplicationsClocksRestriction records the restriction
 // nvmlDeviceSetAPIRestriction applied.
 func (overrideWriter) SetApplicationsClocksRestriction(index int, restricted bool) error {

@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"math/bits"
+	"slices"
 	"time"
+
+	"github.com/NVIDIA/go-nvml/pkg/nvml"
 )
 
 const (
@@ -115,7 +118,87 @@ func validateVGPUHost(v *VirtualizationConfig, boardMiB uint64) error {
 	if err != nil {
 		return err
 	}
-	return validateVGPUInstances(v.VGPU.Instances, types, boardMiB)
+	if err := validateVGPUInstances(v.VGPU.Instances, types, boardMiB); err != nil {
+		return err
+	}
+	return validateVGPUScheduler(v.VGPU.Scheduler)
+}
+
+// validateVGPUScheduler checks the scheduler against its own capabilities, so
+// a profile never reports a state its host would refuse to set.
+func validateVGPUScheduler(s *VGPUSchedulerConfig) error {
+	if s == nil {
+		return nil
+	}
+	if err := validateVGPUSchedulerCapabilities(s.Capabilities); err != nil {
+		return err
+	}
+	caps := vgpuSchedulerCapabilities(s.Capabilities)
+	policy, err := validateVGPUSchedulerPolicy(caps, s.Policy)
+	if err != nil {
+		return err
+	}
+	if policy == nvml.VGPU_SCHEDULER_POLICY_BEST_EFFORT && (s.AvgFactor != 0 || s.FrequencyHz != 0) {
+		return errors.New("vgpu.scheduler: avg_factor and frequency_hz apply to equal_share and fixed_share only")
+	}
+	if err := checkVgpuSchedulerParams(caps, s.AvgFactor, s.FrequencyHz); err != nil {
+		return fmt.Errorf("vgpu.scheduler.%w", err)
+	}
+	if len(s.Log) > nvml.SCHEDULER_SW_MAX_LOG_ENTRIES {
+		return fmt.Errorf("vgpu.scheduler.log: %d entries exceed the %d NVML reports", len(s.Log), nvml.SCHEDULER_SW_MAX_LOG_ENTRIES)
+	}
+	return nil
+}
+
+// validateVGPUSchedulerPolicy resolves the configured policy and checks the
+// capabilities offer it. An omitted policy is named in the error as the
+// best_effort it stands for.
+func validateVGPUSchedulerPolicy(caps nvml.VgpuSchedulerCapabilities, name string) (uint32, error) {
+	policy := vgpuSchedulerPolicyValue(name)
+	switch {
+	case policy == nvml.VGPU_SCHEDULER_POLICY_UNKNOWN:
+		return 0, fmt.Errorf("vgpu.scheduler.policy: %q is not one of best_effort, equal_share, fixed_share", name)
+	case supportsVgpuSchedulerPolicy(caps, policy):
+		return policy, nil
+	case name == "":
+		return 0, fmt.Errorf("vgpu.scheduler.policy: %q (the default) is not in capabilities.policies", vgpuSchedulerBestEffort)
+	default:
+		return 0, fmt.Errorf("vgpu.scheduler.policy: %q is not in capabilities.policies", name)
+	}
+}
+
+func validateVGPUSchedulerCapabilities(c *VGPUSchedulerCapabilitiesConfig) error {
+	if c == nil {
+		return nil
+	}
+	if len(c.Policies) > nvml.SUPPORTED_VGPU_SCHEDULER_POLICY_COUNT {
+		return fmt.Errorf("vgpu.scheduler.capabilities.policies: %d policies exceed the %d NVML reports",
+			len(c.Policies), nvml.SUPPORTED_VGPU_SCHEDULER_POLICY_COUNT)
+	}
+	for i, p := range c.Policies {
+		switch {
+		case p == "" || vgpuSchedulerPolicyValue(p) == nvml.VGPU_SCHEDULER_POLICY_UNKNOWN:
+			return fmt.Errorf("vgpu.scheduler.capabilities.policies[%d]: %q is not one of best_effort, equal_share, fixed_share", i, p)
+		case slices.Contains(c.Policies[:i], p):
+			return fmt.Errorf("vgpu.scheduler.capabilities.policies[%d]: %q is listed twice", i, p)
+		}
+	}
+	for _, r := range []struct {
+		name string
+		r    *VGPUSchedulerRange
+	}{{"timeslice_ns", c.TimesliceNs}, {"frequency_hz", c.FrequencyHz}, {"avg_factor", c.AvgFactor}} {
+		if err := validateVGPUSchedulerRange(r.r); err != nil {
+			return fmt.Errorf("vgpu.scheduler.capabilities.%s: %w", r.name, err)
+		}
+	}
+	return nil
+}
+
+func validateVGPUSchedulerRange(r *VGPUSchedulerRange) error {
+	if r != nil && (r.Min == 0 || r.Min > r.Max) {
+		return fmt.Errorf("%d..%d is not a range of positive values", r.Min, r.Max)
+	}
+	return nil
 }
 
 func validateVGPUTypes(types []VGPUTypeConfig) (map[string]VGPUTypeConfig, error) {
@@ -192,6 +275,9 @@ func validateVGPUGuest(v *VGPUConfig) error {
 	}
 	if len(v.Instances) > 0 {
 		return errors.New("vgpu.instances: only valid under mode host_vgpu")
+	}
+	if v.Scheduler != nil {
+		return errors.New("vgpu.scheduler: only valid under mode host_vgpu")
 	}
 	g := v.Guest
 	if g == nil {

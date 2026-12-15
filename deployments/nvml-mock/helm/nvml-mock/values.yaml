@@ -116,6 +116,8 @@ gpu:
     hostVgpuMode: sriov
     types: []
     instances: []
+    # -- Host only. vGPU scheduler state and capabilities in profile (snake_case) form; {} reports the driver defaults.
+    scheduler: {}
     guest: {}
 
   # Confidential Computing simulation for the whole node. Non-empty fields

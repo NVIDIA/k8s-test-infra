@@ -71,6 +71,32 @@ func TestValidateVGPU_AcceptsHostAndGuest(t *testing.T) {
 	require.NoError(t, validateYAMLConfig(decodeVGPUConfig(t, vgpuGuestYAML, nil)))
 }
 
+// A scheduler block in a profile loads as written.
+func TestValidateVGPU_AcceptsSchedulerFromYAML(t *testing.T) {
+	t.Parallel()
+	doc := vgpuHostYAML + `      scheduler:
+        policy: equal_share
+        avg_factor: 20
+        frequency_hz: 240
+        capabilities:
+          policies: [best_effort, equal_share]
+          frequency_hz: {min: 100, max: 500}
+        log:
+          - sw_runlist_id: 1
+            timestamp_ns: 1000
+            time_run_total_ns: 4166666
+            time_run_ns: 4166666
+            target_timeslice_ns: 4166666
+            cumulative_preemption_ns: 0
+`
+	yc := decodeVGPUConfig(t, doc, nil)
+	require.NoError(t, validateYAMLConfig(yc))
+	s := yc.DeviceDefaults.Virtualization.VGPU.Scheduler
+	require.Equal(t, "equal_share", s.Policy)
+	require.Equal(t, &VGPUSchedulerRange{Min: 100, Max: 500}, s.Capabilities.FrequencyHz)
+	require.Len(t, s.Log, 1)
+}
+
 // An instance entry with no count is one instance, and counts toward
 // max_instances as one.
 func TestValidateVGPU_OmittedCountIsOneInstance(t *testing.T) {
@@ -154,6 +180,42 @@ func TestValidateVGPU_RejectsInconsistentBlocks(t *testing.T) {
 		"instances on a guest": {vgpuGuestYAML, func(v *VirtualizationConfig) {
 			v.VGPU.Instances = []VGPUInstanceConfig{{Type: "x"}}
 		}, "device_defaults.virtualization.vgpu.instances: only valid under mode host_vgpu"},
+		"scheduler on a guest": {vgpuGuestYAML, func(v *VirtualizationConfig) {
+			v.VGPU.Scheduler = &VGPUSchedulerConfig{}
+		}, "device_defaults.virtualization.vgpu.scheduler: only valid under mode host_vgpu"},
+		"unknown scheduler policy": {vgpuHostYAML, func(v *VirtualizationConfig) {
+			v.VGPU.Scheduler = &VGPUSchedulerConfig{Policy: "round_robin"}
+		}, `device_defaults.virtualization.vgpu.scheduler.policy: "round_robin" is not one of best_effort, equal_share, fixed_share`},
+		"scheduler policy outside the capabilities": {vgpuHostYAML, func(v *VirtualizationConfig) {
+			v.VGPU.Scheduler = &VGPUSchedulerConfig{Policy: "fixed_share",
+				Capabilities: &VGPUSchedulerCapabilitiesConfig{Policies: []string{"best_effort"}}}
+		}, `device_defaults.virtualization.vgpu.scheduler.policy: "fixed_share" is not in capabilities.policies`},
+		"default scheduler policy outside the capabilities": {vgpuHostYAML, func(v *VirtualizationConfig) {
+			v.VGPU.Scheduler = &VGPUSchedulerConfig{
+				Capabilities: &VGPUSchedulerCapabilitiesConfig{Policies: []string{"equal_share"}}}
+		}, `device_defaults.virtualization.vgpu.scheduler.policy: "best_effort" (the default) is not in capabilities.policies`},
+		"best effort with ARR parameters": {vgpuHostYAML, func(v *VirtualizationConfig) {
+			v.VGPU.Scheduler = &VGPUSchedulerConfig{AvgFactor: 10}
+		}, "device_defaults.virtualization.vgpu.scheduler: avg_factor and frequency_hz apply to equal_share and fixed_share only"},
+		"avg factor out of range": {vgpuHostYAML, func(v *VirtualizationConfig) {
+			v.VGPU.Scheduler = &VGPUSchedulerConfig{Policy: "equal_share", AvgFactor: 61}
+		}, "device_defaults.virtualization.vgpu.scheduler.avg_factor: 61 is outside 1..60"},
+		"frequency out of the declared range": {vgpuHostYAML, func(v *VirtualizationConfig) {
+			v.VGPU.Scheduler = &VGPUSchedulerConfig{Policy: "equal_share", FrequencyHz: 600,
+				Capabilities: &VGPUSchedulerCapabilitiesConfig{FrequencyHz: &VGPUSchedulerRange{Min: 100, Max: 500}}}
+		}, "device_defaults.virtualization.vgpu.scheduler.frequency_hz: 600 is outside 100..500"},
+		"unknown capability policy": {vgpuHostYAML, func(v *VirtualizationConfig) {
+			v.VGPU.Scheduler = &VGPUSchedulerConfig{Capabilities: &VGPUSchedulerCapabilitiesConfig{Policies: []string{"best_effort", ""}}}
+		}, `device_defaults.virtualization.vgpu.scheduler.capabilities.policies[1]: "" is not one of best_effort, equal_share, fixed_share`},
+		"duplicate capability policy": {vgpuHostYAML, func(v *VirtualizationConfig) {
+			v.VGPU.Scheduler = &VGPUSchedulerConfig{Capabilities: &VGPUSchedulerCapabilitiesConfig{Policies: []string{"best_effort", "best_effort"}}}
+		}, `device_defaults.virtualization.vgpu.scheduler.capabilities.policies[1]: "best_effort" is listed twice`},
+		"inverted capability range": {vgpuHostYAML, func(v *VirtualizationConfig) {
+			v.VGPU.Scheduler = &VGPUSchedulerConfig{Capabilities: &VGPUSchedulerCapabilitiesConfig{AvgFactor: &VGPUSchedulerRange{Min: 10, Max: 5}}}
+		}, "device_defaults.virtualization.vgpu.scheduler.capabilities.avg_factor: 10..5 is not a range of positive values"},
+		"scheduler log too long": {vgpuHostYAML, func(v *VirtualizationConfig) {
+			v.VGPU.Scheduler = &VGPUSchedulerConfig{Log: make([]VGPUSchedulerLogEntryConfig, 201)}
+		}, "device_defaults.virtualization.vgpu.scheduler.log: 201 entries exceed the 200 NVML reports"},
 		"guest without version": {vgpuGuestYAML, func(v *VirtualizationConfig) { v.VGPU.Guest.HostDriverVersion = "" },
 			"device_defaults.virtualization.vgpu.guest.host_driver_version is required"},
 		"guest without branch": {vgpuGuestYAML, func(v *VirtualizationConfig) { v.VGPU.Guest.HostDriverBranch = "" },

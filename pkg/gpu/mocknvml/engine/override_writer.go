@@ -163,6 +163,17 @@ type OverrideWriter interface {
 	// this one last read the document.
 	SetVirtualizationMode(index int, mode string, base *DeviceConfig) error
 
+	// SetVgpuSchedulerState records the vGPU scheduler of a host GPU: the
+	// policy by its config name, and the averaging factor and frequency, zero
+	// for the driver default and otherwise clamped into the capabilities. The
+	// rest of the vGPU block is left alone.
+	//
+	// It refuses with the error DeviceConfig.VgpuSchedulerSettable returns
+	// for the document merged over base, judged under the write's lock:
+	// another process may have turned MIG on, started instances or narrowed
+	// the capabilities since this one last read the document.
+	SetVgpuSchedulerState(index int, policy string, avgFactor, frequencyHz uint32, base *DeviceConfig) error
+
 	// SetApplicationsClocksRestriction records whether only root may change
 	// the applications clocks.
 	SetApplicationsClocksRestriction(index int, restricted bool) error
@@ -238,9 +249,13 @@ func recordSetterWrite(op string, write func(OverrideWriter) error) nvml.Return 
 			debugLog("[NVML] %s -> INVALID_ARGUMENT: %v\n", op, err)
 			return nvml.ERROR_INVALID_ARGUMENT
 		}
-		if errors.Is(err, ErrMIGOnVGPUHost) {
+		if errors.Is(err, ErrMIGOnVGPUHost) || errors.Is(err, ErrNotVgpuHost) || errors.Is(err, ErrVgpuInstancesRunning) {
 			debugLog("[NVML] %s -> NOT_SUPPORTED: %v\n", op, err)
 			return nvml.ERROR_NOT_SUPPORTED
+		}
+		if errors.Is(err, ErrVgpuSchedulerUnsupported) {
+			debugLog("[NVML] %s -> INVALID_ARGUMENT: %v\n", op, err)
+			return nvml.ERROR_INVALID_ARGUMENT
 		}
 		warnLog("[NVML] %s -> NO_PERMISSION: %v\n", op, err)
 		return nvml.ERROR_NO_PERMISSION

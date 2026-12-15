@@ -23,7 +23,7 @@ package main
 */
 import "C"
 
-// 77 stub functions for unimplemented NVML functions.
+// 64 stub functions for unimplemented NVML functions.
 // These return NVML_ERROR_NOT_SUPPORTED (3).
 
 //export nvmlDeviceGetDriverModel
@@ -106,31 +106,6 @@ func nvmlDeviceGetVgpuProcessesUtilizationInfo(device C.nvmlDevice_t, vgpuProcUt
 	return stubReturn("nvmlDeviceGetVgpuProcessesUtilizationInfo")
 }
 
-//export nvmlDeviceGetVgpuSchedulerCapabilities
-func nvmlDeviceGetVgpuSchedulerCapabilities(device C.nvmlDevice_t, pCapabilities *C.nvmlVgpuSchedulerCapabilities_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetVgpuSchedulerCapabilities")
-}
-
-//export nvmlDeviceGetVgpuSchedulerLog
-func nvmlDeviceGetVgpuSchedulerLog(device C.nvmlDevice_t, pSchedulerLog *C.nvmlVgpuSchedulerLog_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetVgpuSchedulerLog")
-}
-
-//export nvmlDeviceGetVgpuSchedulerLog_v2
-func nvmlDeviceGetVgpuSchedulerLog_v2(device C.nvmlDevice_t, pSchedulerLogInfo *C.nvmlVgpuSchedulerLogInfo_v2_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetVgpuSchedulerLog_v2")
-}
-
-//export nvmlDeviceGetVgpuSchedulerState
-func nvmlDeviceGetVgpuSchedulerState(device C.nvmlDevice_t, pSchedulerState *C.nvmlVgpuSchedulerGetState_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetVgpuSchedulerState")
-}
-
-//export nvmlDeviceGetVgpuSchedulerState_v2
-func nvmlDeviceGetVgpuSchedulerState_v2(device C.nvmlDevice_t, pSchedulerStateInfo *C.nvmlVgpuSchedulerStateInfo_v2_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetVgpuSchedulerState_v2")
-}
-
 //export nvmlDeviceGetVgpuTypeCreatablePlacements
 func nvmlDeviceGetVgpuTypeCreatablePlacements(device C.nvmlDevice_t, vgpuTypeId C.nvmlVgpuTypeId_t, pPlacementList *C.nvmlVgpuPlacementList_t) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceGetVgpuTypeCreatablePlacements")
@@ -179,16 +154,6 @@ func nvmlDeviceSetVgpuCapabilities(device C.nvmlDevice_t, capability C.nvmlDevic
 //export nvmlDeviceSetVgpuHeterogeneousMode
 func nvmlDeviceSetVgpuHeterogeneousMode(device C.nvmlDevice_t, pHeterogeneousMode *C.nvmlVgpuHeterogeneousMode_t) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceSetVgpuHeterogeneousMode")
-}
-
-//export nvmlDeviceSetVgpuSchedulerState
-func nvmlDeviceSetVgpuSchedulerState(device C.nvmlDevice_t, pSchedulerState *C.nvmlVgpuSchedulerSetState_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceSetVgpuSchedulerState")
-}
-
-//export nvmlDeviceSetVgpuSchedulerState_v2
-func nvmlDeviceSetVgpuSchedulerState_v2(device C.nvmlDevice_t, pSchedulerState *C.nvmlVgpuSchedulerState_v2_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceSetVgpuSchedulerState_v2")
 }
 
 //export nvmlDeviceSetupNvlinkNvleEncryptionKey_v1
@@ -241,26 +206,6 @@ func nvmlGpuInstanceGetVgpuHeterogeneousMode(gpuInstance C.nvmlGpuInstance_t, pH
 	return stubReturn("nvmlGpuInstanceGetVgpuHeterogeneousMode")
 }
 
-//export nvmlGpuInstanceGetVgpuSchedulerLog
-func nvmlGpuInstanceGetVgpuSchedulerLog(gpuInstance C.nvmlGpuInstance_t, pSchedulerLogInfo *C.nvmlVgpuSchedulerLogInfo_t) C.nvmlReturn_t {
-	return stubReturn("nvmlGpuInstanceGetVgpuSchedulerLog")
-}
-
-//export nvmlGpuInstanceGetVgpuSchedulerLog_v2
-func nvmlGpuInstanceGetVgpuSchedulerLog_v2(gpuInstance C.nvmlGpuInstance_t, pSchedulerLogInfo *C.nvmlVgpuSchedulerLogInfo_v2_t) C.nvmlReturn_t {
-	return stubReturn("nvmlGpuInstanceGetVgpuSchedulerLog_v2")
-}
-
-//export nvmlGpuInstanceGetVgpuSchedulerState
-func nvmlGpuInstanceGetVgpuSchedulerState(gpuInstance C.nvmlGpuInstance_t, pSchedulerStateInfo *C.nvmlVgpuSchedulerStateInfo_t) C.nvmlReturn_t {
-	return stubReturn("nvmlGpuInstanceGetVgpuSchedulerState")
-}
-
-//export nvmlGpuInstanceGetVgpuSchedulerState_v2
-func nvmlGpuInstanceGetVgpuSchedulerState_v2(gpuInstance C.nvmlGpuInstance_t, pSchedulerStateInfo *C.nvmlVgpuSchedulerStateInfo_v2_t) C.nvmlReturn_t {
-	return stubReturn("nvmlGpuInstanceGetVgpuSchedulerState_v2")
-}
-
 //export nvmlGpuInstanceGetVgpuTypeCreatablePlacements
 func nvmlGpuInstanceGetVgpuTypeCreatablePlacements(gpuInstance C.nvmlGpuInstance_t, pCreatablePlacementInfo *C.nvmlVgpuCreatablePlacementInfo_t) C.nvmlReturn_t {
 	return stubReturn("nvmlGpuInstanceGetVgpuTypeCreatablePlacements")
@@ -269,16 +214,6 @@ func nvmlGpuInstanceGetVgpuTypeCreatablePlacements(gpuInstance C.nvmlGpuInstance
 //export nvmlGpuInstanceSetVgpuHeterogeneousMode
 func nvmlGpuInstanceSetVgpuHeterogeneousMode(gpuInstance C.nvmlGpuInstance_t, pHeterogeneousMode *C.nvmlVgpuHeterogeneousMode_t) C.nvmlReturn_t {
 	return stubReturn("nvmlGpuInstanceSetVgpuHeterogeneousMode")
-}
-
-//export nvmlGpuInstanceSetVgpuSchedulerState
-func nvmlGpuInstanceSetVgpuSchedulerState(gpuInstance C.nvmlGpuInstance_t, pScheduler *C.nvmlVgpuSchedulerState_t) C.nvmlReturn_t {
-	return stubReturn("nvmlGpuInstanceSetVgpuSchedulerState")
-}
-
-//export nvmlGpuInstanceSetVgpuSchedulerState_v2
-func nvmlGpuInstanceSetVgpuSchedulerState_v2(gpuInstance C.nvmlGpuInstance_t, pSchedulerState *C.nvmlVgpuSchedulerState_v2_t) C.nvmlReturn_t {
-	return stubReturn("nvmlGpuInstanceSetVgpuSchedulerState_v2")
 }
 
 //export nvmlSetVgpuVersion

@@ -293,6 +293,33 @@ func SetVirtualizationMode(path string, index int, mode string, base *engine.Dev
 	})
 }
 
+// SetVgpuSchedulerState persists the vGPU scheduler
+// nvmlDeviceSetVgpuSchedulerState set, its parameters clamped into the
+// capabilities. It refuses, under the lock, a GPU that the document has since
+// made a non-host, put in MIG mode, started instances on or whose
+// capabilities it has narrowed to exclude the policy; the errors are
+// DeviceConfig.VgpuSchedulerSettable's.
+func SetVgpuSchedulerState(path string, index int, policy string, avgFactor, frequencyHz uint32, base *engine.DeviceConfig) error {
+	return mutateDevice(path, func(d *Doc) error {
+		dev, err := d.resolveDevice(index, base)
+		if err != nil {
+			return err
+		}
+		avgFactor, frequencyHz, err = dev.VgpuSchedulerSettable(policy, avgFactor, frequencyHz)
+		if err != nil {
+			return err
+		}
+		d.SetFields(Target{Index: index}, map[string]any{
+			"virtualization": map[string]any{"vgpu": map[string]any{"scheduler": map[string]any{
+				"policy":       policy,
+				"avg_factor":   avgFactor,
+				"frequency_hz": frequencyHz,
+			}}},
+		})
+		return nil
+	})
+}
+
 // resolveDevice is the config the engine will run device index on, merging
 // the document over base, the device's profile config, the way the engine
 // does. A writer judging its write against the device's state reads it here,

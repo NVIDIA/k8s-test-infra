@@ -351,6 +351,26 @@ func (w *fileOverrideWriter) SetVirtualizationMode(index int, mode string, base 
 	return w.patch(index, map[string]any{"virtualization": map[string]any{"mode": mode}})
 }
 
+// Mirrors mockctl.SetVgpuSchedulerState, judging the write from the document
+// merged over the profile.
+func (w *fileOverrideWriter) SetVgpuSchedulerState(index int, policy string, avgFactor, frequencyHz uint32, base *DeviceConfig) error {
+	doc, err := w.load()
+	if err != nil {
+		return err
+	}
+	dev, err := MergeDeviceConfig(base, doc.DeviceConfigOverride(index))
+	if err != nil {
+		return err
+	}
+	avgFactor, frequencyHz, err = dev.VgpuSchedulerSettable(policy, avgFactor, frequencyHz)
+	if err != nil {
+		return err
+	}
+	return w.patch(index, map[string]any{"virtualization": map[string]any{"vgpu": map[string]any{"scheduler": map[string]any{
+		"policy": policy, "avg_factor": avgFactor, "frequency_hz": frequencyHz,
+	}}}})
+}
+
 func (w *fileOverrideWriter) SetApplicationsClocksRestriction(index int, restricted bool) error {
 	state := apiUnrestricted
 	if restricted {

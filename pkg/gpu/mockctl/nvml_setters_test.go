@@ -785,3 +785,89 @@ func TestSetCoCoGpusReady_Revokes(t *testing.T) {
 		require.NotContains(t, doc.All, "coco_gpus_revoked")
 	})
 }
+
+// idleVgpuHost is a vGPU host with no instances, whose scheduler can change.
+func idleVgpuHost() *engine.DeviceConfig {
+	base := vgpuCapableBase()
+	base.Virtualization.Mode = engine.VirtualizationModeHostVGPU
+	base.Virtualization.VGPU.Scheduler = &engine.VGPUSchedulerConfig{
+		Capabilities: &engine.VGPUSchedulerCapabilitiesConfig{Policies: []string{"best_effort", "equal_share"}},
+	}
+	return base
+}
+
+func TestSetVgpuSchedulerState(t *testing.T) {
+	t.Parallel()
+
+	t.Run("records the state over the profile", func(t *testing.T) {
+		t.Parallel()
+		path := overridePath(t)
+		base := idleVgpuHost()
+		require.NoError(t, SetVgpuSchedulerState(path, 0, "equal_share", 10, 200, base))
+
+		doc, err := Load(path)
+		require.NoError(t, err)
+		cfg, err := engine.MergeDeviceConfig(base, doc.Devices["0"])
+		require.NoError(t, err)
+		require.Equal(t, &engine.VGPUSchedulerConfig{
+			Policy: "equal_share", AvgFactor: 10, FrequencyHz: 200,
+			Capabilities: base.Virtualization.VGPU.Scheduler.Capabilities,
+		}, cfg.Virtualization.VGPU.Scheduler, "the profile's capabilities survive the write")
+		require.Len(t, cfg.Virtualization.VGPU.Types, 1)
+	})
+
+	t.Run("refused while instances run", func(t *testing.T) {
+		t.Parallel()
+		path := overridePath(t)
+		base := idleVgpuHost()
+		base.Virtualization.VGPU.Instances = []engine.VGPUInstanceConfig{{Type: "NVIDIA A100-4C"}}
+		require.ErrorIs(t, SetVgpuSchedulerState(path, 0, "equal_share", 0, 0, base), engine.ErrVgpuInstancesRunning)
+		requireNoDocument(t, path)
+	})
+
+	t.Run("refused when MIG is on", func(t *testing.T) {
+		t.Parallel()
+		path := overridePath(t)
+		base := idleVgpuHost()
+		base.MIG = &engine.MIGConfig{ModeCurrent: "enabled"}
+		require.ErrorIs(t, SetVgpuSchedulerState(path, 0, "equal_share", 0, 0, base), engine.ErrMIGOnVGPUHost)
+		requireNoDocument(t, path)
+	})
+
+	t.Run("refused outside the capabilities", func(t *testing.T) {
+		t.Parallel()
+		path := overridePath(t)
+		base := idleVgpuHost()
+		require.ErrorIs(t, SetVgpuSchedulerState(path, 0, "fixed_share", 0, 0, base), engine.ErrVgpuSchedulerUnsupported)
+		requireNoDocument(t, path)
+	})
+
+	t.Run("clamps the parameters into the capabilities", func(t *testing.T) {
+		t.Parallel()
+		path := overridePath(t)
+		base := idleVgpuHost()
+		require.NoError(t, SetVgpuSchedulerState(path, 0, "equal_share", 61, 2000, base))
+
+		doc, err := Load(path)
+		require.NoError(t, err)
+		cfg, err := engine.MergeDeviceConfig(base, doc.Devices["0"])
+		require.NoError(t, err)
+		require.Equal(t, uint32(60), cfg.Virtualization.VGPU.Scheduler.AvgFactor)
+		require.Equal(t, uint32(960), cfg.Virtualization.VGPU.Scheduler.FrequencyHz)
+	})
+
+	t.Run("refused off a host", func(t *testing.T) {
+		t.Parallel()
+		path := overridePath(t)
+		require.ErrorIs(t, SetVgpuSchedulerState(path, 0, "equal_share", 0, 0, vgpuCapableBase()), engine.ErrNotVgpuHost)
+		requireNoDocument(t, path)
+	})
+}
+
+// requireNoDocument checks that a refused write recorded nothing.
+func requireNoDocument(t *testing.T, path string) {
+	t.Helper()
+	doc, err := Load(path)
+	require.NoError(t, err)
+	require.NotContains(t, doc.Devices, "0")
+}

@@ -892,6 +892,41 @@ tests:
           path: data["config.yaml"]
           pattern: "host_driver_branch"
 
+  - it: should pass a vGPU host's scheduler through
+    set:
+      gpu:
+        profile: a100
+        vgpu:
+          mode: host
+          types:
+            - id: 474
+              name: "NVIDIA A100-4C"
+              framebuffer_mib: 4096
+              max_instances: 10
+          scheduler:
+            policy: equal_share
+            frequency_hz: 960
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: "(?m)^ +scheduler:\\n +frequency_hz: 960\\n +policy: equal_share"
+
+  - it: should leave the scheduler out of a vGPU host that declares none
+    set:
+      gpu:
+        profile: a100
+        vgpu:
+          mode: host
+          types:
+            - id: 474
+              name: "NVIDIA A100-4C"
+              framebuffer_mib: 4096
+              max_instances: 10
+    asserts:
+      - notMatchRegex:
+          path: data["config.yaml"]
+          pattern: "scheduler:"
+
   - it: should make every GPU a vGPU guest with the declared host driver
     set:
       gpu:

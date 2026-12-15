@@ -178,6 +178,10 @@
                 }
               }
             },
+            "scheduler": {
+              "type": "object",
+              "description": "Host only. vGPU scheduler in profile (snake_case) form: policy, avg_factor, frequency_hz, capabilities {policies, timeslice_ns, frequency_hz, avg_factor} and log. Empty reports the driver defaults."
+            },
             "guest": {
               "type": "object",
               "description": "Guest only. host_driver_version and host_driver_branch (each at most 10 bytes), and an optional license {product, state, expiry}."
