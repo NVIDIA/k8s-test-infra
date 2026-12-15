@@ -87,6 +87,8 @@ type Config struct {
 	// daemons whose charts can't add it. HostSysLabel set to "false" still
 	// keeps a pod out.
 	HostSysPodSelectors []labels.Selector
+	// PCIDiscoveryPodSelectors select the container's own sysfs independently of NICs.
+	PCIDiscoveryPodSelectors []labels.Selector
 	// NodeSysfsPath is the node's /sys as this plugin sees it, through a
 	// hostPath volume of only its devices/virtual/net: its own /sys shows its
 	// pod's network namespace. The plugin checks there that a simulated

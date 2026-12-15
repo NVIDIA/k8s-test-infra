@@ -14,24 +14,28 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
+	"github.com/NVIDIA/k8s-test-infra/internal/health"
 	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
 	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
 )
 
 // FinishStage runs after pcibus renders the tree and before the staging gate
-// opens. The GPU plugin reads topology at startup, so waiting until Apply can
-// leave it without attributes for the lifetime of the container.
+// opens. Consumers can read topology just once at startup. Waiting until
+// Apply could leave them without attributes until the next restart.
 func (s *Simulator) FinishStage(state *agent.State) {
 	s.work.Lock()
 	defer s.work.Unlock()
-	s.pciWanted = s.opts.StagingLockPath != "" && state.HasPCITopology()
+	s.pciWanted = s.opts.PCIDiscovery && state.HasPCITopology()
 	s.pciReady = false
-	// The previous network view may describe a different profile. Never
-	// advertise it over freshly staged roots, even on a NIC to GPU transition.
-	for _, marker := range []string{syslayer.PCIReadyPath(s.host.Root), syslayer.ReadyPath(s.host.Root)} {
-		withdrawMarker(marker)
-	}
-	if s.pciWanted {
+	// Node daemons bypass the staging gate. Leave their network marker
+	// available across reconciles until Apply withdraws the network view.
+	withdrawMarker(syslayer.PCIReadyPath(s.host.Root))
+	switch {
+	case !s.opts.PCIDiscovery:
+		s.opts.Board.Set("pci-discovery", health.Probe{OK: true, Reason: "off: no PCI discovery selectors"})
+	case !s.pciWanted:
+		s.opts.Board.Set("pci-discovery", health.Probe{OK: true, Reason: "off: no PCI topology"})
+	default:
 		s.preparePCI()
 	}
 }
@@ -47,8 +51,14 @@ func withdrawMarker(marker string) {
 func (s *Simulator) preparePCI() {
 	layer := syslayer.Dir(s.host.Root)
 	if err := s.stagePCI(layer); err != nil {
-		zap.L().Warn("DRA GPU plugin will keep its original sysfs", zap.Error(err))
+		s.pciFailure(err)
 	}
+}
+
+func (s *Simulator) pciFailure(err error) {
+	withdrawMarker(syslayer.PCIReadyPath(s.host.Root))
+	s.opts.Board.Set("pci-discovery", health.Probe{Reason: err.Error()})
+	zap.L().Warn("selected containers keep their original sysfs", zap.Error(err))
 }
 
 func (s *Simulator) stagePCI(layer string) error {
@@ -66,16 +76,11 @@ func (s *Simulator) stagePCI(layer string) error {
 }
 
 // renderPCI updates the shared roots before their links. Network consumers
-// can tolerate a missing lookup link until a retry, but DRA needs both.
+// can tolerate a missing lookup link until a retry, but PCI discovery needs both.
 func (s *Simulator) renderPCI(layer string) (complete bool, err error) {
 	if s.pciReady {
 		return true, nil
 	}
-	defer func() {
-		if err != nil && s.pciWanted {
-			withdrawMarker(syslayer.PCIReadyPath(s.host.Root))
-		}
-	}()
 	if err := syncTree(s.host.RootPath(pcisysfs.SysDevicesRelPath), filepath.Join(layer, syslayer.DevicesRelPath), isRootComplex); err != nil {
 		return false, fmt.Errorf("copy the root complexes: %w", err)
 	}
@@ -87,6 +92,7 @@ func (s *Simulator) renderPCI(layer string) (complete bool, err error) {
 			return true, err
 		}
 		s.pciReady = true
+		s.opts.Board.Set("pci-discovery", health.OK())
 	}
 	return true, nil
 }

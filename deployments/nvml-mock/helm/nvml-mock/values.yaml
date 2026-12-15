@@ -341,8 +341,8 @@ allocationWatcher:
 
 nri:
   # -- Enable node-wide container injection through the NRI plugin.
-  # Inject the mock into containers that hold a GPU allocation or opt in by
-  # annotation. Needs containerd NRI enabled on the node, which
+  # Serve GPU allocations, annotated workloads and selected sysfs consumers.
+  # Needs containerd NRI enabled on the node, which
   # nodeAgent.containerRuntime turns on. Without it, containerd 2.x enables NRI
   # by default and 1.7 does not: set false where it is off, or the node pod
   # stays NotReady.
@@ -421,14 +421,21 @@ nri:
   imexChannelAnnotation: nvml-mock.nvidia.com/imex-channels
   # -- Namespaces excluded from NRI injection.
   excludedNamespaces: []
-  # Node daemons that read the node through a hostPath /sys and opt in get the
-  # simulated node. See docs/components/nri-plugin.md#node-daemons-that-read-the-node.
+  # The two selector lists are independent. The first targets node daemons
+  # with a hostPath /sys. PCI discovery targets a container's own /sys.
   hostSys:
     # -- Kubernetes label selectors (matchLabels, matchExpressions) for pods
     # selected as if they carried `nvml-mock.nvidia.com/host-sys: "true"`, for
     # charts that cannot add it. The label set to "false" still keeps a pod out.
     # Empty selects none. Example: `[{matchLabels: {app.kubernetes.io/name: node-inventory}}]`.
     podSelectors: []
+    pciDiscovery:
+      # -- Kubernetes label selectors (matchLabels, matchExpressions) for pods
+      # that need host and simulated PCI devices in their own `/sys`. No hostPath
+      # or network simulation is required. With NRI enabled, a nonempty list can
+      # remap conflicting PCI domains node-wide before any pod matches.
+      # Empty disables discovery. Example: `[{matchLabels: {app: inventory}}]`.
+      podSelectors: []
   # -- NRI plugin resource requests; limits are unset by default.
   # Requests only: the plugin runs on every node by default, and no limit is set
   # until its usage under load has been measured.

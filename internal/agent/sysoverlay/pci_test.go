@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
+	"github.com/NVIDIA/k8s-test-infra/internal/health"
 	"github.com/NVIDIA/k8s-test-infra/internal/staginggate"
 	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
 )
@@ -20,6 +21,7 @@ import (
 func TestPCIOutlivesNetworkWithdrawal(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	f.discovery = true
 	f.lock = filepath.Join(t.TempDir(), staginggate.FileName)
 	sim := f.simulator(true)
 	state := nicNode()
@@ -38,13 +40,18 @@ func TestPCIOutlivesNetworkWithdrawal(t *testing.T) {
 	require.Equal(t, before, inode(t, vendor))
 	require.FileExists(t, f.layer("class/net/enp3s0f0np0/address"))
 
+	require.NoError(t, sim.Stage(t.Context(), state))
+	sim.FinishStage(state)
+	require.NoError(t, syslayer.CheckReady(f.host.Root, thisBoot), "node daemons may start before Apply")
+	require.NoError(t, sim.Apply(t.Context(), state))
+
 	state.NetworkSurfaces = false
 	require.NoError(t, os.RemoveAll(f.host.RootPath("sys/devices", nicRC)))
 	require.NoError(t, os.Remove(f.host.RootPath("sys/bus/pci/devices", nicBDF)))
 	require.NoError(t, sim.Stage(t.Context(), state))
 	sim.FinishStage(state)
-	require.NoFileExists(t, network)
 	require.NoError(t, sim.Apply(t.Context(), state))
+	require.NoFileExists(t, network)
 	require.NoError(t, syslayer.CheckMarker(pci, thisBoot))
 	require.Equal(t, before, inode(t, vendor))
 	require.NoDirExists(t, f.layer("devices/"+nicRC))
@@ -69,6 +76,7 @@ func TestPCIOutlivesNetworkWithdrawal(t *testing.T) {
 func TestPCIProbeRetriesWithNetworkGateOff(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	f.discovery = true
 	f.lock = filepath.Join(t.TempDir(), staginggate.FileName)
 	lock, err := staginggate.Exclusive(t.Context(), f.lock)
 	require.NoError(t, err)
@@ -79,8 +87,25 @@ func TestPCIProbeRetriesWithNetworkGateOff(t *testing.T) {
 	require.NoError(t, sim.Apply(t.Context(), state))
 	pci := syslayer.PCIReadyPath(f.host.Root)
 	require.NoFileExists(t, pci)
+	require.Contains(t, discoveryProbe(sim).Reason, "overlay unavailable")
 	f.setRefuse(nil)
 	require.NoError(t, lock.Close())
-	require.Eventually(t, func() bool { return syslayer.CheckMarker(pci, thisBoot) == nil }, 5*time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { return syslayer.CheckMarker(pci, thisBoot) == nil && discoveryProbe(sim).OK }, 5*time.Second, time.Millisecond)
 	require.NoFileExists(t, syslayer.ReadyPath(f.host.Root))
+}
+
+func discoveryProbe(sim *Simulator) health.Probe {
+	var probe health.Probe
+	sim.opts.Board.Merge(&probe)
+	return probe.Components["pci-discovery"]
+}
+
+func TestNRIAloneDoesNotPreparePCIDiscovery(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.lock = filepath.Join(t.TempDir(), staginggate.FileName)
+	sim := f.simulator(false)
+	sim.FinishStage(&agent.State{Devices: []agent.DeviceSpec{{PCIBusID: gpuBDF}}})
+	require.Zero(t, f.probed)
+	require.NoFileExists(t, syslayer.PCIReadyPath(f.host.Root))
 }

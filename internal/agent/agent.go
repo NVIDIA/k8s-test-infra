@@ -312,7 +312,7 @@ func (a *Agent) reconcile(ctx context.Context, state *State) error {
 	// Open the gate only after the lock is released, so NRI can always take its
 	// shared side once /stagedz passes. Apply publishes nothing NRI needs: the
 	// cri simulator withdraws NRI's CDI spec during Stage, and NRI falls back to
-	// raw device nodes until Apply republishes it. The GPU plugin's PCI view
+	// raw device nodes until Apply republishes it. The PCI discovery view
 	// is staged already. Node daemons wait for the separate network marker
 	// before receiving any network mounts. A failed Apply is not retried
 	// until the state changes, so it must not keep the gate shut.

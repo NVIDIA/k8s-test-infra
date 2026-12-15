@@ -31,7 +31,7 @@
 // an entry is removed only when the rendered tree no longer has it, or, for a
 // port's device link, when the port is no longer live.
 //
-// FinishStage copies the PCI tree for the GPU plugin under the staging lock.
+// FinishStage copies the PCI tree for selected pods under the staging lock.
 // Apply adds the network surfaces only on nodes with NIC slots and the
 // NodeNetworkSurfaces gate on. Each has its own current-boot marker.
 package sysoverlay
@@ -75,6 +75,8 @@ const (
 // Options are the node agent's settings for the simulator; the probe is an
 // option so tests can stand in for a kernel that refuses the overlay.
 type Options struct {
+	// PCIDiscovery prepares the PCI view before NRI admits selected pods.
+	PCIDiscovery bool
 	// Enabled is the NodeNetworkSurfaces gate.
 	Enabled bool
 	// Events records on the node agent's pod; nil records nothing.
@@ -424,6 +426,9 @@ func (s *Simulator) retryPending() bool {
 func (s *Simulator) render(layer string) (complete bool, err error) {
 	rendered := func(rel string) string { return filepath.Join(s.host.Root, rel) }
 	complete, err = s.renderPCI(layer)
+	if err != nil && s.pciWanted {
+		s.pciFailure(err)
+	}
 	if !complete {
 		return false, err
 	}
@@ -787,7 +792,7 @@ func (s *Simulator) deviceLink(function string) (string, error) {
 }
 
 // withdraw removes the network marker and network entries. Keep PCI roots
-// and links in place while the GPU plugin uses them as lower layers.
+// and links in place while selected containers use them as lower layers.
 func (s *Simulator) withdraw(reason string) {
 	if s.setOff(reason) {
 		zap.L().Info("not serving the merged /sys to node daemons", zap.String("reason", reason))

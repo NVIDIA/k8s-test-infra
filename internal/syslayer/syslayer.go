@@ -3,7 +3,7 @@
 
 // Package syslayer is the layout of Mokka's sysfs layer: the directory the
 // node agent keeps and the NRI plugin stacks over a selected container's
-// hostPath /sys or the DRA GPU plugin’s own /sys.
+// hostPath /sys or its own /sys.
 //
 // The layer only adds entries to the node's sysfs; nothing of the node's is
 // copied into it. A simulated RDMA device named like one of the node's own
@@ -108,7 +108,7 @@ var RDMAClasses = []string{ClassInfinibandRelPath, ClassInfinibandVerbsRelPath, 
 // the terminating NUL.
 const maxPortName = 15
 
-// PCIReadyPath marks complete PCI lookup links and roots for the GPU plugin.
+// PCIReadyPath marks complete PCI lookup links and roots for PCI discovery.
 // The network marker may exist even when a link still needs a retry.
 func PCIReadyPath(root string) string { return filepath.Join(Dir(root), "pci-ready") }
 

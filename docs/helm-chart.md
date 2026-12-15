@@ -51,17 +51,14 @@ Deploys a DaemonSet that creates on every node:
 Consumers (DRA driver, device plugin) point at `/var/lib/nvml-mock/driver`
 as the NVIDIA driver root and discover GPUs through standard NVML APIs.
 
-By default (`nri.enabled=true`), the chart adds
-`nvml-mock-nri` to the node DaemonSet. This node-local containerd
-NRI plugin mounts the host overlay into newly created containers at
-`/opt/nvml-mock` and injects the mock environment at runtime, so a pod needs no
-Mokka-specific pod spec changes. It injects only containers that hold a GPU allocation from the
-device plugin or the NVIDIA DRA driver, or whose pod carries the
-`nvml-mock.nvidia.com/devices`, `nvml-mock.nvidia.com/infiniband` or
-`nvml-mock.nvidia.com/imex-channels` annotation set to `"true"`. A pod that
-requested no GPU and carries none of them is left untouched and sees no GPUs, as
-on a real GPU node. See
-[Which containers are injected](components/nri-plugin.md#which-containers-are-injected)
+By default (`nri.enabled=true`), the chart adds the `nvml-mock-nri` plugin
+to the node DaemonSet. It delivers the mock driver to containers with GPU
+allocations and supports annotations for additional devices. Two independent
+selector lists control sysfs visibility. `nri.hostSys.podSelectors` selects
+node daemons that mount the host's `/sys`. The
+[PCI discovery rule](components/nri-plugin.md#pci-discovery) selects pods
+whose containers read their own `/sys`. Both lists default to empty.
+See [Which containers are injected](components/nri-plugin.md#which-containers-are-injected)
 for the full rules. [Set up NRI injection](guides/nri-injection.md) covers how
 to verify the plugin and how to turn it off with `nri.enabled=false`.
 
@@ -529,7 +526,11 @@ Reaching the tree through `MOCK_PCI_ROOT` requires the `libmockfs.so`
 node's real `/sys`, where the mock GPUs do not exist. GPU Feature Discovery and
 the NVIDIA DRA driver are both Go.
 
-So the `nvidia.com/gpu` CDI spec the node daemon writes bind-mounts the tree
+For consumers that read their own `/sys`, [PCI discovery](components/nri-plugin.md#pci-discovery)
+merges host and simulated PCI devices without a GPU allocation. The following
+mounts and trade-offs apply to the separate `nvidia.com/gpu` CDI spec.
+
+The node daemon writes a CDI spec that bind-mounts the tree
 read-only at the kernel paths:
 
 | Host | Container |
@@ -926,7 +927,7 @@ namespace, on the pod IP where the kubelet reaches it.
 | `infiniband.ping.port` | `18515` | TCP port for fabric relay between nvml-mock pods (`mock-ib` / `ibping` always enabled) |
 | `infiniband.ping.networkPolicy.enabled` | `true` | Restrict inbound access to the fabric port to peer nvml-mock pods. Rendered only at the `full` tier. No-op on CNIs that don't enforce NetworkPolicy |
 | `infiniband.ping.networkPolicy.peerNamespaces` | `[]` | Namespaces besides the release's whose nvml-mock pods may reach the fabric port |
-| `nri.enabled` | `true` | Run the `nvml-mock-nri` containerd NRI plugin in the node DaemonSet. In non-excluded namespaces it injects containers that hold a GPU allocation or whose pod opts in by annotation; see [Set up NRI injection](guides/nri-injection.md). Set `false` where containerd has NRI disabled. Always install into a dedicated namespace (`-n mokka`) to avoid excluding `default` |
+| `nri.enabled` | `true` | Run the `nvml-mock-nri` containerd NRI plugin in the node DaemonSet. See [which containers are injected](components/nri-plugin.md#which-containers-are-injected). Set `false` where containerd has NRI disabled. Always install into a dedicated namespace (`-n mokka`) to avoid excluding `default` |
 | `nri.nativeSidecar` | `true` | On Kubernetes 1.29+, use the ordered `SidecarContainers` layout. Set to `false` when that feature gate is explicitly disabled; the chart falls back to unordered regular containers |
 | `nri.socketPath` | `/var/run/nri/nri.sock` | NRI socket on the host. Its directory is hostPath-mounted into the plugin |
 | `nri.pluginName` / `nri.pluginIndex` | `nvml-mock` / `"10"` | NRI registration identity. The index orders this plugin against others |
@@ -938,6 +939,7 @@ namespace, on the pod IP where the kubelet reaches it.
 | `nri.imexChannelAnnotation` | `nvml-mock.nvidia.com/imex-channels` | Pod annotation; value `true` gives the pod the mock `/dev/nvidia-caps-imex-channels/channel0` node the node agent stages on multi-node NVLink profiles (none on other profiles), and nothing else. Same trust boundary as `nri.deviceAnnotation` |
 | `nri.infinibandAnnotation` | `nvml-mock.nvidia.com/infiniband` | Pod annotation; value `true` gives the pod the overlay with the mock InfiniBand tools active (`MOCK_IB=full`). Without mock GPUs unless the pod also selects them. Same trust boundary as `nri.deviceAnnotation` |
 | `nri.excludedNamespaces` | `[]` | Extra namespaces to skip. The release namespace and `kube-system` are always excluded |
+| `nri.hostSys.pciDiscovery.podSelectors` | `[]` | Select pods for [PCI discovery](components/nri-plugin.md#pci-discovery) in their own `/sys`, independent of networking. With NRI enabled, a nonempty list enables node-wide [PCI domain remapping](components/node-daemon.md#pci-domains-the-host-already-uses) even before a pod matches. |
 | `nri.hostSys.podSelectors` | `[]` | Kubernetes label selectors for node daemons whose charts can't add the `nvml-mock.nvidia.com/host-sys` label: a pod that mounts the node's `/sys` and matches one gets the simulated node there. See [Node daemons that read the node](components/nri-plugin.md#node-daemons-that-read-the-node) |
 | `nri.healthPort` | `8080` | Port serving `/healthz` and `/readyz`. Bound only in the pod's network namespace — this DaemonSet does not use `hostNetwork`, so nothing is exposed on the node |
 | `nri.readinessProbe` | `/readyz`, `periodSeconds: 10`, `failureThreshold: 2` | Detects that the node has stopped injecting. Set to `null` to drop. See [NRI plugin failure modes](#nri-plugin-failure-modes) |
@@ -966,25 +968,13 @@ namespaced label. With no NFD on the cluster the file is inert and the label
 does not exist — which is the honest state, and is what the e2e in
 `tests/e2e/go/scenario_nfd_test.go` asserts.
 
-NFD's *PCI* source still cannot see mock GPUs as deployed: it reads a
-host-prefixed sysfs path fixed at link time (`/host-sys/bus/pci/devices`, from
-`HOSTMOUNT_PREFIX`), while nvml-mock's rendered PCI tree lives under
-`/var/lib/nvml-mock/sys` and is reachable at the canonical `/sys` path only
-through an `LD_PRELOAD` sysfs shim — and `nfd-worker` ships statically linked,
-so `LD_PRELOAD` is inert in it. Either fact alone is enough; both hold (verified
-against NFD v0.19.0, the version pinned in `go.mod`).
-
-That is a limit of how NFD is deployed, not of the rendered tree. Pointed at
-`/var/lib/nvml-mock/sys`, NFD v0.19.0 enumerates every mock GPU and — with the
-`sources.pci.deviceLabelFields: [vendor]` that GPU Operator configures — derives
-exactly `pci-10de.present` on its own. The rendered devices already carry all
-five attributes its PCI source treats as mandatory. Only visibility is missing,
-and nothing nvml-mock can do supplies it without editing a third party's
-DaemonSet, which is why the local source is the route the chart uses. The
-exception is a selected node daemon on a profile with NIC slots: an NFD worker
-that carries the `nvml-mock.nvidia.com/host-sys` label, or matches
-`nri.hostSys.podSelectors` by the labels its chart already sets, gets the
-simulated functions in the `bus/pci/devices` it mounts; see [the merged `/sys`](components/nri-plugin.md#the-merged-sys).
+NFD's PCI source reads `/host-sys/bus/pci/devices` through a hostPath
+mount. NFD v0.19.0 fixes this prefix at link time and ships a static worker
+binary, so the `LD_PRELOAD` shim cannot redirect those reads. The [PCI discovery rule](components/nri-plugin.md#pci-discovery)
+affects the container's own `/sys`, so it does not change what NFD reads
+at `/host-sys`. On profiles with NIC slots and `NodeNetworkSurfaces` enabled,
+use the [node daemon rule](components/nri-plugin.md#node-daemons-that-read-the-node)
+to merge the simulated functions into NFD's hostPath mount.
 
 Writing a feature file rather than the label is why the DaemonSet needs no
 cluster RBAC: the only API call in the pod is the node agent recording Events
@@ -1383,7 +1373,7 @@ discovery and monitoring. Some host-level subsystems are not mocked:
 | `/sys/bus/pci/devices/{busID}` sysfs entries **in a container the mock does not serve** | Any Go consumer | Go's `os` package issues raw syscalls that the `LD_PRELOAD` shim cannot intercept. The container needs the tree mounted at the kernel paths — see [PCI sysfs in containers](#pci-sysfs-in-containers) and [PCIe Root Complex](#pcie-root-complex-dra-driver) |
 | The host's other device classes and PCI drivers **in a container using the GPU CDI sysfs mounts** | Anything reading `/sys/devices` or `/sys/bus/pci/drivers` | `/sys/devices` is replaced wholesale, so CPU topology and the container's namespaced sysfs are not visible there. On a node with NIC slots and the `NodeNetworkSurfaces` gate on, `/sys/bus/pci/drivers` is replaced too, so the host's driver bindings aren't visible. Tracked in [#689](https://github.com/NVIDIA/k8s-test-infra/issues/689) |
 | `/sys/bus/pci/devices/{busID}/numa_node` **in a container the mock does not serve** | Device plugin | NUMA-aware topology hints unavailable there; scheduling works but NUMA affinity not enforced. A served device plugin does get the hints — the renderer writes `numa_node` for every device |
-| `/sys/bus/pci/devices/*/vendor,device,class` **as NFD reads them** (`/host-sys/…`, fixed at link time) | NFD (Node Feature Discovery) | PCI feature labels not auto-detected. `pci-10de.present` is created by NFD from a feature file nvml-mock drops in `nodeLabels.featuresDir` — see [Node Labels](#node-labels) |
+| `/sys/bus/pci/devices/*/vendor,device,class` **as NFD reads them** (`/host-sys/…`, fixed at link time) | NFD (Node Feature Discovery) | By default, NFD reads `pci-10de.present` from Mokka's feature file. See [Node Labels](#node-labels) for how to expose the merged tree to NFD on NIC profiles |
 
 ### PCIe Root Complex (DRA driver)
 
@@ -1399,13 +1389,25 @@ W0319 11:41:21.314205       1 nvlib.go:491] error getting PCIe root for device 0
 The driver resolves PCIe root complex topology by `readlink()`-ing
 `/sys/bus/pci/devices/{busID}`, and it is a Go binary, so `libmockfs.so` cannot
 redirect that read to the rendered tree. The
-[NRI plugin](components/nri-plugin.md#dra-gpu-discovery) merges
+[NRI plugin](components/nri-plugin.md#pci-discovery) merges
 the tree at the kernel paths for the `gpus` container. If the attributes are
-missing, check that NRI is running, `nvidiaDriverRoot` points to Mokka's driver
-root and the container does not mount the host's `/sys`. NRI adds mounts only
-at container creation. If the DRA plugin started before Mokka was ready,
-restart the GPU kubelet plugin DaemonSet after the Mokka rollout finishes,
-then [check the ResourceSlices](guides/dra.md#step-4--check-the-resourceslices).
+missing, check the following.
+
+- NRI is running and `nri.hostSys.pciDiscovery.podSelectors` matches the
+  [kubelet plugin pod](guides/dra.md#step-2--install-mokka).
+- The agent's `/readyz` reports `pci-discovery` as healthy with no off reason.
+  Check its reason for a failed overlay probe or copy. The separate
+  `sys-overlay` network component can be off on GPU-only nodes.
+- `nvidiaDriverRoot` points to Mokka's driver root and the container has no
+  explicit mount covering the PCI paths.
+
+NRI applies mounts at container creation. Once Mokka is ready, restart the
+GPU kubelet plugin DaemonSet if it started too early or if a configuration
+change affects PCI addresses or the plugin's view of sysfs. This includes
+changing the PCI topology in a profile, changing the discovery selectors,
+and turning `nri.enabled` on or off. A running plugin can keep publishing
+stale `pciBusID` values when domains move.
+Then [check the ResourceSlices](guides/dra.md#step-4--check-the-resourceslices).
 GPUs remain allocatable without the attributes.
 
 **What its absence blocks:** DRA topology-aware scheduling that uses `pcieRoot`

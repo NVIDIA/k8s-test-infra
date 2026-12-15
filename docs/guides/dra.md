@@ -46,12 +46,22 @@ kind create cluster --name mokka-dra --config kind-dra.yaml
 
 ## Step 2 — Install Mokka
 
+Use a Mokka chart that includes `nri.hostSys.pciDiscovery.podSelectors`.
+The selector below configures Mokka only. The DRA driver reads its own
+`/sys` without setting `NVIDIA_DRA_SYSFS_ROOT`.
+
 ```bash
 helm install nvml-mock oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-mock \
   --namespace mokka --create-namespace \
+  --set 'nri.hostSys.pciDiscovery.podSelectors[0].matchLabels.dra-driver-nvidia-gpu-component=kubelet-plugin' \
   --wait --timeout 120s
 kubectl -n mokka rollout status ds/nvml-mock --timeout=120s
 ```
+
+The [PCI discovery selector](../components/nri-plugin.md#pci-discovery)
+matches the default kubelet plugin pod label. It can move conflicting PCI
+domains across the node, including on GPU-only profiles. If you change the
+plugin labels, adjust the selector to match.
 
 Mokka's [NRI plugin](../components/nri-plugin.md), on by default, gives a
 container that holds a GPU allocation the mock driver, so the pod in Step 5 can
@@ -94,8 +104,7 @@ kubectl get resourceslices -o json | jq '[.items[].spec.devices // [] | length] 
 
 Each device the driver publishes came from Mokka answering NVML on that node.
 
-With a Mokka build that includes [DRA GPU discovery](../components/nri-plugin.md#dra-gpu-discovery),
-check the PCIe root and NUMA node for each GPU.
+Check the PCIe root and NUMA node for each GPU.
 
 ```bash
 kubectl get resourceslices -o json | jq -c '.items[].spec.devices[]
@@ -180,15 +189,16 @@ was allocated.
 
 On the `gb300` and `vrnvl72` profiles Mokka also simulates the tray's NICs,
 and [dranet](https://github.com/kubernetes-sigs/dranet) can allocate them. One
-claim can then ask for a GPU and a NIC on the same NUMA node. It needs the
-PCIe roots and NUMA nodes override above, Mokka 0.10.0 or later (or a build
-from main), and Kubernetes 1.34 or later, which serves `resource.k8s.io/v1`.
+claim can then ask for a GPU and a NIC on the same NUMA node. Use Kubernetes
+1.34 or later for `resource.k8s.io/v1`. Before installing dranet, verify that
+the [GPU ResourceSlices](#step-4--check-the-resourceslices) include the PCIe
+roots and NUMA nodes from the [Mokka selector](#step-2--install-mokka).
 
-dranet reads NICs from its own `/sys`. Install its released chart unchanged,
-in a namespace of its own (Mokka never serves the merged `/sys` in
-`kube-system`), with a label that asks Mokka's NRI plugin for the merged
-`/sys` and a hostPath `/sys` for the plugin to put it on. The chart ships no
-DeviceClass, so create one:
+dranet also needs the network and RDMA entries. Use the
+[node daemon rule](../components/nri-plugin.md#node-daemons-that-read-the-node)
+by mounting the host's `/sys` at `/sys` and setting the `host-sys` pod label.
+Install dranet outside `kube-system`, which Mokka excludes. The chart ships
+without a DeviceClass, so create one after installing it.
 
 ```bash
 cat > dranet.values.yaml <<'EOF'
@@ -301,6 +311,10 @@ PCI domain the host already uses (see
 
 **No ResourceSlices appear.** The driver's kubelet plugin is not scheduled, most
 often because `nvidia.com/gpu.present=true` is missing from the nodes.
+
+**GPU ResourceSlices lack `pcieRoot` or `numaNode`.** Follow the
+[PCI discovery checks](../helm-chart.md#pcie-root-complex-dra-driver)
+before testing a topology constraint.
 
 **The pod stays `Pending`.** Describe it — an unschedulable claim names the
 device class it could not satisfy. Check `deviceClassName` matches what the

@@ -17,6 +17,7 @@ lldpcli on the node. */}}
 {{- /* The NRI plugin lists here the running selected containers that need a
 restart to see their re-created ports; the node agent records it as an Event. */}}
 {{- $staleDir := "/run/nvml-mock-stale" }}
+{{- $pciSelectors := dig "hostSys" "pciDiscovery" "podSelectors" list .Values.nri }}
 {{- $stalePorts := and .Values.nri.enabled (include "nvml-mock.mergedSys" .) }}
 {{- /* dig: an upgrade with --reuse-values renders without the key. */}}
 {{- $rdmaModules := and .Values.nri.enabled (include "nvml-mock.mergedSys" .) (dig "rdmaModules" "load" true (.Values.nodeAgent | default dict)) }}
@@ -230,6 +231,9 @@ spec:
             {{- end }}
             {{- if .Values.nri.enabled }}
             - --staging-lock-path={{ $stagingLock }}
+            {{- if $pciSelectors }}
+            - --pci-discovery
+            {{- end }}
             {{- end }}
             {{- with include "nvml-mock.featureGates" . }}
             - --feature-gates={{ . }}
@@ -565,6 +569,9 @@ spec:
             {{- if include "nvml-mock.mergedSys" . }}
             - --node-sysfs-path=/host/sys
             - --stale-ports-path={{ $staleDir }}/containers
+            {{- end }}
+            {{- with $pciSelectors }}
+            - {{ printf "--pci-discovery-pod-selectors=%s" (toJson .) | quote }}
             {{- end }}
             {{- with dig "hostSys" "podSelectors" list .Values.nri }}
             - {{ printf "--host-sys-pod-selectors=%s" (toJson .) | quote }}

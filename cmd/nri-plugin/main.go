@@ -275,6 +275,11 @@ func hostSysFlags(defaults nri.Config) []cli.Flag {
 			Usage:   "file where the plugin lists, for the node agent's Warning Event, the running containers that need a restart to see their re-created ports; empty lists none",
 		},
 		&cli.StringFlag{
+			Name:    "pci-discovery-pod-selectors",
+			Sources: cli.EnvVars("MOKKA_NRI_PCI_DISCOVERY_POD_SELECTORS"),
+			Usage:   "JSON list of Kubernetes label selectors for PCI discovery in the container's own /sys",
+		},
+		&cli.StringFlag{
 			Name:    "host-sys-pod-selectors",
 			Sources: cli.EnvVars("MOKKA_NRI_HOST_SYS_POD_SELECTORS"),
 			Usage:   "JSON list of Kubernetes label selectors; a pod matching any of them is selected as if it carried the host-sys label",
@@ -298,6 +303,11 @@ func configFrom(cmd *cli.Command) (nri.Config, error) {
 	// rather than stopping GPU injection on the node.
 	selectors, invalidSelectors := inject.ParseHostSysPodSelectors(cmd.String("host-sys-pod-selectors"))
 
+	pciSelectors, invalidPCI := inject.ParseHostSysPodSelectors(cmd.String("pci-discovery-pod-selectors"))
+	if invalidPCI != nil {
+		invalidSelectors = errors.Join(invalidSelectors, fmt.Errorf("PCI discovery: %w", invalidPCI))
+	}
+
 	memoryNodes := ""
 	if cmd.Bool("numa-memory-simulation") {
 		memoryNodes, err = nri.KernelMemoryNodes()
@@ -316,26 +326,27 @@ func configFrom(cmd *cli.Command) (nri.Config, error) {
 		StalePortsPath:             cmd.String("stale-ports-path"),
 		InvalidHostSysPodSelectors: invalidSelectors,
 		Inject: inject.Config{
-			HostOverlayPath:       cmd.String("overlay-host-path"),
-			ContainerOverlayPath:  cmd.String("overlay-mount-path"),
-			NodeName:              cmd.String("node-name"),
-			TopologyHostPath:      cmd.String("topology-host-path"),
-			TopologyContainerPath: cmd.String("topology-mount-path"),
-			DeviceHostPath:        cmd.String("device-host-path"),
-			DeviceInjectionMode:   mode,
-			CDIDeviceName:         cmd.String("cdi-device-name"),
-			CDISpecHostPath:       cmd.String("cdi-spec-host-path"),
-			OptOutAnnotation:      cmd.String("opt-out-annotation"),
-			DeviceAnnotation:      cmd.String("device-annotation"),
-			ImexChannelAnnotation: cmd.String("imex-channel-annotation"),
-			ImexChannelHostPath:   cmd.String("imex-channel-host-path"),
-			InfiniBandAnnotation:  cmd.String("infiniband-annotation"),
-			ExcludedNamespaces:    cmd.StringSlice("excluded-namespaces"),
-			Shims:                 cmd.StringSlice("ld-preload-shims"),
-			NodeNetworkSurfaces:   features.Enabled(features.NodeNetworkSurfaces),
-			HostSysLabel:          cmd.String("host-sys-label"),
-			NodeSysfsPath:         cmd.String("node-sysfs-path"),
-			HostSysPodSelectors:   selectors,
+			HostOverlayPath:          cmd.String("overlay-host-path"),
+			ContainerOverlayPath:     cmd.String("overlay-mount-path"),
+			NodeName:                 cmd.String("node-name"),
+			TopologyHostPath:         cmd.String("topology-host-path"),
+			TopologyContainerPath:    cmd.String("topology-mount-path"),
+			DeviceHostPath:           cmd.String("device-host-path"),
+			DeviceInjectionMode:      mode,
+			CDIDeviceName:            cmd.String("cdi-device-name"),
+			CDISpecHostPath:          cmd.String("cdi-spec-host-path"),
+			OptOutAnnotation:         cmd.String("opt-out-annotation"),
+			DeviceAnnotation:         cmd.String("device-annotation"),
+			ImexChannelAnnotation:    cmd.String("imex-channel-annotation"),
+			ImexChannelHostPath:      cmd.String("imex-channel-host-path"),
+			InfiniBandAnnotation:     cmd.String("infiniband-annotation"),
+			ExcludedNamespaces:       cmd.StringSlice("excluded-namespaces"),
+			Shims:                    cmd.StringSlice("ld-preload-shims"),
+			NodeNetworkSurfaces:      features.Enabled(features.NodeNetworkSurfaces),
+			HostSysLabel:             cmd.String("host-sys-label"),
+			NodeSysfsPath:            cmd.String("node-sysfs-path"),
+			HostSysPodSelectors:      selectors,
+			PCIDiscoveryPodSelectors: pciSelectors,
 		},
 	}, nil
 }
@@ -376,6 +387,7 @@ func run(ctx context.Context, cmd *cli.Command) error {
 		zap.Bool("node_network_surfaces", cfg.Inject.NodeNetworkSurfaces),
 		zap.String("host_sys_label", cfg.Inject.HostSysLabel),
 		zap.String("node_sysfs_path", cfg.Inject.NodeSysfsPath),
+		zap.Stringers("pci_discovery_pod_selectors", cfg.Inject.PCIDiscoveryPodSelectors),
 		zap.Stringers("host_sys_pod_selectors", cfg.Inject.HostSysPodSelectors),
 	)
 	if cfg.Inject.NodeNetworkSurfaces && cfg.Inject.NodeSysfsPath == "" {

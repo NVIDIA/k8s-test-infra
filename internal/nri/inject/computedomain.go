@@ -25,7 +25,7 @@ const (
 // its driver footprint from elsewhere, such as the DRA driver's CDI edits.
 type specializedWorkload struct {
 	name    string
-	matches func(Config, Container) bool
+	matches func(Container) bool
 	// adjust returns ok=false to leave the container unmodified. It never
 	// fails: like the generic overlay, a specialized workload fails open.
 	adjust func(Config, Container) (Adjustment, bool)
@@ -35,7 +35,6 @@ type specializedWorkload struct {
 }
 
 var specializedWorkloads = []specializedWorkload{
-	{name: "gpus", matches: draGPUPlugin, adjust: adjustDRAGPUPlugin},
 	{name: computeDomainContainerName, matches: computeDomainDaemon, adjust: adjustComputeDomain, ungated: true},
 }
 
@@ -45,7 +44,7 @@ var specializedWorkloads = []specializedWorkload{
 // selector here. Requiring both the DRA-owned label and the container name
 // avoids widening this adjustment to unrelated containers in the same
 // namespace.
-func computeDomainDaemon(_ Config, container Container) bool {
+func computeDomainDaemon(container Container) bool {
 	return container.Name == computeDomainContainerName && container.PodLabels[computeDomainLabel] != ""
 }
 

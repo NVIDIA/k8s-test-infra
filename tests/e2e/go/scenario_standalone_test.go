@@ -314,7 +314,7 @@ var _ = Describe("nvml-mock standalone", Ordered, func() {
 			})
 
 			It("renders the PCI tree off the domains the host uses", Label("pcisysfs", "pci-domains"), func(ctx SpecContext) {
-				requirePCIDomainsMoved(ctx, h, pod, nriPluginEnabled(ctx, h))
+				requirePCIDomainsMoved(ctx, h, pod)
 			})
 
 			It("renders each NIC below its PCIe switch port, with its VPD", Label("pcisysfs", "nic-pci"), func(ctx SpecContext) {

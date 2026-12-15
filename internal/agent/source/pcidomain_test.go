@@ -241,7 +241,7 @@ func TestGPUOnlyMergedPCIMovesOffHostDomains(t *testing.T) {
 			declared, _ := remapNode(t, host.New(t.TempDir()), nil, "h100", gate)
 			domain := domainOf(t, declared.Devices[0].PCIBusID)
 			start := func() *agent.State {
-				e := pcidomain.NewEnricher(h, pcidomain.Options{NetworkSurfaces: gate, NRI: true})
+				e := pcidomain.NewEnricher(h, pcidomain.Options{NetworkSurfaces: gate, PCIDiscovery: true})
 				state, _ := remapNode(t, h, e, "h100", gate, domain)
 				return state
 			}

@@ -27,8 +27,9 @@ An empty value disables them.
 `GET /readyz` returns `503` while the plugin is not registered with the runtime,
 which turns every window in which injection has silently stopped into a NotReady
 pod. Registration is set when containerd calls `Configure` and cleared when the
-runtime closes the connection. Ignored `--host-sys-pod-selectors` show as its
-`host-sys-pod-selectors` component, which never fails the probe.
+runtime closes the connection. The `host-sys-pod-selectors` component reports
+ignored entries from `--host-sys-pod-selectors` and `--pci-discovery-pod-selectors`
+without failing the probe.
 
 `GET /healthz` returns `503` only when a `CreateContainer` handler has been in
 flight for longer than **twice** the request timeout the runtime reported at
@@ -75,6 +76,7 @@ Every flag also reads an environment variable; the flag wins when both are set.
 | `--stale-ports-path` | `MOKKA_NRI_STALE_PORTS_PATH` | empty | File where the plugin lists, one `namespace/pod/container` per line, the running containers it gave per-port mounts whose ports were re-created since, for the node agent's `SysOverlayStalePorts` Event. Empty lists none. The chart sets it with `--node-sysfs-path` |
 | `--node-sysfs-path` | `MOKKA_NRI_NODE_SYSFS_PATH` | empty | Where the plugin's container mounts the node's `/sys`, to check that a simulated port's interface exists before serving it in the [merged `/sys`](../components/nri-plugin.md#the-merged-sys). Empty serves no ports. The chart sets `/host/sys` where the `NodeNetworkSurfaces` gate is on and the profile declares NIC slots |
 | `--host-sys-pod-selectors` | `MOKKA_NRI_HOST_SYS_POD_SELECTORS` | empty | JSON list of Kubernetes label selectors; a pod matching any of them is selected as if it carried the label, unless it sets the label to `false`. A selector that does not parse, has a field a label selector lacks, or has no `matchLabels` entry and no `In` or `Exists` expression is ignored with a Warn log and named in the `host-sys-pod-selectors` component of `/readyz`; the others and the label still apply |
+| `--pci-discovery-pod-selectors` | `MOKKA_NRI_PCI_DISCOVERY_POD_SELECTORS` | empty | JSON list from `nri.hostSys.pciDiscovery.podSelectors`. Uses the same selector validation as `--host-sys-pod-selectors` for [PCI discovery](../components/nri-plugin.md#pci-discovery) in each eligible container's own `/sys`. |
 | `--imex-channel-host-path` | `MOKKA_NRI_IMEX_CHANNEL_HOST_PATH` | `<overlay-host-path>/driver/dev/nvidia-caps-imex-channels` | Host path containing the mock IMEX channel nodes the node agent stages on multi-node NVLink profiles (`nvlink.multi_node`) |
 
 The three `<overlay-...>` derivations resolve against whatever the overlay flags

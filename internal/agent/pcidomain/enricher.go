@@ -71,10 +71,10 @@ const (
 )
 
 // Options identifies the consumers that can merge simulated PCI functions
-// with the host's. NRI can serve the GPU plugin without network simulation.
+// with the host's. PCI discovery works independently of network simulation.
 type Options struct {
 	NetworkSurfaces bool
-	NRI             bool
+	PCIDiscovery    bool
 }
 
 // Enricher moves declared PCI domains off the host's before either merged view renders.
@@ -173,7 +173,7 @@ func (e *Enricher) input(state *agent.State) (Input, error) {
 // off is why the move doesn't apply to state; empty when it does.
 func (e *Enricher) off(state *agent.State) string {
 	switch {
-	case e.opts.NRI && state.HasPCITopology():
+	case e.opts.PCIDiscovery && state.HasPCITopology():
 		return ""
 	case !e.opts.NetworkSurfaces:
 		return OffGate

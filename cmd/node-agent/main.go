@@ -168,6 +168,11 @@ func startCommand() *cli.Command {
 				Sources: cli.EnvVars("MOKKA_STALE_PORTS_PATH"),
 				Usage:   "file where the NRI plugin lists the running selected containers that need a restart to see their re-created ports; each change is a Warning Event ('' watches none)",
 			},
+			&cli.BoolFlag{
+				Name:    "pci-discovery",
+				Sources: cli.EnvVars("MOKKA_AGENT_PCI_DISCOVERY"),
+				Usage:   "prepare the merged PCI tree for NRI discovery selectors",
+			},
 			// Empty disables the gate; the chart sets it when NRI is enabled.
 			// It must sit outside the injected overlay, or any workload could
 			// hold the lock and stall staging.
@@ -323,7 +328,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 
 	enrichers := nodeEnrichers(h, pcidomain.Options{
 		NetworkSurfaces: features.Enabled(features.NodeNetworkSurfaces),
-		NRI:             cmd.String("staging-lock-path") != "",
+		PCIDiscovery:    cmd.Bool("pci-discovery"),
 	}, ibMode != ib.ModeOff, cmd.Bool("numa-simulation"))
 
 	events, stopEvents := podEvents(log)
@@ -446,6 +451,7 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 	}
 
 	surfaces, err := failOpenSurfaces(h, board, surfaceOptions{
+		PCIDiscovery:    cmd.Bool("pci-discovery"),
 		Enabled:         features.Enabled(features.NodeNetworkSurfaces),
 		PluginLockPath:  deps.pluginLock,
 		Events:          deps.events,
@@ -478,6 +484,7 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 
 // surfaceOptions are the settings the fail-open surfaces share.
 type surfaceOptions struct {
+	PCIDiscovery bool
 	// Enabled is the NodeNetworkSurfaces gate.
 	Enabled bool
 	// PluginLockPath is the NRI plugin's lifetime lock; empty without one.
@@ -509,6 +516,7 @@ func failOpenSurfaces(h *host.Host, board *health.Board, opts surfaceOptions) ([
 		loadModule = sysoverlay.Modprobe
 	}
 	sysOverlay, err := sysoverlay.New(h, sysoverlay.Options{
+		PCIDiscovery:    opts.PCIDiscovery,
 		Enabled:         opts.Enabled,
 		Events:          opts.Events,
 		Board:           board,

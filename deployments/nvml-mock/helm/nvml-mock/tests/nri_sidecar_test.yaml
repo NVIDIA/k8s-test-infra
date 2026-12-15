@@ -1151,3 +1151,39 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].args
           content: '--host-sys-pod-selectors=[{"matchLabels":{"abcdefghij-abcdefghij-abcdefghij-abcdefghij-abcdefghij-abcdefgh":"Z9","app.kubernetes.io/name":"node-exporter","example.com/empty":""}}]'
+
+  - it: should leave PCI discovery off by default
+    asserts:
+      - notContains:
+          path: spec.template.spec.initContainers[0].command
+          content: --pci-discovery
+
+  - it: should prepare PCI discovery and select pods independently of network simulation
+    set:
+      gpu.profile: h100
+      nri.hostSys.pciDiscovery.podSelectors:
+        - matchLabels: {app: scanner}
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers[0].command
+          content: --pci-discovery
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: '--pci-discovery-pod-selectors=[{"matchLabels":{"app":"scanner"}}]'
+
+  - it: should reject a PCI discovery selector matching all pods
+    set:
+      nri.hostSys.pciDiscovery.podSelectors: [{}]
+    asserts:
+      - failedTemplate: {}
+
+  - it: should keep GPU-only addresses unchanged when NRI is disabled even with selectors
+    set:
+      gpu.profile: h100
+      nri.enabled: false
+      nri.hostSys.pciDiscovery.podSelectors:
+        - matchLabels: {app: scanner}
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].command
+          content: --pci-discovery

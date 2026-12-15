@@ -49,10 +49,11 @@ network namespace, with an
 port.
 On those nodes, it also gives each PCI function, GPUs included, the files the
 kernel adds (`modalias`, `uevent`, and the `subsystem` and `driver` links) and
-serves `/sys/bus/pci/drivers` to the containers it serves the PCI tree to. A
+serves `/sys/bus/pci/drivers` to selected node daemons. A
 GPU-only node renders the same with the gate on or off. Off, the PCI tree holds
-only GPUs and NVSwitches without kernel files or driver links. NRI still
-enables PCI domain remapping for GPU discovery independently of this gate.
+only GPUs and NVSwitches without kernel files or driver links. Configured
+[PCI discovery](components/nri-plugin.md#pci-discovery) still enables PCI
+domain remapping independently of this gate.
 Containers see the host's `/sys/bus/pci/drivers`, and
 the agent removes what the gate rendered, creates no network interface and
 runs no `lldpd`. It keeps
@@ -64,12 +65,13 @@ and on every node with the gate off. The other network components read
 `off: <why>` there.
 
 On nodes whose profile declares NIC slots, the gate also has the NRI plugin
-merge the simulated PCI tree into the node's `/sys` and serve the simulated
+merge the simulated PCI tree into each selected container's hostPath mount
+of `/sys` and serve the simulated
 GPUs at `/proc/driver/nvidia` for the containers it
 [selects as node daemons](components/nri-plugin.md#node-daemons-that-read-the-node).
-Turning it off changes only containers created afterwards: they get the node's
-own `/sys` and `/proc/driver`, and running ones keep the simulated view until
-they restart.
+When the gate is off, newly created node daemons keep the original hostPath
+mount and `/proc/driver`. Restart running daemons to refresh their mounts.
+The separate PCI discovery selectors still apply to a container's own `/sys`.
 
 ## Set gates
 
