@@ -473,6 +473,31 @@ func TestVgpuScheduler_SetJudgedAgainstCapabilitiesAnotherProcessNarrowed(t *tes
 	require.Equal(t, uint32(200), d.cfg().Virtualization.VGPU.Scheduler.FrequencyHz)
 }
 
+// Another process can also widen the capabilities after this one last read
+// the document. The request reaches the write unclamped, so it is clamped
+// only against the range the document holds under the lock.
+func TestVgpuScheduler_SetJudgedAgainstCapabilitiesAnotherProcessWidened(t *testing.T) {
+	persistSetterWrites(t)
+	virt := idleVgpuHost()
+	virt.VGPU.Scheduler = &VGPUSchedulerConfig{Capabilities: &VGPUSchedulerCapabilitiesConfig{
+		FrequencyHz: &VGPUSchedulerRange{Min: 100, Max: 200},
+	}}
+	d := newTestDeviceWithConfig(t, &DeviceConfig{Virtualization: virt})
+	caps, ret := d.GetVgpuSchedulerCapabilities()
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.Equal(t, uint32(200), caps.MaxFrequencyForARR, "this process caches the narrow range")
+
+	path := configOverrides.pathFn()
+	doc := "devices:\n  \"0\":\n    virtualization:\n      vgpu:\n        scheduler:\n" +
+		"          capabilities:\n            frequency_hz: {min: 100, max: 960}\n"
+	require.NoError(t, os.WriteFile(path, []byte(doc), 0o600))
+
+	require.Equal(t, nvml.SUCCESS, d.SetVgpuSchedulerState_v2(&nvml.VgpuSchedulerState_v2{
+		EngineId: nvml.VGPU_SCHEDULER_ENGINE_TYPE_GRAPHICS, SchedulerPolicy: nvml.VGPU_SCHEDULER_POLICY_EQUAL_SHARE,
+		Frequency: 900}))
+	require.Equal(t, uint32(900), d.cfg().Virtualization.VGPU.Scheduler.FrequencyHz)
+}
+
 func TestVgpuScheduler_SetTicksFailureInjection(t *testing.T) {
 	t.Parallel()
 	e := newVgpuEngineWithFailure(t, 1, idleVgpuHost(),

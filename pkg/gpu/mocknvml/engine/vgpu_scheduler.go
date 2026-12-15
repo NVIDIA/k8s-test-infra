@@ -419,8 +419,9 @@ func (d *ConfigurableDevice) vgpuSchedulerSettable(op string) nvml.Return {
 
 // setVgpuScheduler validates a graphics-engine write on a settable GPU against
 // the capabilities and records it. Best effort takes no parameters, so they
-// are cleared; a zero parameter of a share policy asks for the driver default,
-// and one outside its range is clamped into it.
+// are cleared; a zero parameter of a share policy asks for the driver default.
+// The writer clamps the others into the range it reads under its lock, since
+// another process may have changed the range since this one cached it.
 func (d *ConfigurableDevice) setVgpuScheduler(op string, policy, avgFactor, frequency uint32) nvml.Return {
 	caps, _, ret := d.vgpuScheduler()
 	if ret != nvml.SUCCESS {
@@ -434,7 +435,6 @@ func (d *ConfigurableDevice) setVgpuScheduler(op string, policy, avgFactor, freq
 	if policy == nvml.VGPU_SCHEDULER_POLICY_BEST_EFFORT {
 		avgFactor, frequency = 0, 0
 	}
-	avgFactor, frequency = clampVgpuSchedulerParams(caps, avgFactor, frequency)
 	return recordSetterWrite(op, func(w OverrideWriter) error {
 		return w.SetVgpuSchedulerState(d.PhysicalIndex(), name, avgFactor, frequency, d.BaseConfig())
 	})
