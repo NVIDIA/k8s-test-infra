@@ -480,11 +480,18 @@ layout those staged files were written for.
 ### `set` — set arbitrary fields
 
 `set` takes one or more `key.path=value` pairs. The path is the YAML/JSON path
-into the device config; the value is parsed as a YAML scalar (so numbers, bools,
-and strings get their natural type). Example paths: `thermal.temperature_gpu_c`,
+into the device config; the value is parsed as YAML (so numbers, bools,
+and strings get their natural type, and a flow-style list replaces a list
+field whole). Example paths: `thermal.temperature_gpu_c`,
 `utilization.gpu`, `ecc.mode_current`, `power.current_draw_mw`,
 `remapped_rows.availability_histogram.low`,
 `clocks_throttle_reasons.counters.sw_power_cap_us`.
+
+`set` is also how a test raises an Xid on a chosen MIG instance, or sets the
+recovery action NVML reports in field 230: the `events` and `recovery_action`
+fields, whose contract is in the
+[mock NVML README](https://github.com/NVIDIA/k8s-test-infra/blob/main/pkg/gpu/mocknvml/README.md#nvml-events-and-recovery-action-optional).
+See worked example 1b below.
 
 #### Dynamic metrics mask their static counterparts
 
@@ -592,6 +599,22 @@ kubectl -n mokka exec "$POD" -- nvml-mock-ctl fail --gpu 0 --mode ecc_uncorrecta
 kubectl exec <consumer> -- nvidia-smi --query-gpu=ecc.errors.uncorrected.aggregate.total --format=csv,noheader
 # the same Xid on the node's kernel log (on Kind, read it on the node itself):
 docker exec <node> sh -c 'dmesg | grep "NVRM: Xid"'
+```
+
+```bash
+# 1b) Raise Xid 45 on MIG instance GI 3 / CI 1 of GPU 0, then Xid 79 on the
+# whole GPU, and report GPU_RESET as the recovery action (field 230). No
+# failure mode and no guarded call: a client that only waits on NVML events
+# receives both, each once per process.
+kubectl -n mokka exec "$POD" -- nvml-mock-ctl set --gpu 0 \
+  'events=[{id: mig-45, type: xid_critical_error, data: 45, gpu_instance_id: 3, compute_instance_id: 1}, {id: fatal-79, type: xid_critical_error, data: 79}]' \
+  recovery_action=gpu_reset
+# a misspelled field fails the command and changes nothing:
+kubectl -n mokka exec "$POD" -- nvml-mock-ctl set --gpu 0 \
+  'events=[{id: typo, type: xid_critical_error, data: 45, gpu_instance: 3}]'
+# clear both again; field 230 goes back to the profile's answer
+# (NOT_SUPPORTED unless the profile sets recovery_action):
+kubectl -n mokka exec "$POD" -- nvml-mock-ctl reset --gpu 0
 ```
 
 ```bash

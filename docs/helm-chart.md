@@ -1289,6 +1289,10 @@ delivering the configured **Xid**, the `ecc_uncorrectable` event, and any
 getter (`nvidia-smi -q`, a dcgm-exporter scrape). `nvml-mock-ctl` only writes
 the override file — it configures the failure, it does not trip it.
 
+An Xid listed under a device's `events` needs no trip, and can name a MIG
+instance; see
+[NVML Events and Recovery Action](https://github.com/NVIDIA/k8s-test-infra/blob/main/pkg/gpu/mocknvml/README.md#nvml-events-and-recovery-action-optional).
+
 Values rendered into the ConfigMap are validated against
 [`values.schema.json`](https://github.com/NVIDIA/k8s-test-infra/blob/main/deployments/nvml-mock/helm/nvml-mock/values.schema.json) at install / upgrade time:
 typos like `mode: healhty` or out-of-range values like `probability: 1.5`
