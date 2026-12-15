@@ -101,12 +101,12 @@ func TestGetP2PStatus_PerCapabilityOverride(t *testing.T) {
 			Switches:             []NVSwitchConfig{{BDF: "0000:05:00.0"}},
 		},
 		P2PStatus: &P2PStatusConfig{
-			Read:    "ok",
-			Write:   "ok",
-			NVLink:  "ok",
+			Read:    "gpu_not_supported",
+			Write:   "disabled_by_regkey",
+			NVLink:  "ioh_topology_not_supported",
 			Atomics: "chipset_not_supported",
 			PCI:     "not_supported",
-			Unknown: "ioh_topology_not_supported",
+			Unknown: "unknown",
 		},
 	}
 	require.NoError(t, validateYAMLConfig(yc))
@@ -114,12 +114,12 @@ func TestGetP2PStatus_PerCapabilityOverride(t *testing.T) {
 	cd0, cd1 := twoDevices(t, &Config{NumDevices: 2, DriverVersion: "580.65.06", YAMLConfig: yc})
 
 	want := map[nvml.GpuP2PCapsIndex]nvml.GpuP2PStatus{
-		nvml.P2P_CAPS_INDEX_READ:    nvml.P2P_STATUS_OK,
-		nvml.P2P_CAPS_INDEX_WRITE:   nvml.P2P_STATUS_OK,
-		nvml.P2P_CAPS_INDEX_NVLINK:  nvml.P2P_STATUS_OK,
+		nvml.P2P_CAPS_INDEX_READ:    nvml.P2P_STATUS_GPU_NOT_SUPPORTED,
+		nvml.P2P_CAPS_INDEX_WRITE:   nvml.P2P_STATUS_DISABLED_BY_REGKEY,
+		nvml.P2P_CAPS_INDEX_NVLINK:  nvml.P2P_STATUS_IOH_TOPOLOGY_NOT_SUPPORTED,
 		nvml.P2P_CAPS_INDEX_ATOMICS: nvml.P2P_STATUS_CHIPSET_NOT_SUPPORTED,
 		nvml.P2P_CAPS_INDEX_PCI:     nvml.P2P_STATUS_NOT_SUPPORTED,
-		nvml.P2P_CAPS_INDEX_UNKNOWN: nvml.P2P_STATUS_IOH_TOPOLOGY_NOT_SUPPORTED,
+		nvml.P2P_CAPS_INDEX_UNKNOWN: nvml.P2P_STATUS_UNKNOWN,
 	}
 
 	for capIdx, wantStatus := range want {
@@ -138,64 +138,6 @@ func TestGetP2PStatus_PerCapabilityOverride(t *testing.T) {
 
 	_, ret := cd0.GetP2PStatus(cd1, nvml.GpuP2PCapsIndex(99))
 	require.Equal(t, nvml.ERROR_INVALID_ARGUMENT, ret)
-}
-
-func TestGetP2PStatus_SeparateRootComplexes(t *testing.T) {
-	t.Parallel()
-
-	yc := &YAMLConfig{
-		Version: "1.0",
-		System:  SystemConfig{DriverVersion: "580.65.06", NumDevices: 3},
-		Devices: []DeviceOverride{
-			{Index: 0, DeviceConfig: DeviceConfig{PCI: &PCIConfig{BusID: "0000:1A:00.0"}}},
-			{Index: 1, DeviceConfig: DeviceConfig{PCI: &PCIConfig{BusID: "0000:1B:00.0"}}},
-			{Index: 2, DeviceConfig: DeviceConfig{PCI: &PCIConfig{BusID: "0000:8A:00.0"}}},
-		},
-		NVLink: &NVLinkConfig{
-			Version:              4,
-			LinksPerGPU:          18,
-			BandwidthPerLinkMbps: 26562,
-			Switches:             []NVSwitchConfig{{BDF: "0000:05:00.0"}},
-		},
-		PCIeTopology: &PCIeTopologyConfig{
-			RootComplexes: []RootComplexConfig{
-				{ID: "pci0000:00", NUMANode: 0, Devices: []string{"0000:1A:00.0", "0000:1B:00.0"}},
-				{ID: "pci0000:80", NUMANode: 1, Devices: []string{"0000:8A:00.0"}},
-			},
-		},
-	}
-	e := NewEngine(&Config{NumDevices: 3, DriverVersion: "580.65.06", YAMLConfig: yc})
-	require.Equal(t, nvml.SUCCESS, e.Init())
-	t.Cleanup(func() { _ = e.Shutdown() })
-
-	h0, _ := e.DeviceGetHandleByIndex(0)
-	h1, _ := e.DeviceGetHandleByIndex(1)
-	h2, _ := e.DeviceGetHandleByIndex(2)
-	cd0 := e.LookupDevice(h0).(*ConfigurableDevice)
-	cd1 := e.LookupDevice(h1).(*ConfigurableDevice)
-	cd2 := e.LookupDevice(h2).(*ConfigurableDevice)
-
-	// Same root complex: PCI defaults to OK when NVLink is present.
-	status, ret := cd0.GetP2PStatus(cd1, nvml.P2P_CAPS_INDEX_PCI)
-	require.Equal(t, nvml.SUCCESS, ret)
-	require.Equal(t, nvml.P2P_STATUS_OK, status)
-
-	// Separate root complexes: PCI defaults to NOT_SUPPORTED.
-	status, ret = cd0.GetP2PStatus(cd2, nvml.P2P_CAPS_INDEX_PCI)
-	require.Equal(t, nvml.SUCCESS, ret)
-	require.Equal(t, nvml.P2P_STATUS_NOT_SUPPORTED, status)
-
-	for _, capIdx := range []nvml.GpuP2PCapsIndex{
-		nvml.P2P_CAPS_INDEX_READ,
-		nvml.P2P_CAPS_INDEX_WRITE,
-		nvml.P2P_CAPS_INDEX_NVLINK,
-		nvml.P2P_CAPS_INDEX_ATOMICS,
-		nvml.P2P_CAPS_INDEX_UNKNOWN,
-	} {
-		status, ret := cd0.GetP2PStatus(cd2, capIdx)
-		require.Equal(t, nvml.SUCCESS, ret)
-		require.Equal(t, nvml.P2P_STATUS_OK, status)
-	}
 }
 
 func TestGetP2PStatus_OverrideWithoutNVLink(t *testing.T) {

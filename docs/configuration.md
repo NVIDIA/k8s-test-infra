@@ -1601,9 +1601,8 @@ key rotation need 550.
 
 `nvmlDeviceGetP2PStatus` evaluates each `nvmlGpuP2PCapsIndex_t` capability
 (`read`, `write`, `nvlink`, `atomics`, `pci`, `unknown`). By default, a device
-reports `OK` with itself, `OK` for NVLink-connected pairs (except `pci`, which
-reports `NOT_SUPPORTED` across separate root complexes in `pcie_topology`),
-and `NOT_SUPPORTED` for unconnected pairs.
+reports `OK` with itself, `OK` for NVLink-connected pairs, and `NOT_SUPPORTED`
+for unconnected pairs.
 
 A profile can override the status returned for any capability across both
 self-pairs and cross-GPU pairs:
