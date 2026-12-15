@@ -1293,3 +1293,55 @@ func TestBuildDeviceSpec_VGPUGuest(t *testing.T) {
 		require.Nil(t, buildDeviceSpec(0, cfg, nil).VGPUGuest, name)
 	}
 }
+
+// TestFileSource_NodeIdentityReachesStateAndStagedConfig goes through Watch, as
+// the agent does: the CDI names come from state.Devices and workloads read the
+// config built from ConfigRaw, so both have to carry the derived identities, and
+// the topology has to place the node in its rack.
+func TestFileSource_NodeIdentityReachesStateAndStagedConfig(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cfgPath, topoPath := filepath.Join(dir, "config.yaml"), filepath.Join(dir, "topology.yaml")
+	data, err := os.ReadFile("../../../deployments/nvml-mock/helm/nvml-mock/profiles/gb200.yaml")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(cfgPath, data, 0o644))
+	require.NoError(t, os.WriteFile(topoPath, []byte("domains:\n- name: r\n  uuid: d\n  cliques:\n  - id: 0\n    nodes: [a, worker-1]\n"), 0o644))
+
+	watch := func(node string) *agent.State {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		u := <-NewFileSource(cfgPath, topoPath, 0, zap.NewNop()).WithNodeIdentity(node).Watch(ctx)
+		require.NoError(t, u.Err)
+		return u.State
+	}
+
+	uuids := map[string]string{}
+	for _, node := range []string{"worker-1", "worker-2"} {
+		state := watch(node)
+		var staged engine.YAMLConfig
+		require.NoError(t, yaml.Unmarshal(state.ConfigRaw, &staged))
+		for _, dev := range state.Devices {
+			require.Equal(t, staged.Devices[dev.Index].UUID, dev.UUID)
+			require.NotContains(t, dev.UUID, "b200b200", "the profile's own UUID")
+			owner, dup := uuids[dev.UUID]
+			require.False(t, dup, "%s and %s report %s", owner, node, dev.UUID)
+			uuids[dev.UUID] = node
+		}
+		if node == "worker-1" {
+			require.EqualValues(t, 2, staged.DeviceDefaults.Platform.TrayIndex, "second node of the domain")
+		} else {
+			// Not in the topology: the profile's rack position stays.
+			require.EqualValues(t, 11, staged.DeviceDefaults.Platform.TrayIndex)
+		}
+	}
+}
+
+func TestFileSource_IdentityUntouchedByDefault(t *testing.T) {
+	t.Parallel()
+
+	f := NewFileSource("p", "", 0, zap.NewNop())
+	derive, err := f.identityDeriver(nil)
+	require.NoError(t, err)
+	require.Nil(t, derive)
+}
