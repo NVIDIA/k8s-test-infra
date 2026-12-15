@@ -608,12 +608,17 @@ func TestResolveTargetSerialAndBDFNeedTheProfile(t *testing.T) {
 
 	// The syntax is checked first: a malformed target stays malformed with
 	// or without a profile.
-	t.Run("malformed without a profile", func(t *testing.T) {
-		t.Parallel()
-		_, err := ResolveTarget("bdf:zz", nil)
-		require.Error(t, err)
-		require.NotErrorIs(t, err, ErrUnknownTarget)
-	})
+	for _, tc := range []struct{ spec, want string }{
+		{spec: "bdf:zz", want: `bdf target "zz" is not a PCI bus ID (expected DDDD:BB:DD.F or DDDDDDDD:BB:DD.F)`},
+		{spec: "serial:", want: `serial target needs a serial after "serial:"`},
+	} {
+		t.Run("malformed without a profile "+tc.spec, func(t *testing.T) {
+			t.Parallel()
+			_, err := ResolveTarget(tc.spec, nil)
+			require.EqualError(t, err, tc.want)
+			require.NotErrorIs(t, err, ErrUnknownTarget)
+		})
+	}
 }
 
 // An empty target is malformed, not a lookup: it must not reach the UUID
