@@ -50,7 +50,7 @@ RUN make build
 # (MEP-0006): the runtime, its CDI hook and nvidia-ctk, taken from the toolkit's
 # own image. Its rpm tree is built on CentOS 7, so the binaries need glibc 2.17
 # or later on the host. Pinned by the multi-architecture index digest.
-FROM nvcr.io/nvidia/k8s/container-toolkit:v1.20.2@sha256:58b5a82a618b531747e7c287c91a6c9f346de108fb935050ce356acdacbbc57d AS container-toolkit
+FROM nvcr.io/nvidia/k8s/container-toolkit:v1.20.3@sha256:468eab5c31e3ba0b3dbc16f194dd76da99289e1586b4e78a0fbad27ee52bfb5e AS container-toolkit
 
 # lldpd for the node's LLDP neighbors (docs/components/node-daemon.md#lldp-neighbors).
 # The release is a contract with readers' lldpcli, and bookworm's 1.0.16 can't
