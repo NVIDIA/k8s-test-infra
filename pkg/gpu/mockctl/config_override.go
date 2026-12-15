@@ -597,11 +597,17 @@ func targetErrorf(kind error, format string, args ...any) error {
 // instead of silently writing overrides to a bucket no device ever reads.
 //
 // A target that names no GPU matches ErrUnknownTarget, and a serial that
-// several GPUs share matches ErrAmbiguousTarget. A malformed serial or bus ID
-// matches neither: it is the caller's mistake, whatever the profile holds.
+// several GPUs share matches ErrAmbiguousTarget. An empty target, or a
+// malformed serial or bus ID, matches neither: it is the caller's mistake,
+// whatever the profile holds.
 //
 //nolint:cyclop // existing complexity; refactor deferred
 func ResolveTarget(spec string, cfg *engine.Config) (Target, error) {
+	// Before the UUID match, where a GPU whose profile declares no uuid has
+	// the empty UUID.
+	if spec == "" {
+		return Target{}, errors.New("empty GPU target (want 'all', an index, a GPU UUID, serial:<serial> or bdf:<bus id>)")
+	}
 	if spec == "all" {
 		return Target{All: true}, nil
 	}
