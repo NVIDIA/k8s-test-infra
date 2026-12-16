@@ -492,6 +492,10 @@ restart and uninstall behaviour will be decided for all of Mokka in
 > start, since an overlay over sysfs would otherwise serve stale entries.
 > Selected node daemons need a restart after an agent restart or upgrade.
 
+> **Superseded for NIC faults by [MEP-0020](../0020-nic-faults/README.md).**
+> NIC faults live in their own node-local document, not the runtime override
+> document, and survive agent restarts and upgrades; an uninstall drops them.
+
 #### 4.3.5 Alternatives and trade-offs
 
 We considered three approaches to exposing simulated hardware interfaces to

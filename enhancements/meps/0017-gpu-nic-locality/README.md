@@ -470,6 +470,11 @@ visible:
 After a SIGKILL, a stale `lldpd` socket costs Topograph one failed refresh; it
 keeps its previous record and succeeds on the next one.
 
+> **Amended by [MEP-0020](../0020-nic-faults/README.md).** A port that a NIC
+> fault holds down is created down. The agent tells a restart from an
+> uninstall through its DaemonSet's UID, which adds `get pods` in the release
+> namespace.
+
 #### D12. Ports re-created between reconciles
 
 `netdev` re-creates a lost port and rewrites the live-ports file outside any
