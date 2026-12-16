@@ -131,10 +131,10 @@ cleanup conflict. Do not force-remove finalizers.
 
 Verify the drain before changing the Helm release. The first command must
 produce no objects. The second must produce no Node names: it lists the Nodes
-the control plane still assigns. A released Node keeps an unassigned
-`mokka.nvidia.com/sgpu-assignment` tombstone with its latest assignment
-generation, so a later assignment of that Node never reuses an older one; the
-next step removes the tombstones.
+the control plane still assigns. A released Node is not listed: its release
+removes the `mokka.nvidia.com/sgpu-assigned` label and leaves an unassigned
+`mokka.nvidia.com/sgpu-assignment` [tombstone](#declare-capacity), which you
+remove after the control plane is gone.
 
 ```bash
 kubectl get \
@@ -158,15 +158,24 @@ helm upgrade "$MOKKA_RELEASE" deployments/nvml-mock/helm/nvml-mock \
 helm uninstall "$MOKKA_RELEASE" --namespace "$MOKKA_NAMESPACE"
 ```
 
-Then remove the tombstones, which nothing reads once the control plane is gone,
-and check that no field owned by the `mokka-controller` server-side apply
-manager remains. The second command must produce no Node names. A clique-only
-label owned by another manager is deliberately not treated as Mokka projection
-state.
+Then remove the tombstones, which nothing reads once the control plane is gone.
+The command changes only the Nodes that carry one. A control plane installed
+after this step counts each Node's assignment generation from 1 again.
 
 ```bash
-kubectl annotate nodes --all mokka.nvidia.com/sgpu-assignment-
+kubectl get nodes \
+  -o go-template='{{range .items}}{{$node := .metadata.name}}{{with .metadata.annotations}}{{if index . "mokka.nvidia.com/sgpu-assignment"}}{{printf "%s\n" $node}}{{end}}{{end}}{{end}}' |
+  xargs -r -n 100 sh -c 'kubectl annotate nodes "$@" mokka.nvidia.com/sgpu-assignment-' sh
+```
 
+Then check that the `mokka-controller` server-side apply manager owns no field
+on any Node. The command must produce no Node names. After a complete drain,
+that manager owns nothing but the tombstones, so a listed Node still has one;
+remove it with `kubectl annotate nodes NODE mokka.nvidia.com/sgpu-assignment-`.
+A clique-only label owned by another manager is deliberately not treated as
+Mokka projection state.
+
+```bash
 kubectl get nodes --show-managed-fields=true \
   -o go-template='{{range .items}}{{$node := .metadata.name}}{{range .metadata.managedFields}}{{if eq .manager "mokka-controller"}}{{printf "%s\n" $node}}{{end}}{{end}}{{end}}'
 ```
@@ -323,7 +332,9 @@ releases a Node, it removes the two labels and replaces the annotation with an
 unassigned tombstone that keeps the Node's latest assignment generation. If the
 leader stops between the rack and Node writes, the next leader finishes the
 change from what the rack and the Node store. An assignment generation never
-repeats or goes down.
+repeats or goes down while the Node keeps the annotation;
+[Disable or uninstall safely](#disable-or-uninstall-safely) removes it once the
+control plane is gone.
 
 ## Override runtime state
 
