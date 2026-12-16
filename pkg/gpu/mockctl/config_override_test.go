@@ -14,8 +14,10 @@
 package mockctl
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -410,6 +412,62 @@ func loadProfile(t *testing.T, name string) *engine.Config {
 	cfg, err := LoadConfig(filepath.Join(shippedProfiles, name+".yaml"))
 	require.NoError(t, err)
 	return cfg
+}
+
+// trimmedProfile loads a shipped profile with system.num_devices set to n, as
+// the agent stages it when GPU_COUNT serves fewer GPUs than the profile lists:
+// the devices past n stay in the list.
+func trimmedProfile(t *testing.T, name string, n int) *engine.Config {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(shippedProfiles, name+".yaml"))
+	require.NoError(t, err)
+	trimmed := strings.Replace(string(data), "\nsystem:\n", fmt.Sprintf("\nsystem:\n  num_devices: %d\n", n), 1)
+	require.NotEqual(t, string(data), trimmed, "%s.yaml has no system block", name)
+
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(trimmed), 0o600))
+	cfg, err := LoadConfig(path)
+	require.NoError(t, err)
+	require.Equal(t, n, cfg.NumDevices)
+	return cfg
+}
+
+// A GPU past the served count is not there, so no kind of target names it,
+// though the profile still lists its UUID, serial and bus ID. A target that
+// named it would write a fault no served GPU reads, and the fault would wake
+// up once the count grows. GPU 6 of h100.yaml is past a count of 4, and GPU 3
+// is served.
+func TestResolveTargetRefusesGPUsPastTheServedCount(t *testing.T) {
+	t.Parallel()
+	trimmed := trimmedProfile(t, "h100", 4)
+
+	for _, tc := range []struct{ spec, want string }{
+		{spec: "6", want: "--gpu index 6 out of range [0,4)"},
+		{
+			spec: "GPU-01000100-0000-0000-0000-000000000006",
+			want: `UUID "GPU-01000100-0000-0000-0000-000000000006" names GPU 6, out of range [0,4)`,
+		},
+		{spec: "serial:1562821083906", want: `no GPU has serial "1562821083906"`},
+		{spec: "bdf:0000:CA:00.0", want: `no GPU has bus ID "0000:CA:00.0"`},
+	} {
+		t.Run("past "+tc.spec, func(t *testing.T) {
+			t.Parallel()
+			_, err := ResolveTarget(tc.spec, trimmed)
+			require.ErrorIs(t, err, ErrUnknownTarget)
+			require.EqualError(t, err, tc.want)
+		})
+	}
+
+	for _, spec := range []string{
+		"3", "GPU-01000100-0000-0000-0000-000000000003", "serial:1562821083903", "bdf:0000:4B:00.0",
+	} {
+		t.Run("served "+spec, func(t *testing.T) {
+			t.Parallel()
+			got, err := ResolveTarget(spec, trimmed)
+			require.NoError(t, err)
+			require.Equal(t, Target{Index: 3}, got)
+		})
+	}
 }
 
 // A GPU can be named by the serial its profile declares. The two GPUs of a
