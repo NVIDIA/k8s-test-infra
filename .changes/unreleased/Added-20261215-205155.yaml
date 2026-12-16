@@ -1,4 +1,0 @@
-kind: Added
-body: |-
-  nvml-mock-ctl: a bdf: target also names a GPU whose profile declares no pci.bus_id, by the address the mock serves it at
-time: 2026-12-15T19:51:55Z
