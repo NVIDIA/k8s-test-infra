@@ -307,9 +307,10 @@ func rdmaPorts(state *agent.State) map[string]rdmaPort {
 
 // faultedDown returns the ports a NIC fault holds down, a port fault on
 // their RDMA port or an interface fault, as the fault source reads the
-// document now. It fails open: with no document read, as when the one on
-// the node can't be read or a newer Mokka wrote it, every port comes up, as
-// before faults; s.mu is held.
+// document now. It fails open: until it has read a fault document, for
+// example when the one on the node can't be parsed at start, every port comes
+// up, as before faults; after that, a bad edit keeps the faults last read.
+// s.mu is held.
 func (s *Simulator) faultedDown() map[string]bool {
 	down := map[string]bool{}
 	if s.opts.Faults == nil {

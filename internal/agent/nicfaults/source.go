@@ -31,6 +31,10 @@ type Source struct {
 	path    string
 	changed chan struct{}
 
+	// refreshMu orders Refresh calls, read through save, so an older read
+	// never replaces a newer one.
+	refreshMu sync.Mutex
+
 	mu sync.Mutex
 	// raw is the document as last read; nil for none.
 	raw  []byte
@@ -85,6 +89,8 @@ func (s *Source) Run(ctx context.Context, interval time.Duration) {
 // force and says why, so a bad edit or a newer document never heals a port
 // that a fault holds down.
 func (s *Source) Refresh() bool {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
 	data, err := os.ReadFile(s.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		data, err = nil, nil

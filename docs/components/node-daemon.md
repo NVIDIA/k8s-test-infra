@@ -408,8 +408,10 @@ The document lives in the agent's state folder, and the files are run-time
 values, so a fault holds across an agent restart and an upgrade; GPU
 overrides don't. `netdev` reads the faults whenever it creates a tap and
 creates a faulted Ethernet port's tap down, so netlink consumers see no up
-event for it; with faults it can't read, it creates every tap up. The document is versioned: an agent that finds one a newer
-Mokka wrote keeps the faults it last read and says why under the `nic-faults`
+event for it. Until it has read a fault document, for example when the one on
+the node can't be parsed at start, it creates every tap up; after that, a bad
+edit keeps the faults last read. The document is versioned: an agent that
+finds one a newer Mokka wrote keeps the faults it last read and says why under the `nic-faults`
 component of `/readyz`, as it does for a fault naming a port or interface the
 node doesn't have, a tap it couldn't set, or a fault on a node that shows no
 network surfaces. None of these fails the probe.

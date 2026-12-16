@@ -184,8 +184,8 @@ func (s *Simulator) FinishStage(*agent.State) { s.apply() }
 func (s *Simulator) FollowNICFaults(context.Context) { s.apply() }
 
 // FollowLivePorts applies the faults again when the live ports change, as
-// they do when netdev makes a port's tap again: the new tap comes up, and a
-// fault must take it down.
+// they do when netdev makes a port's tap again. netdev creates a faulted tap
+// down from the faults it read; this pass covers a fault that changed since.
 func (s *Simulator) FollowLivePorts(context.Context) { s.apply() }
 
 // NICFaultsChanged implements agent.NICFaultsChanger: the source's changes.
@@ -340,6 +340,8 @@ func (s *Simulator) showLink(boot nicsysfs.BootValues, netdev string, ethernet, 
 // holds. Each Ethernet tap no fault holds now is set up, which changes
 // nothing on one already up; the taps are this agent's own, so it fights no
 // other owner of the link.
+// A tap netdev creates again later, for a fault that clears before the next
+// pass, stays down until the next fault on it clears; the window is one pass.
 func (s *Simulator) adoptTaps(linkDown map[string]bool) []string {
 	if s.adopted || len(s.netdevs) == 0 || s.opts.Links == nil {
 		return nil

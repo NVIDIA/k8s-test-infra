@@ -326,6 +326,22 @@ func TestTheFirstPassBringsUpATapNoFaultHolds(t *testing.T) {
 	require.Equal(t, []string{eth + " up=true"}, n.links.calls)
 }
 
+// A tap the first pass couldn't bring up is tried again on the next one.
+func TestTheFirstPassRetriesATapItCouldNotBringUp(t *testing.T) {
+	t.Parallel()
+	n := newNode(t)
+	n.links.down[eth] = true
+	n.links.err = fmt.Errorf("boom")
+
+	n.reconcile(true)
+	require.Contains(t, n.sim.Reason(), "bring the tap up")
+
+	n.links.err = nil
+	n.sim.FollowNICFaults(t.Context())
+	require.Equal(t, []string{eth + " up=true"}, n.links.calls)
+	require.Empty(t, n.sim.Reason())
+}
+
 // A fault for a port or an interface the node doesn't have is a reason on
 // /readyz; the others still apply.
 func TestAFaultThatCantApplyIsAReason(t *testing.T) {
