@@ -163,7 +163,8 @@ const (
 // group.
 type NodeTemplate struct {
 	// Labels are put on each Node, next to the labels that the group's
-	// placement selects and the labels Mokka sets.
+	// placement selects and the labels Mokka sets. Mokka's labels, such as
+	// kubernetes.io/hostname, replace template labels with the same key.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=64
 	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.startsWith('mokka.nvidia.com/') && !k.startsWith('nvidia.com/') && !k.startsWith('feature.node.kubernetes.io/'))",message="node template labels cannot use keys under mokka.nvidia.com/, nvidia.com/ or feature.node.kubernetes.io/, which Mokka sets"
@@ -191,6 +192,26 @@ type NodeTemplate struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.startsWith('nvidia.com/'))",message="node template capacity cannot set nvidia.com/ resources, which the KWOK data plane publishes"
 	// +kubebuilder:validation:XValidation:rule="'pods' in self && (type(self.pods) == int ? self.pods >= 1 : int(self.pods) >= 1)",message="node template capacity must set pods to a whole number of at least 1"
 	Capacity map[corev1.ResourceName]resource.Quantity `json:"capacity,omitempty"` // not corev1.ResourceList: controller-gen can't put MaxProperties on it
+}
+
+// TemplateWithDefaults returns a copy of the group's node template with the
+// defaults that the CRD gives the fields it leaves out. A group without a
+// template gets every default, as if it had an empty one.
+func (n *RackGroupNode) TemplateWithDefaults() NodeTemplate {
+	var template NodeTemplate
+	if n.Template != nil {
+		n.Template.DeepCopyInto(&template)
+	}
+
+	// The defaults repeat the markers on NodeTemplate's fields;
+	// TestTemplateWithDefaultsMatchesTheCRD keeps them equal.
+	if template.Taints == nil {
+		template.Taints = []corev1.Taint{{Key: "kwok.x-k8s.io/node", Value: "fake", Effect: corev1.TaintEffectNoSchedule}}
+	}
+	if template.Capacity == nil {
+		template.Capacity = map[corev1.ResourceName]resource.Quantity{corev1.ResourcePods: *resource.NewQuantity(110, resource.DecimalSI)}
+	}
+	return template
 }
 
 // NodeSelector returns the group's placement Node selector, or nil when none

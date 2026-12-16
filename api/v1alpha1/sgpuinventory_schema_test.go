@@ -99,6 +99,20 @@ func TestSGPUInventoryCRDNodeTemplateDefaults(t *testing.T) {
 	}
 }
 
+// The KWOK provisioner gives a group without a template the Nodes that the API
+// server's defaults make of an empty one.
+func TestTemplateWithDefaultsMatchesTheCRD(t *testing.T) {
+	t.Parallel()
+	server := newCRDAPIServer(t, inventoryCRDFile)
+
+	inventory := provisionedInventory()
+	inventory.Spec.RackGroups[0].Node.Template = &NodeTemplate{}
+	stored := storedInventory(t, server, inventory).Spec.RackGroups[0].Node.Template
+
+	want := new(RackGroupNode).TemplateWithDefaults()
+	require.Equal(t, templateFields(t, &want), templateFields(t, stored))
+}
+
 func TestSGPUInventoryCRDNodeSourceRules(t *testing.T) {
 	t.Parallel()
 	server := newCRDAPIServer(t, inventoryCRDFile)
@@ -336,6 +350,16 @@ func storedInventory(t *testing.T, server *crdAPIServer, inventory *SGPUInventor
 	var stored SGPUInventory
 	require.NoError(t, runtime.DefaultUnstructuredConverter.FromUnstructured(raw, &stored))
 	return &stored
+}
+
+// templateFields returns template as JSON values, which compare quantities by
+// value rather than by how they were built.
+func templateFields(t *testing.T, template *NodeTemplate) map[string]any {
+	t.Helper()
+
+	fields, err := runtime.DefaultUnstructuredConverter.ToUnstructured(template)
+	require.NoError(t, err)
+	return fields
 }
 
 func loadSGPUInventoryCRD(t *testing.T) *apixv1.CustomResourceDefinition {

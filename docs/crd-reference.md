@@ -408,7 +408,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `vendor` _string_ | Vendor is the processor manufacturer. |  | Optional: \{\} <br /> |
 | `product` _string_ | Product is the processor product identifier. |  | Optional: \{\} <br /> |
-| `architecture` _string_ | Architecture is the host processor architecture. |  | Optional: \{\} <br /> |
+| `architecture` _string_ | Architecture is the host processor architecture, named as in the<br />kubernetes.io/arch Node label, such as amd64 or arm64. The KWOK<br />provisioner gives its Nodes this architecture. |  | Optional: \{\} <br /> |
 | `cores` _integer_ | Cores is the number of host CPU cores. |  | Optional: \{\} <br /> |
 
 
@@ -824,7 +824,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `labels` _object (keys:string, values:string)_ | Labels are put on each Node, next to the labels that the group's<br />placement selects and the labels Mokka sets. |  | MaxProperties: 64 <br />Optional: \{\} <br /> |
+| `labels` _object (keys:string, values:string)_ | Labels are put on each Node, next to the labels that the group's<br />placement selects and the labels Mokka sets. Mokka's labels, such as<br />kubernetes.io/hostname, replace template labels with the same key. |  | MaxProperties: 64 <br />Optional: \{\} <br /> |
 | `taints` _[Taint](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#taint-v1-core) array_ | Taints are put on each Node. Left out, they default to KWOK's<br />kwok.x-k8s.io/node=fake:NoSchedule, so only Pods that tolerate it run on<br />the Nodes. An empty list leaves the Nodes untainted. | [map[effect:NoSchedule key:kwok.x-k8s.io/node value:fake]] | MaxItems: 64 <br />Optional: \{\} <br /> |
 | `capacity` _object (keys:[ResourceName](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#resourcename-v1-core), values:[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#quantity-resource-api))_ | Capacity is each Node's capacity and allocatable for resources that the<br />rack profile doesn't define, such as pods and ephemeral-storage. It must<br />set pods, and left out, it is the kubelet's default of 110 pods. CPU and<br />memory come from the profile's node.host, and nvidia.com/ resources from<br />the KWOK data plane. | \{ pods:110 \} | MaxProperties: 64 <br />Optional: \{\} <br /> |
 

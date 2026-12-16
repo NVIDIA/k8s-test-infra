@@ -171,7 +171,8 @@ spec:
                                 type: string
                               description: |-
                                 Labels are put on each Node, next to the labels that the group's
-                                placement selects and the labels Mokka sets.
+                                placement selects and the labels Mokka sets. Mokka's labels, such as
+                                kubernetes.io/hostname, replace template labels with the same key.
                               maxProperties: 64
                               type: object
                               x-kubernetes-validations:
