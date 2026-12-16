@@ -35,7 +35,7 @@ outlive a reconcile.
 | `ib` | The RDMA device classes (`/sys/class/infiniband`, `infiniband_mad`, `infiniband_verbs`, `/dev/infiniband`), the IB shims and CLI tools, and the `mock-ib` daemon serving UMAD and verbs. On a node whose RDMA devices come from its NIC slots, the devices sit on their NICs' PCI functions; see [RDMA devices on their NICs](#rdma-devices-on-their-nics) |
 | `kernellog` | Announces injected Xids on the node's kernel log, the way a driver's printk does                                                                         |
 | `netdev` | On a profile with NIC slots, a [network interface per Ethernet port](#network-ports) in the node's network namespace, the live-ports file that lists them, and an `lldpd` that lists each scale-out port's [LLDP neighbor](#lldp-neighbors) |
-| `nic-faults` | The [NIC faults](#nic-faults) that `nvml-mock-ctl nic` sets: a port's RDMA state, its interface's link and its tap, in the rendered tree and the merged `/sys` |
+| `nic-faults` | The [NIC faults](#nic-faults) that `nvml-mock-ctl nic` sets: a port's RDMA state, its interface's link and its tap, and port and interface counters, in the rendered tree and the merged `/sys` |
 | `sys-overlay` | Keeps a shared PCI tree for [PCI discovery](nri-plugin.md#pci-discovery). With NIC slots and the `NodeNetworkSurfaces` [feature gate](../feature-gates.md) enabled, `Apply` adds the network entries for [selected node daemons](nri-plugin.md#the-merged-sys) |
 | `procfs-hook` | On profiles with NIC slots, with the `NodeNetworkSurfaces` [feature gate](../feature-gates.md) on: the [procfs hook](mokka-procfs-hook.md) binary the NRI plugin injects into [selected node daemons](nri-plugin.md#node-daemons-that-read-the-node), and copies of the node's own `/proc/driver` entries beside the simulated `nvidia/` |
 
@@ -394,6 +394,7 @@ kernel would:
 |---|---|
 | Port down | The RDMA port's `state` (`1: DOWN`) and `phys_state` (`3: Disabled`); its interface's `operstate` (`down`), `carrier` (`0`) and `carrier_changes` (one more); an Ethernet port's tap goes down, so `ip link` and netlink consumers see the link go |
 | Interface down | The interface's `operstate`, `carrier` and `carrier_changes`, and its tap; the RDMA port stays as it is |
+| Counter | One counter of a port, in its `counters/` or `hw_counters/` folder, or of an interface: `carrier_changes` or one in `statistics/` |
 
 The simulator owns these files: every port and interface no fault holds shows
 the value the renderer seeded, so clearing a fault restores it. It writes the
@@ -402,10 +403,24 @@ serves, in place, so a node daemon already running sees the change within a
 second. A port the subnet manager or a driver would bring back is not
 simulated: a faulted port stays down until the fault clears.
 
+A counter fault records the counter's value, its rate and the time it was
+set, so the simulator computes the count from the clock: it rewrites growing
+counters every half second, and an agent restart neither restarts the count
+nor jumps it back. A counter goes back to its seeded value, 0, only when its
+fault is removed, as on a driver reload; the simulator records the counters
+it holds in `/var/lib/nvml-mock/state/nic-counters-held.json`, so a fault
+removed while the agent was down still resets its counter. While a counter
+fault holds an interface's `carrier_changes`, a link change adds nothing, so
+the count never goes down. The folder a counter's file is in comes from the
+renderer's own counter lists.
+
 The document lives in the agent's state folder, and the files are run-time
 values, so a fault holds across an agent restart and an upgrade; GPU
-overrides don't. The document is versioned: an agent that finds one a newer
-Mokka wrote keeps the faults it last read and says why under the `nic-faults`
+overrides don't. The document is versioned, and each kind of fault a release adds raises
+the version: version 1 holds port and interface faults, version 2 adds
+counter faults, and `nvml-mock-ctl` writes the lowest version that holds the
+faults in force. An agent that finds a version newer than it reads keeps the
+faults it last read and says why under the `nic-faults`
 component of `/readyz`, as it does for a fault naming a port or interface the
 node doesn't have, a tap it couldn't set, or a fault on a node that shows no
 network surfaces. None of these fails the probe.

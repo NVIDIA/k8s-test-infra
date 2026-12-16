@@ -52,7 +52,49 @@ var (
 		"implied_nak_seq_err", "local_ack_timeout_err", "out_of_sequence",
 		"packet_seq_err", "rnr_nak_retry_err", "roce_slow_restart",
 	}
+	netdevStatistics = []string{
+		"rx_bytes", "rx_packets", "rx_errors", "rx_dropped", "rx_crc_errors", "rx_missed_errors",
+		"tx_bytes", "tx_packets", "tx_errors", "tx_dropped", "tx_carrier_errors",
+	}
 )
+
+// carrierChanges is the interface's count of carrier changes, a counter
+// outside statistics/.
+const carrierChanges = "carrier_changes"
+
+// RDMACounterRel is the file of counter name of an RDMA device's port,
+// relative to the device's directory, from the lists the renderer renders:
+// ports/<port>/counters/<name> or ports/<port>/hw_counters/<name>. ok is
+// false for a counter the renderer doesn't render.
+func RDMACounterRel(port int, name string) (rel string, ok bool) {
+	dir := filepath.Join("ports", strconv.Itoa(port))
+	switch {
+	case slices.Contains(portCounters, name):
+		return filepath.Join(dir, "counters", name), true
+	case slices.Contains(hwCounters, name):
+		return filepath.Join(dir, "hw_counters", name), true
+	}
+	return "", false
+}
+
+// NetdevCounterRel is the file of counter name of an interface, relative to
+// its directory: carrier_changes, or statistics/<name>. ok is false for a
+// counter the renderer doesn't render.
+func NetdevCounterRel(name string) (rel string, ok bool) {
+	switch {
+	case name == carrierChanges:
+		return name, true
+	case slices.Contains(netdevStatistics, name):
+		return filepath.Join("statistics", name), true
+	}
+	return "", false
+}
+
+// RDMACounters are the counters the renderer renders for each RDMA port.
+func RDMACounters() []string { return slices.Concat(portCounters, hwCounters) }
+
+// NetdevCounters are the counters the renderer renders for each interface.
+func NetdevCounters() []string { return slices.Concat([]string{carrierChanges}, netdevStatistics) }
 
 // verbsFiles are the attributes of verbs device n, which serves d: its RDMA
 // device, the uverbs ABI, and the character device's number, which
@@ -149,7 +191,7 @@ func netdevFiles(n *nicstate.Netdev) []file {
 		{rel: "speed", value: strconv.Itoa(int(portGbps(int(n.Width), n.LaneSpeed) * 1000))},
 		{rel: "operstate", value: "up"},
 		{rel: "carrier", value: "1"},
-		{rel: "carrier_changes", value: "0"},
+		{rel: carrierChanges, value: "0"},
 	}
 	if n.PhysPortName != "" {
 		files = append(files, file{rel: "phys_port_name", value: n.PhysPortName})
@@ -157,10 +199,7 @@ func netdevFiles(n *nicstate.Netdev) []file {
 	if n.SwitchID != "" {
 		files = append(files, file{rel: "phys_switch_id", value: n.SwitchID})
 	}
-	for _, c := range []string{
-		"rx_bytes", "rx_packets", "rx_errors", "rx_dropped", "rx_crc_errors", "rx_missed_errors",
-		"tx_bytes", "tx_packets", "tx_errors", "tx_dropped", "tx_carrier_errors",
-	} {
+	for _, c := range netdevStatistics {
 		files = append(files, file{rel: "statistics/" + c, value: "0"})
 	}
 	return files

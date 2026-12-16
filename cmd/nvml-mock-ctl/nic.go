@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/urfave/cli/v3"
 
@@ -38,7 +39,7 @@ const (
 func nicCommand() *cli.Command {
 	return &cli.Command{
 		Name:  "nic",
-		Usage: "take a NIC port or interface down, or bring it back (faults survive pod restarts)",
+		Usage: "take a NIC port or interface down, or change its counters (faults survive pod restarts)",
 		Flags: []cli.Flag{
 			&cli.StringFlag{
 				Name:  "root",
@@ -49,6 +50,7 @@ func nicCommand() *cli.Command {
 		Commands: []*cli.Command{
 			nicPortCommand(),
 			nicNetdevCommand(),
+			nicCounterCommand(),
 			nicStatusCommand(),
 			nicClearCommand(),
 		},
@@ -138,6 +140,14 @@ func nicStatusCommand() *cli.Command {
 			for _, f := range doc.Netdevs {
 				fprintf(out, "%s: %s, %s\n", f, f.OperState, netdevShown(root, f))
 			}
+			now := time.Now()
+			for _, f := range doc.Counters {
+				growth := "not growing"
+				if f.Growing() {
+					growth = fmt.Sprintf("growing %g/s", f.RatePerSecond)
+				}
+				fprintf(out, "%s: %d, %s, %s\n", f, f.At(now), growth, counterShown(root, f))
+			}
 			return nil
 		},
 	}
@@ -146,7 +156,7 @@ func nicStatusCommand() *cli.Command {
 func nicClearCommand() *cli.Command {
 	return &cli.Command{
 		Name:  "clear",
-		Usage: "clear every NIC fault, whatever version of Mokka wrote them",
+		Usage: "clear every NIC fault, whatever version of Mokka wrote them; faulted counters go back to 0",
 		Action: func(_ context.Context, cmd *cli.Command) error {
 			if err := noNICArgs(cmd); err != nil {
 				return err
@@ -194,11 +204,21 @@ func noNICArgs(cmd *cli.Command) error {
 	return nil
 }
 
-// editNICFaults is the read-modify-write the port and netdev commands share,
-// under the document's lock. edit applies the change and reports whether the
-// document changed; it returns a plain error, a usage error, for a name the
-// node doesn't have.
+// editNICFaults is the read-modify-write of the port and netdev commands:
+// edit applies the change and reports whether the document changed; it
+// returns a plain error, a usage error, for a name the node doesn't have.
 func editNICFaults(cmd *cli.Command, label, state string, edit func(doc *faults.Doc, down bool) (bool, error)) error {
+	return editFaults(cmd, func(doc *faults.Doc) (bool, string, error) {
+		changed, err := edit(doc, state == stateDown)
+		return changed, label + " " + state, err
+	})
+}
+
+// editFaults is the read-modify-write every fault command shares, under the
+// document's lock. edit applies the change and reports whether the document
+// changed and what the ok: line says; it returns a plain error, a usage
+// error, for a change the node can't take.
+func editFaults(cmd *cli.Command, edit func(doc *faults.Doc) (changed bool, ok string, err error)) error {
 	if err := noNICArgs(cmd); err != nil {
 		return err
 	}
@@ -212,7 +232,7 @@ func editNICFaults(cmd *cli.Command, label, state string, edit func(doc *faults.
 	if err != nil {
 		return failf("load: %v\n'nvml-mock-ctl nic clear' removes the document without reading it", err)
 	}
-	changed, err := edit(doc, state == stateDown)
+	changed, ok, err := edit(doc)
 	if err != nil {
 		return err
 	}
@@ -221,7 +241,7 @@ func editNICFaults(cmd *cli.Command, label, state string, edit func(doc *faults.
 			return failf("write: %v", err)
 		}
 	}
-	fprintf(cmd.Root().Writer, "ok: %s %s\n", label, state)
+	fprintf(cmd.Root().Writer, "ok: %s\n", ok)
 	return nil
 }
 
@@ -277,4 +297,18 @@ func shown(readErr error, matches bool) string {
 	default:
 		return "not applied yet (the node agent applies it within a second; /readyz nic-faults says why it doesn't)"
 	}
+}
+
+// counterShown says what the node's file shows for a counter fault: a
+// growing counter's file follows within a second.
+func counterShown(root string, f faults.CounterFault) string {
+	t, ok := counterOf(f)
+	if !ok {
+		return "not applied: not a counter this Mokka renders"
+	}
+	v, err := nicsysfs.ReadRuntime(root, t.kind, t.entry, t.rel)
+	if err != nil {
+		return "not applied: not on this node (the node agent's /readyz nic-faults component says why)"
+	}
+	return "the node shows " + v
 }

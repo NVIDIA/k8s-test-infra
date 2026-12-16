@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -83,6 +84,8 @@ type node struct {
 	src   *Source
 	sim   *Simulator
 	links *fakeLinks
+	// now is the Simulator's clock.
+	now time.Time
 }
 
 // newNode renders nodeNICs below a new root, copies the tree into the layer
@@ -96,12 +99,22 @@ func newNode(t *testing.T) *node {
 	}
 	render(t, root)
 	copyToLayer(t, root)
-	n := &node{t: t, host: h, root: root, doc: filepath.Join(root, faults.RelPath), links: &fakeLinks{down: map[string]bool{}}}
-	n.src = NewSource(n.doc)
-	sim, err := New(h, Options{Source: n.src, Links: n.links})
-	require.NoError(t, err)
-	n.sim = sim
+	n := &node{t: t, host: h, root: root, doc: filepath.Join(root, faults.RelPath), links: &fakeLinks{down: map[string]bool{}}, now: t0}
+	n.restart()
 	return n
+}
+
+// t0 is when the tests' counter faults are set.
+var t0 = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// restart gives the node a new Simulator and source, as a new agent.
+func (n *node) restart() {
+	n.t.Helper()
+	n.links = &fakeLinks{down: map[string]bool{}}
+	n.src = NewSource(n.doc)
+	sim, err := New(n.host, Options{Source: n.src, Links: n.links, Now: func() time.Time { return n.now }})
+	require.NoError(n.t, err)
+	n.sim = sim
 }
 
 func render(t *testing.T, root string) {
@@ -293,14 +306,11 @@ func TestAFaultSurvivesARestart(t *testing.T) {
 	copyToLayer(t, n.root)
 	require.Equal(t, disabled, n.portState("mlx5_0"), "a restart renders the kept value")
 
-	links := &fakeLinks{down: map[string]bool{}}
-	sim, err := New(n.host, Options{Source: NewSource(n.doc), Links: links})
-	require.NoError(t, err)
-	n.sim, n.links = sim, links
+	n.restart()
 	n.reconcile(true)
 	require.Equal(t, disabled, n.portState("mlx5_0"))
 	require.Equal(t, link{"down", "0", "1"}, n.link(eth), "no carrier change counted for a link that stayed down")
-	require.Equal(t, []string{eth + " up=false"}, links.calls, "the new tap goes down")
+	require.Equal(t, []string{eth + " up=false"}, n.links.calls, "the new tap goes down")
 }
 
 // A fault for a port or an interface the node doesn't have is a reason on
@@ -341,7 +351,7 @@ func TestANewerDocumentKeepsTheFaultsInForce(t *testing.T) {
 	n.reconcile(true)
 	n.write(portDown)
 
-	n.write("version: 2\nports: []\n")
+	n.write("version: 3\nports: []\n")
 	require.Equal(t, disabled, n.portState("mlx5_0"))
 	require.Contains(t, n.sim.Reason(), "newer than this Mokka reads")
 
@@ -356,7 +366,7 @@ func TestNoDocumentReadChangesNothing(t *testing.T) {
 	t.Parallel()
 	n := newNode(t)
 	require.NoError(t, os.MkdirAll(filepath.Dir(n.doc), 0o755))
-	require.NoError(t, os.WriteFile(n.doc, []byte("version: 2\n"), 0o644))
+	require.NoError(t, os.WriteFile(n.doc, []byte("version: 3\n"), 0o644))
 	require.NoError(t, nicsysfs.WriteRuntime(n.root, nicsysfs.RDMA, "mlx5_0", "ports/1/state", "1: DOWN"))
 
 	n.reconcile(true)
@@ -424,4 +434,172 @@ func TestSourceSignalsEachChange(t *testing.T) {
 	require.True(t, src.Refresh(), "the error cleared")
 	require.NoError(t, src.Snapshot().Err)
 	require.Len(t, src.Changed(), 1, "changes coalesce")
+}
+
+// counterDoc is a version 2 document with counter faults, each a YAML flow
+// mapping.
+func counterDoc(counters ...string) string {
+	doc := "version: 2\ncounters:\n"
+	for _, c := range counters {
+		doc += "  - " + c + "\n"
+	}
+	return doc
+}
+
+const symbolErrorRel = "ports/1/counters/symbol_error"
+
+func (n *node) symbolErrors() string {
+	n.t.Helper()
+	return n.read(nicsysfs.RDMA, "mlx5_1", symbolErrorRel)
+}
+
+// tick moves the clock and applies, as each interval does while a counter
+// grows.
+func (n *node) tick(d time.Duration) {
+	n.t.Helper()
+	n.now = n.now.Add(d)
+	n.sim.FollowNICFaults(n.t.Context())
+}
+
+// A counter fault sets a counter, grows it by whole counts from when it was
+// set, holds it when the growth stops, and gives it back its boot value when
+// the fault is removed, in the rendered tree and the merged /sys.
+func TestCounterSetGrowStopAndReset(t *testing.T) {
+	t.Parallel()
+	n := newNode(t)
+	n.reconcile(true)
+	require.Equal(t, "0", n.symbolErrors())
+
+	n.write(counterDoc("{device: mlx5_1, port: 1, name: symbol_error, value: 5}"))
+	require.Equal(t, "5", n.symbolErrors())
+	require.Equal(t, "0", n.read(nicsysfs.RDMA, "mlx5_0", symbolErrorRel), "the other port's counter stays")
+
+	n.write(counterDoc("{device: mlx5_1, port: 1, name: symbol_error, value: 5, ratePerSecond: 2.5, since: " + t0.Format(time.RFC3339) + "}"))
+	n.tick(time.Second)
+	require.Equal(t, "7", n.symbolErrors())
+	n.tick(3 * time.Second)
+	require.Equal(t, "15", n.symbolErrors())
+
+	n.write(counterDoc("{device: mlx5_1, port: 1, name: symbol_error, value: 15}"))
+	n.tick(time.Hour)
+	require.Equal(t, "15", n.symbolErrors(), "a stopped counter keeps its value")
+	require.FileExists(t, filepath.Join(n.root, HeldRelPath))
+
+	n.write("version: 1\n")
+	require.Equal(t, "0", n.symbolErrors(), "removing the fault resets the counter")
+	require.NoFileExists(t, filepath.Join(n.root, HeldRelPath), "no counter held, no record")
+	require.Empty(t, n.sim.Reason())
+}
+
+// The counter's folder comes from the renderer: hw_counters/ for the
+// driver's counters, and an interface's counters by its name.
+func TestCounterFolders(t *testing.T) {
+	t.Parallel()
+	n := newNode(t)
+	n.reconcile(true)
+	n.write(counterDoc(
+		"{device: mlx5_0, port: 1, name: rnr_nak_retry_err, value: 3}",
+		"{netdev: "+eth+", name: rx_missed_errors, value: 4}",
+		"{netdev: "+ipoib+", name: carrier_changes, value: 9}",
+	))
+	require.Equal(t, "3", n.read(nicsysfs.RDMA, "mlx5_0", "ports/1/hw_counters/rnr_nak_retry_err"))
+	require.Equal(t, "4", n.read(nicsysfs.Netdev, eth, "statistics/rx_missed_errors"))
+	require.Equal(t, "9", n.link(ipoib).carrierChanges)
+	require.Empty(t, n.sim.Reason())
+}
+
+// A rate counts from the time the fault was set, so an agent that stops and
+// starts again neither restarts the count nor goes back.
+func TestARateSurvivesARestart(t *testing.T) {
+	t.Parallel()
+	n := newNode(t)
+	n.reconcile(true)
+	n.write(counterDoc("{device: mlx5_1, port: 1, name: symbol_error, value: 0, ratePerSecond: 10, since: " + t0.Format(time.RFC3339) + "}"))
+	n.tick(2 * time.Second)
+	require.Equal(t, "20", n.symbolErrors())
+
+	require.NoError(t, nicsysfs.Clear(n.root))
+	render(t, n.root)
+	copyToLayer(t, n.root)
+	require.Equal(t, "20", n.symbolErrors(), "a restart renders the kept value")
+
+	n.now = n.now.Add(3 * time.Second)
+	n.restart()
+	n.reconcile(true)
+	require.Equal(t, "50", n.symbolErrors(), "the count follows the clock")
+}
+
+// A fault removed while the agent was down resets its counter when the next
+// agent starts, from the record of held counters.
+func TestACounterFaultRemovedWhileTheAgentWasDownResets(t *testing.T) {
+	t.Parallel()
+	n := newNode(t)
+	n.reconcile(true)
+	n.write(counterDoc("{device: mlx5_1, port: 1, name: symbol_error, value: 7}"))
+	require.Equal(t, "7", n.symbolErrors())
+
+	require.NoError(t, faults.Remove(n.doc))
+	n.restart()
+	n.reconcile(true)
+	require.Equal(t, "0", n.symbolErrors())
+	require.NoFileExists(t, filepath.Join(n.root, HeldRelPath))
+}
+
+// While a counter fault holds an interface's carrier_changes, a link change
+// adds nothing, so the count never goes down; once the fault is removed,
+// the counter starts again from 0 and counts link changes.
+func TestACarrierChangesFaultCountsAlone(t *testing.T) {
+	t.Parallel()
+	n := newNode(t)
+	n.reconcile(true)
+	carrier := "{netdev: " + eth + ", name: carrier_changes, value: 10}"
+	n.write(counterDoc(carrier))
+	require.Equal(t, link{"up", "1", "10"}, n.link(eth))
+
+	n.write(strings.Replace(portDown, "version: 1", "version: 2", 1) + "counters:\n  - " + carrier + "\n")
+	require.Equal(t, link{"down", "0", "10"}, n.link(eth))
+
+	n.write(portDown)
+	require.Equal(t, link{"down", "0", "0"}, n.link(eth), "reset as a driver reload")
+	n.write("version: 1\n")
+	require.Equal(t, link{"up", "1", "1"}, n.link(eth), "link changes count again")
+}
+
+// A counter fault on a port or interface the node doesn't have, or on a
+// counter it doesn't render, is a reason; the others still apply.
+func TestACounterThatCantApplyIsAReason(t *testing.T) {
+	t.Parallel()
+	n := newNode(t)
+	n.reconcile(true)
+	n.write(counterDoc(
+		"{device: mlx5_1, port: 1, name: symbol_error, value: 1}",
+		"{device: mlx5_7, port: 1, name: symbol_error, value: 1}",
+		"{device: mlx5_1, port: 1, name: no_such_counter, value: 1}",
+	))
+	require.Equal(t, "1", n.symbolErrors())
+	require.Contains(t, n.sim.Reason(), "mlx5_7 port 1 counter symbol_error: no such counter on this node")
+	require.Contains(t, n.sim.Reason(), "mlx5_1 port 1 counter no_such_counter: not a counter this node renders")
+}
+
+// While a counter grows, Run signals a change each interval, so the agent
+// applies the new count; a held counter needs no signal.
+func TestRunSignalsWhileACounterGrows(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), faults.RelPath)
+	src := NewSource(path)
+	sim, err := New(host.New(t.TempDir()), Options{Source: src, Interval: 5 * time.Millisecond})
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(counterDoc(
+		"{device: mlx5_1, port: 1, name: symbol_error, value: 0, ratePerSecond: 1, since: "+t0.Format(time.RFC3339)+"}")), 0o644))
+	go func() { _ = sim.Run(t.Context()) }()
+	for range 3 {
+		select {
+		case <-sim.NICFaultsChanged():
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "no change signalled while the counter grows")
+		}
+	}
+	require.True(t, growing(src.Snapshot().Doc))
+	require.False(t, growing(faults.New()))
 }

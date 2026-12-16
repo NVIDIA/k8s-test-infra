@@ -14,9 +14,15 @@
 // rollback never leaves a fault nobody can clear.
 //
 // A fault names a port by its RDMA device and port number, or an interface
-// by its name, as the node's sysfs shows them. Version 1 holds port and
-// interface faults; counter and character-device faults are new lists in
-// the same document.
+// by its name, as the node's sysfs shows them.
+//
+// Each kind of fault a Mokka release adds is a new list, and the version
+// that adds it: version 1 holds port and interface faults, version 2 adds
+// counter faults. A writer stamps the lowest version that holds every list
+// the document has, so an older reader applies every document it can apply
+// in full, and refuses by its version one that holds a fault it doesn't
+// know, rather than read it as no fault. A reader parses each version
+// strictly: a list newer than the document's version is an error.
 package faults
 
 import (
@@ -25,9 +31,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"sigs.k8s.io/yaml"
 
@@ -38,8 +46,15 @@ import (
 // /var/lib/nvml-mock.
 const RelPath = "state/nic-faults.yaml"
 
-// Version is the document version this package reads and writes.
-const Version = 1
+// Version is the newest document version this package reads and writes.
+// Save stamps the lowest version that holds the document's faults.
+const Version = 2
+
+// The version each list first appears in.
+const (
+	versionPortsNetdevs = 1
+	versionCounters     = 2
+)
 
 // ErrNewerVersion is returned for a document of a version this package
 // doesn't know, as one a newer Mokka wrote before a rollback.
@@ -55,6 +70,9 @@ type Doc struct {
 	// Netdevs are interface faults: each changes the interface's link and
 	// leaves its RDMA port as it is.
 	Netdevs []NetdevFault `json:"netdevs,omitempty"`
+	// Counters are counter faults: each sets one counter of a port or an
+	// interface, and grows it at a rate. Version 2.
+	Counters []CounterFault `json:"counters,omitempty"`
 }
 
 // PortState is the state a port fault holds a port in.
@@ -86,6 +104,61 @@ type NetdevFault struct {
 	OperState OperState `json:"operstate"`
 }
 
+// CounterFault holds one counter, of an RDMA port or of an interface, at
+// Value from Since, growing by RatePerSecond: At is its value at any time.
+// A counter fault names its counter by the file's name; which folder holds
+// it is the renderer's to say.
+type CounterFault struct {
+	// Device and Port name an RDMA port's counter, in its counters/ or
+	// hw_counters/ folder.
+	Device string `json:"device,omitempty"`
+	Port   int    `json:"port,omitempty"`
+	// Netdev names an interface's counter, such as its carrier_changes,
+	// instead.
+	Netdev string `json:"netdev,omitempty"`
+	// Name is the counter, such as symbol_error.
+	Name string `json:"name"`
+	// Value is the counter's value at Since.
+	Value uint64 `json:"value"`
+	// RatePerSecond is how much the counter grows each second from Since;
+	// zero holds it at Value.
+	RatePerSecond float64 `json:"ratePerSecond,omitempty"`
+	// Since is when the counter showed Value. A rate counts from it, so an
+	// agent restart neither restarts nor skips its growth.
+	Since time.Time `json:"since,omitzero"`
+}
+
+// At is the counter's value at now: Value, and the whole counts the rate
+// has added since Since. It never exceeds the largest 64-bit counter, and
+// a now before Since adds nothing.
+func (c CounterFault) At(now time.Time) uint64 {
+	elapsed := now.Sub(c.Since).Seconds()
+	if c.RatePerSecond <= 0 || elapsed <= 0 {
+		return c.Value
+	}
+	grown := math.Floor(c.RatePerSecond * elapsed)
+	if grown >= float64(math.MaxUint64-c.Value) {
+		return math.MaxUint64
+	}
+	return c.Value + uint64(grown)
+}
+
+// Growing reports whether the counter grows.
+func (c CounterFault) Growing() bool { return c.RatePerSecond > 0 }
+
+// String names the counter as nvml-mock-ctl's flags do.
+func (c CounterFault) String() string {
+	if c.Netdev != "" {
+		return fmt.Sprintf("interface %s counter %s", c.Netdev, c.Name)
+	}
+	return fmt.Sprintf("%s port %d counter %s", c.Device, c.Port, c.Name)
+}
+
+// key is the counter a fault holds, without its value.
+func (c CounterFault) key() CounterFault {
+	return CounterFault{Device: c.Device, Port: c.Port, Netdev: c.Netdev, Name: c.Name}
+}
+
 // String names the port as nvml-mock-ctl's flags do.
 func (p PortFault) String() string { return fmt.Sprintf("%s port %d", p.Device, p.Port) }
 
@@ -93,14 +166,22 @@ func (p PortFault) String() string { return fmt.Sprintf("%s port %d", p.Device, 
 func (n NetdevFault) String() string { return "interface " + n.Name }
 
 // New returns a document with no faults.
-func New() *Doc { return &Doc{Version: Version} }
+func New() *Doc { return &Doc{Version: versionPortsNetdevs} }
+
+// needVersion is the lowest version that holds every list d has.
+func (d *Doc) needVersion() int {
+	if len(d.Counters) > 0 {
+		return versionCounters
+	}
+	return versionPortsNetdevs
+}
 
 // Parse reads a document. Empty data is a document with no faults. A
 // document of another version fails before its fields are read, with
 // ErrNewerVersion for a newer one, so the error names the version rather
 // than a field this package doesn't know. Fields this version doesn't know
-// fail too, as do values that can't be applied: a typo never reads as no
-// fault.
+// fail too, as do a list newer than the document's version and values that
+// can't be applied: a typo never reads as no fault.
 func Parse(data []byte) (*Doc, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return New(), nil
@@ -114,8 +195,8 @@ func Parse(data []byte) (*Doc, error) {
 	switch {
 	case head.Version > Version:
 		return nil, fmt.Errorf("version %d is %w (%d)", head.Version, ErrNewerVersion, Version)
-	case head.Version < 1:
-		return nil, fmt.Errorf("version %d: the document needs version %d", head.Version, Version)
+	case head.Version < versionPortsNetdevs:
+		return nil, fmt.Errorf("version %d: the document needs a version from %d to %d", head.Version, versionPortsNetdevs, Version)
 	}
 	d := &Doc{}
 	if err := yaml.UnmarshalStrict(data, d); err != nil {
@@ -145,8 +226,10 @@ func Load(path string) (*Doc, error) {
 }
 
 // Save writes the document to path in one rename, so a reader sees the old
-// document or the new one. A document without faults removes the file.
+// document or the new one, stamped with the lowest version that holds its
+// faults. A document without faults removes the file.
 func (d *Doc) Save(path string) error {
+	d.Version = d.needVersion()
 	if err := d.Validate(); err != nil {
 		return err
 	}
@@ -172,10 +255,15 @@ func Remove(path string) error {
 
 // Validate reports the first entry that can't be applied: an empty or
 // impossible name, a port number below 1, a state this version doesn't
-// know, or a second entry for the same port or interface.
+// know, a rate that isn't a number of counts per second, a list the
+// document's version doesn't hold, or a second entry for the same port,
+// interface or counter.
 func (d *Doc) Validate() error {
-	if d.Version != Version {
-		return fmt.Errorf("version %d: this Mokka writes version %d", d.Version, Version)
+	switch need := d.needVersion(); {
+	case d.Version < versionPortsNetdevs || d.Version > Version:
+		return fmt.Errorf("version %d: this Mokka writes versions %d to %d", d.Version, versionPortsNetdevs, Version)
+	case d.Version < need:
+		return fmt.Errorf("version %d: counter faults need version %d", d.Version, need)
 	}
 	ports := map[PortFault]bool{}
 	for _, p := range d.Ports {
@@ -205,14 +293,45 @@ func (d *Doc) Validate() error {
 		}
 		netdevs[n.Name] = true
 	}
+	counters := map[CounterFault]bool{}
+	for _, c := range d.Counters {
+		if err := c.validate(); err != nil {
+			return fmt.Errorf("counters: %w", err)
+		}
+		if counters[c.key()] {
+			return fmt.Errorf("counters: %s is listed twice", c)
+		}
+		counters[c.key()] = true
+	}
+	return nil
+}
+
+func (c CounterFault) validate() error {
+	switch {
+	case c.Netdev != "" && (c.Device != "" || c.Port != 0):
+		return fmt.Errorf("%s: names an interface and an RDMA port; a counter has one", c)
+	case c.Netdev != "" && !validName(c.Netdev, maxNetdevName):
+		return fmt.Errorf("%q is not an interface name", c.Netdev)
+	case c.Netdev == "" && !validName(c.Device, maxDeviceName):
+		return fmt.Errorf("device %q is not an RDMA device name", c.Device)
+	case c.Netdev == "" && c.Port < 1:
+		return fmt.Errorf("%s: port numbers start at 1", c)
+	case !validName(c.Name, maxCounterName):
+		return fmt.Errorf("%q is not a counter name", c.Name)
+	case math.IsNaN(c.RatePerSecond) || math.IsInf(c.RatePerSecond, 0) || c.RatePerSecond < 0:
+		return fmt.Errorf("%s: ratePerSecond %v is not a number of counts per second from 0", c, c.RatePerSecond)
+	case c.Growing() && c.Since.IsZero():
+		return fmt.Errorf("%s: a growing counter needs the time it grows from (since)", c)
+	}
 	return nil
 }
 
 // Name limits, as the kernel sets them: IB_DEVICE_NAME_MAX and IFNAMSIZ,
-// each less its terminating NUL.
+// each less its terminating NUL, and NAME_MAX for a counter's file.
 const (
-	maxDeviceName = 63
-	maxNetdevName = 15
+	maxDeviceName  = 63
+	maxNetdevName  = 15
+	maxCounterName = 255
 )
 
 // validName reports whether name can be a sysfs entry of a class: not empty,
@@ -227,7 +346,7 @@ func validName(name string, maxLen int) bool {
 }
 
 // Empty reports whether no fault is in force.
-func (d *Doc) Empty() bool { return len(d.Ports) == 0 && len(d.Netdevs) == 0 }
+func (d *Doc) Empty() bool { return len(d.Ports) == 0 && len(d.Netdevs) == 0 && len(d.Counters) == 0 }
 
 // Port returns the fault on a port, if there is one.
 func (d *Doc) Port(device string, port int) (PortFault, bool) {
@@ -277,9 +396,38 @@ func (d *Doc) ClearNetdev(name string) bool {
 	return len(d.Netdevs) != n
 }
 
+// Counter returns the fault on a counter, named as in c without its value,
+// if there is one.
+func (d *Doc) Counter(c CounterFault) (CounterFault, bool) {
+	i := slices.IndexFunc(d.Counters, func(f CounterFault) bool { return f.key() == c.key() })
+	if i < 0 {
+		return CounterFault{}, false
+	}
+	return d.Counters[i], true
+}
+
+// SetCounter records a counter fault, replacing the counter's earlier one.
+func (d *Doc) SetCounter(c CounterFault) {
+	d.ClearCounter(c)
+	d.Counters = append(d.Counters, c)
+	d.sort()
+}
+
+// ClearCounter removes the fault on a counter, named as in c, and reports
+// whether there was one.
+func (d *Doc) ClearCounter(c CounterFault) bool {
+	n := len(d.Counters)
+	d.Counters = slices.DeleteFunc(d.Counters, func(f CounterFault) bool { return f.key() == c.key() })
+	return len(d.Counters) != n
+}
+
 func (d *Doc) sort() {
 	slices.SortFunc(d.Ports, func(a, b PortFault) int {
 		return cmp.Or(cmp.Compare(a.Device, b.Device), cmp.Compare(a.Port, b.Port))
 	})
 	slices.SortFunc(d.Netdevs, func(a, b NetdevFault) int { return cmp.Compare(a.Name, b.Name) })
+	slices.SortFunc(d.Counters, func(a, b CounterFault) int {
+		return cmp.Or(cmp.Compare(a.Netdev, b.Netdev), cmp.Compare(a.Device, b.Device),
+			cmp.Compare(a.Port, b.Port), cmp.Compare(a.Name, b.Name))
+	})
 }

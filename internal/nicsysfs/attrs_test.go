@@ -73,3 +73,37 @@ func TestVerbsDevIsTheStagedDeviceFilesNumber(t *testing.T) {
 	require.Equal(t, rdmadev.Verbs(3).String(), valueOf(t, verbsFiles(3, dev), "dev"))
 	require.Equal(t, "mlx5_3", valueOf(t, verbsFiles(3, dev), "ibdev"))
 }
+
+// Every counter a fault can name is a rendered run-time file of the folder
+// the lookup gives, and nothing else is a counter.
+func TestCounterLookupFollowsTheRenderedCounters(t *testing.T) {
+	t.Parallel()
+	port := rdmaFiles(&nicstate.RDMADevice{Ports: []nicstate.Port{{Number: 2}}}, "")
+	for _, c := range RDMACounters() {
+		rel, ok := RDMACounterRel(2, c)
+		require.Truef(t, ok, "%s", c)
+		require.Equal(t, "0", valueOf(t, port, rel))
+		require.True(t, RuntimeOwned(RDMA, rel), rel)
+	}
+	rel, _ := RDMACounterRel(1, "symbol_error")
+	require.Equal(t, "ports/1/counters/symbol_error", rel)
+	rel, _ = RDMACounterRel(1, "rnr_nak_retry_err")
+	require.Equal(t, "ports/1/hw_counters/rnr_nak_retry_err", rel)
+
+	netdev := netdevFiles(&nicstate.Netdev{})
+	for _, c := range NetdevCounters() {
+		rel, ok := NetdevCounterRel(c)
+		require.Truef(t, ok, "%s", c)
+		require.Equal(t, "0", valueOf(t, netdev, rel))
+		require.True(t, RuntimeOwned(Netdev, rel), rel)
+	}
+
+	for _, c := range []string{"", "state", "carrier_changes", "../state"} {
+		_, ok := RDMACounterRel(1, c)
+		require.Falsef(t, ok, "%q is not a port counter", c)
+	}
+	for _, c := range []string{"", "operstate", "symbol_error", "statistics/rx_bytes"} {
+		_, ok := NetdevCounterRel(c)
+		require.Falsef(t, ok, "%q is not an interface counter", c)
+	}
+}

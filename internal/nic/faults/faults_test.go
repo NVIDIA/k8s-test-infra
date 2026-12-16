@@ -4,11 +4,14 @@
 package faults
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
 )
 
 func TestParseReadsPortAndInterfaceFaults(t *testing.T) {
@@ -45,27 +48,36 @@ netdevs:
 // this one doesn't know, so the error says what to do about it.
 func TestParseRefusesANewerVersionByName(t *testing.T) {
 	t.Parallel()
-	_, err := Parse([]byte("version: 2\nmissingCharDevices:\n  - device: mlx5_2\n"))
+	_, err := Parse([]byte("version: 3\nmissingCharDevices:\n  - device: mlx5_2\n"))
 	require.ErrorIs(t, err, ErrNewerVersion)
-	require.ErrorContains(t, err, "version 2")
+	require.ErrorContains(t, err, "version 3")
 }
 
 func TestParseIsStrict(t *testing.T) {
 	t.Parallel()
 	for name, doc := range map[string]string{
-		"no version":        "ports: []\n",
-		"version 0":         "version: 0\n",
-		"unknown field":     "version: 1\nport:\n  - device: mlx5_0\n",
-		"unknown key":       "version: 1\nports:\n  - device: mlx5_0\n    port: 1\n    state: down\n    speed: 1\n",
-		"unknown state":     "version: 1\nports:\n  - device: mlx5_0\n    port: 1\n    state: polling\n",
-		"port 0":            "version: 1\nports:\n  - device: mlx5_0\n    port: 0\n    state: down\n",
-		"no device":         "version: 1\nports:\n  - port: 1\n    state: down\n",
-		"device with slash": "version: 1\nports:\n  - device: ../mlx5_0\n    port: 1\n    state: down\n",
-		"same port twice":   "version: 1\nports:\n  - {device: mlx5_0, port: 1, state: down}\n  - {device: mlx5_0, port: 1, state: down}\n",
-		"long netdev":       "version: 1\nnetdevs:\n  - name: enP1234p3s0f0np0x\n    operstate: down\n",
-		"netdev up":         "version: 1\nnetdevs:\n  - name: eth0\n    operstate: up\n",
-		"same netdev twice": "version: 1\nnetdevs:\n  - {name: eth0, operstate: down}\n  - {name: eth0, operstate: down}\n",
-		"not yaml":          "version: 1\nports: [\n",
+		"no version":         "ports: []\n",
+		"version 0":          "version: 0\n",
+		"unknown field":      "version: 1\nport:\n  - device: mlx5_0\n",
+		"unknown key":        "version: 1\nports:\n  - device: mlx5_0\n    port: 1\n    state: down\n    speed: 1\n",
+		"unknown state":      "version: 1\nports:\n  - device: mlx5_0\n    port: 1\n    state: polling\n",
+		"port 0":             "version: 1\nports:\n  - device: mlx5_0\n    port: 0\n    state: down\n",
+		"no device":          "version: 1\nports:\n  - port: 1\n    state: down\n",
+		"device with slash":  "version: 1\nports:\n  - device: ../mlx5_0\n    port: 1\n    state: down\n",
+		"same port twice":    "version: 1\nports:\n  - {device: mlx5_0, port: 1, state: down}\n  - {device: mlx5_0, port: 1, state: down}\n",
+		"long netdev":        "version: 1\nnetdevs:\n  - name: enP1234p3s0f0np0x\n    operstate: down\n",
+		"netdev up":          "version: 1\nnetdevs:\n  - name: eth0\n    operstate: up\n",
+		"same netdev twice":  "version: 1\nnetdevs:\n  - {name: eth0, operstate: down}\n  - {name: eth0, operstate: down}\n",
+		"not yaml":           "version: 1\nports: [\n",
+		"counters in v1":     "version: 1\ncounters:\n  - {device: mlx5_0, port: 1, name: symbol_error, value: 1}\n",
+		"port and netdev":    "version: 2\ncounters:\n  - {device: mlx5_0, port: 1, netdev: eth0, name: carrier_changes, value: 1}\n",
+		"counter port 0":     "version: 2\ncounters:\n  - {device: mlx5_0, port: 0, name: symbol_error, value: 1}\n",
+		"counter no name":    "version: 2\ncounters:\n  - {device: mlx5_0, port: 1, value: 1}\n",
+		"counter in a dir":   "version: 2\ncounters:\n  - {device: mlx5_0, port: 1, name: ../state, value: 1}\n",
+		"negative value":     "version: 2\ncounters:\n  - {device: mlx5_0, port: 1, name: symbol_error, value: -1}\n",
+		"negative rate":      "version: 2\ncounters:\n  - {device: mlx5_0, port: 1, name: symbol_error, value: 1, ratePerSecond: -1, since: 2026-01-01T00:00:00Z}\n",
+		"rate without since": "version: 2\ncounters:\n  - {device: mlx5_0, port: 1, name: symbol_error, value: 1, ratePerSecond: 1}\n",
+		"same counter twice": "version: 2\ncounters:\n  - {netdev: eth0, name: carrier_changes, value: 1}\n  - {netdev: eth0, name: carrier_changes, value: 2}\n",
 	} {
 		_, err := Parse([]byte(doc))
 		require.Errorf(t, err, "%s parsed", name)
@@ -80,7 +92,92 @@ func TestEmptyDocumentHasNoFaults(t *testing.T) {
 	d, err = Load(filepath.Join(t.TempDir(), "missing.yaml"))
 	require.NoError(t, err)
 	require.True(t, d.Empty())
-	require.Equal(t, Version, d.Version)
+	require.Equal(t, 1, d.Version)
+}
+
+func TestParseReadsCounterFaults(t *testing.T) {
+	t.Parallel()
+	d, err := Parse([]byte(`version: 2
+counters:
+  - device: mlx5_1
+    port: 1
+    name: symbol_error
+    value: 10
+    ratePerSecond: 2.5
+    since: 2026-01-01T00:00:00Z
+  - netdev: eth0
+    name: carrier_changes
+    value: 18446744073709551615
+`))
+	require.NoError(t, err)
+	require.Equal(t, []CounterFault{
+		{Device: "mlx5_1", Port: 1, Name: "symbol_error", Value: 10, RatePerSecond: 2.5, Since: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)},
+		{Netdev: "eth0", Name: "carrier_changes", Value: math.MaxUint64},
+	}, d.Counters, "ports' counters first, then interfaces'")
+	c, ok := d.Counter(CounterFault{Device: "mlx5_1", Port: 1, Name: "symbol_error"})
+	require.True(t, ok)
+	require.Equal(t, "mlx5_1 port 1 counter symbol_error", c.String())
+	require.Equal(t, "interface eth0 counter carrier_changes", d.Counters[1].String())
+	_, ok = d.Counter(CounterFault{Device: "mlx5_1", Port: 2, Name: "symbol_error"})
+	require.False(t, ok)
+}
+
+// A counter grows by whole counts from the time its fault was set, never
+// before it and never past the largest 64-bit counter.
+func TestCounterAt(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	c := CounterFault{Value: 10, RatePerSecond: 2.5, Since: since}
+	require.Equal(t, uint64(10), c.At(since))
+	require.Equal(t, uint64(10), c.At(since.Add(-time.Hour)), "a clock before since adds nothing")
+	require.Equal(t, uint64(12), c.At(since.Add(time.Second)))
+	require.Equal(t, uint64(35), c.At(since.Add(10*time.Second)))
+	require.True(t, c.Growing())
+
+	held := CounterFault{Value: 7, Since: since}
+	require.Equal(t, uint64(7), held.At(since.Add(time.Hour)))
+	require.False(t, held.Growing())
+
+	big := CounterFault{Value: math.MaxUint64 - 5, RatePerSecond: 1e6, Since: since}
+	require.Equal(t, uint64(math.MaxUint64), big.At(since.Add(time.Hour)))
+}
+
+// A writer stamps the lowest version that holds the document, so an agent
+// that reads only version 1 still applies port and interface faults, and
+// refuses by its version a document with a counter fault.
+func TestSaveStampsTheLowestVersionThatHoldsTheDocument(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), RelPath)
+	d := New()
+	d.SetPort(PortFault{Device: "mlx5_0", Port: 1, State: PortDown})
+	require.NoError(t, d.Save(path))
+	require.Equal(t, 1, versionOf(t, path))
+
+	counter := CounterFault{Device: "mlx5_0", Port: 1, Name: "link_downed", Value: 1}
+	d.SetCounter(counter)
+	d.SetCounter(counter)
+	require.NoError(t, d.Save(path))
+	require.Equal(t, 2, versionOf(t, path))
+	got, err := Load(path)
+	require.NoError(t, err)
+	require.Equal(t, d, got)
+	require.Len(t, got.Counters, 1, "setting a counter twice keeps one entry")
+
+	require.True(t, got.ClearCounter(counter))
+	require.False(t, got.ClearCounter(counter))
+	require.NoError(t, got.Save(path))
+	require.Equal(t, 1, versionOf(t, path), "without counters the document is version 1 again")
+}
+
+func versionOf(t *testing.T, path string) int {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var head struct {
+		Version int `json:"version"`
+	}
+	require.NoError(t, yaml.Unmarshal(data, &head))
+	return head.Version
 }
 
 // Save writes what Load reads back, and a document without faults leaves no

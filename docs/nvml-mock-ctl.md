@@ -4,7 +4,8 @@
 **without** a Helm upgrade, image rebuild, or pod restart. Use it to inject
 failures, flip ECC state, or tweak metrics (temperature, power, utilization,
 clocks, fan, …) on the fly while a test is in flight. Its `nic` commands take
-a simulated NIC port or interface down; see [NIC faults](#nic-faults).
+a simulated NIC port or interface down, or change its counters; see
+[NIC faults](#nic-faults).
 
 - **Boot-time state** comes from the Helm profile / `config.yaml` (see the
   [Helm chart README](helm-chart.md) and
@@ -136,7 +137,7 @@ COMMANDS:
    status             print the overrides currently in effect
    reset              clear the targeted overrides, returning the device(s) to the pristine profile
    watch-allocations  mirror each pod's nvidia.com/gpu claim into memory.used_bytes/free_bytes
-   nic                take a NIC port or interface down, or bring it back (faults survive pod restarts)
+   nic                take a NIC port or interface down, or change its counters (faults survive pod restarts)
    help, h            Shows a list of commands or help for one command
 
 GLOBAL OPTIONS:
@@ -169,6 +170,8 @@ nvml-mock-ctl reset [--gpu <t>]
 nvml-mock-ctl watch-allocations [--socket PATH] [--interval D] [--used-fraction F]
 nvml-mock-ctl nic port --device <rdma-device> [--port N] --state down|up
 nvml-mock-ctl nic netdev --name <interface> --operstate down|up
+nvml-mock-ctl nic counter (--device <rdma-device> [--port N] | --netdev <interface>) --name <counter>
+              (--value V | --add N | --rate R | --clear | --reset)
 nvml-mock-ctl nic status
 nvml-mock-ctl nic clear
 ```
@@ -581,7 +584,8 @@ healthy ones reported success through the no-write path above.
 
 On a profile with NIC slots, with the `NodeNetworkSurfaces`
 [feature gate](feature-gates.md) on, `nvml-mock-ctl nic` takes one of the
-node's simulated NIC ports or interfaces down. The node agent shows the fault
+node's simulated NIC ports or interfaces down, or changes one of its
+counters. The node agent shows the fault
 within a second everywhere the kernel would: the files below, in the agent's
 tree and in the [merged `/sys`](components/nri-plugin.md#the-merged-sys) that
 selected node daemons such as a NIC health monitor or node_exporter read, and,
@@ -593,8 +597,10 @@ go down.
 | `nic port --device <dev> [--port N] --state down` | `/sys/class/infiniband/<dev>/ports/<N>/state` reads `1: DOWN` and `phys_state` `3: Disabled`; the port's interface reads `operstate` `down` and `carrier` `0`, and `carrier_changes` counts one more; an Ethernet port's tap goes down |
 | `nic netdev --name <if> --operstate down` | The interface's `operstate`, `carrier` and `carrier_changes`, and its tap; the RDMA port stays up |
 | `nic port ... --state up`, `nic netdev ... --operstate up` | Clears that fault: each file gets back the value the node booted with, and the tap comes back up, counting another carrier change |
-| `nic status` | Prints each fault in force and whether the node's files show it |
-| `nic clear` | Clears every NIC fault |
+| `nic counter --device <dev> [--port N] --name <c> ...` | One counter of the port, in `/sys/class/infiniband/<dev>/ports/<N>/counters/` or `hw_counters/`, as [Counter faults](#counter-faults) describes |
+| `nic counter --netdev <if> --name <c> ...` | One counter of the interface: `carrier_changes`, or one in `statistics/` |
+| `nic status` | Prints each fault in force and whether the node's files show it; for a counter, its value now and what the node shows |
+| `nic clear` | Clears every NIC fault; each counter a fault changed goes back to 0 |
 
 ```bash
 # Take mlx5_0's port 1 down, check it, then bring it back
@@ -612,10 +618,10 @@ an `ok:` line. Faults are kept in `/var/lib/nvml-mock/state/nic-faults.yaml`,
 written under a lock and in one rename, so concurrent invocations don't lose
 each other's faults. `--root` points the commands at another agent host path.
 
-State and link files are 32 bytes, the value padded with spaces after its
-newline, so a reader polling them never sees half of a change: `cat` shows
-the trailing spaces, and parsers such as rdma-core, node_exporter and
-NVSentinel trim them.
+State, link and counter files are 32 bytes, the value padded with spaces
+after its newline, so a reader polling them never sees half of a change:
+`cat` shows the trailing spaces, and parsers such as rdma-core,
+node_exporter and NVSentinel trim them.
 
 A fault holds across node agent restarts and Helm upgrades, unlike a GPU
 override: the port never comes back for a moment. When a fault doesn't show,
@@ -626,6 +632,55 @@ removes the document without reading it, so it also clears a document a
 newer Mokka wrote. What a port fault does not change: the mock verbs server
 still reports the port active to libibverbs, and a tap moved into a pod is
 left to its owner.
+
+### Counter faults
+
+`nic counter` sets one counter and can grow it. Exactly one action is given:
+
+| Action | Effect |
+|---|---|
+| `--value V` | Sets the counter to `V`, which must be at least its current value |
+| `--add N` | Adds `N` once |
+| `--rate R` | Grows the counter by `R` a second (fractions allowed) from its current value; `--value` and `--add` keep this growth |
+| `--clear` | Stops the growth; the counter keeps its value |
+| `--reset` | Ends the counter's fault: it goes back to 0, as on a driver reload |
+
+A counter only goes up, as on real hardware: a `--value` below the current
+value is refused with exit code 2, and only `--reset` or `nic clear` take a
+counter back to 0. Tests usually need both ends of a fault: `--clear` models
+errors that stopped while the count stays, and `--reset` ends the fault, for
+example so a NIC health monitor that latches a fatal counter reports
+recovery.
+
+```bash
+# A fatal counter, then a rate counter that stops and is reset
+kubectl -n mokka exec "$POD" -- nvml-mock-ctl nic counter --device mlx5_0 --name link_downed --add 1
+kubectl -n mokka exec "$POD" -- nvml-mock-ctl nic counter --device mlx5_0 --port 1 --name symbol_error --rate 50
+kubectl -n mokka exec "$POD" -- nvml-mock-ctl nic counter --device mlx5_0 --port 1 --name symbol_error --clear
+kubectl -n mokka exec "$POD" -- nvml-mock-ctl nic counter --device mlx5_0 --port 1 --name symbol_error --reset
+# An interface's carrier_changes
+kubectl -n mokka exec "$POD" -- nvml-mock-ctl nic counter --netdev enp3s0f0np0 --name carrier_changes --rate 2
+```
+
+The counter's name is the file's name; the command finds its folder and
+refuses, with exit code 2, a name Mokka doesn't render, listing the ones it
+does. A port has the InfiniBand port counters in `counters/`, such as
+`symbol_error`, `link_downed` and `port_rcv_errors`, and the driver's in
+`hw_counters/`, such as `rnr_nak_retry_err` and `local_ack_timeout_err`. An
+interface has `carrier_changes` and the counters in `statistics/`, such as
+`rx_missed_errors`. Without a fault, a counter's current value is what the
+node shows, such as the carrier changes a port fault counted.
+
+The agent grows a counter every half second from the time the fault was set,
+so a counter shows its new value within a second and a restart of the agent
+neither restarts the count nor jumps it back. While a counter fault holds an
+interface's `carrier_changes`, a port or interface fault on it adds nothing,
+so the count never goes down.
+
+Documents with a counter fault are version 2 of `nic-faults.yaml`; a document
+without one stays version 1, so a Mokka that predates counter faults keeps
+applying port and interface faults, and refuses by its version, on its
+`/readyz`, a document it can't apply in full.
 
 ## Reset semantics
 
@@ -639,6 +694,7 @@ left to its owner.
 | Consumer pod restart | none — the config override lives on the node, not in the consumer | consumer re-reads and picks up the *current* config override (does **not** reset it) |
 | `helm upgrade` (profile/values change) | rolls the DaemonSet pod (config checksum + `RollingUpdate`), so the node daemon wipes `overrides.yaml` on the new pod | **all** overrides reset to the new pristine config; only an upgrade that does not recreate the nvml-mock pod leaves an config override in place |
 | `nvml-mock-ctl nic clear`, or `--state up` / `--operstate up` | removes every NIC fault, or the one named, from `nic-faults.yaml` | the ports and interfaces show the values they booted with within a second |
+| `nvml-mock-ctl nic counter ... --reset` | removes the counter's fault from `nic-faults.yaml` | the counter reads 0 within a second |
 | DaemonSet pod restart or `helm upgrade`, with NIC faults in force | none: `nic-faults.yaml` is not an override and stays | every NIC fault stays in force; the faulted ports never show up |
 
 ## Worked examples
