@@ -31,8 +31,9 @@ function state(overrides = {}) {
     contents: { "/OWNERS": "reviewers: [alice]\napprovers: [bob]\n", "/OWNERS_ALIASES": "aliases: {}\n" },
     ...overrides };
 }
+// The comment write path runs in a per-PR repair job queued by the scheduled scan.
 const invoke = (github, overrides = {}) => runMetadataLabels({ event, eventName: "schedule", github,
-  config, dryRun: false, policyRevision: POLICY, ...overrides });
+  config, dryRun: false, policyRevision: POLICY, prNumber: "42", ...overrides });
 function commandState() {
   const value = createEmptyState({ repository: "nvidia/k8s-test-infra", pullRequest: 42,
     policyDigest: "d".repeat(64), headOid: NEXT });
@@ -120,7 +121,7 @@ test("a later candidate evidence read failure prevents writes to all candidates"
     if (number === 43) throw new Error("commit data unavailable");
     return getCommits(number);
   };
-  await assert.rejects(() => invoke(github), /initial read failed for PR 43/);
+  await assert.rejects(() => invoke(github, { prNumber: undefined }), /initial read failed for PR 43/);
   assert.deepEqual(writes(github), []);
 });
 
@@ -187,5 +188,45 @@ for (const drift of ["head", "base tip"]) {
     const summary = await invoke(github);
     assert.equal(summary.results[0].status, "deferred");
     assert.equal(summary.status, "deferred");
+  });
+}
+
+test("a scheduled scan queues a stale or missing comment for its PR's repair job instead of writing it", async () => {
+  const github = createFakeGitHub(state({ labels: ["area/docs", "kind/feature", "size/XS"] }));
+  const summary = await invoke(github, { prNumber: undefined });
+  assert.deepEqual(summary.commentRepairs, [42]);
+  assert.equal(summary.results[0].comment, "repair queued");
+  assert.equal(summary.status, "complete");
+  assert.deepEqual(github.calls.upsertPolicyComment, []);
+  // Managed labels are still repaired in the scan with targeted writes.
+  assert.ok(github.calls.removeIssueLabel.length + github.calls.addIssueLabel.length > 0);
+  const repaired = await invoke(github);
+  assert.equal(repaired.commentRepairs, undefined);
+  assert.equal(github.calls.upsertPolicyComment.length, 1);
+  assert.deepEqual(await invoke(github, { prNumber: undefined }).then((value) => value.commentRepairs), []);
+});
+
+test("a dry-run scan reports a planned comment repair without queueing a job", async () => {
+  const github = createFakeGitHub(state());
+  const summary = await invoke(github, { prNumber: undefined, dryRun: true });
+  assert.deepEqual(summary.commentRepairs, []);
+  assert.equal(summary.results[0].comment, "repair planned");
+  assert.deepEqual(writes(github), []);
+});
+
+for (const [name, overrides] of [
+  ["zero", { prNumber: "0" }],
+  ["leading zero", { prNumber: "042" }],
+  ["sign", { prNumber: "+42" }],
+  ["fraction", { prNumber: "4.2" }],
+  ["non-string", { prNumber: 42 }],
+  ["unsafe", { prNumber: "9007199254740993" }],
+  ["dispatch event", { eventName: "workflow_dispatch" }],
+  ["PR event", { eventName: "pull_request_target" }],
+]) {
+  test(`a comment repair rejects a ${name} route before any read`, async () => {
+    const github = createFakeGitHub(state());
+    await assert.rejects(() => invoke(github, overrides), /comment repair pull request is invalid/);
+    assert.deepEqual(github.callOrder, []);
   });
 }

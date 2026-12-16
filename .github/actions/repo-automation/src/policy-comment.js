@@ -221,7 +221,7 @@ function rejectedEvidence(value) {
     || new Set(entry.commands).size !== entry.commands.length
     || entry.commands.some((name) => !EVIDENCE_COMMANDS.includes(name))
     || entry.status !== "rejected"
-    || entry.code !== "stale-backlog-evidence"
+    || !["stale-backlog-evidence", "stale-head-evidence"].includes(entry.code)
   ))) throw new TypeError("caught-up evidence rejections are invalid");
   return value;
 }
@@ -229,9 +229,11 @@ function rejectedEvidence(value) {
 // One line per caught-up comment whose /lgtm or /approve was not recorded, so the
 // reviewer sees which comment to repeat.
 function rejectionLines(rejections) {
-  const lines = rejections.slice(0, MAX_RENDERED_REJECTIONS).map(({ commentId, commands }) => (
+  const lines = rejections.slice(0, MAX_RENDERED_REJECTIONS).map(({ commentId, commands, code: reason }) => (
     `- Comment ${commentId}: ${commands.map((name) => code(`/${name}`)).join(" and ")} rejected `
-    + `(${code("stale-backlog-evidence")}); its own run was skipped, `
+    + `(${code(reason)}); ${reason === "stale-head-evidence"
+      ? "the current head could not be shown to be the head when this comment was written"
+      : "its own run was skipped"}, `
     + `so re-issue ${commands.length === 1 ? "it" : "them"} on the current head.`
   ));
   const hidden = rejections.length - MAX_RENDERED_REJECTIONS;
@@ -301,7 +303,9 @@ function renderCommandPolicyComment(input) {
 }
 
 module.exports = {
+  COMMAND_SECTION_START,
   POLICY_COMMENT_MARKER,
+  metadataSection,
   parseMetadataHeadEvidence,
   renderCommandPolicyComment,
   renderPolicyComment,

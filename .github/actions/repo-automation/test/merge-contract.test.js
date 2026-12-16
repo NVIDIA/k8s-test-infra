@@ -2323,3 +2323,45 @@ test("labels-only reports a missing LGTM and removes its label", async () => {
   assert.equal(result.pullRequests[0].approved, true);
   assert.deepEqual(github.calls.removePolicyLabel.map(({ label }) => label), ["lgtm"]);
 });
+
+function metadataRun(overrides = {}) {
+  return {
+    id: 904,
+    name: "PR metadata",
+    workflowPath: ".github/workflows/pr-metadata.yml",
+    workflowSourceRef: "refs/heads/main",
+    event: "pull_request_target",
+    status: "completed",
+    conclusion: "success",
+    displayTitle: "Mokka label scan pull_request_target",
+    repository: REPOSITORY,
+    pullRequestNumbers: [42],
+    ...overrides,
+  };
+}
+
+async function evaluateMetadataCompletion(overrides) {
+  const state = evaluatorState({ evaluationWorkflowRuns: [metadataRun(overrides)], openPullRequestNumbers: [42, 43] });
+  return run(state, {
+    dryRun: true,
+    event: { ...WORKFLOW_EVENT, action: "completed", workflow_run: { id: 904, status: "completed" } },
+    eventName: "workflow_run",
+    prNumber: "",
+  });
+}
+
+test("a PR metadata label edit run triggers no merge evaluation, whether it ran or was skipped", async () => {
+  for (const conclusion of ["success", "skipped", "failure"]) {
+    const { github, result } = await evaluateMetadataCompletion({ conclusion, displayTitle: "PR metadata label edit on #42" });
+    assert.deepEqual(result, { status: "planned", candidates: [], pullRequests: [] }, conclusion);
+    assert.deepEqual(github.calls.listOpenPullRequestNumbers, [], conclusion);
+  }
+});
+
+test("ordinary PR metadata runs still evaluate their pull request", async () => {
+  for (const displayTitle of ["Mokka label scan pull_request_target", "PR metadata label edit on #042",
+    "PR metadata label edit on #42 ", null]) {
+    const { result } = await evaluateMetadataCompletion({ displayTitle });
+    assert.deepEqual(result.candidates, [42], String(displayTitle));
+  }
+});

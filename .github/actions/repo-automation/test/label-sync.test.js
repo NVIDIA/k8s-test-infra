@@ -326,6 +326,9 @@ test("action metadata pins the Node 24 entry point and stable input/output contr
   assert.equal(action.inputs["dry-run"].description, "Plan supported modes without mutating GitHub");
   assert.deepEqual(action.outputs, {
     summary: { description: "JSON summary of the idempotent operation" },
+    "comment-repairs": {
+      description: "JSON array of pull requests whose policy comment a native metadata scan left for a per-PR repair job",
+    },
   });
 });
 

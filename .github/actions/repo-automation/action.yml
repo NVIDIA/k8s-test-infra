@@ -5,7 +5,7 @@ inputs:
     description: Repository automation mode to run
     required: true
   pr-number:
-    description: Pull request number for modes that operate on a pull request
+    description: Pull request number for modes that operate on a pull request, or for a metadata comment repair job
     required: false
   control-directory:
     description: Fixed trusted checkout containing repository automation policy
@@ -26,6 +26,8 @@ inputs:
 outputs:
   summary:
     description: JSON summary of the idempotent operation
+  comment-repairs:
+    description: JSON array of pull requests whose policy comment a native metadata scan left for a per-PR repair job
 runs:
   using: node24
   main: dist/index.js

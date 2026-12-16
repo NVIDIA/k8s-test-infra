@@ -15,7 +15,9 @@ const { policyDigest } = require("../policy-digest.js");
 const { validAuthorContext } = require("../pull-request-author.js");
 const { loadReviewEvidence } = require("../review-evidence.js");
 const {
+  COMMAND_SECTION_START,
   POLICY_COMMENT_MARKER,
+  parseMetadataHeadEvidence,
   renderCommandPolicyComment,
 } = require("../policy-comment.js");
 
@@ -26,6 +28,11 @@ const STATE_MARKER = "<!-- repo-automation-state:";
 const EVIDENCE_COMMANDS = new Set(["lgtm", "approve"]);
 const CATCH_UP_COMMANDS = new Set(["hold", "unhold", "retest"]);
 const MAX_BACKLOG_AGE_MS = 24 * 60 * 60 * 1000;
+// Each policy comment writer reads the live head and writes it within one job, and every writer job
+// (Commands and the three PR metadata jobs) times out after 10 minutes.
+const WRITER_WINDOW_MS = 11 * 60 * 1000;
+// GitHub's GraphQL actor for github-actions[bot], the only author and editor of the policy comment.
+const ACTIONS_EDITOR = { type: "Bot", login: "github-actions" };
 
 function eventIdentity(event) {
   const owner = event?.repository?.owner?.login;
@@ -234,8 +241,8 @@ function recentComment(value, nowMilliseconds) {
   return nowMilliseconds - Date.parse(value.createdAt) <= MAX_BACKLOG_AGE_MS;
 }
 
-// A later run in the same concurrency group cancels a pending one, so each run first
-// applies the unprocessed command comments older than its own, in id order. Comments
+// Runs can start out of order or be cancelled, so each run first applies the
+// unprocessed command comments older than its own, in id order. Comments
 // older than the newest processed one were skipped earlier and are never replayed out
 // of order; newer comments are left to their own run.
 function backlogComments(listed, identity, processedIds, nowMilliseconds) {
@@ -252,19 +259,80 @@ function backlogComments(listed, identity, processedIds, nowMilliseconds) {
     .sort((left, right) => left.comment.id - right.comment.id);
 }
 
+// Drops each /lgtm or /approve its author may give and names it for a visible re-issue request.
+// Other commands, and evidence commands the author may not give, stay for normal planning.
+function withoutEvidence(parsed, authorization) {
+  const given = (command) => EVIDENCE_COMMANDS.has(command.name) && authorizeCommand(command, authorization).allowed;
+  return {
+    parsed: { ...parsed, commands: parsed.commands.filter((command) => !given(command)) },
+    rejected: [...new Set(parsed.commands.filter(given).map((command) => command.name))].sort(),
+  };
+}
+
 // Catch-up replays only /hold, /unhold and /retest. A caught-up /lgtm or /approve can
 // predate a push to the head, so it grants no evidence; when its author may give it, the
 // policy comment asks them to repeat it.
 function caughtUpCommands(parsed, authorization) {
-  const rejected = [...new Set(parsed.commands
-    .filter((command) => (
-      EVIDENCE_COMMANDS.has(command.name) && authorizeCommand(command, authorization).allowed
-    ))
-    .map((command) => command.name))].sort();
+  const { rejected } = withoutEvidence(parsed, authorization);
   return {
     parsed: { ...parsed, commands: parsed.commands.filter((command) => CATCH_UP_COMMANDS.has(command.name)) },
     rejected,
   };
+}
+
+// A run can start long after its comment, and a push in between must not turn a review of an
+// older head into evidence for the new one. Proof that the live head was already the head when
+// the comment was written comes from one of two trusted observations:
+//   1. GitHub's latest head reset for the PR is a force push to the live head, made before the
+//      comment.
+//   2. The policy comment as it stood when the comment was written, that is its newest revision
+//      in GitHub's edit history from before the comment, edited by github-actions[bot], records
+//      the live head as the head its writer read. Commands always write the command summary and
+//      the metadata writers never do, so the summary tells which writer wrote that revision:
+//      Commands record the head in the state marker, metadata writers in the metadata head
+//      marker. No head reset may follow within a writer job's length of that revision. Later
+//      writes, such as an earlier queued command's, do not change which revision counts.
+// Without a head reset, every head update is a fast-forward push, so a head seen before the
+// comment and still live has been the head since. Anything else, including a failed or
+// incomplete lookup, is not proof.
+function observedHead(body) {
+  if (typeof body !== "string" || body.split(POLICY_COMMENT_MARKER).length - 1 !== 1) return null;
+  if (body.includes(COMMAND_SECTION_START)) return parsePolicyState(body)?.headOid ?? null;
+  return parseMetadataHeadEvidence(body);
+}
+
+function time(value) {
+  const parsed = typeof value === "string" ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+async function provesHead(github, identity, pullRequest, policyComment, comment, parsed) {
+  if (!parsed.commands.some((command) => EVIDENCE_COMMANDS.has(command.name))) return null;
+  const written = time(comment.createdAt);
+  if (written === null) return false;
+  try {
+    const reset = await github.getLastHeadReset(identity.prNumber);
+    const resetAt = reset === null ? null : time(reset?.createdAt);
+    if (reset !== null && resetAt === null) return false;
+    if (reset?.type === "HeadRefForcePushedEvent" && reset.afterOid === pullRequest.headOid && resetAt < written) {
+      return true;
+    }
+    if (typeof policyComment.nodeId !== "string") return false;
+    const seen = await github.getCommentRevisionBefore(policyComment.nodeId, comment.createdAt);
+    const edited = time(seen?.editedAt);
+    try {
+      return edited !== null
+        && edited < written
+        && seen.editor?.type === ACTIONS_EDITOR.type
+        && seen.editor.login === ACTIONS_EDITOR.login
+        && (resetAt === null || resetAt < edited - WRITER_WINDOW_MS)
+        && observedHead(seen.body) === pullRequest.headOid;
+    } catch {
+      return false;
+    }
+  } catch {
+    return false;
+  }
 }
 
 function sameBacklog(items, latest, identity) {
@@ -303,12 +371,17 @@ async function runCommand({ event, github, config, dryRun, now = () => new Date(
   const timestamp = now();
   const listed = await github.listIssueComments(identity.prNumber);
   if (!Array.isArray(listed)) throw new Error("live comment list is invalid");
-  const policyComment = await github.getPolicyComment(identity.prNumber, POLICY_COMMENT_MARKER);
+  const policyNode = await github.getPolicyCommentNode(identity.prNumber, POLICY_COMMENT_MARKER);
+  const policyComment = { action: policyNode?.action, id: policyNode?.id, body: policyNode?.body };
   const backlog = backlogComments(listed, identity, storedProcessedIds(policyComment), Date.parse(timestamp));
   const items = hasCommands(parsed) ? [...backlog, { comment, parsed }] : backlog;
   if (items.length === 0) return { status: "ignored", reason: "no-command" };
   const pullRequest = openPullRequest(await github.getPullRequest(identity.prNumber), identity);
   if (pullRequest === null) return { status: "ignored", reason: "not-open-pull-request" };
+
+  // null when the comment has no /lgtm or /approve to prove. The proof is about the time the
+  // comment was written, so later changes cannot undo it; the write still requires this same head.
+  const headProven = await provesHead(github, identity, pullRequest, policyNode, comment, parsed);
 
   const files = await github.listPullRequestFiles(identity.prNumber);
   if (!Array.isArray(files) || files.length === 0) {
@@ -365,9 +438,9 @@ async function runCommand({ event, github, config, dryRun, now = () => new Date(
       approvers: authority.ownership.approverCandidates,
       owners,
     };
-    const checked = event
-      ? { parsed: item.parsed, rejected: [] }
-      : caughtUpCommands(item.parsed, authorization);
+    let checked;
+    if (!event) checked = caughtUpCommands(item.parsed, authorization);
+    else checked = headProven === false ? withoutEvidence(item.parsed, authorization) : { parsed: item.parsed, rejected: [] };
     const candidate = planCommandExecution({
       parsed: checked.parsed,
       state,
@@ -402,7 +475,7 @@ async function runCommand({ event, github, config, dryRun, now = () => new Date(
         commentId: item.comment.id,
         commands: checked.rejected,
         status: "rejected",
-        code: "stale-backlog-evidence",
+        code: event ? "stale-head-evidence" : "stale-backlog-evidence",
       });
     }
     for (const runId of plan.mutations.rerunRunIds) {

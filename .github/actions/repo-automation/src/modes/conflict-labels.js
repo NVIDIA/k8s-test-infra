@@ -1,6 +1,6 @@
 "use strict";
 
-const { asciiLower } = require("../managed-labels.js");
+const { asciiLower, isManagedMetadataLabel } = require("../managed-labels.js");
 
 const LABEL = "needs-rebase";
 const MAX_CANDIDATES = 100;
@@ -8,6 +8,28 @@ const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const PR_ACTIONS = new Set([
   "opened", "reopened", "synchronize", "edited", "ready_for_review", "converted_to_draft",
 ]);
+const LABEL_EDIT_ACTIONS = new Set(["labeled", "unlabeled"]);
+const GITHUB_LOGIN = /^(?!.*--)[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+
+const WORK_IN_PROGRESS = "do-not-merge/work-in-progress";
+
+// Labels whose human edit starts a label edit run. Each run repairs both conflict and metadata
+// labels: GitHub keeps one pending run in the label edit group, so a newer edit of the other kind
+// can replace a pending run. A human edit never decides the work-in-progress label.
+function labelEditTrigger(name) {
+  const normalized = asciiLower(name);
+  return normalized === LABEL || (isManagedMetadataLabel(name) && normalized !== WORK_IN_PROGRESS);
+}
+
+// A human's edit of one label on a main-based PR. Bots and apps have no plain login, and
+// automation writes with the workflow token never trigger workflows, so this cannot loop.
+function humanLabelEdit(event) {
+  const name = event.label?.name;
+  return LABEL_EDIT_ACTIONS.has(event.action) && event.sender?.type === "User"
+    && typeof event.sender.login === "string" && GITHUB_LOGIN.test(event.sender.login)
+    && typeof name === "string" && name !== "" && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name) && labelEditTrigger(name)
+    && event.pull_request?.base?.ref === "main";
+}
 
 function supportedBranch(branch) {
   return branch === "main";
@@ -32,12 +54,15 @@ function route(event, eventName) {
   const identity = { owner: owner.toLowerCase(), repo: repo.toLowerCase() };
   if (eventName === "pull_request_target") {
     // Synchronize events include before/after SHAs; reconciliation still reads live state.
-    if (!PR_ACTIONS.has(event.action) || !Number.isSafeInteger(event.number) || event.number <= 0
+    if ((!PR_ACTIONS.has(event.action) && !humanLabelEdit(event))
+      || !Number.isSafeInteger(event.number) || event.number <= 0
       || event.pull_request?.number !== event.number || event.schedule !== undefined || event.ref !== undefined
       || (event.after !== undefined && event.action !== "synchronize")) {
       throw new TypeError("conflict label event route is invalid");
     }
-    return { ...identity, numbers: [event.number], branch: null };
+    // A label edit was accepted only for a PR into main, so both label edit handlers require the
+    // live base to still be main at the first read and before every write.
+    return { ...identity, numbers: [event.number], branch: LABEL_EDIT_ACTIONS.has(event.action) ? "main" : null };
   }
   if (event.pull_request !== undefined || event.number !== undefined || event.action !== undefined) {
     throw new TypeError("conflict label event route is ambiguous");
@@ -130,7 +155,9 @@ async function runConflictLabels({ event, eventName, github, dryRun, reportColle
   const identity = reportCollector?.identity ?? route(event, eventName);
   const numbers = validateCandidates(identity.numbers ?? await github.listOpenPullRequestNumbers());
   reportCollector?.setCandidates(numbers);
-  const summary = { mode: "conflict-labels", dryRun, status: "planning", results: [] };
+  const summary = { mode: "conflict-labels", dryRun, status: "planning", candidates: numbers.length,
+    target: identity.numbers === null ? "all" : LABEL_EDIT_ACTIONS.has(event?.action) ? "label-edit" : "pull-request",
+    results: [] };
   const plans = [];
   // Finish the full initial read phase before the first mutation.
   for (const prNumber of numbers) {
@@ -223,4 +250,6 @@ async function runConflictLabels({ event, eventName, github, dryRun, reportColle
   return summary;
 }
 
-module.exports = { runConflictLabels, route, validateCandidates, supportedBranch, validBaseBranch };
+module.exports = {
+  runConflictLabels, route, validateCandidates, supportedBranch, validBaseBranch, LABEL_EDIT_ACTIONS, WORK_IN_PROGRESS,
+};

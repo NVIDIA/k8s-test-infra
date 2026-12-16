@@ -33,9 +33,11 @@ jobs:
       issues: write
       pull-requests: write
     # Shared with PR metadata for the same pull request: both rewrite its policy comment.
+    # queue: max keeps up to 100 pending runs, so a later run never cancels a pending command.
     concurrency:
       group: repository-automation-pr-${{ github.event.issue.number }}
       cancel-in-progress: false
+      queue: max
     steps:
       - name: Resolve trusted default branch
         id: trusted

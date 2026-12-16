@@ -104,7 +104,8 @@ function duplicateResult(input) {
 
 function planCommandExecution(input) {
   const state = activeState(input);
-  if (state.processedCommandIds.includes(input.commentId)) return duplicateResult(input);
+  // A newer run may have skipped this comment as a no-op. Replaying it now could undo that run.
+  if (input.commentId <= Math.max(0, ...state.processedCommandIds)) return duplicateResult(input);
 
   const commands = [];
   const diagnostics = [];

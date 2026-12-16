@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { Buffer } = require("node:buffer");
 const path = require("node:path");
 const test = require("node:test");
 const { URL } = require("node:url");
@@ -279,6 +280,7 @@ test("maps live command and approval provenance", async () => {
     author: "alice",
     authorType: "User",
     edited: false,
+    createdAt: "2026-09-17T10:00:00Z",
   });
   assert.deepEqual(await client.getUserIdentity("alice"), {
     login: "alice", type: "User", resolved: true, deleted: false,
@@ -1113,4 +1115,250 @@ test("exposes the bounded branch operation", async () => {
     name: "release-1.2",
     oid: "b".repeat(40),
   });
+});
+
+function contentRepository(requests, { blobText = "aliases: {}\n", contentSha = "alias-blob" } = {}) {
+  return octokitWithWorkflowFetch(async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    requests.push(`${url.pathname}${url.search}`);
+    if (url.pathname.includes("/git/commits/")) return jsonResponse({ tree: { sha: "root-tree" } });
+    if (url.pathname.includes("/git/trees/")) {
+      return jsonResponse({ truncated: false, tree: [{ path: "OWNERS_ALIASES", mode: "100644", type: "blob", sha: "alias-blob" }] });
+    }
+    if (url.pathname.includes("/contents/")) return jsonResponse({ type: "file", sha: contentSha });
+    if (url.pathname.includes("/git/blobs/")) {
+      return jsonResponse({ encoding: "base64", content: Buffer.from(blobText).toString("base64") });
+    }
+    throw new Error(`unexpected ${url.pathname}`);
+  });
+}
+
+test("validated content at a full commit OID is read once per path and revision", async () => {
+  const requests = [];
+  const client = createGitHubClient(await contentRepository(requests), "NVIDIA", "k8s-test-infra", { maxAttempts: 1 });
+  const first = "a".repeat(40);
+  const second = "b".repeat(40);
+  assert.equal(await client.getContentAtRevision("/OWNERS_ALIASES", first), "aliases: {}\n");
+  assert.equal(await client.getContentAtRevision("OWNERS_ALIASES", first), "aliases: {}\n");
+  assert.equal(requests.filter((entry) => entry.includes("/contents/")).length, 1);
+  assert.equal(requests.filter((entry) => entry.includes("/git/blobs/")).length, 1);
+  assert.equal(await client.getContentAtRevision("/OWNERS_ALIASES", second), "aliases: {}\n");
+  assert.equal(requests.filter((entry) => entry.includes("/contents/")).length, 2);
+  assert.equal(client.requestCount(), requests.length);
+});
+
+test("content at a symbolic revision or with a failed validation is never reused", async () => {
+  const requests = [];
+  const client = createGitHubClient(await contentRepository(requests), "NVIDIA", "k8s-test-infra", { maxAttempts: 1 });
+  await client.getContentAtRevision("/OWNERS_ALIASES", "main");
+  await client.getContentAtRevision("/OWNERS_ALIASES", "main");
+  assert.equal(requests.filter((entry) => entry.includes("/contents/")).length, 2);
+
+  const mismatched = [];
+  const failing = createGitHubClient(await contentRepository(mismatched, { contentSha: "other-blob" }),
+    "NVIDIA", "k8s-test-infra", { maxAttempts: 1 });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await assert.rejects(() => failing.getContentAtRevision("/OWNERS_ALIASES", "c".repeat(40)),
+      /Contents SHA does not match Git tree/);
+  }
+  assert.equal(mismatched.filter((entry) => entry.includes("/contents/")).length, 2);
+});
+
+test("compare maps the first page of changed files and keeps unknown fields explicit", async () => {
+  const requests = [];
+  const client = createGitHubClient(await octokitWithWorkflowFetch(async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    requests.push(`${url.pathname}${url.search}`);
+    return jsonResponse({ status: "ahead", ahead_by: 3, behind_by: 0, commits: [{ sha: "x" }], files: [
+      { filename: "OWNERS", status: "modified" },
+      { filename: "pkg/new.go", previous_filename: "pkg/old.go", status: "renamed" },
+      { status: "modified" },
+    ] });
+  }), "NVIDIA", "k8s-test-infra", { maxAttempts: 1 });
+  assert.deepEqual(await client.compareCommits("B".repeat(40), "c".repeat(40)), {
+    status: "ahead", aheadBy: 3, behindBy: 0, files: [
+      { path: "OWNERS", previousPath: null, status: "modified" },
+      { path: "pkg/new.go", previousPath: "pkg/old.go", status: "renamed" },
+      { path: null, previousPath: null, status: "modified" },
+    ] });
+  assert.deepEqual(requests, [`/repos/NVIDIA/k8s-test-infra/compare/${"b".repeat(40)}...${"c".repeat(40)}?per_page=1`]);
+  await assert.rejects(() => client.compareCommits("main", "c".repeat(40)), /compare base must be/);
+});
+
+test("successful workflow runs are listed for one workflow, event and branch", async () => {
+  const requests = [];
+  const client = createGitHubClient(await octokitWithWorkflowFetch(async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    requests.push(`${url.pathname}?${[...url.searchParams].map(([key, value]) => `${key}=${value}`).sort().join("&")}`);
+    return jsonResponse({ total_count: 1, workflow_runs: [{ id: 9, event: "schedule", status: "completed",
+      conclusion: "success", head_branch: "main", head_sha: "d".repeat(40),
+      path: ".github/workflows/pr-metadata.yml", created_at: "2026-12-15T11:17:00Z",
+      repository: { full_name: "NVIDIA/k8s-test-infra" } }] });
+  }), "NVIDIA", "k8s-test-infra", { maxAttempts: 1 });
+  assert.deepEqual(await client.listSuccessfulWorkflowRuns("pr-metadata.yml", "schedule", "main"), [{
+    id: 9, event: "schedule", status: "completed", conclusion: "success", headBranch: "main",
+    headSha: "d".repeat(40), path: ".github/workflows/pr-metadata.yml", createdAt: "2026-12-15T11:17:00Z",
+    repository: "nvidia/k8s-test-infra" }]);
+  assert.deepEqual(requests, [
+    "/repos/NVIDIA/k8s-test-infra/actions/workflows/pr-metadata.yml/runs?branch=main&event=schedule&per_page=10&status=success",
+  ]);
+});
+
+test("a client without request hooks reports no request count", () => {
+  const client = createGitHubClient({ rest: {} }, "NVIDIA", "k8s-test-infra");
+  assert.equal(client.requestCount(), null);
+});
+
+test("managed label writes add or remove one label and never replace the label set", async () => {
+  const requests = [];
+  const client = createGitHubClient(await octokitWithWorkflowFetch(async (input, init) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    requests.push({ method: init.method, path: url.pathname, body: init.body === undefined ? null : JSON.parse(init.body) });
+    return jsonResponse([]);
+  }), "NVIDIA", "k8s-test-infra", { maxAttempts: 1 });
+  await client.addIssueLabel(42, "size/M");
+  await client.removeIssueLabel(42, "area/ci");
+  await client.addIssueLabel(42, "needs-rebase");
+  assert.deepEqual(requests, [
+    { method: "POST", path: "/repos/NVIDIA/k8s-test-infra/issues/42/labels", body: { labels: ["size/M"] } },
+    { method: "DELETE", path: "/repos/NVIDIA/k8s-test-infra/issues/42/labels/area%2Fci", body: null },
+    { method: "POST", path: "/repos/NVIDIA/k8s-test-infra/issues/42/labels", body: { labels: ["needs-rebase"] } },
+  ]);
+  await assert.rejects(() => client.addIssueLabel(42, "approved"), /not metadata\/conflict-managed/);
+  assert.equal(requests.length, 3);
+});
+
+test("maps a live comment without a creation time to an unknown time", async () => {
+  const octokit = {
+    rest: { issues: { getComment: async () => ({ data: { id: 91, body: "/lgtm",
+      issue_url: "https://api.github.com/repos/NVIDIA/k8s-test-infra/issues/42",
+      user: { login: "alice", type: "User" } } }) } },
+  };
+  const client = createGitHubClient(octokit, "NVIDIA", "k8s-test-infra", { maxAttempts: 1 });
+  assert.equal((await client.getIssueComment(91)).createdAt, null);
+});
+
+test("reads only the latest head reset of a PR from its GitHub timeline", async () => {
+  const head = "c".repeat(40);
+  const requests = [];
+  const answers = [
+    { filteredCount: 0, nodes: [] },
+    { filteredCount: 7, nodes: [{ __typename: "HeadRefForcePushedEvent", createdAt: "2026-12-15T10:00:00Z", afterCommit: { oid: head.toUpperCase() } }] },
+    { filteredCount: 2, nodes: [{ __typename: "HeadRefForcePushedEvent", createdAt: "2026-12-15T10:00:00Z", afterCommit: null }] },
+    { filteredCount: 1, nodes: [{ __typename: "ReopenedEvent", createdAt: "2026-12-15T11:00:00Z" }] },
+    { filteredCount: 1, nodes: [{ __typename: "HeadRefDeletedEvent", createdAt: "2026-12-15T11:00:00Z" }] },
+    { filteredCount: 1, nodes: [{ __typename: "HeadRefRestoredEvent", createdAt: "2026-12-15T11:00:00Z" }] },
+    // Each of these is an incomplete or unexpected answer, never "no reset".
+    { filteredCount: 1, nodes: [] },
+    { filteredCount: 0, nodes: [{ __typename: "ReopenedEvent", createdAt: "2026-12-15T11:00:00Z" }] },
+    { filteredCount: 1, nodes: [{ __typename: "ClosedEvent", createdAt: "2026-12-15T11:00:00Z" }] },
+    { filteredCount: 1, nodes: [{ __typename: "ReopenedEvent", createdAt: "yesterday" }] },
+    { filteredCount: 1, nodes: [{ __typename: "HeadRefForcePushedEvent", createdAt: "2026-12-15T10:00:00Z", afterCommit: { oid: "abc" } }] },
+    { nodes: [] },
+    null,
+  ];
+  const octokit = await octokitWithWorkflowFetch(async (input, init) => {
+    requests.push(JSON.parse(init.body));
+    const timelineItems = answers[requests.length - 1];
+    return jsonResponse({ data: { repository: { pullRequest: timelineItems === null ? null : { timelineItems } } } });
+  });
+  const client = createGitHubClient(octokit, "NVIDIA", "k8s-test-infra", { maxAttempts: 1 });
+  assert.equal(await client.getLastHeadReset(42), null);
+  assert.deepEqual(await client.getLastHeadReset(42),
+    { type: "HeadRefForcePushedEvent", createdAt: "2026-12-15T10:00:00Z", afterOid: head });
+  assert.deepEqual(await client.getLastHeadReset(42),
+    { type: "HeadRefForcePushedEvent", createdAt: "2026-12-15T10:00:00Z", afterOid: null });
+  for (const type of ["ReopenedEvent", "HeadRefDeletedEvent", "HeadRefRestoredEvent"]) {
+    assert.deepEqual(await client.getLastHeadReset(42), { type, createdAt: "2026-12-15T11:00:00Z", afterOid: null });
+  }
+  for (let index = 6; index < answers.length; index += 1) {
+    await assert.rejects(() => client.getLastHeadReset(42), TypeError, `answer ${index}`);
+  }
+  await assert.rejects(() => client.getLastHeadReset(0), /PR number/);
+  assert.deepEqual(requests[0].variables, { owner: "NVIDIA", repo: "k8s-test-infra", number: 42 });
+  assert.match(requests[0].query, /timelineItems\(last: 1, itemTypes: \[HEAD_REF_FORCE_PUSHED_EVENT, HEAD_REF_DELETED_EVENT, HEAD_REF_RESTORED_EVENT, REOPENED_EVENT\]\)/);
+  assert.match(requests[0].query, /filteredCount/);
+});
+
+test("the policy comment read for the head proof carries its node ID from the same listing", async () => {
+  const marker = "<!-- repo-automation-policy:v1 -->";
+  const listings = [
+    [{ id: 7, node_id: "IC_7", body: `${marker}\nbody`, user: { login: "github-actions[bot]", type: "Bot" } },
+      { id: 8, node_id: "IC_8", body: marker, user: { login: "mallory", type: "User" } }],
+    [{ id: 7, body: `${marker}\nbody`, user: { login: "github-actions[bot]", type: "Bot" } }],
+    [],
+  ];
+  let reads = 0;
+  const octokit = await octokitWithWorkflowFetch(async () => jsonResponse(listings[reads++]));
+  const client = createGitHubClient(octokit, "NVIDIA", "k8s-test-infra", { maxAttempts: 1 });
+  assert.deepEqual(await client.getPolicyCommentNode(42, marker),
+    { action: "update", id: 7, body: `${marker}\nbody`, nodeId: "IC_7" });
+  assert.deepEqual(await client.getPolicyCommentNode(42, marker),
+    { action: "update", id: 7, body: `${marker}\nbody`, nodeId: null });
+  assert.deepEqual(await client.getPolicyCommentNode(42, marker), { action: "create", id: null, body: null, nodeId: null });
+  reads = 0;
+  assert.deepEqual(await client.getPolicyComment(42, marker), { action: "update", id: 7, body: `${marker}\nbody` });
+});
+
+test("reads the comment revision that was current before a time from GitHub's edit history", async () => {
+  const bot = { __typename: "Bot", login: "github-actions" };
+  const edit = (editedAt, diff, editor = bot) => ({ editedAt, diff, editor });
+  const history = (nodes, { totalCount = nodes.length, hasNextPage = false, endCursor = null, ...comment } = {}) => ({
+    createdAt: "2026-12-15T09:00:00Z", body: "current", author: bot, ...comment,
+    userContentEdits: { totalCount, pageInfo: { hasNextPage, endCursor }, nodes },
+  });
+  const requests = [];
+  const answers = [
+    // Newest first: the 11:00 revision is the one current at 11:59.
+    history([edit("2026-12-15T12:00:00Z", "noon"), edit("2026-12-15T11:00:00Z", "eleven"), edit("2026-12-15T09:00:00Z", "nine")]),
+    // Found on the second page.
+    history([edit("2026-12-15T12:30:00Z", "late")], { totalCount: 2, hasNextPage: true, endCursor: "c1" }),
+    history([edit("2026-12-15T11:30:00Z", null, { __typename: "User", login: "maintainer" })], { totalCount: 2 }),
+    // Never edited: the creation is the only revision.
+    history([], { totalCount: 0 }),
+    history([], { totalCount: 0, createdAt: "2026-12-15T11:59:00Z" }),
+    // Every revision is from the comment's second or later.
+    history([edit("2026-12-15T11:59:00Z", "same second")]),
+    // Not trusted: out of order, unreadable, or an incomplete page.
+    history([edit("2026-12-15T12:00:00Z", "a"), edit("2026-12-15T12:30:00Z", "b"), edit("2026-12-15T11:00:00Z", "c")]),
+    history([edit("soon", "a")]),
+    history([edit("2026-12-15T12:00:00Z", "a")], { hasNextPage: true, endCursor: "" }),
+    { node: null },
+  ];
+  const octokit = await octokitWithWorkflowFetch(async (input, init) => {
+    requests.push(JSON.parse(init.body));
+    return jsonResponse({ data: { node: answers[requests.length - 1]?.node === null ? null : answers[requests.length - 1] } });
+  });
+  const client = createGitHubClient(octokit, "NVIDIA", "k8s-test-infra", { maxAttempts: 1 });
+  const before = "2026-12-15T11:59:00Z";
+  assert.deepEqual(await client.getCommentRevisionBefore("IC_7", before),
+    { editedAt: "2026-12-15T11:00:00Z", body: "eleven", editor: { type: "Bot", login: "github-actions" } });
+  assert.deepEqual(await client.getCommentRevisionBefore("IC_7", before),
+    { editedAt: "2026-12-15T11:30:00Z", body: null, editor: { type: "User", login: "maintainer" } });
+  assert.deepEqual(requests[2].variables, { id: "IC_7", after: "c1" });
+  assert.deepEqual(await client.getCommentRevisionBefore("IC_7", before),
+    { editedAt: "2026-12-15T09:00:00Z", body: "current", editor: { type: "Bot", login: "github-actions" } });
+  assert.equal(await client.getCommentRevisionBefore("IC_7", before), null);
+  assert.equal(await client.getCommentRevisionBefore("IC_7", before), null);
+  for (let index = 6; index < answers.length; index += 1) {
+    await assert.rejects(() => client.getCommentRevisionBefore("IC_7", before), undefined, `answer ${index}`);
+  }
+  await assert.rejects(() => client.getCommentRevisionBefore("", before), /node ID/);
+  await assert.rejects(() => client.getCommentRevisionBefore("IC_7", null), /timestamp/);
+  assert.deepEqual(requests[0].variables, { id: "IC_7", after: null });
+  assert.match(requests[0].query, /userContentEdits\(first: 50, after: \$after\)/);
+  assert.match(requests[0].query, /nodes \{ editedAt diff editor \{ __typename login \} \}/);
+});
+
+test("stops reading a comment's edit history at the page limit", async () => {
+  let reads = 0;
+  const octokit = await octokitWithWorkflowFetch(async () => {
+    reads += 1;
+    return jsonResponse({ data: { node: { createdAt: "2026-12-15T09:00:00Z", body: "x", author: null,
+      userContentEdits: { totalCount: 5000, pageInfo: { hasNextPage: true, endCursor: `c${reads}` },
+        nodes: [{ editedAt: "2026-12-15T12:00:00Z", diff: "x", editor: null }] } } } });
+  });
+  const client = createGitHubClient(octokit, "NVIDIA", "k8s-test-infra", { maxAttempts: 1 });
+  await assert.rejects(() => client.getCommentRevisionBefore("IC_7", "2026-12-15T11:59:00Z"), /page limit/);
+  assert.equal(reads, 20);
 });

@@ -11,15 +11,27 @@ const repositoryRoot = path.resolve(__dirname, "../../../..");
 const workflowRoot = path.join(repositoryRoot, ".github", "workflows");
 const checkout = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
 const githubScript = "actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3";
-// GitHub keeps one pending run per concurrency group, so each concern gets its own group.
+// GitHub keeps one pending run per concurrency group by default, so each concern gets its own group.
+// The per-PR group shared by every policy comment writer keeps up to 100 pending runs instead.
 const concurrency = {
   commands: {
     group: "repository-automation-pr-${{ github.event.issue.number }}",
     "cancel-in-progress": false,
+    queue: "max",
   },
   metadata: {
-    group: "${{ github.event_name == 'pull_request_target' && format('repository-automation-pr-{0}', github.event.pull_request.number) || github.event_name == 'workflow_dispatch' && format('repository-automation-label-scan-{0}', inputs.request_id) || 'repository-automation-scan' }}",
+    group: "${{ github.event_name == 'pull_request_target' && format('repository-automation-pr-{0}-label-edit', github.event.pull_request.number) || github.event_name == 'workflow_dispatch' && format('repository-automation-label-scan-{0}', inputs.request_id) || 'repository-automation-scan' }}",
     "cancel-in-progress": false,
+  },
+  pullRequest: {
+    group: "repository-automation-pr-${{ github.event.pull_request.number }}",
+    "cancel-in-progress": false,
+    queue: "max",
+  },
+  commentRepair: {
+    group: "repository-automation-pr-${{ matrix.pr }}",
+    "cancel-in-progress": false,
+    queue: "max",
   },
   merge: { group: "repository-automation-merge-evaluate", "cancel-in-progress": false },
   policyLabels: { group: "repository-automation-policy-labels", "cancel-in-progress": false },
@@ -27,14 +39,16 @@ const concurrency = {
 };
 const activationGates = {
   metadata:
-    "${{ vars.REPOSITORY_AUTOMATION_METADATA_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || (github.repository == 'NVIDIA/k8s-test-infra' && github.repository_id == '733665780' && github.ref == 'refs/heads/main' && github.sha == inputs.workflow_commit_sha && github.workflow_sha == inputs.workflow_commit_sha)) }}",
+    "${{ vars.REPOSITORY_AUTOMATION_METADATA_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || (github.repository == 'NVIDIA/k8s-test-infra' && github.repository_id == '733665780' && github.ref == 'refs/heads/main' && github.sha == inputs.workflow_commit_sha && github.workflow_sha == inputs.workflow_commit_sha)) && (github.event_name != 'pull_request_target' || ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.sender.type == 'User' && !endsWith(github.event.sender.login, '[bot]') && (startsWith(github.event.label.name, 'kind/') || startsWith(github.event.label.name, 'size/') || startsWith(github.event.label.name, 'area/') || github.event.label.name == 'needs-rebase'))) }}",
+  pullRequest:
+    "${{ vars.REPOSITORY_AUTOMATION_METADATA_ENABLED == 'true' && github.event_name == 'pull_request_target' && github.event.action != 'labeled' && github.event.action != 'unlabeled' }}",
   commands:
     "${{ vars.REPOSITORY_AUTOMATION_COMMANDS_ENABLED == 'true' && github.event.issue.pull_request != null && github.event.action == 'created' && github.event.comment.user.type == 'User' && contains(github.event.comment.body, '/') }}",
   reviews: "${{ vars.REPOSITORY_AUTOMATION_REVIEWS_ENABLED == 'true' }}",
   merge:
-    "${{ vars.REPOSITORY_AUTOMATION_MERGE_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch) }}",
+    "${{ vars.REPOSITORY_AUTOMATION_MERGE_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch) && (github.event_name != 'workflow_run' || github.event.workflow_run.name != 'PR metadata' || !startsWith(github.event.workflow_run.display_title, 'PR metadata label edit on #')) }}",
   policyLabels:
-    "${{ vars.REPOSITORY_AUTOMATION_POLICY_LABELS_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch) }}",
+    "${{ vars.REPOSITORY_AUTOMATION_POLICY_LABELS_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch) && (github.event_name != 'workflow_run' || github.event.workflow_run.name != 'PR metadata' || !startsWith(github.event.workflow_run.display_title, 'PR metadata label edit on #')) }}",
   issueCommands: "${{ vars.REPOSITORY_AUTOMATION_ISSUE_COMMANDS_ENABLED == 'true' && github.ref == 'refs/heads/main' }}",
 };
 
@@ -93,17 +107,32 @@ test("label synchronization is manual, additive, and trusted", () => {
 test("metadata and command workflows use exact trusted code", () => {
   const metadata = readWorkflow("pr-metadata.yml").workflow;
   assert.deepEqual(metadata.on.pull_request_target, {
-    types: ["opened", "reopened", "synchronize", "edited", "ready_for_review", "converted_to_draft"],
+    types: ["opened", "reopened", "synchronize", "edited", "ready_for_review", "converted_to_draft",
+      "labeled", "unlabeled"],
     branches: ["main"],
   });
   assert.deepEqual(metadata.permissions, {});
   assert.equal(metadata.jobs.metadata.if, activationGates.metadata);
   assert.deepEqual(metadata.jobs.metadata.permissions, {
-    contents: "read", issues: "write", "pull-requests": "write",
+    actions: "read", contents: "read", issues: "write", "pull-requests": "write",
   });
   assert.deepEqual(metadata.jobs.metadata.concurrency, concurrency.metadata);
   assertTrustedCheckout(metadata.jobs.metadata);
-  assert.equal(actionStep(metadata.jobs.metadata, "metadata").with["control-directory"], "control");
+  assert.equal(actionStep(metadata.jobs.metadata, "metadata-labels").with["control-directory"], "control");
+  const pullRequest = metadata.jobs["pull-request"];
+  assert.equal(pullRequest.if, activationGates.pullRequest);
+  assert.deepEqual(pullRequest.permissions, { contents: "read", issues: "write", "pull-requests": "write" });
+  assert.equal(pullRequest["timeout-minutes"], 10);
+  assert.deepEqual(pullRequest.concurrency, concurrency.pullRequest);
+  assertTrustedCheckout(pullRequest);
+  assert.equal(actionStep(pullRequest, "metadata").with["control-directory"], "control");
+  const repair = metadata.jobs["comment-repair"];
+  assert.deepEqual(repair.concurrency, concurrency.commentRepair);
+  assertTrustedCheckout(repair);
+  // Only the dispatch-validating resolver of the scan job accepts workflow_dispatch inputs.
+  for (const job of [pullRequest, repair]) {
+    assert.doesNotMatch(job.steps.find((step) => step.id === "trusted").with.script, /workflow_dispatch|inputs/);
+  }
 
   const commands = readWorkflow("commands.yml").workflow;
   // Merge evaluation reads the pull request number from this title; a comment

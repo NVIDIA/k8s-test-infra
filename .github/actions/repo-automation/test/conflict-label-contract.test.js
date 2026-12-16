@@ -173,6 +173,7 @@ async function invoke(githubClient, options = {}) {
       workspace: repositoryRoot,
       eventName: options.eventName ?? "pull_request_target",
       event: options.event ?? prEvent(),
+      now: options.now ?? (() => 0),
     });
   } catch (error) {
     if (!options.captureFailure) throw error;
@@ -214,7 +215,8 @@ test("successful conflict scan publishes the exact output JSON to the action log
   });
   assert.deepEqual(github.mutations, [{ operation: "addIssueLabel", number: 42, label: "needs-rebase" }]);
   assert.ok(reportsOperation(summary, 42, /applied|added|updated/i));
-  assert.deepEqual(info, [`Repository automation conflict-labels: ${outputs.get("summary")}`]);
+  assert.deepEqual(info, [`Repository automation conflict-labels: ${outputs.get("summary")}`,
+    `Repository automation conflict-labels metrics: {"durationMs":0,"apiRequests":null}`]);
 });
 
 test("ordinary command summary does not publish scan JSON to the action log", async () => {
@@ -698,7 +700,8 @@ for (const [name, overrides, expectedError] of [
     assert.deepEqual(JSON.parse(serialized), failedSummary);
     assert.ok(Buffer.byteLength(serialized, "utf8") <= 64 * 1024);
     assert.deepEqual(codeBlocks, [{ content: serialized, language: "json" }]);
-    assert.deepEqual(info, [`Repository automation conflict-labels: ${serialized}`]);
+    assert.deepEqual(info, [`Repository automation conflict-labels: ${serialized}`,
+      `Repository automation conflict-labels metrics: {"durationMs":0,"apiRequests":null}`]);
     assert.equal(serialized.includes("private-body-must-not-enter-the-summary"), false);
   });
 }
@@ -888,3 +891,101 @@ test("real Octokit HTTP transport admits only the exact conflict label", async (
   }
   assert.equal(requests.length, 2, "rejected labels must not make an HTTP request");
 });
+
+function labelEdit(action, name, sender = { login: "maintainer", type: "User" }, base = "main") {
+  return prEvent({ action, label: { name }, sender, pull_request: { number: 42, base: { ref: base } } });
+}
+
+test("a human removing needs-rebase from a conflicting PR gets it back after a live recheck", async () => {
+  const github = fakeGitHub({ labels: ["maintainer/custom"] });
+  await invoke(github, { event: labelEdit("unlabeled", "needs-rebase") });
+  // Comment, policy-label, reviewer and merge writes throw in this fake; only the label add happened.
+  assert.deepEqual(github.mutations, [{ operation: "addIssueLabel", number: 42, label: "needs-rebase" }]);
+  assert.equal(github.calls.some((call) => call.operation === "listOpenPullRequestNumbers"), false);
+  assertLiveReads(github);
+});
+
+test("a human adding needs-rebase to a mergeable PR has it removed after a live recheck", async () => {
+  const github = fakeGitHub({ labels: ["Needs-Rebase", "approved"], conflict: { mergeability: "MERGEABLE" } });
+  await invoke(github, { event: labelEdit("labeled", "Needs-Rebase") });
+  assert.deepEqual(github.mutations, [{ operation: "removeIssueLabel", number: 42, label: "needs-rebase" }]);
+  assert.equal(github.calls.some((call) => call.operation === "listOpenPullRequestNumbers"), false);
+});
+
+test("a needs-rebase edit that matches live mergeability writes nothing", async () => {
+  const github = fakeGitHub({ labels: ["needs-rebase"] });
+  await invoke(github, { event: labelEdit("labeled", "needs-rebase") });
+  assert.deepEqual(github.mutations, []);
+});
+
+// The workflow accepted the edit for a PR into main; a PR that left main since then is not repaired.
+for (const name of ["needs-rebase", "size/M"]) {
+  test(`a ${name} edit defers without writes when the live base is no longer main`, async () => {
+    const github = fakeGitHub({ pullRequests: [pullRequest({ baseBranch: "release-1.2" })] });
+    const summary = await invoke(github, { event: labelEdit("unlabeled", name) });
+    assert.deepEqual(summary.results.map(({ status }) => status), ["deferred"]);
+    assert.deepEqual(github.mutations, []);
+  });
+
+  test(`a ${name} edit defers without writes when the base leaves main before the write`, async () => {
+    const github = fakeGitHub({ snapshots: { getPullRequest: [pullRequest(), pullRequest({ baseBranch: "release-1.2" })] } });
+    const summary = await invoke(github, { event: labelEdit("unlabeled", name) });
+    assert.deepEqual(summary.results.map(({ status }) => status), ["deferred"]);
+    assert.deepEqual(github.mutations, []);
+  });
+}
+
+test("ordinary PR events still repair conflicts on any live base", async () => {
+  const github = fakeGitHub({ pullRequests: [pullRequest({ baseBranch: "release-1.2" })] });
+  await invoke(github, { event: prEvent({ action: "synchronize", after: "f".repeat(40) }) });
+  assert.deepEqual(github.mutations, [{ operation: "addIssueLabel", number: 42, label: "needs-rebase" }]);
+});
+
+// GitHub keeps one pending label edit run per PR, so a metadata label edit can replace a pending
+// needs-rebase edit. Each run therefore rechecks the conflict label too.
+for (const name of ["kind/bug", "SIZE/M", "area/docs"]) {
+  test(`a human edit of ${name} also rechecks the conflict label, covering a replaced pending edit`, async () => {
+    const github = fakeGitHub({ labels: ["maintainer/custom"] });
+    await invoke(github, { event: labelEdit("unlabeled", name) });
+    assert.deepEqual(github.mutations, [{ operation: "addIssueLabel", number: 42, label: "needs-rebase" }]);
+    assert.equal(github.calls.some((call) => call.operation === "listOpenPullRequestNumbers"), false);
+    assertLiveReads(github);
+  });
+}
+
+for (const [name, event] of [
+  ["a bot label edit", labelEdit("unlabeled", "needs-rebase", { login: "mokka-agent[bot]", type: "Bot" })],
+  ["an app sender with a User type", labelEdit("unlabeled", "needs-rebase", { login: "renovate[bot]", type: "User" })],
+  ["a sender without a type", labelEdit("unlabeled", "needs-rebase", { login: "maintainer" })],
+  ["an approval label edit", labelEdit("unlabeled", "approved")],
+  ["an LGTM label edit", labelEdit("labeled", "lgtm")],
+  ["a hold label edit", labelEdit("unlabeled", "do-not-merge/hold")],
+  ["a work-in-progress label edit", labelEdit("labeled", "do-not-merge/work-in-progress")],
+  ["a label edit without a label", prEvent({ action: "labeled", sender: { login: "maintainer", type: "User" } })],
+  ["a label edit on a non-main base", labelEdit("unlabeled", "needs-rebase", undefined, "release-1.2")],
+]) {
+  test(`${name} is not a conflict route and writes nothing`, async () => {
+    const github = fakeGitHub({ labels: ["maintainer/custom"] });
+    await assert.rejects(() => invoke(github, { event }), /conflict label event route is invalid/);
+    assert.deepEqual(github.mutations, []);
+    assert.deepEqual(github.calls, []);
+  });
+}
+
+for (const [name, event, coverage] of [
+  ["a pull request event", prEvent(), "pull request event for #42 only"],
+  ["a label edit", labelEdit("unlabeled", "needs-rebase"), "label edit of #42 only"],
+]) {
+  test(`the job summary of ${name} names its single PR instead of a full scan`, async () => {
+    const parts = [];
+    const jobSummary = {
+      addHeading() { return this; },
+      addRaw(text) { parts.push(text); return this; },
+      addCodeBlock() { return this; },
+      async write() { return this; },
+    };
+    await invoke(fakeGitHub(), { event, jobSummary });
+    assert.ok(parts[0].includes(`Coverage: ${coverage}.`), parts[0]);
+    assert.doesNotMatch(parts[0], /full scan/);
+  });
+}

@@ -12,11 +12,12 @@
 # limitations under the License.
 
 name: PR metadata
-run-name: Mokka label scan ${{ inputs.request_id || github.event_name }}
+# Merge evaluation skips runs titled as label edits; keep this title in sync with merge-evaluate.js.
+run-name: "${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && format('PR metadata label edit on #{0}', github.event.pull_request.number) || format('Mokka label scan {0}', inputs.request_id || github.event_name) }}"
 
 "on":
   pull_request_target:
-    types: [opened, reopened, synchronize, edited, ready_for_review, converted_to_draft]
+    types: [opened, reopened, synchronize, edited, ready_for_review, converted_to_draft, labeled, unlabeled]
     branches: [main]
   push:
     branches: [main]
@@ -37,17 +38,29 @@ permissions: {}
 
 jobs:
   metadata:
-    if: ${{ vars.REPOSITORY_AUTOMATION_METADATA_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || (github.repository == 'NVIDIA/k8s-test-infra' && github.repository_id == '733665780' && github.ref == 'refs/heads/main' && github.sha == inputs.workflow_commit_sha && github.workflow_sha == inputs.workflow_commit_sha)) }}
+    # Scans, dispatches and human label edits. A label edit runs only for a human change to a kind,
+    # size, area or conflict label; expression comparisons ignore case. The work-in-progress label
+    # is left to draft transitions and the hourly scan, so a manual block survives.
+    if: ${{ vars.REPOSITORY_AUTOMATION_METADATA_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || (github.repository == 'NVIDIA/k8s-test-infra' && github.repository_id == '733665780' && github.ref == 'refs/heads/main' && github.sha == inputs.workflow_commit_sha && github.workflow_sha == inputs.workflow_commit_sha)) && (github.event_name != 'pull_request_target' || ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.sender.type == 'User' && !endsWith(github.event.sender.login, '[bot]') && (startsWith(github.event.label.name, 'kind/') || startsWith(github.event.label.name, 'size/') || startsWith(github.event.label.name, 'area/') || github.event.label.name == 'needs-rebase'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      # A main push reads the last successful scheduled scan to decide whether a full metadata scan is needed.
+      actions: read
       contents: read
       issues: write
       pull-requests: write
-    # Pull request events share the per-PR group with Commands; each label scan dispatch gets its own group.
+    # Scheduled, push and label edit runs of this job never write the policy comment: scans queue
+    # comment-repair jobs and label edits are label-only. A dispatch still refreshes comments itself, so
+    # its reports can attest them; that keeps its existing race with Commands (see the maintainer docs).
+    # Label edits get their own per-PR group and each dispatch its own group. These groups keep GitHub's
+    # default single pending run: a newer label edit replaces a pending one, and every label edit run
+    # repairs both conflict and metadata labels from live state, so the newer run covers the older edit.
     concurrency:
-      group: ${{ github.event_name == 'pull_request_target' && format('repository-automation-pr-{0}', github.event.pull_request.number) || github.event_name == 'workflow_dispatch' && format('repository-automation-label-scan-{0}', inputs.request_id) || 'repository-automation-scan' }}
+      group: ${{ github.event_name == 'pull_request_target' && format('repository-automation-pr-{0}-label-edit', github.event.pull_request.number) || github.event_name == 'workflow_dispatch' && format('repository-automation-label-scan-{0}', inputs.request_id) || 'repository-automation-scan' }}
       cancel-in-progress: false
+    outputs:
+      comment-repairs: ${{ steps.metadata_labels.outputs.comment-repairs }}
     steps:
       - name: Resolve trusted default branch
         id: trusted
@@ -103,7 +116,7 @@ jobs:
           dry-run: "false"
       - name: Reconcile metadata labels for all open pull requests
         id: metadata_labels
-        if: ${{ (github.event_name == 'workflow_dispatch' && always()) || (success() && github.event_name != 'pull_request_target') }}
+        if: ${{ (github.event_name == 'workflow_dispatch' && always()) || success() }}
         continue-on-error: ${{ github.event_name == 'workflow_dispatch' }}
         uses: ./control/.github/actions/repo-automation
         env:
@@ -114,15 +127,6 @@ jobs:
           policy-revision: ${{ steps.trusted.outputs.result }}
           request-id: ${{ inputs.request_id }}
           workflow-commit-sha: ${{ inputs.workflow_commit_sha }}
-          dry-run: "false"
-      - name: Reconcile pull request metadata
-        if: ${{ github.event_name == 'pull_request_target' }}
-        uses: ./control/.github/actions/repo-automation
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        with:
-          mode: metadata
-          control-directory: control
           dry-run: "false"
       - name: Upload label scan reports
         if: ${{ always() && github.event_name == 'workflow_dispatch' && steps.trusted.outcome == 'success' }}
@@ -137,3 +141,119 @@ jobs:
       - name: Require both label scans to succeed
         if: ${{ always() && github.event_name == 'workflow_dispatch' && (steps.conflict_labels.outcome != 'success' || steps.metadata_labels.outcome != 'success') }}
         run: exit 1
+
+  pull-request:
+    # Other pull request events. They share the per-PR group with Commands because both rewrite the
+    # policy comment; queue: max keeps up to 100 pending runs so no run cancels a pending command.
+    if: ${{ vars.REPOSITORY_AUTOMATION_METADATA_ENABLED == 'true' && github.event_name == 'pull_request_target' && github.event.action != 'labeled' && github.event.action != 'unlabeled' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    concurrency:
+      group: repository-automation-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - name: Resolve trusted default branch
+        id: trusted
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          github-token: ${{ github.token }}
+          result-encoding: string
+          script: |
+            const branch = context.payload.repository.default_branch;
+            const { data } = await github.rest.repos.getBranch({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              branch,
+            });
+            const sha = data.commit.sha;
+            if (!/^[0-9a-f]{40}$/.test(sha)) {
+              throw new Error("default branch did not resolve to a canonical commit SHA");
+            }
+            return sha;
+      - name: Check out trusted automation
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.trusted.outputs.result }}
+          path: control
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Reconcile conflict labels for this pull request
+        uses: ./control/.github/actions/repo-automation
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          mode: conflict-labels
+          control-directory: control
+          dry-run: "false"
+      - name: Reconcile pull request metadata
+        uses: ./control/.github/actions/repo-automation
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          mode: metadata
+          control-directory: control
+          dry-run: "false"
+
+  comment-repair:
+    # A scheduled or push scan leaves each stale or missing policy comment to one job in that PR's
+    # shared group, which reads every input again. Only PRs that need a repair start a job.
+    needs: metadata
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'push') && needs.metadata.outputs.comment-repairs != '' && needs.metadata.outputs.comment-repairs != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        pr: ${{ fromJSON(needs.metadata.outputs.comment-repairs) }}
+    concurrency:
+      group: repository-automation-pr-${{ matrix.pr }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - name: Resolve trusted default branch
+        id: trusted
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          github-token: ${{ github.token }}
+          result-encoding: string
+          script: |
+            const branch = context.payload.repository.default_branch;
+            const { data } = await github.rest.repos.getBranch({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              branch,
+            });
+            const sha = data.commit.sha;
+            if (!/^[0-9a-f]{40}$/.test(sha)) {
+              throw new Error("default branch did not resolve to a canonical commit SHA");
+            }
+            return sha;
+      - name: Check out trusted automation
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.trusted.outputs.result }}
+          path: control
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Repair the policy comment for this pull request
+        uses: ./control/.github/actions/repo-automation
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          mode: metadata-labels
+          control-directory: control
+          policy-revision: ${{ steps.trusted.outputs.result }}
+          pr-number: ${{ matrix.pr }}
+          dry-run: "false"
