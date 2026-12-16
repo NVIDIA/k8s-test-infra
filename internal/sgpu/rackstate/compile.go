@@ -62,8 +62,9 @@ func checkPublished(rack *mokkav1alpha1.SGPURack, profile *mokkav1alpha1.SGPURac
 	return nil
 }
 
-// compileNodes copies the rack's slots in index order, each with its GPUs in
-// index order.
+// compileNodes copies the rack's slots and their GPUs in index order, so that
+// the state does not depend on the order the rack stores them in: both are
+// lists keyed by index, which nothing keeps sorted.
 func compileNodes(slots []mokkav1alpha1.SGPURackNode) []mokkav1alpha1.SGPURackNode {
 	nodes := make([]mokkav1alpha1.SGPURackNode, 0, len(slots))
 	for i := range slots {

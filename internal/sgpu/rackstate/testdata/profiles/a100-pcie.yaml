@@ -1,5 +1,5 @@
 # A PCIe-only profile: two A100 PCIe GPUs per Node under one root complex,
-# with no GPU fabric.
+# with no GPU fabric and no software block.
 apiVersion: mokka.nvidia.com/v1alpha1
 kind: SGPURackProfile
 metadata:
@@ -44,7 +44,3 @@ spec:
           pciAddress: "0000:65:00.0"
           rootComplex: pci0000:00
           numaNode: 0
-  software:
-    driverVersion: 580.65.06
-    nvmlVersion: 13.580.65.06
-    cudaVersion: "13.0"

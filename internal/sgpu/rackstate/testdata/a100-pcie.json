@@ -61,11 +61,6 @@
       ]
     }
   },
-  "software": {
-    "driverVersion": "580.65.06",
-    "nvmlVersion": "13.580.65.06",
-    "cudaVersion": "13.0"
-  },
   "nodes": [
     {
       "index": 0,
