@@ -1304,8 +1304,14 @@ func (c *acceptanceNodeClient) Patch(
 	c.mu.Lock()
 	node := c.nodes[name]
 	if node == nil {
+		c.rejectedPatches++
 		c.mu.Unlock()
-		return nil, apierrors.NewNotFound(corev1.Resource("nodes"), name)
+		// An apply to a missing object takes the create path, where the API
+		// server refuses one that names a UID with 409, not 404
+		// (apiserver handlers/patch.go).
+		return nil, apierrors.NewConflict(corev1.Resource("nodes"), name, fmt.Errorf(
+			"uid mismatch: the provided object specified uid %s, and no existing object was found", payload.Metadata.UID,
+		))
 	}
 	if err := patchPreconditions(node, payload.Metadata.UID, payload.Metadata.ResourceVersion); err != nil {
 		c.rejectedPatches++
