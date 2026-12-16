@@ -107,7 +107,13 @@ func TestHostNICsFillSlots(t *testing.T) {
 	require.True(t, strings.HasPrefix(n.events.normals[0], hostnic.ReasonBound+": bound nic0=0000:05:00 (mlx5_0,mlx5_1)"), n.events.normals[0])
 	p := n.component()
 	require.True(t, p.OK)
-	require.Contains(t, p.Reason, "nic3=0000:08:00 (mlx5_6,mlx5_7)")
+	require.Contains(t, p.Reason, "nic3=0000:08:00 (mlx5_6,mlx5_7) numa_node 1")
+	// Each host function shows its slot's network NUMA node in Mokka's /sys
+	// view: nic0 and nic1 on 0, nic2 and nic3 on 1.
+	require.Equal(t, map[string]int{
+		"0000:05:00.0": 0, "0000:05:00.1": 0, "0000:06:00.0": 0, "0000:06:00.1": 0,
+		"0000:07:00.0": 1, "0000:07:00.1": 1, "0000:08:00.0": 1, "0000:08:00.1": 1,
+	}, state.HostNICNUMANodes())
 
 	require.NotEmpty(t, state.NICs.Functions)
 	for _, f := range state.NICs.Functions {

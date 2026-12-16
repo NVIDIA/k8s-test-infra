@@ -114,6 +114,7 @@ func (e *Enricher) assign(state *agent.State) ([]agent.HostNIC, []string) {
 	for _, in := range state.NICs.Instances {
 		slots[in.Slot] = true
 	}
+	numa := SlotNUMANodes(&state.NICs)
 	var bound []agent.HostNIC
 	var problems []string
 	used := map[string]string{} // device address to slot
@@ -141,7 +142,10 @@ func (e *Enricher) assign(state *agent.State) ([]agent.HostNIC, []string) {
 			continue
 		}
 		used[b.Address] = b.Slot
-		hn := agent.HostNIC{Slot: b.Slot, Address: b.Address, V3: d.V3()}
+		hn := agent.HostNIC{Slot: b.Slot, Address: b.Address, V3: d.V3(), NUMANode: -1}
+		if node, ok := numa[b.Slot]; ok {
+			hn.NUMANode = node
+		}
 		if hn.V3 == "" {
 			problems = append(problems, fmt.Sprintf("%s: %s has no VPD V3, so its GPUs pair with no NIC", b.Slot, b.Address))
 		}
@@ -169,7 +173,11 @@ func (e *Enricher) report(bound []agent.HostNIC, problems []string) {
 		for _, f := range hn.Functions {
 			rdma = append(rdma, f.RDMA...)
 		}
-		parts = append(parts, fmt.Sprintf("%s=%s (%s)", hn.Slot, hn.Address, strings.Join(rdma, ",")))
+		part := fmt.Sprintf("%s=%s (%s)", hn.Slot, hn.Address, strings.Join(rdma, ","))
+		if hn.NUMANode >= 0 {
+			part += fmt.Sprintf(" numa_node %d", hn.NUMANode)
+		}
+		parts = append(parts, part)
 	}
 	summary := "bound " + strings.Join(parts, "; ")
 	if len(bound) == 0 {
