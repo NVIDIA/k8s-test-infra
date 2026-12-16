@@ -4,6 +4,7 @@
 package faultapi
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -361,6 +362,72 @@ func TestTLSEndToEnd(t *testing.T) {
 	require.NoFileExists(t, socket)
 	_, err = net.DialTimeout("tcp", srv.TCPAddr().String(), time.Second)
 	require.Error(t, err, "the TCP listener must be closed")
+}
+
+// A client that keeps its connection open after a reply, as a peer that took
+// its 401 may, loses it once it idles past the idle timeout, on the socket and
+// over TLS alike, instead of holding it until the agent stops.
+func TestIdleConnectionsAreClosed(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cert, key, roots := selfSigned(t, dir)
+	socket := filepath.Join(socketDir(t), "api.sock")
+
+	cfg := staged(t, "h100")
+	cfg.Socket = socket
+	cfg.Addr = "127.0.0.1:0"
+	cfg.TLSCert, cfg.TLSKey = cert, key
+	cfg.TokenFile = writeFile(t, dir, "token", "s3cret\n")
+	cfg.ShutdownTimeout = 5 * time.Second
+	srv, err := New(cfg)
+	require.NoError(t, err)
+	srv.idleTimeout = 200 * time.Millisecond
+	require.NoError(t, srv.Listen())
+	serve(t, srv)
+
+	tlsDialer := &tls.Dialer{
+		NetDialer: &net.Dialer{Timeout: 5 * time.Second},
+		Config:    &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+	}
+	for _, tc := range []struct {
+		name   string
+		dial   func() (net.Conn, error)
+		status int
+	}{
+		{
+			name:   "unix",
+			dial:   func() (net.Conn, error) { return net.DialTimeout("unix", socket, 5*time.Second) },
+			status: http.StatusOK,
+		},
+		{
+			name:   "tcp without the token",
+			dial:   func() (net.Conn, error) { return tlsDialer.DialContext(t.Context(), "tcp", srv.TCPAddr().String()) },
+			status: http.StatusUnauthorized,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, err := tc.dial()
+			require.NoError(t, err)
+			defer func() { _ = conn.Close() }()
+			require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+
+			_, err = io.WriteString(conn, "GET /v1/gpus HTTP/1.1\r\nHost: agent\r\n\r\n")
+			require.NoError(t, err)
+			r := bufio.NewReader(conn)
+			resp, err := http.ReadResponse(r, nil)
+			require.NoError(t, err)
+			_, err = io.Copy(io.Discard, resp.Body)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			require.Equal(t, tc.status, resp.StatusCode)
+			require.False(t, resp.Close, "the reply keeps the connection open")
+
+			// The server closes the idle connection: the next read ends
+			// before the 5 s deadline.
+			_, err = r.ReadByte()
+			require.ErrorIs(t, err, io.EOF)
+		})
+	}
 }
 
 // tlsServer serves cfg's profile on the socket at socket, when not empty, and
