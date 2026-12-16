@@ -35,7 +35,8 @@ func ownNUMANode(t *testing.T, cfg Config, dir string) {
 }
 
 // Each staged function gets a read-only bind at the directory the agent
-// recorded. A record that leaves /sys/devices, or misses a file, gets none;
+// recorded. A record that leaves /sys/devices, or misses a file (as one the
+// agent retired keeps its numa_node but not its directory), gets none;
 // on the PCI discovery view, neither does a function the plugin's own /sys
 // lacks.
 func TestNUMAOverrideMounts(t *testing.T) {
@@ -46,6 +47,8 @@ func TestNUMAOverrideMounts(t *testing.T) {
 	stageNUMA(t, cfg, "0000:07:00.0", "1", "devices/../../etc")
 	stageNUMA(t, cfg, "0000:08:00.0", "1", "class/net/eth0")
 	require.NoError(t, os.MkdirAll(filepath.Join(syslayer.NUMAOverridesDir(cfg.HostOverlayPath), "0000:09:00.0"), 0o755))
+	retired := stageNUMA(t, cfg, "0000:0a:00.0", "1", "devices/pci0000:00/0000:00:1c.3/0000:0a:00.0")
+	require.NoError(t, os.Remove(filepath.Join(filepath.Dir(retired), syslayer.NUMAOverrideDirName)))
 	ownNUMANode(t, cfg, hostFunctionDir)
 
 	bind := func(source, dest string) Mount {

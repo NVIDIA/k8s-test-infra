@@ -81,13 +81,18 @@ func functionDir(link string) (string, error) {
 	return dir, nil
 }
 
-// writeNUMAOverrides makes dir hold exactly overrides, one <bdf> directory
-// each with the NUMA node (numa_node) and the function's directory below
-// /sys (syslayer.NUMAOverrideDirName). A file is rewritten in place, so a
-// running container's bind keeps its inode and reads the new value; an
-// override that goes is removed, and a container that bound it keeps the
-// old value until it restarts. A node that has none and never had any gets
-// no directory.
+// writeNUMAOverrides makes dir hold overrides, one <bdf> directory each with
+// the NUMA node (numa_node) and the function's directory below /sys
+// (syslayer.NUMAOverrideDirName). A file is rewritten in place, so a running
+// container's bind keeps its inode and reads the new value. A node that has
+// none and never had any gets no directory.
+//
+// An override that goes is removed in two waves. The first removes only its
+// directory record, so the NRI plugin binds it into no new container, while
+// a container the plugin is creating right now still finds the numa_node it
+// was given as a bind source: containers selected only for the host /sys
+// view don't wait for staging. The next wave removes the rest. A container
+// that bound the file keeps the old value until it restarts.
 func writeNUMAOverrides(dir string, overrides map[string]numaOverride) error {
 	if len(overrides) == 0 {
 		if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
@@ -104,13 +109,22 @@ func writeNUMAOverrides(dir string, overrides map[string]numaOverride) error {
 			errs = append(errs, err)
 			continue
 		}
+		// numa_node first: the plugin binds an override only once its
+		// directory record is there.
 		errs = append(errs,
 			fsutil.WriteInPlace(filepath.Join(fdir, syslayer.NUMANodeName), []byte(strconv.Itoa(o.Node)+"\n"), 0o644),
 			fsutil.WriteInPlace(filepath.Join(fdir, syslayer.NUMAOverrideDirName), []byte(o.Dir+"\n"), 0o644))
 	}
-	errs = append(errs, fsutil.PruneDir(dir, func(name string) bool {
-		_, keep := overrides[name]
-		return keep
+	errs = append(errs, fsutil.PruneDir(dir, func(bdf string) bool {
+		if _, keep := overrides[bdf]; keep {
+			return true
+		}
+		err := os.Remove(filepath.Join(dir, bdf, syslayer.NUMAOverrideDirName))
+		if errors.Is(err, os.ErrNotExist) {
+			return false // retired in an earlier wave
+		}
+		errs = append(errs, err)
+		return true
 	}))
 	return errors.Join(errs...)
 }
