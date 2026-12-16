@@ -333,6 +333,8 @@ for (const [text, author] of [["/approve", "bob"], ["/lgtm", "alice"]]) {
     ["a policy comment with no revision before the comment", { body: metadataBody(NEW_HEAD), updatedAt: null }],
     ["a policy comment revision that a person edited",
       { body: metadataBody(NEW_HEAD), revisions: [{ editedAt: "2026-12-15T11:00:00Z", body: metadataBody(NEW_HEAD), editor: { type: "User", login: "maintainer" } }] }],
+    ["a policy comment revision that another app edited",
+      { body: metadataBody(NEW_HEAD), revisions: [{ editedAt: "2026-12-15T11:00:00Z", body: metadataBody(NEW_HEAD), editor: { type: "Bot", login: "some-other-app" } }] }],
     ["a policy comment revision whose body GitHub no longer has",
       { body: metadataBody(NEW_HEAD), revisions: [{ editedAt: "2026-12-15T11:00:00Z", body: null, editor: { type: "Bot", login: "github-actions" } }] }],
     ["a policy comment that showed the live head only after the comment",
