@@ -691,11 +691,17 @@ func resolveBDF(busID string, cfg *engine.Config) (Target, error) {
 	return Target{}, targetErrorf(ErrUnknownTarget, "no GPU has bus ID %q", busID)
 }
 
-// parseBDF reads a bus ID as DDDD:BB:DD.F, the way sysfs spells it, or with
-// the eight-digit domain of NVML's busId, in either case. It is stricter than
-// engine.ParsePCIBusID, which also takes BB:DD.F and ignores trailing text:
-// a target is input to check, not a profile to interpret.
+// parseBDF reads a bus ID as DDDD:BB:DD.F, the way sysfs spells it, with the
+// eight-digit domain of NVML's busId, or as BB:DD.F, domain 0, the short form
+// engine.ParsePCIBusID and NVML's lookup by bus ID also read, in either case.
+// So every bus ID the inventory lists, which a profile may spell short, names
+// its GPU. It is stricter than engine.ParsePCIBusID, which takes any number of
+// digits and ignores trailing text: a target is input to check, not a profile
+// to interpret.
 func parseBDF(busID string) ([4]uint32, bool) {
+	if strings.Count(busID, ":") == 1 {
+		busID = "0000:" + busID // the short form, in domain 0
+	}
 	domain, rest, _ := strings.Cut(busID, ":")
 	bus, rest, _ := strings.Cut(rest, ":")
 	device, function, _ := strings.Cut(rest, ".")
