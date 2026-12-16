@@ -130,14 +130,22 @@ func refuseWithAttachments(h *host.Host) error {
 }
 
 // refuseAcrossMounts fails while the host's mount table lists a mount point at
-// or under a path purge removes, and lists them in the table's order.
+// or under a path purge removes, and lists them in the table's order. Each
+// path counts as given and, when it resolves, past its symlinks: the table
+// lists resolved paths, and os.RemoveAll follows a symlinked ancestor.
 func refuseAcrossMounts(h *host.Host) error {
 	table, err := os.ReadFile(h.ProcPath("self/mountinfo"))
 	if err != nil {
 		return fmt.Errorf("read the mount table: %w", err)
 	}
 
-	removed := []string{h.Root, h.RunPath("nvidia"), h.RunPath("mokka")}
+	given := []string{h.Root, h.RunPath("nvidia"), h.RunPath("mokka")}
+	removed := slices.Clone(given)
+	for _, p := range given {
+		if resolved, err := filepath.EvalSymlinks(p); err == nil && resolved != p {
+			removed = append(removed, resolved)
+		}
+	}
 	var crossed []string
 	for _, mountPoint := range mountPoints(table) {
 		if slices.ContainsFunc(removed, func(p string) bool { return atOrUnder(mountPoint, p) }) {
