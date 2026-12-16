@@ -8,7 +8,8 @@ description: >-
   choosing a GPU profile, running the NVIDIA device plugin, DRA driver, GPU
   Operator, HAMi, NFD, DCGM exporter, NVSentinel, Slurm/Slinky or Topograph
   on top, injecting GPU failures and Xid, ECC, temperature or NVLink faults
-  with nvml-mock-ctl, CI lanes on CPU runners, and troubleshooting "no GPUs",
+  with nvml-mock-ctl, CI lanes on CPU runners, a host without Kubernetes (the
+  standalone node agent and its fault API), and troubleshooting "no GPUs",
   "0 allocatable", missing nvidia-smi and NRI injection. Triggers on "Mokka",
   "nvml-mock", "mock GPU", "fake GPU", "simulated GPU", "GPU-free kind
   cluster", "test without GPUs". Not for CUDA execution, NCCL, RDMA or
