@@ -229,6 +229,7 @@ func (a *Agent) reconcileLoop(ctx context.Context) error {
 	updates := a.source.Watch(ctx)
 	requeues := merge(ctx, requeueChannels(a.simulators))
 	livePortsChanged := merge(ctx, livePortsChangedChannels(a.simulators))
+	nicFaultsChanged := merge(ctx, nicFaultsChangedChannels(a.simulators))
 	var latest *State // the last fully enriched State
 	var pending pendingState
 	for {
@@ -243,6 +244,8 @@ func (a *Agent) reconcileLoop(ctx context.Context) error {
 			}
 		case <-livePortsChanged:
 			a.followLivePorts(ctx)
+		case <-nicFaultsChanged:
+			a.followNICFaults(ctx)
 		case <-pending.retry:
 			latest = a.enrichOrRetry(ctx, &pending, latest)
 		case u, ok := <-updates:
@@ -285,6 +288,19 @@ func (a *Agent) followLivePorts(ctx context.Context) {
 	}
 }
 
+// followNICFaults has every NICFaultsFollower follow the NIC faults in
+// force, on the same terms as followLivePorts.
+func (a *Agent) followNICFaults(ctx context.Context) {
+	if !a.staged.Load() {
+		return
+	}
+	for _, sim := range a.simulators {
+		if f, ok := sim.(NICFaultsFollower); ok {
+			f.FollowNICFaults(ctx)
+		}
+	}
+}
+
 func requeueChannels(sims []Simulator) []<-chan struct{} {
 	var chans []<-chan struct{}
 	for _, sim := range sims {
@@ -300,6 +316,16 @@ func livePortsChangedChannels(sims []Simulator) []<-chan struct{} {
 	for _, sim := range sims {
 		if c, ok := sim.(LivePortsChanger); ok {
 			chans = append(chans, c.LivePortsChanged())
+		}
+	}
+	return chans
+}
+
+func nicFaultsChangedChannels(sims []Simulator) []<-chan struct{} {
+	var chans []<-chan struct{}
+	for _, sim := range sims {
+		if c, ok := sim.(NICFaultsChanger); ok {
+			chans = append(chans, c.NICFaultsChanged())
 		}
 	}
 	return chans

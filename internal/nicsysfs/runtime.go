@@ -13,27 +13,30 @@ import (
 	"strings"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/fsutil"
+	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
 )
 
 // runtimeOwned are the attributes that change at run time, as path patterns
 // relative to an entry's directory. The renderer seeds each with its boot
 // value and from then on leaves it to the run-time writer: the subnet manager
-// (mock-ib) for LIDs, an address assignment for GIDs, later port state (M4,
-// #1457) and counters (M6, #1465). This table is the whole contract; adding a
-// run-time value is adding a row.
+// (mock-ib) for LIDs, an address assignment for GIDs, and the NIC fault
+// applier for a port's state and its interface's link. This table is the
+// whole contract; adding a run-time value is adding a row.
 var runtimeOwned = map[Kind][]string{
 	RDMA: {
+		"ports/*/state", "ports/*/phys_state",
 		"ports/*/lid", "ports/*/sm_lid", "ports/*/sm_sl", "ports/*/lid_mask_count",
 		"ports/*/gids/*", "ports/*/gid_attrs/types/*", "ports/*/gid_attrs/ndevs/*",
 		"ports/*/counters/*", "ports/*/hw_counters/*",
 	},
 	Netdev: {
-		"carrier_changes", "statistics/*",
+		"operstate", "carrier", "carrier_changes", "statistics/*",
 	},
 }
 
-// fixedSize are the run-time values a reader parses as a number or as the
-// kernel's "<n>: <NAME>" state: written in place, a value of another length
+// fixedSize are the run-time values a reader parses as a number, as the
+// kernel's "<n>: <NAME>" port state, or as an interface's operstate word:
+// written in place, a value of another length
 // needs a write and a truncate, and a reader between the two reads a mix of
 // both values, such as "1: DOWN\nE\n". Each of these files is kept at
 // FixedSize bytes instead, the value padded with spaces after its newline,
@@ -43,8 +46,8 @@ var runtimeOwned = map[Kind][]string{
 // NVSentinel's NIC monitor). Values that name things, such as a GID's
 // netdev, are left exact: rdma-core strips only a trailing newline there.
 var fixedSize = map[Kind][]string{
-	RDMA:   {"ports/*/counters/*", "ports/*/hw_counters/*"},
-	Netdev: {"carrier_changes", "statistics/*"},
+	RDMA:   {"ports/*/state", "ports/*/phys_state", "ports/*/counters/*", "ports/*/hw_counters/*"},
+	Netdev: {"operstate", "carrier", "carrier_changes", "statistics/*"},
 }
 
 // FixedSize is the size of a file fixedSize names. The longest value, a
@@ -235,18 +238,110 @@ var ErrNotRendered = errors.New("not rendered")
 // old file. A file fixedSize names keeps its size, so a reader never sees
 // part of one value and part of another.
 func WriteRuntime(root string, k Kind, name, rel, value string) error {
-	if !RuntimeOwned(k, rel) {
-		return fmt.Errorf("%s/%s: not a run-time value", name, rel)
-	}
-	dir, err := filepath.EvalSymlinks(filepath.Join(root, k.classDir(), name))
+	_, full, err := runtimeFile(root, k, name, rel)
 	if err != nil {
-		return fmt.Errorf("%s: %w", name, ErrNotRendered)
-	}
-	full := filepath.Join(dir, rel)
-	if fi, err := os.Lstat(full); err != nil || !fi.Mode().IsRegular() {
-		return fmt.Errorf("%s/%s: %w", name, rel, ErrNotRendered)
+		return err
 	}
 	return writeInPlace(full, runtimeContents(k, rel, value))
+}
+
+// WriteServed is WriteRuntime for a value running consumers must see now,
+// such as a port that went down. Consumers of the merged /sys read the copy
+// of the tree in Mokka's sysfs layer (package syslayer), which the agent
+// otherwise refreshes only when it applies a reconcile, so WriteServed makes
+// the same in-place write there. A file the layer doesn't hold yet gets the
+// value with the agent's next copy. Each file is written only when it holds
+// another value, so an unchanged value never touches a reader's file.
+func WriteServed(root string, k Kind, name, rel, value string) error {
+	rendered, full, err := runtimeFile(root, k, name, rel)
+	if err != nil {
+		return err
+	}
+	contents := runtimeContents(k, rel, value)
+	if err := writeIfChanged(full, contents); err != nil {
+		return err
+	}
+	served, ok := syslayer.ServedPath(root, rendered)
+	if !ok {
+		return nil
+	}
+	if fi, err := os.Lstat(served); err != nil || !fi.Mode().IsRegular() {
+		return nil
+	}
+	return writeIfChanged(served, contents)
+}
+
+// runtimeFile is a rendered run-time file of an entry, relative to root and
+// in full.
+func runtimeFile(root string, k Kind, name, rel string) (rendered, full string, err error) {
+	if !RuntimeOwned(k, rel) {
+		return "", "", fmt.Errorf("%s/%s: not a run-time value", name, rel)
+	}
+	dir, err := entryDir(root, k, name)
+	if err != nil {
+		return "", "", err
+	}
+	rendered = filepath.Join(dir, rel)
+	full = filepath.Join(root, rendered)
+	if fi, err := os.Lstat(full); err != nil || !fi.Mode().IsRegular() {
+		return "", "", fmt.Errorf("%s/%s: %w", name, rel, ErrNotRendered)
+	}
+	return rendered, full, nil
+}
+
+// entryDir is the directory of the rendered entry of kind k named name,
+// relative to root: where its class link points, or the class entry itself
+// where it is a directory.
+func entryDir(root string, k Kind, name string) (string, error) {
+	if name == "" || name != filepath.Base(name) || name == ".." {
+		return "", fmt.Errorf("%q: %w", name, ErrNotRendered)
+	}
+	link := filepath.Join(k.classDir(), name)
+	fi, err := os.Lstat(filepath.Join(root, link))
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("%s: %w", name, ErrNotRendered)
+	case fi.IsDir():
+		return link, nil
+	}
+	target, err := os.Readlink(filepath.Join(root, link))
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", name, ErrNotRendered)
+	}
+	dir := filepath.Clean(filepath.Join(filepath.Dir(link), target))
+	if filepath.IsAbs(dir) || dir == ".." || strings.HasPrefix(dir, "../") {
+		return "", fmt.Errorf("%s: class link to %s, outside the tree: %w", name, target, ErrNotRendered)
+	}
+	return dir, nil
+}
+
+// BootValues are the boot values the renderer last seeded into the run-time
+// files: what a run-time writer restores once the value it set no longer
+// holds, such as a port whose fault cleared.
+type BootValues struct {
+	root  string
+	seeds seeds
+}
+
+// LoadBootValues reads the renderer's record of seeded values below root. A
+// record that can't be read has no values.
+func LoadBootValues(root string) BootValues {
+	return BootValues{root: root, seeds: loadSeeds(root)}
+}
+
+// Value is the boot value of a rendered run-time file of an entry, without
+// its newline or padding; ok is false for a file the renderer hasn't seeded.
+func (b BootValues) Value(k Kind, name, rel string) (value string, ok bool) {
+	dir, err := entryDir(b.root, k, name)
+	if err != nil {
+		return "", false
+	}
+	record, ok := b.seeds[filepath.Join(dir, rel)]
+	if !ok {
+		return "", false
+	}
+	_, seed, ok := strings.Cut(record, "\x1f")
+	return seed, ok
 }
 
 // ReadRuntime reads a rendered file of an RDMA device or netdev, relative to

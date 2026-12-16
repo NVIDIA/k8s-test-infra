@@ -357,6 +357,28 @@ func (k *kernelLinks) lost(t *tap) {
 	}
 }
 
+func (k *kernelLinks) SetUp(name string, up bool) error {
+	l, err := k.lookup(name)
+	if err != nil || l == nil {
+		return err
+	}
+	if !isMokkas(l) {
+		return errForeignLink
+	}
+	if (l.Attrs().Flags&net.FlagUp != 0) == up {
+		return nil
+	}
+	if up {
+		err = k.node.LinkSetUp(l)
+	} else {
+		err = k.node.LinkSetDown(l)
+	}
+	if err != nil {
+		return fmt.Errorf("set the tap up=%t: %w", up, err)
+	}
+	return nil
+}
+
 func (k *kernelLinks) Delete(name string) error {
 	l, err := k.lookup(name)
 	if err != nil {

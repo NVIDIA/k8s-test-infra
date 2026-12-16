@@ -35,6 +35,7 @@ outlive a reconcile.
 | `ib` | The RDMA device classes (`/sys/class/infiniband`, `infiniband_mad`, `infiniband_verbs`, `/dev/infiniband`), the IB shims and CLI tools, and the `mock-ib` daemon serving UMAD and verbs. On a node whose RDMA devices come from its NIC slots, the devices sit on their NICs' PCI functions; see [RDMA devices on their NICs](#rdma-devices-on-their-nics) |
 | `kernellog` | Announces injected Xids on the node's kernel log, the way a driver's printk does                                                                         |
 | `netdev` | On a profile with NIC slots, a [network interface per Ethernet port](#network-ports) in the node's network namespace, the live-ports file that lists them, and an `lldpd` that lists each scale-out port's [LLDP neighbor](#lldp-neighbors) |
+| `nic-faults` | The [NIC faults](#nic-faults) that `nvml-mock-ctl nic` sets: a port's RDMA state, its interface's link and its tap, in the rendered tree and the merged `/sys` |
 | `sys-overlay` | Keeps a shared PCI tree for [PCI discovery](nri-plugin.md#pci-discovery). With NIC slots and the `NodeNetworkSurfaces` [feature gate](../feature-gates.md) enabled, `Apply` adds the network entries for [selected node daemons](nri-plugin.md#the-merged-sys) |
 | `procfs-hook` | On profiles with NIC slots, with the `NodeNetworkSurfaces` [feature gate](../feature-gates.md) on: the [procfs hook](mokka-procfs-hook.md) binary the NRI plugin injects into [selected node daemons](nri-plugin.md#node-daemons-that-read-the-node), and copies of the node's own `/proc/driver` entries beside the simulated `nvidia/` |
 
@@ -381,6 +382,40 @@ was on its NIC slots finds no RDMA devices once the profile drops them, until
 it restarts, since the overlay root then holds no RDMA classes, as on a node
 that never had slots.
 
+### NIC faults
+
+`nvml-mock-ctl nic` writes the node's NIC faults to
+`/var/lib/nvml-mock/state/nic-faults.yaml` (see
+[the command reference](../nvml-mock-ctl.md#nic-faults)). The `nic-faults`
+simulator reads the document twice a second and shows each fault where the
+kernel would:
+
+| Fault | What changes |
+|---|---|
+| Port down | The RDMA port's `state` (`1: DOWN`) and `phys_state` (`3: Disabled`); its interface's `operstate` (`down`), `carrier` (`0`) and `carrier_changes` (one more); an Ethernet port's tap goes down, so `ip link` and netlink consumers see the link go |
+| Interface down | The interface's `operstate`, `carrier` and `carrier_changes`, and its tap; the RDMA port stays as it is |
+
+The simulator owns these files: every port and interface no fault holds shows
+the value the renderer seeded, so clearing a fault restores it. It writes the
+rendered tree and the copy the [merged `/sys`](nri-plugin.md#the-merged-sys)
+serves, in place, so a node daemon already running sees the change within a
+second. A port the subnet manager or a driver would bring back is not
+simulated: a faulted port stays down until the fault clears.
+
+The document lives in the agent's state folder, and the files are run-time
+values, so a fault holds across an agent restart and an upgrade; GPU
+overrides don't. The document is versioned: an agent that finds one a newer
+Mokka wrote keeps the faults it last read and says why under the `nic-faults`
+component of `/readyz`, as it does for a fault naming a port or interface the
+node doesn't have, a tap it couldn't set, or a fault on a node that shows no
+network surfaces. None of these fails the probe.
+
+Not covered: the mock verbs server still reports every port active, so
+libibverbs consumers such as `ibv_devinfo` don't see a port fault, and a tap
+moved into a pod, as dranet moves one, is left to its owner. A tap the agent
+makes again while a fault holds, such as after a restart, comes up and goes
+down at the next pass.
+
 ### RDMA device files
 
 On the NIC slots, `ib` makes each RDMA device's files in
@@ -426,7 +461,8 @@ NodeNetworkSurfaces gate off, and makes them again when it starts. An agent
 killed without stopping leaves them until it starts again; they open no
 device. The node's own `/dev` is never touched.
 
-Values that software writes at runtime, such as a LID, a GID or a counter,
+Values that software writes at runtime, such as a LID, a GID, a counter, a
+port's `state` and `phys_state`, or an interface's `operstate` and `carrier`,
 survive a re-render and an agent restart. The renderer records the values it
 seeded in `/var/lib/nvml-mock/state/nicsysfs-seeds.json` and keeps any file
 whose value differs from its seed while the device or interface keeps its
@@ -434,7 +470,11 @@ identity, and a port's values while that port keeps its own. When the agent stop
 render removes the device or interface, it saves those values to
 `/var/lib/nvml-mock/state/nicsysfs-kept.json`, and the next render that places
 it gives them back. Writers change a file in place, with one write that never leaves it
-empty, so a reader never sees it missing. An entry that moves to another PCI
+empty, so a reader never sees it missing. Port states, links, counters and
+interface statistics are 32-byte files, the value and its newline padded with
+spaces, so each change is one write of the same size and a reader never sees
+part of two values; readers that parse the value, such as rdma-core,
+node_exporter and NVSentinel, trim the padding. An entry that moves to another PCI
 function starts again from its boot values, as a device the kernel
 re-enumerates does. A port that kept its LID keeps it, and the sweep gives the
 other ports LIDs no port holds. Both files stay in `/var/lib/nvml-mock/state`
@@ -483,7 +523,7 @@ Both probes are served on port 9091 and answer different questions:
 | Probe | Passes when | Reports |
 |---|---|---|
 | `/healthz` | the last `Stage` wave completed without error | the simulators that failed. Recovers on the next successful staging |
-| `/readyz` | every simulator reports itself ready | which simulator is not serving. Fail-open surfaces report under their own component without failing the probe, since the node still serves its GPUs: `nics` says why the profile's NIC declaration was ignored, if it was, `pcibus` why the NIC functions don't render beside the GPUs, if they don't, `ib` which RDMA devices it leaves out because `pcibus` couldn't place them, `rdma-source` where the RDMA devices come from, `pci-domains` what the node did about declared PCI domains the host uses, `pci-discovery` whether the shared PCI tree is ready for selected containers, `procfs-hook` whether selected node daemons get `/proc/driver`, and `sys-overlay` whether they get the merged `/sys`. Each sets a component on the agent's `health.Board`, as does `netdev`: `ok: true` while the surface is whole, `ok: false` with a reason while it is degraded, and `ok: true` with a reason starting `off:` on a node without it, such as `off: the profile declares no NIC slots` |
+| `/readyz` | every simulator reports itself ready | which simulator is not serving. Fail-open surfaces report under their own component without failing the probe, since the node still serves its GPUs: `nics` says why the profile's NIC declaration was ignored, if it was, `pcibus` why the NIC functions don't render beside the GPUs, if they don't, `ib` which RDMA devices it leaves out because `pcibus` couldn't place them, `rdma-source` where the RDMA devices come from, `pci-domains` what the node did about declared PCI domains the host uses, `pci-discovery` whether the shared PCI tree is ready for selected containers, `procfs-hook` whether selected node daemons get `/proc/driver`, `sys-overlay` whether they get the merged `/sys`, and `nic-faults` which [NIC faults](#nic-faults) it couldn't apply. Each sets a component on the agent's `health.Board`, as does `netdev`: `ok: true` while the surface is whole, `ok: false` with a reason while it is degraded, and `ok: true` with a reason starting `off:` on a node without it, such as `off: the profile declares no NIC slots` |
 
 Neither consults the state source. Liveness reflects what staging did, not
 whether new state can be fetched — so an unreachable source leaves the node
