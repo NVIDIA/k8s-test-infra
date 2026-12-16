@@ -130,7 +130,7 @@ func TestFailSerialCrossCheck(t *testing.T) {
 	require.NoFileExists(t, cfg.OverridesPath)
 }
 
-// A matching serial passes the check, and a GPU without one never matches.
+// A matching serial passes the check.
 func TestFailSerialCrossCheckMatches(t *testing.T) {
 	t.Parallel()
 	cfg := staged(t, "h100")
@@ -140,6 +140,28 @@ func TestFailSerialCrossCheckMatches(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.JSONEq(t, `{"action":"fail","gpus":[`+h100GPU1+`]}`, rec.Body.String())
 	require.Contains(t, load(t, cfg).Devices, "1")
+}
+
+// A GPU whose profile declares no serial matches no serial a request
+// expects: the caller's inventory named another GPU, or another profile.
+func TestFailSerialCrossCheckWithoutASerial(t *testing.T) {
+	t.Parallel()
+	cfg := staged(t, "h100")
+	require.NoError(t, os.WriteFile(cfg.ConfigPath, []byte(`version: "1.0"
+system:
+  driver_version: "550.163.01"
+devices:
+  - index: 0
+    uuid: "GPU-00000000-0000-0000-0000-000000000000"
+    pci:
+      bus_id: "0000:1A:00.0"
+`), 0o600))
+
+	rec := do(routes(t, cfg), http.MethodPost, "/v1/gpus/0/fail", `{"mode":"lost","serial":"1562821083900"}`)
+
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	require.Equal(t, `GPU 0 has serial "", not "1562821083900"`, errorOf(t, rec))
+	require.NoFileExists(t, cfg.OverridesPath)
 }
 
 // A misspelled field fails the whole request rather than being dropped.
