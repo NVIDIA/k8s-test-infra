@@ -488,3 +488,11 @@ pcie_topology:
         - "0000:8B:00.0"
         - "0000:CA:00.0"
         - "0000:CB:00.0"
+
+# =============================================================================
+# P2P capability overrides
+# Real HGX H100 reports NOT_SUPPORTED for P2P_CAPS_INDEX_PCI (even for self
+# pairs) and OK for READ, WRITE, NVLINK, ATOMICS, and UNKNOWN.
+# =============================================================================
+p2p_status:
+  pci: "not_supported"

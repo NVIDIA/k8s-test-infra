@@ -67,6 +67,9 @@ devices:                          # Per-device overrides
 nvlink:                           # Optional NVLink configuration
   version: 4
   links_per_gpu: 18
+
+p2p_status:                       # Optional per-capability P2P status overrides
+  pci: "not_supported"
 ```
 
 ## Device Properties
@@ -1681,6 +1684,34 @@ local GPU verifier, rejects them.
 
 The CC entry points need `system.driver_version` 535 or later; settings and
 key rotation need 550.
+
+## P2P Status
+
+`nvmlDeviceGetP2PStatus` evaluates each `nvmlGpuP2PCapsIndex_t` capability
+(`read`, `write`, `nvlink`, `atomics`, `pci`, `unknown`). By default, a device
+reports `OK` with itself, `OK` for NVLink-connected pairs, and `NOT_SUPPORTED`
+for unconnected pairs.
+
+A profile can override the status returned for any capability across both
+self-pairs and cross-GPU pairs:
+
+```yaml
+p2p_status:
+  pci: "not_supported"
+```
+
+| Field | Capability index |
+|-------|------------------|
+| `read` | `NVML_P2P_CAPS_INDEX_READ` |
+| `write` | `NVML_P2P_CAPS_INDEX_WRITE` |
+| `nvlink` | `NVML_P2P_CAPS_INDEX_NVLINK` |
+| `atomics` | `NVML_P2P_CAPS_INDEX_ATOMICS` |
+| `pci` | `NVML_P2P_CAPS_INDEX_PCI` |
+| `unknown` | `NVML_P2P_CAPS_INDEX_UNKNOWN` |
+
+Accepted values are `ok`, `chipset_not_supported`, `gpu_not_supported`,
+`ioh_topology_not_supported`, `disabled_by_regkey`, `not_supported`, and
+`unknown`. Any omitted capability falls back to the topology-derived default.
 
 ## Available GPU Profiles
 
