@@ -296,6 +296,9 @@ fails the probe. It also records Events on its pod once per change:
 
 ### Host NICs in NIC slots
 
+For how to set it up, see
+[A node's own NICs in its NIC slots](../guides/host-nics.md).
+
 On a node with real or emulated ConnectX NICs of its own, `nics.hostNICs`
 binds each to a NIC slot by its PCI device address. The host NIC enricher runs
 before the PCI domain enricher and checks each binding: the slot exists, no

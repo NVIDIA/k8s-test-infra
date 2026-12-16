@@ -165,6 +165,7 @@ nav:
           - Google GKE (DRA + JobSet): guides/mokka-gke-gpu-demo.md
       - Network:
           - Simulated NICs by Consumer: guides/nic-surfaces.md
+          - Host NICs in NIC Slots: guides/host-nics.md
       - Tasks:
           - Set Up NRI Injection: guides/nri-injection.md
           - MIG Partitioning: guides/mig/README.md

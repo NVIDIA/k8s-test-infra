@@ -42,6 +42,7 @@ These need Mokka 0.10.0 or later, or a build from main.
 | Guide | What it shows |
 |---|---|
 | [Simulated NICs: what each consumer sees](nic-surfaces.md) | Which NIC surfaces NFD, the Network Operator, dranet and other consumers read, how they get them, and where each works. Start here |
+| [A node's own NICs in its NIC slots](host-nics.md) | Bind a node's ConnectX NICs, real or emulated, to the profile's NIC slots with `nics.hostNICs`, so they pair with Mokka's GPUs and align with them on NUMA |
 | [NIC nodes for the Network Operator](nfd.md#nic-nodes-for-the-nvidia-network-operator) | NFD labels the nodes with simulated NICs, and the Network Operator places its components on those nodes only |
 | [A GPU and its nearest NIC in one claim](dra.md#optional-a-gpu-and-its-nearest-nic-in-one-claim) | One DRA claim for a GPU and an RDMA NIC on the same NUMA node, with dranet beside the NVIDIA DRA driver. Continues the DRA guide |
 
