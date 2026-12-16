@@ -251,6 +251,13 @@ func TestNextLeaderLeavesAFinishedTransitionAsItIs(t *testing.T) {
 			waitForAssignment(t, plane.nodes, plane.mokka, "node", plane.compute, 1)
 			tt.finish(t, plane)
 			rack := waitForPublishedRack(t, plane.mokka, plane.compute, acceptanceInventory().Generation, tt.bindings...)
+			// The transition ends with the rack status write that follows the
+			// Node write; a leader stopped before it leaves that write to the next.
+			require.Eventually(t, func() bool {
+				rack = getAcceptanceRack(t.Context(), t, plane.mokka, plane.compute)
+				ready := findCondition(rack.Status.Conditions, mokkav1alpha1.RackConditionReady)
+				return ready != nil && ready.Status == metav1.ConditionTrue && ready.ObservedGeneration == rack.Generation
+			}, 10*time.Second, 20*time.Millisecond, "the rack must report the finished transition")
 			node := plane.nodes.snapshot("node")
 			plane.stopLeader()
 			patches := plane.nodes.patchCalls()
