@@ -9,14 +9,16 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 )
 
 // PCI VPD resource tags (PCI Local Bus Specification 3.0, section 6.4 and
 // appendix I).
 const (
-	vpdIDString = 0x82
-	vpdReadOnly = 0x90
-	vpdEnd      = 0x78
+	vpdIDString  = 0x82
+	vpdReadOnly  = 0x90
+	vpdReadWrite = 0x91
+	vpdEnd       = 0x78
 )
 
 // vpdKeywordOrder puts the keywords the specification defines first, in its
@@ -72,6 +74,56 @@ func EncodeVPD(keywords map[string]string) ([]byte, error) {
 	}
 	out[checksum] = -sum
 	return append(out, vpdEnd), nil
+}
+
+// DecodeVPD reads the keywords of a vpd file, as EncodeVPD takes them: the
+// product name under VPDNameKeyword, then the read-only and read-write
+// keywords, less the RV and RW ones that hold the checksum and free space.
+// Values lose the trailing NULs and spaces firmware pads them with. Data past
+// the end tag is ignored, as the kernel's file may run to the VPD size.
+func DecodeVPD(b []byte) (map[string]string, error) {
+	out := map[string]string{}
+	for i := 0; i < len(b); {
+		tag := b[i]
+		if tag == vpdEnd {
+			return out, nil
+		}
+		if tag&0x80 == 0 || i+3 > len(b) {
+			return nil, fmt.Errorf("vpd: unexpected tag 0x%02x at byte %d", tag, i)
+		}
+		n := int(b[i+1]) | int(b[i+2])<<8
+		body := b[i+3:]
+		if n > len(body) {
+			return nil, fmt.Errorf("vpd: the resource at byte %d runs past the end", i)
+		}
+		body = body[:n]
+		switch tag {
+		case vpdIDString:
+			out[VPDNameKeyword] = string(body)
+		case vpdReadOnly, vpdReadWrite:
+			if err := decodeKeywords(body, out); err != nil {
+				return nil, err
+			}
+		}
+		i += 3 + n
+	}
+	return nil, errors.New("vpd: no end tag")
+}
+
+// decodeKeywords adds the keywords of one read-only or read-write resource
+// to out.
+func decodeKeywords(body []byte, out map[string]string) error {
+	for k := 0; k+3 <= len(body); {
+		key, l := string(body[k:k+2]), int(body[k+2])
+		if k+3+l > len(body) {
+			return fmt.Errorf("vpd: keyword %q runs past its resource", key)
+		}
+		if key != "RV" && key != "RW" {
+			out[key] = strings.TrimRight(string(body[k+3:k+3+l]), "\x00 ")
+		}
+		k += 3 + l
+	}
+	return nil
 }
 
 func compareKeywords(a, b string) int {

@@ -36,7 +36,37 @@ func compileNetworking(data []byte, cfg *engine.YAMLConfig, state *agent.State, 
 	state.NodeShape.Network = network
 	state.NICsDeclared = declaration.DeclaresSlots(data)
 	compileNICs(data, cfg, nodeName(state), state, retained)
+	state.HostNICBindings, err = hostNICBindings(data)
+	if err != nil {
+		// Fail open, as a bad NIC declaration does: every slot renders as
+		// the profile declares it, and the hostnic enricher reports why.
+		state.HostNICBindingError = err.Error()
+	}
 	return nil
+}
+
+// hostNICBindings reads the config document's nic_host_bindings, the host
+// NICs that fill NIC slots (nics.hostNICs): each names a slot once and a
+// DDDD:BB:DD device. The chart's schema checks the same; this keeps a
+// hand-written document from binding a slot twice.
+func hostNICBindings(data []byte) ([]agent.HostNICBinding, error) {
+	var doc struct {
+		Bindings []agent.HostNICBinding `json:"nic_host_bindings"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("nic_host_bindings: %w", err)
+	}
+	seen := map[string]bool{}
+	for i, b := range doc.Bindings {
+		if b.Slot == "" || !agent.ValidBDF(b.Address+".0") {
+			return nil, fmt.Errorf("nic_host_bindings[%d]: want a slot and a DDDD:BB:DD address, got %q and %q", i, b.Slot, b.Address)
+		}
+		if seen[b.Slot] {
+			return nil, fmt.Errorf("nic_host_bindings[%d]: slot %s is bound twice", i, b.Slot)
+		}
+		seen[b.Slot] = true
+	}
+	return doc.Bindings, nil
 }
 
 // ResolveNICs resolves the NIC declaration of a node agent's config document

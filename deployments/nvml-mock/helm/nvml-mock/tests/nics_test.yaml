@@ -203,6 +203,56 @@ tests:
       - failedTemplate:
           errorMessage: 'nics.configurations is set, but the node has no NIC slots: the GPU profile declares none and nics.slots is empty'
 
+  - it: should carry the host NICs that fill NIC slots
+    set:
+      nics:
+        hostNICs:
+          - slot: nic0
+            address: "0000:05:00"
+          - slot: nic1
+            address: "0000:06:00"
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^nic_host_bindings:\n- address: "0000:05:00"\n  slot: nic0\n- address: "0000:06:00"\n  slot: nic1$'
+
+  - it: should leave nic_host_bindings out without host NICs
+    asserts:
+      - notMatchRegex:
+          path: data["config.yaml"]
+          pattern: '(?m)^nic_host_bindings:'
+
+  - it: should refuse a host NIC for a slot the node doesn't have
+    set:
+      nics:
+        hostNICs:
+          - slot: nic9
+            address: "0000:05:00"
+    asserts:
+      - failedTemplate:
+          errorMessage: 'nics.hostNICs[0]: the node has no NIC slot "nic9". Slots: frontend0, nic0, nic1, nic2, nic3'
+
+  - it: should refuse host NICs on a node without NIC slots
+    set:
+      gpu:
+        profile: a100
+      nics:
+        hostNICs:
+          - slot: nic0
+            address: "0000:05:00"
+    asserts:
+      - failedTemplate:
+          errorMessage: 'nics.hostNICs is set, but the node has no NIC slots: the GPU profile declares none and nics.slots is empty'
+
+  - it: should refuse a host NIC address that names a function
+    set:
+      nics:
+        hostNICs:
+          - slot: nic0
+            address: "0000:05:00.0"
+    asserts:
+      - failedTemplate: {}
+
   - it: should replace the GPU profile's slots with nics.slots
     set:
       gpu:

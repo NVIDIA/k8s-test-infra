@@ -96,6 +96,9 @@ type Input struct {
 	Running Map
 	// OffBus are declared domains that render in no /sys; see OffBus.
 	OffBus map[uint16]bool
+	// Bound are the host functions that fill NIC slots (State.HostNICs):
+	// host NICs the node shows as they are, so none is reported.
+	Bound map[string]bool
 	// Recorded is the map the node recorded when it last ran. A restart
 	// keeps each of its moves while the host still uses the declared domain
 	// and not the rendered one.
@@ -223,15 +226,16 @@ func (c *chooser) reportRemaps() {
 	}
 }
 
-// reportHostNICs reports each host Mellanox NIC in a declared domain: it
-// stays in a merged /sys whether or not its domain moved.
+// reportHostNICs reports each host Mellanox NIC in a declared domain, unless
+// it fills a NIC slot: it stays in a merged /sys whether or not its domain
+// moved.
 func (c *chooser) reportHostNICs() {
 	for _, d := range slices.Sorted(maps.Keys(c.declared)) {
 		if c.in.OffBus[d] {
 			continue // no simulated NIC renders beside it
 		}
 		for _, f := range c.in.Host[d] {
-			if f.Vendor == vendorMellanox && strings.HasPrefix(f.Class, classNetwork) {
+			if f.Vendor == vendorMellanox && strings.HasPrefix(f.Class, classNetwork) && !c.in.Bound[f.Address] {
 				c.st.Problems = append(c.st.Problems, agent.PCIDomainProblem{
 					Reason:  agent.ReasonHostNICVisible,
 					Subject: f.Address,

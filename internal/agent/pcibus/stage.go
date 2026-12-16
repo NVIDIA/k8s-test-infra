@@ -4,6 +4,7 @@
 package pcibus
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -115,6 +116,7 @@ func stageSysfs(h *host.Host, state *agent.State, kernel bool, log *nicLog) erro
 			Identities:  ids,
 			OverlayRoot: root,
 			KernelFiles: kernel,
+			HostLinks:   hostLinks(state),
 		}); err != nil {
 			return fmt.Errorf("render under %s: %w", root, err)
 		}
@@ -127,6 +129,9 @@ func stageSysfs(h *host.Host, state *agent.State, kernel bool, log *nicLog) erro
 			Root: h.Root, NICs: entries, Dirs: dirs, NodeDesc: nodeDesc(state),
 		}); err != nil {
 			zap.L().Error("NIC RDMA devices and netdevs not all rendered", zap.Error(err))
+		}
+		if err := linkHostRDMA(h.Root, state); err != nil {
+			zap.L().Error("host RDMA devices not all linked", zap.Error(err))
 		}
 	}
 
@@ -390,4 +395,102 @@ func buildIdentities(state *agent.State) map[string]pcisysfs.PCI {
 	}
 
 	return ids
+}
+
+// hostLinks are the functions of the host NICs that fill NIC slots, which
+// the tree shows as the node's kernel has them, so a GPU container, whose
+// /sys/bus/pci is the tree, finds them beside the simulated GPUs.
+func hostLinks(state *agent.State) []pcisysfs.HostLink {
+	if state.RDMASource != agent.RDMASourceNICSlots {
+		return nil
+	}
+	var out []pcisysfs.HostLink
+	for _, hn := range state.HostNICs {
+		for _, f := range hn.Functions {
+			if f.Link != "" {
+				out = append(out, pcisysfs.HostLink{Address: f.Address, Target: f.Link})
+			}
+		}
+	}
+	return out
+}
+
+// linkHostRDMA links each RDMA device of a host NIC that fills a NIC slot
+// into the tree's class/infiniband, through its function's host link, as the
+// kernel links it, so a reader of the tree's class, such as nvidia-smi topo
+// in a GPU container, lists it as a NIC. A link to a host device no slot
+// holds any more goes; one whose root complex the tree no longer links is
+// nicsysfs.Retract's.
+func linkHostRDMA(root string, state *agent.State) error {
+	want := hostRDMATargets(root, state)
+	errs := []error{unlinkHostRDMA(root, want)}
+	if len(want) == 0 {
+		return errors.Join(errs...)
+	}
+	class := filepath.Join(root, nicsysfs.ClassInfiniband)
+	if err := os.MkdirAll(class, 0o755); err != nil {
+		return err
+	}
+	for name, target := range want {
+		errs = append(errs, linkHostRDMADevice(root, name, target))
+	}
+	return errors.Join(errs...)
+}
+
+// hostRDMATargets are the class links linkHostRDMA makes, by RDMA device
+// name: those of the host functions the tree links (hostLinks).
+func hostRDMATargets(root string, state *agent.State) map[string]string {
+	want := map[string]string{}
+	if state.RDMASource != agent.RDMASourceNICSlots {
+		return want
+	}
+	for _, hn := range state.HostNICs {
+		for _, f := range hn.Functions {
+			fn := strings.TrimPrefix(filepath.Clean(f.Link), "../../../") // devices/<root>/.../<bdf>
+			if f.Link == "" || !pcisysfs.InLinkedRoot(root, filepath.Join("sys", fn)) {
+				continue // the topology renders this root complex itself
+			}
+			for _, name := range f.RDMA {
+				want[name] = filepath.Join("../..", fn, "infiniband", name)
+			}
+		}
+	}
+	return want
+}
+
+// unlinkHostRDMA removes the class links into a linked root that want
+// doesn't hold.
+func unlinkHostRDMA(root string, want map[string]string) error {
+	entries, err := os.ReadDir(filepath.Join(root, nicsysfs.ClassInfiniband))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range entries {
+		rel := filepath.Join(nicsysfs.ClassInfiniband, e.Name())
+		if _, ok := want[e.Name()]; !ok && pcisysfs.LinksIntoHost(root, rel) {
+			errs = append(errs, os.Remove(filepath.Join(root, rel)))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// linkHostRDMADevice links the host RDMA device name to target, unless a
+// simulated device has the name.
+func linkHostRDMADevice(root, name, target string) error {
+	rel := filepath.Join(nicsysfs.ClassInfiniband, name)
+	path := filepath.Join(root, rel)
+	if old, err := os.Readlink(path); err == nil && old == target {
+		return nil
+	}
+	if _, err := os.Lstat(path); err == nil && !pcisysfs.LinksIntoHost(root, rel) {
+		return fmt.Errorf("%s: a simulated RDMA device has the host's name", name)
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return os.Symlink(target, path)
 }

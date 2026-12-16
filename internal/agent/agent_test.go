@@ -931,6 +931,17 @@ func TestReadinessReportsRDMASource(t *testing.T) {
 	require.NoError(t, <-done)
 }
 
+// A node whose host NICs fill its NIC slots simulates no RDMA device, and
+// says its devices are the host's rather than that it shows none, with the
+// InfiniBand tier on or off.
+func TestRDMASourceMessageNamesHostNICs(t *testing.T) {
+	t.Parallel()
+	for _, off := range []bool{false, true} {
+		s := &State{RDMASource: RDMASourceNICSlots, RDMAOff: off, HostNICs: []HostNIC{{Slot: "nic0"}, {Slot: "nic1"}}}
+		require.Equal(t, "RDMA devices are the host's own, on the host NICs that fill the NIC slots nic0, nic1", rdmaSourceMessage(s))
+	}
+}
+
 // A node with no RDMA source, as with the NodeNetworkSurfaces gate off, where
 // no enricher decides one, reports no rdma-source component and no Event.
 func TestReadinessWithoutRDMASource(t *testing.T) {

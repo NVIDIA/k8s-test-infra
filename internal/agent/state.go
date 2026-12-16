@@ -44,9 +44,18 @@ type State struct {
 	// NICsDeclared is set when the profile declares NIC slots, whether or not
 	// the declaration resolves.
 	NICsDeclared bool
+	// HostNICBindings are the host NICs the config document binds to NIC
+	// slots (nics.hostNICs); empty on a node that simulates every slot.
+	HostNICBindings []HostNICBinding
+	// HostNICBindingError says why the config document's bindings were
+	// ignored; empty when they parsed.
+	HostNICBindingError string
+	// HostNICs are the host NICs that fill NIC slots, as the hostnic
+	// enricher found them. NICs no longer holds the functions they fill.
+	HostNICs []HostNIC
 	// NetworkSurfaces says whether this node shows its network surfaces: the
 	// NIC functions and their kernel files, the domain move, and RDMA devices
-	// on the NICs. It is set once, by the first enricher (pcidomain), to the
+	// on the NICs. It is set once, by the pcidomain enricher, to the
 	// NodeNetworkSurfaces gate and NICsDeclared || NICsKept, and every part
 	// reads it in place of either. A rejected declaration with nothing kept
 	// leaves the surfaces on but empty; the nics component says why. A
@@ -646,4 +655,46 @@ func (s *State) RDMAFabric() bool {
 		return !s.RDMAOff && len(s.NICs.Devices) > 0
 	}
 	return s.NodeShape.Network.IBEnabled
+}
+
+// HostNICBinding binds one NIC slot to a host PCI device.
+type HostNICBinding struct {
+	Slot string `json:"slot"`
+	// Address is the device, DDDD:BB:DD; the binding takes every function.
+	Address string `json:"address"`
+}
+
+// HostNICFunctions are the addresses of every function the host NICs that
+// fill NIC slots have.
+func (s *State) HostNICFunctions() map[string]bool {
+	out := map[string]bool{}
+	for _, hn := range s.HostNICs {
+		for _, f := range hn.Functions {
+			out[f.Address] = true
+		}
+	}
+	return out
+}
+
+// HostNIC is a host NIC that fills a NIC slot.
+type HostNIC struct {
+	Slot string
+	// Address is the PCI device, DDDD:BB:DD.
+	Address string
+	// V3 is the ASIC UUID the device's VPD holds, which the slot's other
+	// functions, such as Data Direct ones, take so consumers pair them; empty
+	// when the device has none, and the slot pairs with nothing.
+	V3        string
+	Functions []HostFunction
+}
+
+// HostFunction is a PCI function of a host NIC, as the host's sysfs shows it.
+type HostFunction struct {
+	// Address is the DDDD:BB:DD.F address.
+	Address string
+	// Link is the target of the host's bus/pci/devices/<Address> link, such
+	// as ../../../devices/pci0000:00/0000:00:1c.0/0000:05:00.0.
+	Link string
+	// RDMA are the RDMA devices on the function, such as mlx5_0.
+	RDMA []string
 }

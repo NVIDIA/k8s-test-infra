@@ -817,6 +817,29 @@
             }
           }
         },
+        "hostNICs": {
+          "type": "array",
+          "description": "Host NICs that fill NIC slots: each binds a slot to a host PCI device.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "slot",
+              "address"
+            ],
+            "properties": {
+              "slot": {
+                "type": "string",
+                "minLength": 1
+              },
+              "address": {
+                "type": "string",
+                "description": "The host PCI device, DDDD:BB:DD in lowercase hex.",
+                "pattern": "^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}$"
+              }
+            }
+          }
+        },
         "customProfiles": {
           "type": "array",
           "description": "SNICProfiles for NIC models the chart doesn't ship.",
