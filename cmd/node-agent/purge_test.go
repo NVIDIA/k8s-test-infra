@@ -274,6 +274,42 @@ func TestPurgeRefusesAcrossMounts(t *testing.T) {
 	}
 }
 
+// The mount table lists a mount point by its resolved path, and os.RemoveAll
+// follows a symlink in a removed path's ancestors, so a mount under a path
+// purge removes still blocks it when an ancestor is a symlink: /var/lib or
+// /run reached through a link, as /var/run is.
+func TestPurgeRefusesAcrossMountsBehindSymlinks(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		link string // the ancestor below the host root that is a symlink
+		rel  string // the mount point, below the host root
+	}{
+		{"a symlinked /var", "var", "var/lib/nvml-mock/sys"},
+		{"a symlinked /run", "run", "run/nvidia/driver"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			target, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			require.NoError(t, os.Symlink(target, filepath.Join(root, tc.link)))
+			h := installUnder(t, root)
+			// The kernel lists the mount where it is, past the symlink.
+			mountPoint := filepath.Join(target, strings.TrimPrefix(tc.rel, tc.link+"/"))
+			writeMountinfo(t, root, mountPoint)
+
+			var out bytes.Buffer
+			err = purge(h, noAgentSocket(t), true, &out)
+			require.EqualError(t, err, "refusing to purge across mounts: "+mountPoint+"; unmount them first")
+			requireUntouched(t, root)
+			require.Empty(t, out.String())
+		})
+	}
+}
+
 // The mount table writes a space, tab, newline or backslash in a mount point
 // as its octal code. Purge reads it back, so a mount below a host root that
 // holds one still blocks it.
