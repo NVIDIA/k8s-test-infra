@@ -14,8 +14,10 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -35,4 +37,35 @@ func TestCLI_OverrideIOFailureExitsOne(t *testing.T) {
 
 	require.Equal(t, 1, code)
 	require.Equal(t, "lock: mkdir "+parent+": not a directory\n", errStr)
+}
+
+// Without the profile only an index or all names a GPU, and an index goes
+// unchecked, so the warning a load failure prints names every target kind it
+// costs, serial: and bdf: as well as a UUID.
+func TestCLI_ConfigWarningNamesEveryTargetItCosts(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing.yaml")
+
+	_, errStr, code := runCLI(t, filepath.Join(dir, "overrides.yaml"),
+		"--config", missing, "fail", "--gpu", "0", "--mode", "lost")
+
+	require.Equalf(t, 0, code, "an index still works without the profile: %s", errStr)
+	require.Contains(t, errStr, `warning: could not load config "`+missing+`": `)
+	require.Contains(t, errStr, "; UUID, serial: and bdf: targets cannot resolve, and --gpu indexes go unchecked\n")
+}
+
+// The --config usage names every target the profile resolves.
+func TestCLI_ConfigUsageNamesEveryTargetItResolves(t *testing.T) {
+	t.Parallel()
+	var out, errb bytes.Buffer
+	require.Equal(t, 0, run([]string{"--help"}, &out, &errb), errb.String())
+
+	var usage string
+	for line := range strings.Lines(out.String()) {
+		if strings.Contains(line, "--config string") {
+			usage = line
+		}
+	}
+	require.Contains(t, usage, "config path for UUID, serial: and bdf: targets, the --gpu bounds check and validation")
 }
