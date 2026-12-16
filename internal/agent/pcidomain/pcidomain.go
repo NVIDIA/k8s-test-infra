@@ -94,6 +94,8 @@ type Input struct {
 	// never renumbers a domain it renders; a clash that comes later is
 	// reported instead.
 	Running Map
+	// OffBus are declared domains that render in no /sys; see OffBus.
+	OffBus map[uint16]bool
 	// Recorded is the map the node recorded when it last ran. A restart
 	// keeps each of its moves while the host still uses the declared domain
 	// and not the rendered one.
@@ -108,7 +110,9 @@ type Input struct {
 // A declared domain moves when the host uses it at all, whether or not an
 // address clashes: two root complexes with one domain and bus merge into one
 // pciDDDD:BB directory in a merged /sys, and a consumer grouping by domain or
-// pcieRoot would put host and simulated functions together.
+// pcieRoot would put host and simulated functions together. A domain only
+// off-bus NVLink addresses use (Input.OffBus) never moves: nothing of it
+// renders in /sys.
 //
 // It moves to the lowest domain that neither the host nor the profile uses
 // and that keeps every derived interface name within IFNAMSIZ, so identical
@@ -127,7 +131,7 @@ func Choose(in Input) (Map, agent.PCIDomainState) {
 	for _, d := range slices.Sorted(maps.Keys(c.declared)) {
 		if to, ok := running[d]; ok {
 			c.keep(d, to)
-		} else if len(in.Host[d]) > 0 {
+		} else if len(in.Host[d]) > 0 && !in.OffBus[d] {
 			moving = append(moving, d)
 		}
 	}
@@ -223,6 +227,9 @@ func (c *chooser) reportRemaps() {
 // stays in a merged /sys whether or not its domain moved.
 func (c *chooser) reportHostNICs() {
 	for _, d := range slices.Sorted(maps.Keys(c.declared)) {
+		if c.in.OffBus[d] {
+			continue // no simulated NIC renders beside it
+		}
 		for _, f := range c.in.Host[d] {
 			if f.Vendor == vendorMellanox && strings.HasPrefix(f.Class, classNetwork) {
 				c.st.Problems = append(c.st.Problems, agent.PCIDomainProblem{
@@ -325,29 +332,52 @@ func IfName(name string, from, to uint16) string {
 // root complexes, the NIC tree and every address in the engine config, such
 // as NVLink switch BDFs, which Apply rewrites too.
 func Declared(s *agent.State) []uint16 {
+	return domains(slices.Concat(busAddrs(s), engineAddrs(s.ConfigRaw, nvlinkPaths)))
+}
+
+// OffBus are the declared domains only NVLink addresses use, such as a
+// rack-scale tray's NVSwitches, which sit in switch trays and render in no
+// /sys. The host using such a domain never moves it: nothing simulated
+// renders beside the host's functions there. It stays taken, so no other
+// domain moves onto it.
+func OffBus(s *agent.State) map[uint16]bool {
+	onBus := map[uint16]bool{}
+	for _, d := range domains(busAddrs(s)) {
+		onBus[d] = true
+	}
+	out := map[uint16]bool{}
+	for _, d := range Declared(s) {
+		if !onBus[d] {
+			out[d] = true
+		}
+	}
+	return out
+}
+
+// busAddrs are the State's addresses on the node's PCIe bus: GPUs and
+// NVSwitches, root complexes, the NIC tree and the engine config's bus
+// addresses.
+func busAddrs(s *agent.State) []string {
+	out := activeBDFs(s, nil)
+	for _, rc := range s.NodeShape.Topology.RootComplexes {
+		out = append(out, rc.ID)
+		out = append(out, rc.DeviceBDFs...)
+	}
+	if defaultRoot(s) {
+		out = append(out, agent.DefaultRootComplexID)
+	}
+	out = append(out, nicAddrs(&s.NICs)...)
+	return append(out, engineAddrs(s.ConfigRaw, busPaths)...)
+}
+
+// domains are the sorted, distinct domains of addrs; an entry that names none
+// is skipped.
+func domains(addrs []string) []uint16 {
 	seen := map[uint16]bool{}
-	add := func(a string) {
+	for _, a := range addrs {
 		if d, ok := Domain(a); ok {
 			seen[d] = true
 		}
-	}
-	for _, b := range activeBDFs(s, nil) {
-		add(b)
-	}
-	for _, rc := range s.NodeShape.Topology.RootComplexes {
-		add(rc.ID)
-		for _, b := range rc.DeviceBDFs {
-			add(b)
-		}
-	}
-	if defaultRoot(s) {
-		add(agent.DefaultRootComplexID)
-	}
-	for _, a := range nicAddrs(&s.NICs) {
-		add(a)
-	}
-	for _, a := range engineAddrs(s.ConfigRaw) {
-		add(a)
 	}
 	return slices.Sorted(maps.Keys(seen))
 }

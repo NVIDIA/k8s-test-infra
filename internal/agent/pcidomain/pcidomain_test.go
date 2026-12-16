@@ -355,3 +355,40 @@ func TestApplyMovesTheDefaultRoot(t *testing.T) {
 	}}, s.NodeShape.Topology.RootComplexes)
 	require.Equal(t, "pci0001:00", s.PCITopology()[0].ID)
 }
+
+// A domain only off-bus NVLink addresses use never moves for the host, and
+// no other domain moves onto it; nor is a host NIC in it reported, since no
+// simulated NIC renders beside it.
+func TestOffBusDomainStays(t *testing.T) {
+	t.Parallel()
+	s := &agent.State{
+		Devices:   []agent.DeviceSpec{{PCIBusID: "0008:06:00.0"}},
+		ConfigRaw: []byte("nvlink:\n  switches:\n    - bdf: \"0000:c1:00.0\"\n"),
+	}
+	s.NodeShape.Topology.RootComplexes = []agent.RootComplex{{ID: "pci0008:00", DeviceBDFs: []string{"0008:06:00.0"}}}
+	require.Equal(t, []uint16{0, 8}, Declared(s))
+	require.Equal(t, map[uint16]bool{0: true}, OffBus(s))
+
+	m, st := Choose(Input{
+		Declared: Declared(s), OffBus: OffBus(s), Fits: Fits(s),
+		Host: Host{
+			0: {{Address: "0000:05:00.0", Vendor: vendorMellanox, Class: "0x020000"}},
+			8: {{Address: "0008:00:00.0"}},
+		},
+	})
+	require.Equal(t, Map{8: 1}, m)
+	require.Empty(t, st.Problems)
+}
+
+// An NVLink address that shares its domain with a function on the bus moves
+// with it.
+func TestOffBusIgnoresDomainsOnTheBus(t *testing.T) {
+	t.Parallel()
+	s := &agent.State{
+		Devices:   []agent.DeviceSpec{{PCIBusID: "0000:06:00.0"}},
+		ConfigRaw: []byte("nvlink:\n  switches:\n    - bdf: \"0000:c1:00.0\"\n"),
+	}
+	require.Empty(t, OffBus(s))
+	m, _ := Choose(Input{Declared: Declared(s), OffBus: OffBus(s), Fits: Fits(s), Host: Host{0: {{Address: "0000:00:00.0"}}}})
+	require.Equal(t, Map{0: 1}, m)
+}
