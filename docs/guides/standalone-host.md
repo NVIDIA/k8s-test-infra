@@ -28,18 +28,28 @@ covers what it keeps across restarts.
 
 ## Get the tarball
 
-From a checkout of this repository, on a machine with Docker:
+Standalone mode first ships in release 0.10.0. Release 0.9.0 and earlier
+cannot run the unit: their `node-agent` has no `--payload-root` or `--mode`
+flag, so it fails on the unit's command line.
+
+From a checkout of this repository, on a machine with Docker, check out the
+tag of the release first. The profiles, the unit and the env file come from
+the checkout, not from the image, so a checkout at another revision mixes
+versions:
 
 ```bash
+git checkout v<version>
 make standalone-tarball MOKKA_IMAGE=ghcr.io/nvidia/nvml-mock:<version> STANDALONE_VERSION=<version>
 ```
 
-`<version>` is a release tag of the published image, such as `0.9.0`, with no
-leading `v`. The target pulls the image for `linux/amd64` when it is not
-local, copies the image's `/usr/local` tree, and writes two files:
+`<version>` is a release of 0.10.0 or later. The image tag has no leading
+`v`; the git tag has one. The target pulls the image for `linux/amd64` when it
+is not local, copies the image's `/usr/local` tree, and writes two files:
 `dist/mokka-<version>-linux-amd64.tar.gz` and
-`dist/mokka-<version>-linux-amd64.tar.gz.sha256`. To package an image you
-built from the tree, build it first:
+`dist/mokka-<version>-linux-amd64.tar.gz.sha256`.
+
+Before 0.10.0 is published, or for an unreleased tree, build the image from
+the checkout and cut the tarball from it:
 
 ```bash
 make mokka-image MOKKA_IMAGE=mokka:dev
@@ -53,7 +63,7 @@ The tarball unpacks to `/opt/mokka`:
 | `usr/local/bin/` | `node-agent`, `nvml-mock-ctl` and the image's other binaries |
 | `usr/local/lib/` | The mock NVML library and the shims the agent stages |
 | `usr/local/libexec/nvml-mock/` | One `nvidia-smi` per driver branch, and the container toolkit |
-| `profiles/` | The GPU profiles the chart ships; MIG variants in `profiles/mig/` |
+| `profiles/` | The GPU profiles the chart ships. `profiles/mig/` holds MIG profile tables, not profiles |
 | `share/systemd/mokka-agent.service` | The systemd unit |
 | `share/mokka/agent.env` | An example of `/etc/mokka/agent.env` |
 
@@ -312,6 +322,13 @@ its message.
   `NodeNetworkSurfaces` feature gate off, so the agent renders no NICs, runs no
   `lldpd` and serves no `/sys` overlay. `lldpd` and `lldpcli` are not in the
   tarball.
+- MIG partitioning is not wired. The agent finds a board's MIG profile table
+  through `MOCK_MIG_PROFILES_CONFIG`, or as a `<profile>.mig.yaml` sibling of
+  the profile. The install provides neither, so the agent logs
+  `MIG profile table not readable; treating the board as unpartitioned` at
+  debug level and serves no MIG geometry. The chart sets
+  `MOCK_MIG_PROFILES_CONFIG` to a mount of `profiles/mig/<profile>.yaml`
+  whenever it ships a table for the profile.
 - IMEX: on a multi-node NVLink profile (`gb200`, `gb300`, `vrnvl72`) the agent
   downloads the pinned IMEX archive from NVIDIA unless `/opt/mokka/imex` holds
   it. See `--imex-provided-dir` in [Flags](../tools/node-agent.md#flags).
