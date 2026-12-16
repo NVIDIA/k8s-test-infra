@@ -1207,3 +1207,49 @@ func TestNoModuleLoadWhileOff(t *testing.T) {
 	require.NoError(t, f.simulator(true).Apply(t.Context(), &agent.State{}))
 	require.Empty(t, l.loaded)
 }
+
+// hostNIC links one of the node's own functions, with its RDMA device, into
+// the rendered tree through the node's root complex, as pcisysfs.HostLink
+// does, and returns the node's file the layer must leave alone.
+func (f *fixture) hostNIC() string {
+	f.t.Helper()
+	const fn = "pci0000:00/0000:00:1c.0/0000:05:00.0"
+	nodeType := f.host.SysPath("devices", fn, "infiniband/mlx5_7/node_type")
+	f.mkdir(filepath.Dir(nodeType))
+	require.NoError(f.t, os.WriteFile(nodeType, []byte("1: CA\n"), 0o644))
+	f.nodeRDMA("mlx5_7")
+	require.NoError(f.t, os.Symlink(f.host.SysPath("devices/pci0000:00"), filepath.Join(f.host.Root, pcisysfs.SysDevicesRelPath, "pci0000:00")))
+	f.lookup("0000:05:00.0", fn)
+	class := filepath.Join(f.host.Root, "sys", syslayer.ClassInfinibandRelPath)
+	f.mkdir(class)
+	require.NoError(f.t, os.Symlink("../../devices/"+fn+"/infiniband/mlx5_7", filepath.Join(class, "mlx5_7")))
+	return nodeType
+}
+
+// A function the tree links to the node's own is the kernel's: the layer
+// copies none of it, drops a copy it made before, and its RDMA device is no
+// clash, so selected containers see the node's entries.
+func TestLeavesHostLinkedFunctionsToTheNode(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.rdmaDevice("mlx5_0")
+	nodeType := f.hostNIC()
+	f.mkdir(f.layer("devices/pci0000:00/0000:00:1c.0"))
+	f.mkdir(f.layer("bus/pci/devices"))
+	require.NoError(t, os.Symlink("../../../devices/pci0000:00/0000:00:1c.0", f.layer("bus/pci/devices/0000:05:00.0")))
+	sim := f.simulator(true)
+
+	for range 2 {
+		require.NoError(t, sim.Apply(t.Context(), nicNode()))
+		require.Equal(t, health.OK(), component(sim))
+		for _, rel := range []string{"devices/pci0000:00", "bus/pci/devices/0000:05:00.0"} {
+			_, err := os.Lstat(f.layer(rel))
+			require.ErrorIs(t, err, os.ErrNotExist, rel)
+		}
+		_, err := os.Lstat(f.layer(filepath.Join(syslayer.ClassInfinibandRelPath, "mlx5_7")))
+		require.ErrorIs(t, err, os.ErrNotExist)
+		require.FileExists(t, f.layer(filepath.Join(syslayer.ClassInfinibandRelPath, "mlx5_0", "node_type")))
+		require.FileExists(t, f.layer("devices/"+gpuRC+"/"+gpuBDF+"/vendor"))
+		require.Equal(t, "1: CA\n", read(t, nodeType))
+	}
+}

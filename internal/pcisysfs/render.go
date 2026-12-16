@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,6 +75,15 @@ type Options struct {
 	// driver. Without it a render removes them, and only GPUs are linked from
 	// the nvidia driver's directory.
 	KernelFiles bool
+
+	// HostLinks are functions of the node's own that the tree shows as the
+	// node's kernel has them (see HostLink). A link whose root complex the
+	// topology renders is left out.
+	HostLinks []HostLink
+
+	// HostSys is the node's own /sys as a reader of the tree sees it, where
+	// a host link's root complex points; /sys when empty.
+	HostSys string
 }
 
 // Render writes the entire tree. It is idempotent and converging: existing
@@ -93,7 +103,7 @@ func Render(o Options) error {
 	// profile's: leftovers would go on being served at the kernel paths as if
 	// the node still simulated those GPUs.
 	if empty {
-		return prune(o.OverlayRoot, &PCIeTopology{}, nil, &layout{})
+		return prune(o.OverlayRoot, &PCIeTopology{}, nil, &layout{}, nil)
 	}
 
 	l, err := newLayout(o.Topology, o.Identities)
@@ -112,9 +122,14 @@ func Render(o Options) error {
 		}
 	}
 
+	roots := hostRoots(o.HostLinks, o.Topology)
+	if err := renderHostLinks(root, o.HostSys, o.HostLinks, roots); err != nil {
+		return fmt.Errorf("pcisysfs render: link host functions: %w", err)
+	}
+
 	// Pruning last means a wanted device is never briefly absent: the window
 	// holds the union of the old and new trees rather than a gap.
-	return prune(root, o.Topology, o.Identities, l)
+	return prune(root, o.Topology, o.Identities, l, o.HostLinks)
 }
 
 // mkdirServed creates the directories the CDI spec serves. With kernel that
@@ -143,7 +158,7 @@ func mkdirServed(root string, kernel bool) error {
 // which is what separates this from rendering an empty topology.
 func Clear(root string) error {
 	return errors.Join(
-		prune(root, &PCIeTopology{}, nil, &layout{}),
+		prune(root, &PCIeTopology{}, nil, &layout{}, nil),
 		// prune spares what the renderer does not own; a teardown owns all of it.
 		fsutil.PruneDir(filepath.Join(root, SysDevicesRelPath), func(string) bool { return false }),
 	)
@@ -185,8 +200,14 @@ func wanted(topo *PCIeTopology, ids map[string]PCI, l *layout) (
 // prune removes entries the topology no longer declares. Rendering alone is
 // additive, so a device set that shrinks or is re-addressed would otherwise
 // leave orphans that lspci keeps enumerating and NVML no longer reports.
-func prune(root string, topo *PCIeTopology, ids map[string]PCI, l *layout) error {
+// The host links the tree still shows stay; one it no longer shows loses its
+// link, and nothing below a linked root is ever walked.
+func prune(root string, topo *PCIeTopology, ids map[string]PCI, l *layout, links []HostLink) error {
 	perRoot, allBDFs, bound := wanted(topo, ids, l)
+	roots := hostRoots(links, topo)
+	for addr := range hostAddrs(links, roots) {
+		allBDFs[addr] = true
+	}
 
 	errs := []error{
 		// The flat lookup directory holds only BDF symlinks.
@@ -202,13 +223,18 @@ func prune(root string, topo *PCIeTopology, ids map[string]PCI, l *layout) error
 	}
 
 	for _, e := range entries {
+		rcDir := filepath.Join(devicesDir, e.Name())
+		if e.Type()&fs.ModeSymlink != 0 {
+			// Never walked, which would prune the kernel's tree.
+			errs = append(errs, pruneRootLink(rcDir, roots))
+			continue
+		}
 		// libmockfs rewrites only /sys/devices/pci*, so anything without that
 		// prefix belongs to something other than this renderer.
 		if !strings.HasPrefix(e.Name(), "pci") {
 			continue
 		}
 
-		rcDir := filepath.Join(devicesDir, e.Name())
 		devs, wanted := perRoot[e.Name()]
 		if !wanted {
 			if err := os.RemoveAll(rcDir); err != nil {
@@ -225,6 +251,27 @@ func prune(root string, topo *PCIeTopology, ids map[string]PCI, l *layout) error
 	}
 
 	return errors.Join(errs...)
+}
+
+// pruneRootLink unlinks the link at path, an entry of sys/devices, unless
+// it is a host link's root the tree still shows. A link that is neither a
+// root complex nor one renderHostLinks made belongs to something else.
+func pruneRootLink(path string, roots map[string]bool) error {
+	name := filepath.Base(path)
+	if roots[name] {
+		return nil
+	}
+	target, err := os.Readlink(path)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	if !strings.HasPrefix(name, "pci") && !isHostRootLink(name, target) {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove %s: %w", path, err)
+	}
+	return nil
 }
 
 // pruneBelow removes the functions below the device directory rel that the
@@ -285,8 +332,7 @@ func renderRootComplex(root string, rc RootComplex, ids map[string]PCI, l *layou
 		return fmt.Errorf("root complex id %q is not a path component", rc.ID)
 	}
 
-	rcDir := filepath.Join(SysDevicesRelPath, rc.ID)
-	if err := mkdirAll(root, rcDir); err != nil {
+	if err := mkdirRootComplex(root, rc.ID); err != nil {
 		return err
 	}
 
