@@ -180,14 +180,15 @@ cordon.
 | A `nics:` block in the runtime override document | One document for every node-local fault | The agent wipes that document on start, so faults heal on restart; its strict parser makes an older agent fail on a newer document; ties NIC faults to the GPU engine's reload |
 | A Kubernetes resource now (#533) | Declarative, visible with `kubectl` | Needs the control plane, which a plain Kind install doesn't run; far larger than M3 |
 
-The document carries `version: 1` and is keyed by RDMA device and port, or by
-interface name. An agent or `nvml-mock-ctl` that meets a newer version
-refuses it by name and leaves the ports as they are; `nvml-mock-ctl nic
-clear` removes the document without parsing it, so a rollback never leaves a
-fault nobody can clear.
+The document is keyed by RDMA device and port, or by interface name. Each
+new kind of fault adds a list and a version, and `nvml-mock-ctl` writes the
+lowest version that holds the document's faults. An agent or `nvml-mock-ctl`
+that meets a newer version refuses it by name, keeps the faults it last read
+and reports why; `nvml-mock-ctl nic clear` removes the document without
+parsing it, so a rollback never leaves a fault nobody can clear.
 
 ```yaml
-version: 1
+version: 3
 ports:
   - device: mlx5_0
     port: 1
