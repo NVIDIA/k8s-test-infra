@@ -327,7 +327,10 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
-	// TODO: we should consider keeping runtime state in /var/ dir so it naturally gets reset on container restart
+	// Node mode clears the runtime state on every start, standalone mode only
+	// on a new boot or a profile change (resetForMode).
+	// TODO: in node mode, consider keeping that state in the container's own
+	// filesystem, so a container restart resets it without this call.
 	if err := resetForMode(h, m, configPath, log); err != nil {
 		return err
 	}

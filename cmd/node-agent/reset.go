@@ -80,9 +80,11 @@ func resetOnNewBoot(h *host.Host, configPath string, log *zap.Logger) (bool, err
 }
 
 // resetRuntimeOverrides clears the runtime override documents nvml-mock-ctl and
-// the allocation watcher publish. They are node-local and ephemeral, so a pod
-// restart is the documented way to return simulated GPU state to the pristine
-// profile. Both locations the mock NVML engine resolves are cleared; the paths
+// the allocation watcher publish, which returns simulated GPU state to the
+// pristine profile. Node mode calls it on every start, so a pod restart is the
+// documented way back there; standalone mode calls it only on a new boot or a
+// profile change (resetOnNewBoot), so an agent restart keeps the faults. Both
+// locations the mock NVML engine resolves are cleared; the paths
 // are derived here rather than via engine.ConfigOverridePathFor because that
 // helper short-circuits on MOCK_NVML_OVERRIDES and would mask the other one.
 func resetRuntimeOverrides(h *host.Host, log *zap.Logger) error {
