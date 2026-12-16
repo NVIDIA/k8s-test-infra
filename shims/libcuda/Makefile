@@ -12,6 +12,7 @@
 # limitations under the License.
 
 DOCKER   ?= docker
+CC       ?= gcc
 MKDIR    ?= mkdir
 
 # CUDA library versioning
@@ -22,7 +23,7 @@ LIB_REALNAME := $(LIB_NAME).$(LIB_VERSION)
 
 REPO_ROOT := $(shell git rev-parse --show-toplevel)
 
-.PHONY: all clean
+.PHONY: all clean test
 
 all: $(LIB_NAME)
 
@@ -30,8 +31,15 @@ $(LIB_NAME): $(LIB_REALNAME)
 	ln -sf $(LIB_REALNAME) $(LIB_SONAME)
 	ln -sf $(LIB_SONAME) $(LIB_NAME)
 
-$(LIB_REALNAME):
+$(LIB_REALNAME): $(wildcard bridge/*.go bridge/*.c bridge/*.h engine/*.go)
 	go build -buildmode=c-shared -o $(LIB_REALNAME) ./bridge
 
+driver-smoke: testbin/driver-smoke.c $(LIB_NAME)
+	$(CC) -O2 -Wall -o $@ $< -L. -lcuda -lpthread -Wl,-rpath,'$$ORIGIN'
+
+# Needs the mock NVML built (make -C pkg/gpu/mocknvml) for the profile checks.
+test: driver-smoke
+	go test -tags integration -v .
+
 clean:
-	rm -f $(LIB_NAME)*
+	rm -f $(LIB_NAME)* driver-smoke
