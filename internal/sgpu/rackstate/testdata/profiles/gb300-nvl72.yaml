@@ -4,6 +4,10 @@ apiVersion: mokka.nvidia.com/v1alpha1
 kind: SGPURackProfile
 metadata:
   name: gb300-nvl72
+  labels:
+    mokka.nvidia.com/family: gb300
+    mokka.nvidia.com/platform: nvl72
+    mokka.nvidia.com/profile-source: builtin
 spec:
   rack:
     nodesPerRack: 18
@@ -127,3 +131,33 @@ spec:
   defaults:
     runtime:
       deviceState: Healthy
+      modes:
+        persistence: Enabled
+        compute: Default
+        mig: Disabled
+        ecc: Enabled
+        accounting: Disabled
+      telemetry:
+        performanceState: P0
+        utilization:
+          mode: Pattern
+          pattern:
+            type: Steady
+            gpuPercent:
+              minimum: 10
+              maximum: 45
+            memoryPercent:
+              minimum: 5
+              maximum: 25
+        power:
+          mode: Fixed
+          drawMilliWatts: 175000
+        temperature:
+          mode: Fixed
+          gpuCelsius: 38
+          memoryCelsius: 36
+        clocks:
+          graphicsMHz: 345
+          smMHz: 345
+          memoryMHz: 2625
+          videoMHz: 1200

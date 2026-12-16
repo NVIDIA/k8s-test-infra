@@ -74,6 +74,16 @@ func TestCompileRefusesInputsThePublishedStateDoesNotName(t *testing.T) {
 	}
 }
 
+func TestCompileRefusesNoRack(t *testing.T) {
+	t.Parallel()
+
+	_, profile := publishedRack(t, "a100-pcie", 1)
+	_, err := rackstate.Compile(nil, profile)
+
+	require.Error(t, err)
+	require.NotErrorIs(t, err, rackstate.ErrNotPublished, "a rack the reader can't find is unknown, not unpublished")
+}
+
 func TestCompileDescribesTheRackInTheProfilesTerms(t *testing.T) {
 	t.Parallel()
 
@@ -134,14 +144,14 @@ func TestCompileDoesNotDependOnTheStoredOrder(t *testing.T) {
 	t.Parallel()
 
 	rack, profile := publishedRack(t, "l40s", 1)
-	want, err := rackstate.Compile(rack, profile)
-	require.NoError(t, err)
+	inIndexOrder := rack.DeepCopy().Spec.Nodes
 
 	slices.Reverse(rack.Spec.Nodes)
 	for i := range rack.Spec.Nodes {
 		slices.Reverse(rack.Spec.Nodes[i].GPUs)
 	}
-	got, err := rackstate.Compile(rack, profile)
+	state, err := rackstate.Compile(rack, profile)
 	require.NoError(t, err)
-	require.Equal(t, want, got)
+
+	require.Equal(t, inIndexOrder, state.Nodes, "the slots and their GPUs come out in index order")
 }

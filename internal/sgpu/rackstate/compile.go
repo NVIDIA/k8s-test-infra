@@ -21,6 +21,12 @@ var ErrNotPublished = errors.New("the rack's published state does not name these
 // published state names. It makes no API calls and copies what it takes from
 // its inputs, so every replica compiles the same state from the same objects.
 func Compile(rack *mokkav1alpha1.SGPURack, profile *mokkav1alpha1.SGPURackProfile) (RackState, error) {
+	// Not ErrNotPublished: a reader reports a rack it can't find as NotFound,
+	// not as NotReady.
+	if rack == nil {
+		return RackState{}, errors.New("no rack to compile")
+	}
+
 	if err := checkPublished(rack, profile); err != nil {
 		return RackState{}, err
 	}
