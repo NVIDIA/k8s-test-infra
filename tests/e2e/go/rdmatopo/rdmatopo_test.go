@@ -4,144 +4,15 @@
 package rdmatopo
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/gb300"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/vrnvl72"
 )
-
-func TestRepositoryLockIsValid(t *testing.T) {
-	t.Parallel()
-	l, err := LoadLock(filepath.Join("..", "..", "rdma-topo.lock.json"))
-	require.NoError(t, err)
-	require.Equal(t, "https://github.com/linux-rdma/rdma-core", l.Repo)
-	require.Regexp(t, `^v[0-9]+\.[0-9]+$`, l.Release)
-	require.Len(t, l.Commit, 40)
-	require.Len(t, l.Script.SHA256, 64)
-	require.Equal(t, "https://raw.githubusercontent.com/linux-rdma/rdma-core/"+l.Commit+"/kernel-boot/rdma_topo", l.Script.URL)
-}
-
-func TestLoadLockRejects(t *testing.T) {
-	t.Parallel()
-	commit, sum := strings.Repeat("a", 40), strings.Repeat("b", 64)
-	for name, body := range map[string]string{
-		"short commit":     `{"commit": "abc1234", "script": {"url": "https://x/abc1234/rdma_topo", "sha256": "` + sum + `"}}`,
-		"bad sha256":       `{"commit": "` + commit + `", "script": {"url": "https://x/` + commit + `/rdma_topo", "sha256": "xyz"}}`,
-		"url off a commit": `{"commit": "` + commit + `", "script": {"url": "https://x/v66.0/rdma_topo", "sha256": "` + sum + `"}}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			path := filepath.Join(t.TempDir(), "lock.json")
-			require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
-			_, err := LoadLock(path)
-			require.Error(t, err)
-		})
-	}
-}
-
-func TestFetchChecksTheChecksum(t *testing.T) {
-	t.Parallel()
-	const script = "#!/usr/bin/env python3\n"
-	var requests atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		// The first answer fails, as GitHub's raw host sometimes does.
-		if requests.Add(1) == 1 {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		// A failed write shows up as the client's checksum error.
-		_, _ = w.Write([]byte(script))
-	}))
-	t.Cleanup(srv.Close)
-	sum := sha256.Sum256([]byte(script))
-
-	l := Lock{backoff: time.Millisecond}
-	l.Script.URL, l.Script.SHA256 = srv.URL, hex.EncodeToString(sum[:])
-	dir := t.TempDir()
-	path, err := l.Fetch(t.Context(), dir)
-	require.NoError(t, err)
-	got, err := os.ReadFile(path)
-	require.NoError(t, err)
-	require.Equal(t, script, string(got))
-	require.EqualValues(t, 2, requests.Load(), "one retry after the 503")
-
-	// A cached copy that changed is downloaded again, not run.
-	require.NoError(t, os.WriteFile(path, []byte("tampered"), 0o600))
-	again, err := l.Fetch(t.Context(), dir)
-	require.NoError(t, err)
-	got, err = os.ReadFile(again)
-	require.NoError(t, err)
-	require.Equal(t, script, string(got))
-	require.EqualValues(t, 3, requests.Load(), "a download replaces the changed copy")
-
-	// A cached copy with the pinned checksum needs no network.
-	srv.Close()
-	again, err = l.Fetch(t.Context(), dir)
-	require.NoError(t, err)
-	require.Equal(t, path, again)
-
-	// Without the network, a changed copy is refused.
-	require.NoError(t, os.WriteFile(path, []byte("tampered"), 0o600))
-	_, err = l.Fetch(t.Context(), dir)
-	require.ErrorContains(t, err, "after 4 attempts", "the changed copy must not run")
-}
-
-func TestFetchRefusesTheWrongChecksum(t *testing.T) {
-	t.Parallel()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		// A failed write shows up as the client's checksum error.
-		_, _ = w.Write([]byte("not the pinned script"))
-	}))
-	t.Cleanup(srv.Close)
-	var l Lock
-	l.Script.URL, l.Script.SHA256 = srv.URL, strings.Repeat("0", 64)
-	_, err := l.Fetch(t.Context(), t.TempDir())
-	require.ErrorContains(t, err, "the lock pins")
-}
-
-func TestTopologyRunsTheScriptOnTheTree(t *testing.T) {
-	t.Parallel()
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 is not installed")
-	}
-	// A stand-in for rdma_topo that lists one pair and echoes the tree it got.
-	script := filepath.Join(t.TempDir(), "rdma_topo")
-	require.NoError(t, os.WriteFile(script, []byte(`import json, os, sys
-assert sys.argv[1:] == ["topology", "-j"], sys.argv
-print(json.dumps([{"rdma_nic_pf_bdf": "0001:03:00.0", "rdma_dma_bdf": os.environ["RDMA_TOPO_DEVDIR"], "gpu_bdf": "0009:06:00.0"}]))
-`), 0o600))
-	pairs, err := Topology(t.Context(), script, "/tree/sys/bus/pci/devices")
-	require.NoError(t, err)
-	require.Equal(t, []Pair{{NIC: "0001:03:00.0", DMA: "/tree/sys/bus/pci/devices/", GPU: "0009:06:00.0"}}, pairs)
-}
-
-func TestTopologyReportsTheScriptsOwnError(t *testing.T) {
-	t.Parallel()
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 is not installed")
-	}
-	// rdma_topo prints its errors to stdout and exits 100.
-	script := filepath.Join(t.TempDir(), "rdma_topo")
-	require.NoError(t, os.WriteFile(script, []byte(`import sys
-print("PCI device 0001:03:00.0 has no modalias")
-sys.exit(100)
-`), 0o600))
-	_, err := Topology(t.Context(), script, "/tree/sys/bus/pci/devices")
-	require.ErrorContains(t, err, "has no modalias")
-}
 
 func TestParseTopology(t *testing.T) {
 	t.Parallel()
@@ -340,4 +211,29 @@ func TestNUMAProblemsReadTheMovedAddresses(t *testing.T) {
 	n := vrnvl72.NewNUMANode(map[string]string{"0001": "0010"})
 	require.Empty(t, NUMAProblems(n, moved))
 	require.Contains(t, NUMAProblems(n, numaComplexes(t)), "NIC 0001:03:00.0 on NUMA node 0 is not one of the tray's ConnectX-9 functions")
+}
+
+// A host function next to the simulated ones, such as a CI runner's own
+// ConnectX VF, drops out with its pair; the simulated pairs stay as listed.
+func TestWithoutFunctions(t *testing.T) {
+	t.Parallel()
+	sim := Pair{NIC: "0001:03:00.0", DMA: "0009:03:00.0", GPU: "0009:06:00.0"}
+	host := Pair{NIC: "0000:00:05.0", DMA: "0009:03:00.0", GPU: "0009:06:00.0"}
+	own := map[string]bool{"0000:00:05.0": true}
+	require.Equal(t, []Pair{sim}, WithoutFunctions([]Pair{host, sim}, own))
+	require.Equal(t, []Pair{sim}, WithoutFunctions([]Pair{sim}, nil))
+}
+
+func TestNUMAWithoutFunctions(t *testing.T) {
+	t.Parallel()
+	own := map[string]bool{"0000:00:05.0": true}
+	complexes := []NUMAComplex{
+		{Node: 0, GPUs: []string{"0008:06:00.0"}, NICs: []string{"0001:03:00.0", "0000:00:05.0"}},
+		// A complex holding only the host's function goes.
+		{Node: 1, NICs: []string{"0000:00:05.0"}},
+	}
+	in := slices.Clone(complexes[0].NICs)
+	require.Equal(t, []NUMAComplex{{Node: 0, GPUs: []string{"0008:06:00.0"}, NICs: []string{"0001:03:00.0"}}},
+		NUMAWithoutFunctions(complexes, own))
+	require.Equal(t, in, complexes[0].NICs, "the caller's complexes are left as they were")
 }

@@ -181,7 +181,9 @@ RUN set -eux; \
     # CDI-injected /usr/bin/.
     for smi in /out/*/nvidia-smi; do patchelf --set-rpath '$ORIGIN/../lib64' "${smi}"; done
 
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+# The nvml-mock image. The last stage below is the same image, so a build
+# without --target still produces it.
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 ARG TARGETARCH
 COPY --from=nvidia-smi /out/ /usr/local/libexec/nvml-mock/nvidia-smi/
 COPY --from=container-toolkit \
@@ -247,3 +249,27 @@ RUN set -eux; \
     # ca-certificates stays: the node agent verifies NVIDIA's TLS certificate
     # when it downloads IMEX (the IMEXDownload feature gate).
     apt-get purge -y --auto-remove patchelf
+
+# The e2e's own tools, on the nvml-mock image, so the e2e downloads nothing and
+# needs nothing on the test host but the cluster tools (tests/e2e/README.md).
+# CI and `make e2e-tools-image` build it for the e2e; it is never published.
+#
+# rdma-core's rdma_topo, at the rdma-core commit of the release below. It is a
+# Python script that needs only the standard library. The rdma-core stage
+# above stays at 55.0 for the InfiniBand tools, which is older than the
+# rdma_topo the e2e checks against. mokka-capture runs the same script on real
+# nodes; TestRDMATopoPinMatchesTheImage keeps its pin equal to this one.
+FROM runtime AS e2e-tools
+# The commit of rdma-core v66.0.
+ARG RDMA_TOPO_COMMIT=0fa90c60fbc274edb3495f30c1afd02b3f5fd38e
+ARG RDMA_TOPO_SHA256=8c008f46d0ba162aee690c9a08ff6101a6f916d61311bb860e57612ccf269d8d
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends python3; \
+    rm -rf /var/lib/apt/lists/*
+ADD --chmod=0755 --checksum=sha256:${RDMA_TOPO_SHA256} \
+    https://raw.githubusercontent.com/linux-rdma/rdma-core/${RDMA_TOPO_COMMIT}/kernel-boot/rdma_topo \
+    /usr/local/sbin/rdma_topo
+RUN rdma_topo --help >/dev/null
+
+FROM runtime

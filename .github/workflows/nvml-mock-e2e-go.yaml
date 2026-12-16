@@ -70,6 +70,10 @@ env:
   # RUNNER_TEMP after downloading. Kept here so producer and consumers cannot
   # drift apart on the filename.
   NVMLMOCK_TARBALL: nvml-mock.tar
+  # The e2e tools image, the same Dockerfile's e2e-tools target, as the rdma_topo
+  # specs read it (E2E_TOOLS_IMAGE) and the tarball it travels in.
+  E2E_TOOLS_IMAGE: mokka-e2e-tools:e2e
+  E2E_TOOLS_TARBALL: mokka-e2e-tools.tar
   E2E_ARTIFACTS: ${{ github.workspace }}/artifacts/e2e/go
   # No job downloads IMEX from NVIDIA inside its cluster: every nvml-mock
   # install the suite makes turns the IMEXDownload gate off, as
@@ -122,6 +126,24 @@ jobs:
           cache-from: type=gha,scope=nvml-mock
           cache-to: type=gha,mode=max,scope=nvml-mock
 
+      # The same Dockerfile's e2e-tools target: the image above plus the tools
+      # the e2e runs on a node, such as rdma_topo, so the e2e downloads none.
+      # Every layer but those comes from the build above.
+      - name: Build the e2e tools image to a tarball
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: deployments/nvml-mock/Dockerfile
+          target: e2e-tools
+          tags: ${{ env.E2E_TOOLS_IMAGE }}
+          push: false
+          outputs: type=docker,dest=${{ runner.temp }}/${{ env.E2E_TOOLS_TARBALL }}
+          build-args: |
+            GOPROXY=https://edge.urm.nvidia.com/artifactory/api/go/dgxc-go-virtual-curated,direct
+          secret-files: |
+            goauth=${{ runner.temp }}/dgxc-goauth
+          cache-from: type=gha,scope=nvml-mock
+
       # Every bundled nvidia-smi against the image's own mock NVML, before any
       # leg spends a cluster on it. The profiles in the matrix exercise only
       # the binaries their drivers select.
@@ -143,6 +165,16 @@ jobs:
           overwrite: true
           if-no-files-found: error
           # Buildx's docker exporter already writes gzipped layers.
+          compression-level: 0
+
+      - name: Upload e2e tools image artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: e2e-tools-image
+          path: ${{ runner.temp }}/${{ env.E2E_TOOLS_TARBALL }}
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
           compression-level: 0
 
       - name: Remove the proxy credential
@@ -252,6 +284,21 @@ jobs:
 
       - name: Load nvml-mock image into Kind
         run: kind load docker-image "$E2E_IMAGE" --name mokka
+
+      # The rdma_topo specs run rdma_topo from the e2e tools image, in these
+      # legs only.
+      - name: Download pre-built e2e tools image
+        if: (matrix.gpu-profile == 'gb300' || matrix.gpu-profile == 'vrnvl72') && matrix.network-surfaces == 'on'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-tools-image
+          path: ${{ runner.temp }}
+
+      - name: Load e2e tools image into Kind
+        if: (matrix.gpu-profile == 'gb300' || matrix.gpu-profile == 'vrnvl72') && matrix.network-surfaces == 'on'
+        run: |
+          make image-load TARBALL="${RUNNER_TEMP}/${E2E_TOOLS_TARBALL}" IMAGE="${E2E_TOOLS_IMAGE}"
+          kind load docker-image "$E2E_TOOLS_IMAGE" --name mokka
 
       - name: Stage CI Helm values for Tilt
         # local/nvml-mock.values.local.yaml is the Tiltfile's "wins over

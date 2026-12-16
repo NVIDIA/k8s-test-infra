@@ -45,11 +45,11 @@ const (
 // scriptPin is a script to download and the SHA-256 it must have.
 type scriptPin struct{ url, sha256 string }
 
-// rdmaTopoPin is the rdma_topo script tests/e2e/rdma-topo.lock.json pins, so a
-// capture runs the version the e2e checks Mokka against. It is a copy of the
-// lock, not a read of it: mokka-capture runs outside the repository, and Go
-// embeds no file from outside the package. TestRDMATopoPinMatchesTheLock keeps
-// the two equal.
+// rdmaTopoPin is the rdma_topo script the e2e tools image pins (the e2e-tools
+// stage of deployments/nvml-mock/Dockerfile), so a capture runs the version
+// the e2e checks Mokka against. It is a copy of the pin, not a read of it:
+// mokka-capture runs outside the repository, and Go embeds no file from
+// outside the package. TestRDMATopoPinMatchesTheImage keeps the two equal.
 var rdmaTopoPin = scriptPin{
 	url:    "https://raw.githubusercontent.com/linux-rdma/rdma-core/0fa90c60fbc274edb3495f30c1afd02b3f5fd38e/kernel-boot/rdma_topo",
 	sha256: "8c008f46d0ba162aee690c9a08ff6101a6f916d61311bb860e57612ccf269d8d",

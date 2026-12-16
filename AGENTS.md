@@ -34,6 +34,7 @@ so all consumers and applications up the stack work without modifications.
 - When modify helm chart, make sure to run `make helm-tests` in order to ensure that the Helm chart is not broken.
 - Add only meaningful tests
 - Use t.Parallel() where possible to speed up test execution
+- A tool an e2e spec runs on a node, such as rdma-core's `rdma_topo`, comes from the e2e tools image: add it to the `e2e-tools` stage of `deployments/nvml-mock/Dockerfile`, pinned by version and checksum, and run it in a pod from `E2E_TOOLS_IMAGE`. Never download a tool while the tests run or rely on one installed on the test host beyond docker, kind, kubectl, helm, tilt and Go; a `depguard` rule rejects `net/http` in `tests/e2e/go`. A product the suite tests, such as a consumer's Helm chart, installs the way its users install it.
 
 ## Changelog
 

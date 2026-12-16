@@ -94,9 +94,10 @@ can read, as plain text, one file per source:
   (`rdma-topo-topology.txt`), `topology -j` (`rdma-topo-topology.json`),
   `check` (`rdma-topo-check.txt`) and `dump` (`rdma-topo-dump.json`), which
   keeps each function's config space and VPD so the others can be run again
-  offline with `-F`. The script is the one
-  [`tests/e2e/rdma-topo.lock.json`](https://github.com/NVIDIA/k8s-test-infra/blob/main/tests/e2e/rdma-topo.lock.json)
-  pins, downloaded on your machine or read from `-rdma-topo`, never run with
+  offline with `-F`. The script is the one the e2e pins, in the `e2e-tools`
+  stage of
+  [`deployments/nvml-mock/Dockerfile`](https://github.com/NVIDIA/k8s-test-infra/blob/main/deployments/nvml-mock/Dockerfile),
+  downloaded on your machine or read from `-rdma-topo`, never run with
   another checksum, and sent to the pod's or the node's `python3` on standard
   input, so the nodes need no egress. `check` and text `topology` exit
   non-zero on a finding or a platform they don't know; their files then end

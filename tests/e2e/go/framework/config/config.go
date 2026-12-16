@@ -25,7 +25,9 @@ var DefaultProfiles = []string{"gb200"}
 const (
 	defaultProfilesDir = "deployments/nvml-mock/helm/nvml-mock/profiles"
 	defaultImage       = "nvml-mock:e2e"
-	defaultArtifacts   = "artifacts/e2e/go"
+	// defaultToolsImage is the tag `make e2e-tools-image` builds and loads.
+	defaultToolsImage = "mokka-e2e-tools:dev"
+	defaultArtifacts  = "artifacts/e2e/go"
 	// Match the KIND_CLUSTER_NAME in Makefile and the `name:` in
 	// local/kind/default.kind.yaml — that is what `make cluster-create`
 	// produces, and Kind derives the kubeconfig context as `kind-<name>`. Local
@@ -124,6 +126,12 @@ func NodeNetworkSurfaces() bool { return envBoolDefault("E2E_NODE_NETWORK_SURFAC
 // install the chart with, already loaded into the cluster. With it set, the
 // node agent never downloads IMEX; empty leaves it to the IMEXDownload default.
 func IMEXBinariesImage() string { return env("E2E_IMEX_BINARIES_IMAGE", "") }
+
+// ToolsImage is the e2e tools image (repo:tag), the nvml-mock image's
+// e2e-tools target, already loaded into the cluster. Specs run the tools a
+// real node would have, such as rdma-core's rdma_topo, from it, so a run
+// downloads none of them and needs none on the test host.
+func ToolsImage() string { return env("E2E_TOOLS_IMAGE", defaultToolsImage) }
 
 // Timeouts (overridable; conservative defaults matching the bash waits).
 

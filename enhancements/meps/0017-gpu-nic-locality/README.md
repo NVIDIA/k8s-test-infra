@@ -761,8 +761,8 @@ Decided in [Non-Goals](#non-goals): `rdma_topo topology` runs in M1
 renders; `rdma_topo check` needs ACS capabilities and IOMMU groups, so it moves
 to M2 with config space
 ([#1432](https://github.com/NVIDIA/k8s-test-infra/issues/1432)) instead of
-pulling that work into M1. The e2e pins `rdma_topo` in
-`tests/e2e/rdma-topo.lock.json`.
+pulling that work into M1. The e2e pins `rdma_topo` in the e2e tools image
+(the `e2e-tools` stage of `deployments/nvml-mock/Dockerfile`).
 
 #### D25. Topograph on `main`
 

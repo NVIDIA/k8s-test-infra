@@ -26,6 +26,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -37,16 +38,18 @@ import (
 )
 
 // The capture runs the rdma_topo the e2e runs: the pin is a copy of the lock.
-func TestRDMATopoPinMatchesTheLock(t *testing.T) {
+func TestRDMATopoPinMatchesTheImage(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "tests", "e2e", "rdma-topo.lock.json"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "deployments", "nvml-mock", "Dockerfile"))
 	require.NoError(t, err)
-	var lock struct {
-		Script struct{ URL, SHA256 string }
+	arg := func(name string) string {
+		m := regexp.MustCompile(`(?m)^ARG ` + name + `=(\S+)$`).FindStringSubmatch(string(raw))
+		require.NotNil(t, m, "ARG %s in the Dockerfile", name)
+		return m[1]
 	}
-	require.NoError(t, json.Unmarshal(raw, &lock))
-	require.Equal(t, lock.Script.URL, rdmaTopoPin.url)
-	require.Equal(t, lock.Script.SHA256, rdmaTopoPin.sha256)
+	require.Equal(t, "https://raw.githubusercontent.com/linux-rdma/rdma-core/"+arg("RDMA_TOPO_COMMIT")+"/kernel-boot/rdma_topo",
+		rdmaTopoPin.url)
+	require.Equal(t, arg("RDMA_TOPO_SHA256"), rdmaTopoPin.sha256)
 }
 
 const fakeRDMATopo = "#!/usr/bin/env python3\nprint('rdma_topo')\n"
