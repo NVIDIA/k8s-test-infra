@@ -299,8 +299,9 @@ older agent, is kept and claimed.
 | Clean up on SIGTERM when the DaemonSet is gone | Cleans at uninstall | During `helm uninstall` the ServiceAccount and Role are gone before the pod gets SIGTERM |
 | A Helm pre-delete hook | Runs at uninstall | Can't reach every node; misses non-Helm installs |
 
-Install-owned state is a folder the agent drops as a whole, so a new
-state owner can't forget to register. If the agent can't read its pod, it
+Install-owned state is one explicit list in the agent (the fault document and
+the kept run-time values), documented next to the state folder's layout; a
+new state owner adds itself there. If the agent can't read its pod, it
 logs why, starts at once and keeps the faults.
 
 #### D9. Ethernet ports across an agent restart
