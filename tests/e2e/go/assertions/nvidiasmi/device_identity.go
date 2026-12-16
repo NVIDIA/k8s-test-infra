@@ -6,6 +6,7 @@ package nvidiasmi
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -21,8 +22,8 @@ const (
 	egmEnabled  = "enabled"
 )
 
-// pdiBody is how nvidia-smi renders a Per Device Identifier: 0x and all 64 bits.
-var pdiBody = regexp.MustCompile(`^0x[0-9a-fA-F]{16}$`)
+// pdiBody is how nvidia-smi renders a Per Device Identifier: 0x and 1 to 16 hex digits.
+var pdiBody = regexp.MustCompile(`^0x[0-9a-fA-F]{1,16}$`)
 
 // DeviceIdentityExpectation is what the identity rows of `nvidia-smi -q` should
 // read, as nvidia-smi renders them.
@@ -75,7 +76,7 @@ func DeviceIdentityProblems(out string, want DeviceIdentityExpectation) []string
 
 	var problems []string
 	compared := 0
-	pdiOwner := map[string]string{}
+	pdiOwner := map[uint64]string{}
 	for i := range snap.doc.GPUs {
 		gpu := snap.gpu(i)
 		if gpu.Failed() {
@@ -111,22 +112,33 @@ func bodyProblems(label, name string, got reading, want string) []string {
 
 // pdiProblems checks a PDI is a non-zero 64-bit identifier no other GPU in the
 // document reported, recording it in owner for the GPUs after it.
-func pdiProblems(label string, got reading, owner map[string]string) []string {
+func pdiProblems(label string, got reading, owner map[uint64]string) []string {
 	body := strings.TrimSpace(string(got))
+	value, ok := parseRenderedID(body)
 	switch {
 	case !got.present():
 		return []string{label + " emits no pdi element; the driver may have renamed it"}
-	case !pdiBody.MatchString(body):
-		return []string{fmt.Sprintf("%s pdi = %q, want a 64-bit identifier rendered as 0x and 16 hex digits",
+	case !ok:
+		return []string{fmt.Sprintf("%s pdi = %q, want a 64-bit identifier rendered as 0x and 1 to 16 hex digits",
 			label, body)}
-	case strings.Trim(body[2:], "0") == "":
+	case value == 0:
 		return []string{fmt.Sprintf("%s pdi = %q; an identifier of zero names no GPU", label, body)}
 	}
-	key := strings.ToLower(body)
-	if prev, dup := owner[key]; dup {
+	if prev, dup := owner[value]; dup {
 		return []string{fmt.Sprintf("%s reports pdi %s, already reported by %s; the identifier must tell GPUs apart",
 			label, body, prev)}
 	}
-	owner[key] = label
+	owner[value] = label
 	return nil
+}
+
+func parseRenderedID(body string) (uint64, bool) {
+	if !pdiBody.MatchString(body) {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(body[2:], 16, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
 }
