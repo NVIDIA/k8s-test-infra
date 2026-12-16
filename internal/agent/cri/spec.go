@@ -256,8 +256,8 @@ func migDevices(state *agent.State, devRoot string) []cdiDevice {
 // already holds the simulated PCI tree: a CDI mount replaces a spec mount at
 // the same path, so the nvidia.com/gpu spec would swap the merged
 // /sys/devices for the read-only rendered one, and runc could not then create
-// the mount points of the node's entries bound back under it (#1634). A real
-// node's toolkit mounts nothing in /sys either.
+// the mount points of the node's entries bound back under it (#1634). The
+// copy keeps every other mount, /sys/module included.
 func buildHostSysSpec(state *agent.State, imexStaged bool) cdiSpec {
 	spec := buildNvidiaSpec(state, imexStaged, false)
 	spec.Kind = syslayer.GPUCDIKind

@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  nri: a container that gets the merged `/sys` and sets `NVIDIA_VISIBLE_DEVICES`, such as NVSentinel's metadata collector, starts instead of failing with `mkdirat .../sys/devices/breakpoint: read-only file system`. It gets its GPUs from a copy of the `nvidia.com/gpu` CDI spec that mounts nothing in `/sys`.
+  nri: a node daemon that gets the merged `/sys` and asks the NVIDIA runtime for GPUs, such as NVSentinel's metadata collector, now starts. It gets its GPUs without the rendered PCI tree replacing the merged `/sys`.
 time: 2026-12-16T20:40:00Z
 custom:
   Issue: "1634"

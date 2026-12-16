@@ -224,7 +224,10 @@ func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
 	if len(dests) == 0 {
 		return
 	}
-	gpus, ok := retargetRuntimeGPUs(cfg, container)
+	gpus, ok := "", true
+	if overlapsGPUSpecSys(dests) {
+		gpus, ok = retargetRuntimeGPUs(cfg, container)
+	}
 	if !ok {
 		return
 	}

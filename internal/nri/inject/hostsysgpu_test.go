@@ -23,9 +23,44 @@ func hostSysGPUConfig(t *testing.T) Config {
 	return cfg
 }
 
+// nodeSysAtSys mounts the node's /sys at the container's own /sys, as
+// NVSentinel's metadata collector does, where the GPU spec's mounts land.
+var nodeSysAtSys = Mount{Source: "/sys", Destination: "/sys", Type: "bind", Options: []string{"rbind", "ro"}}
+
 func hostSysDaemon(env ...string) Container {
-	return Container{Namespace: "nvsentinel", Name: "metadata-collector", Mounts: []Mount{hostSys}, Env: env,
+	return Container{Namespace: "nvsentinel", Name: "metadata-collector", Mounts: []Mount{nodeSysAtSys}, Env: env,
 		PodLabels: map[string]string{"nvml-mock.nvidia.com/host-sys": "true"}}
+}
+
+func TestOverlapsGPUSpecSys(t *testing.T) {
+	t.Parallel()
+	for dest, want := range map[string]bool{
+		"/sys": true, "/sys/bus": true, "/sys/devices": true, "/sys/devices/virtual": true,
+		"/host/sys": false, "/sys/class": false, "/sysfs": false,
+	} {
+		require.Equal(t, want, overlapsGPUSpecSys([]string{dest}), dest)
+	}
+}
+
+// A container that reads the merged /sys at /host/sys keeps the rendered PCI
+// tree at its own /sys, so nothing clashes: its value stays as authored, with
+// or without the spec copy, and it still gets the merge.
+func TestHostSysElsewhereKeepsItsGPUNames(t *testing.T) {
+	t.Parallel()
+	cfg := hostSysGPUConfig(t)
+	daemon := hostSysDaemon("NVIDIA_VISIBLE_DEVICES=all")
+	daemon.Mounts = []Mount{hostSys}
+
+	adjustment, ok := Adjust(cfg, daemon)
+	require.True(t, ok)
+	require.NotEmpty(t, adjustment.Mounts, "the merged /sys at /host/sys")
+	require.Empty(t, adjustment.Env)
+
+	require.NoError(t, os.Remove(hostSysCDISpecPath(cfg)))
+	adjustment, ok = Adjust(cfg, daemon)
+	require.True(t, ok)
+	require.NotEmpty(t, adjustment.Mounts, "the merge doesn't need the copy here")
+	require.Empty(t, adjustment.Env)
 }
 
 func TestRetargetNames(t *testing.T) {

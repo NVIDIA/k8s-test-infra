@@ -336,11 +336,14 @@ the node's own `/sys`. Such a container keeps the node's `/sys` and still gets
 
 A selected container can also ask the NVIDIA runtime for GPUs with
 `NVIDIA_VISIBLE_DEVICES`, as NVSentinel's metadata collector does. Mokka's
-`nvidia.com/gpu` CDI spec mounts the rendered PCI tree at `/sys/devices` and
-`/sys/bus/pci`, which would replace the merged `/sys`. So the plugin renames
-the requested GPUs to the same names in `nvml-mock.nvidia.com/host-sys-gpu`, a
-copy of that spec that mounts nothing in `/sys`, as a real node's toolkit
-does. The container then sees the rewritten value in `NVIDIA_VISIBLE_DEVICES`.
+`nvidia.com/gpu` CDI spec mounts the rendered PCI tree at `/sys/devices`,
+`/sys/bus/pci/devices` and `/sys/bus/pci/drivers`, which would replace a merged
+`/sys` mounted at `/sys`. So for such a container the plugin renames the
+requested GPUs to the same names in `nvml-mock.nvidia.com/host-sys-gpu`, a
+copy of that spec without the rendered PCI tree; `/sys/module` still comes
+from it, as on any GPU container. The container then sees the rewritten value
+in `NVIDIA_VISIBLE_DEVICES`. A container that mounts the node's `/sys`
+elsewhere, such as at `/host/sys`, has no clash and keeps its value.
 If the node agent has not written that spec, the container keeps the node's
 `/sys` and the plugin logs a warning.
 

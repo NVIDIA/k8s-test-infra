@@ -27,15 +27,15 @@ import (
 // runtime at a spec that differs only in serving no /sys: it rewrites each name
 // of the toolkit's kind to the same name of syslayer.GPUCDIKind. The runtime still
 // delivers the GPUs, the mock driver and its hooks, as on any GPU container,
-// and, as on a real node, puts nothing in /sys. Where the node agent has not
+// without the rendered PCI tree; /sys/module still comes from the spec. Where the node agent has not
 // written that spec, the container keeps the node's /sys and starts: the merge
 // is left out, and the plugin logs why.
 
 const (
 	// visibleDevicesEnv names the GPUs the NVIDIA runtime injects.
 	visibleDevicesEnv = "NVIDIA_VISIBLE_DEVICES"
-	// toolkitCDIKind is the kind the NVIDIA runtime qualifies a bare name with
-	// (the default-kind in Mokka's runtime configuration).
+	// toolkitCDIKind is the kind the NVIDIA runtime qualifies a bare name with.
+	// It must match default-kind in internal/cri/nvidia-container-runtime.toml.
 	toolkitCDIKind = "nvidia.com/gpu"
 )
 
@@ -54,6 +54,25 @@ func runtimeGPUs(container Container) (string, bool) {
 		return "", false
 	}
 	return value, found
+}
+
+// gpuSpecSysPaths are where the toolkit's GPU spec mounts the rendered PCI
+// tree in a container (pciSysfsMounts in internal/agent/cri).
+var gpuSpecSysPaths = []string{"/sys/devices", "/sys/bus/pci/devices", "/sys/bus/pci/drivers"}
+
+// overlapsGPUSpecSys reports whether a merged /sys destination is one of
+// gpuSpecSysPaths, or contains or sits under one. Only there would the
+// runtime's mounts replace the merge: a container that reads the merged /sys
+// at /host/sys keeps the rendered tree at its own /sys, as on main.
+func overlapsGPUSpecSys(dests []string) bool {
+	for _, dest := range dests {
+		for _, p := range gpuSpecSysPaths {
+			if dest == p || strings.HasPrefix(p, dest+"/") || strings.HasPrefix(dest, p+"/") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // hostSysCDISpecPath is where the node agent writes the syslayer.GPUCDIKind spec:
