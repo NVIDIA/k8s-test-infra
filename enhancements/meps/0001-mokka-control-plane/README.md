@@ -1042,10 +1042,13 @@ less-specific value therefore advances the generation just like an addition or
 update. Policy conflicts are settled across the inventory, and rack counts and
 profile shapes bound the GPUs a target selects, so an inventory or profile edit
 can change the accepted policies of racks it does not re-render; an inventory
-edit advances every rack of the inventory. An inventory, profile or policy
-change requires one status update per affected rack; it does not rewrite
-assignment annotations or create a Kubernetes object or persisted payload per
-Node.
+edit advances every rack of the inventory. A rack whose rack group the edit
+removes or switches to another profile keeps its published state until it
+re-renders or is deleted, because the policy decisions already use the group's
+new shape. An inventory, profile or policy change requires one status update
+per affected rack, unless it also re-renders the rack or releases one of its
+Nodes, which can publish the rack again. It does not rewrite assignment
+annotations or create a Kubernetes object or persisted payload per Node.
 
 The leader obtains the current rack and increments its persisted generation in
 a status update guarded by the rack's Kubernetes `resourceVersion`. After a

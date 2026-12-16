@@ -40,9 +40,10 @@ type Manifest struct {
 }
 
 // RackManifest lists the exact revision of every input of a rack's runtime
-// state. evaluation must decide the inventory's runtime policies against these
-// inventory and profile observations. It returns an error wrapping
-// ErrStaleInputs while they are not the ones the rack was rendered from.
+// state. It returns an error wrapping ErrStaleInputs while the inventory and
+// profile are not the ones the rack was rendered from. The caller must build
+// evaluation from these same inventory and profile objects: RackManifest can
+// only check that evaluation has the inventory's UID.
 func RackManifest(
 	rack *mokkav1alpha1.SGPURack,
 	inventory *mokkav1alpha1.SGPUInventory,
@@ -76,7 +77,9 @@ func RackManifest(
 }
 
 // renderedFrom checks that the inventory and profile are the observations the
-// rack was rendered from.
+// rack was rendered from. The rack spec names no inventory generation, so the
+// rack group must still exist and name the rack's profile: after an edit that
+// removes or switches it, policy decisions already use the group's new shape.
 func renderedFrom(
 	rack *mokkav1alpha1.SGPURack,
 	inventory *mokkav1alpha1.SGPUInventory,
@@ -86,6 +89,14 @@ func renderedFrom(
 
 	if inventory == nil || inventory.Name != inventoryRef.Name || inventory.UID != inventoryRef.UID {
 		return fmt.Errorf("%w: SGPUInventory %q is no longer UID %q", ErrStaleInputs, inventoryRef.Name, inventoryRef.UID)
+	}
+
+	rackGroup := rack.Spec.Identity.RackGroup
+	if !slices.ContainsFunc(inventory.Spec.RackGroups, func(group mokkav1alpha1.RackGroup) bool {
+		return group.ID == rackGroup && group.ProfileRef.Name == profileRef.Name
+	}) {
+		return fmt.Errorf("%w: SGPUInventory %q has no rack group %q with SGPURackProfile %q",
+			ErrStaleInputs, inventoryRef.Name, rackGroup, profileRef.Name)
 	}
 
 	if profile == nil || profile.Name != profileRef.Name || profile.UID != profileRef.UID ||

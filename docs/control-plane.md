@@ -369,7 +369,11 @@ kubectl -n mokka get lease control-plane.mokka.nvidia.com -o yaml
 Inventory conditions distinguish invalid input or profile references,
 materialization failures, pending or conflicting placements, and projection
 failures. A missing or invalid profile preserves the last materialized racks
-but blocks new allocations for that group. Selector overlaps leave an
+but blocks new allocations for that group. Such a rack keeps its published
+state until it re-renders with its rack group's profile. When an inventory
+edit can't be materialized for another reason, such as an invalid Node
+selector, the preserved racks still publish the new inventory generation and
+the runtime policies decided against it. Selector overlaps leave an
 unassigned Node in conflict. Foreign rack ownership and incompatible Node
 metadata are reported and never overwritten. A runtime policy's `Accepted`
 condition names the reason it does not apply.
@@ -397,8 +401,7 @@ Stage 1 has no agent or driver, workload GPU injection, REST API, Redis,
 heartbeat-based reclamation, Node lease, or cross-rack switch graph. The only
 Lease is Kubernetes leader election. A rack's
 [published state](crd-reference.md#sgpurackpublication) in `SGPURack.status.published`
-advances when the rack spec changes, such as when a Node is bound, moved or
-released. An inventory, profile or runtime policy change that leaves the rack
-spec unchanged is not published until another change updates the rack's status,
-so there is no bound on the delay. The assignment generation in
+advances when a Node is bound, moved or released, and when an inventory, profile
+or runtime policy change alters the inputs the rack's state is built from. The
+assignment generation in
 `spec.nodes[].nodeRef.assignmentGeneration` stays unset.

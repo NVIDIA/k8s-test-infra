@@ -203,6 +203,21 @@ func TestRackManifestRefusesInputsTheRackWasNotRenderedFrom(t *testing.T) {
 			name:   "the inventory is not in the cache",
 			change: func(w *world) { w.inventory = nil },
 		},
+		{
+			// The cache keeps the rack's profile while another rack group
+			// uses it, so only the rack group shows the switch.
+			name: "the rack group switched to another profile and the rack has yet to re-render",
+			change: func(w *world) {
+				w.inventory.Spec.RackGroups[0].ProfileRef.Name = "small"
+				w.inventory.Spec.RackGroups = append(w.inventory.Spec.RackGroups, mokkav1alpha1.RackGroup{
+					ID: "spare", Count: 1, ProfileRef: mokkav1alpha1.ProfileReference{Name: "large"},
+				})
+			},
+		},
+		{
+			name:   "the rack group was removed",
+			change: func(w *world) { w.inventory.Spec.RackGroups = w.inventory.Spec.RackGroups[1:] },
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
