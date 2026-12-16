@@ -656,6 +656,15 @@ func TestControllerBoundsCleanupWhenForeignCoOwnerPreservesField(t *testing.T) {
 
 	projected := nodes.snapshot(node.Name)
 	nodes.coOwn(node.Name, nil, []string{sgpumetadata.AssignmentAnnotation})
+	// Cleanup reads the Node from the informer cache. If it still holds the
+	// Node from before coOwn, the co-owned version arrives after the cleanup
+	// apply, matches neither observation recorded for it, and causes one more
+	// apply. Start cleanup only once the cache holds the co-owned Node.
+	coOwnedVersion := nodes.snapshot(node.Name).ResourceVersion
+	require.Eventually(t, func() bool {
+		cached, getErr := controller.snapshot.Node(ctx, node.Name)
+		return getErr == nil && cached.ResourceVersion == coOwnedVersion
+	}, 5*time.Second, 10*time.Millisecond, "the Node cache must observe the foreign co-owner")
 	patchesBeforeCleanup := nodes.patchCalls()
 	deleting, err := mokka.MokkaV1alpha1().SGPUInventories().Get(ctx, inventory.Name, metav1.GetOptions{})
 	require.NoError(t, err)
