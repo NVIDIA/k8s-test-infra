@@ -156,7 +156,7 @@ node-agent purge [--host-root=/] [--api-socket=/run/mokka/api.sock] [--force]
 | Flag | Environment variable | Default | Description |
 |------|----------------------|---------|-------------|
 | `--host-root` | `MOKKA_AGENT_HOST_ROOT` | `/` | Where the host filesystem is mounted in this process's namespace. Must be absolute: any other value, empty included, fails with `refusing to purge: --host-root must be an absolute path` |
-| `--api-socket` | none | `/run/mokka/api.sock` | Unix socket a running agent serves the fault API on. Not rooted at `--host-root` |
+| `--api-socket` | `MOKKA_AGENT_API_SOCKET` | `/run/mokka/api.sock` | Unix socket a running agent serves the fault API on, read from the variable `start` reads. Not rooted at `--host-root`. Empty, as a blank variable sets it, fails with `cannot tell whether mokka-agent is running: dial unix: missing address` |
 | `--force` | none | `false` | Purge even while VM attachments exist |
 
 Below `--host-root`, purge removes:
@@ -172,12 +172,12 @@ It prints `removed <path>` for each of the first three that existed, so a
 second run prints nothing. `/run/cdi` stays: the agent removes its CDI specs
 when it stops.
 
-Purge changes nothing, prints `node-agent: <error>` on stderr and exits `1`
+Purge removes nothing, prints `node-agent: <error>` on stderr and exits `1`
 when:
 
 - An agent answers on `--api-socket`: `mokka-agent is running (fault API answers on <path>); stop it first`. A socket that is missing, or that refuses the connection as the one a crashed agent leaves does, means no agent runs. Any other failure to connect, such as `permission denied` for a user who may not use a root agent's socket, fails with `cannot tell whether mokka-agent is running: <error>`.
 - A VM attachment exists, a `var/lib/nvml-mock/vms/<vm>/attachment.yaml`, and `--force` is not set: `VM attachments exist: <vm>, <vm>; detach them or pass --force`, with the VMs sorted.
-- `<host-root>/proc/self/mountinfo` lists a mount point at or under a path purge removes, so removal would cross into another filesystem: `refusing to purge across mounts: <mount point>, <mount point>; unmount them first`, in the mount table's order. A foreign mount on `run/nvidia/driver` counts: purge unmounts only the agent's own.
+- `<host-root>/proc/self/mountinfo` lists a mount point at or under a path purge removes, so removal would cross into another filesystem: `refusing to purge across mounts: <mount point>, <mount point>; unmount them first`, in the mount table's order. A foreign mount on `run/nvidia/driver` counts: purge unmounts only the agent's own. A path counts both as given and past its symlinks, so a mount behind a symlinked `/var` or `/run` blocks it too. This check runs after purge released the agent's own bind mount of the driver tree, so that mount is gone when it refuses; the agent mounts it again when it next starts.
 
 Purge tells that the agent runs only from `--api-socket`: an agent started
 with another socket, or with none, passes the first check.
