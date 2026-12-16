@@ -118,16 +118,18 @@ func setPatch(cmd *cli.Command, patch map[string]any) error {
 	return applyPatch(cmd, func(*engine.DeviceConfig) map[string]any { return patch })
 }
 
-// loadConfig loads the pristine profile so `--gpu` can resolve UUIDs and the
-// index bounds check knows the real device count (see mockctl.LoadConfig). A
-// load failure is non-fatal (UUID resolution and the bounds check degrade to
-// best-effort) but is surfaced as a warning instead of being swallowed silently.
+// loadConfig loads the pristine profile so `--gpu` can resolve UUIDs, serials
+// and bus IDs, and the bounds check knows the GPUs served (see
+// mockctl.LoadConfig). A load failure is non-fatal (an index or all still
+// works, unchecked, while UUID, serial: and bdf: targets fail) but is surfaced
+// as a warning instead of being swallowed silently.
 func loadConfig(cmd *cli.Command) *engine.Config {
 	path := configPath(cmd)
 	cfg, err := mockctl.LoadConfig(path)
 	if err != nil {
 		fprintf(cmd.Root().ErrWriter,
-			"warning: could not load config %q: %v; UUID resolution and --gpu bounds checks are disabled\n", path, err)
+			"warning: could not load config %q: %v; UUID, serial: and bdf: targets cannot resolve, and --gpu indexes go unchecked\n",
+			path, err)
 		return nil
 	}
 	return cfg
