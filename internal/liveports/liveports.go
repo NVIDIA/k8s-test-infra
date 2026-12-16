@@ -34,6 +34,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -113,7 +114,7 @@ var ErrPartial = errors.New("live-ports file caught mid-write; read it again")
 
 // Read reads the file at path. A missing file lists no ports.
 func Read(path string) ([]Port, error) {
-	data, err := os.ReadFile(path)
+	data, err := readOnce(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -153,4 +154,39 @@ func fromNone(s string) string {
 		return ""
 	}
 	return s
+}
+
+// readOnce reads the whole file with a single read. os.ReadFile reads until
+// EOF, which takes a second read; a Write landing between the two joins the
+// head of the old content to the tail of the new one: a malformed line, or a
+// port neither write listed, that still starts with the header and ends in a
+// newline. A file that fills the buffer is read again from the start into a
+// larger one.
+func readOnce(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	size := 4096
+	if info, err := f.Stat(); err == nil && info.Size() >= int64(size) {
+		size = 2 * int(info.Size())
+	}
+	for {
+		buf := make([]byte, size)
+		n, err := f.Read(buf)
+		if errors.Is(err, io.EOF) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if n < len(buf) {
+			return buf[:n], nil
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
+		size *= 2
+	}
 }
