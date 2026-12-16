@@ -23,7 +23,9 @@ covers what it keeps across restarts.
 
 - A Linux x86_64 host with systemd, and root on it. The host needs no
   Kubernetes and no container runtime.
-- Docker, on the machine that cuts the tarball. That can be another machine.
+- A Linux machine with Docker to cut the tarball. That can be another Linux
+  machine, but not macOS: the script needs GNU `install -D`,
+  `realpath --canonicalize-missing --no-symlinks` and `tar --owner`.
 - `curl` and `openssl` for the examples below.
 
 ## Get the tarball
@@ -32,9 +34,9 @@ Standalone mode first ships in release 0.10.0. Release 0.9.0 and earlier
 cannot run the unit: their `node-agent` has no `--payload-root` or `--mode`
 flag, so it fails on the unit's command line.
 
-From a checkout of this repository, on a machine with Docker, check out the
-tag of the release first. The profiles, the unit and the env file come from
-the checkout, not from the image, so a checkout at another revision mixes
+From a checkout of this repository, on a Linux machine with Docker, check out
+the tag of the release first. The profiles, the unit and the env file come
+from the checkout, not from the image, so a checkout at another revision mixes
 versions:
 
 ```bash
@@ -100,11 +102,17 @@ shipped, it serves the `h100` profile and the health probes on
 `127.0.0.1:9090`. To serve another profile, point `MOKKA_AGENT_CONFIG` at a
 file in `/opt/mokka/profiles`, then run `systemctl restart mokka-agent`.
 
-Comment a variable out to drop it. Never leave one blank: a variable set to
-the empty string counts as set, and the empty value replaces the default.
+Comment a variable out to drop it. Never leave one blank: for most variables
+an empty value counts as set and replaces the default, as the cases below show.
+`GPU_COUNT`, `DRIVER_VERSION`, `MOKKA_LOG_LEVEL`, `MOKKA_LOG_FORMAT` and
+`MOCK_IB` are exceptions, which read an empty value as unset.
 
 - A blank `MOKKA_AGENT_API_SOCKET=` turns the fault API off, as
   `--api-socket=""` does.
+- A blank `MOCK_NVML_KMSG=` stops the `NVRM: Xid` lines on the host kernel
+  log: the agent then announces injected Xids nowhere. Set it where the
+  kernel log feeds alerting, such as journald forwarding or
+  node-problem-detector.
 - A blank `MOKKA_AGENT_CONFIG=` fails startup with `--config is required`.
 - The unit's command line sets `--host-root`, `--payload-root` and `--mode`, and
   a flag wins over its variable, so those three variables change nothing under
@@ -180,8 +188,9 @@ whose profile declares no `uuid` cannot be named by UUID: name it by index,
 applies only if the GPU the target names has that serial, and otherwise fails
 with 409. Field names are matched exactly, and an unknown field fails with 400.
 
-A change answers 200 with `{"action":"<route>","gpus":[...]}`, the GPUs it
-applied to. A failed request answers `{"error":"<text>"}` with one of these
+A change answers 200 with `{"action":"<action>","gpus":[...]}`, the GPUs it
+applied to. `<action>` is `fail`, `metrics` or `set` for a POST, and `reset`
+for the DELETE. A failed request answers `{"error":"<text>"}` with one of these
 statuses:
 
 | Status | When |
@@ -223,8 +232,8 @@ openssl req -x509 -newkey rsa:3072 -nodes -days 365 \
   -subj "/CN=$(hostname)" \
   -addext "subjectAltName=DNS:$(hostname),DNS:localhost,IP:127.0.0.1" \
   -keyout /etc/mokka/tls/tls.key -out /etc/mokka/tls/tls.crt
-openssl rand -hex 32 > /etc/mokka/api-token
-chmod 0600 /etc/mokka/tls/tls.key /etc/mokka/api-token
+(umask 077; openssl rand -hex 32 > /etc/mokka/api-token)
+chmod 0600 /etc/mokka/tls/tls.key
 ```
 
 Then turn on the four `MOKKA_AGENT_API_*` lines in `/etc/mokka/agent.env` and
@@ -256,10 +265,12 @@ lists the errors.
 - A host reboot clears both, as a reboot resets real GPUs.
 - The agent decides at start: it clears the faults when the boot ID or the
   profile differs from those of the last reset, which it records in
-  `/var/lib/nvml-mock/standalone/boot`. A live edit of the profile file reaches
-  the GPUs within 5 seconds, but does not reset faults until the next start. So
-  after a profile switch, restart the agent before injecting; otherwise that
-  restart clears what you injected.
+  `/var/lib/nvml-mock/standalone/boot`. The agent re-reads a live edit of the
+  profile file about 100 ms after it is saved, or at the next resync, every
+  `--resync-interval` (a minute by default), when no file event reaches it.
+  That edit does not reset faults until the next start. So after a profile
+  switch, restart the agent before injecting; otherwise that restart clears
+  what you injected.
 - To return to the pristine profile without a reboot, delete the record and
   restart the agent:
 

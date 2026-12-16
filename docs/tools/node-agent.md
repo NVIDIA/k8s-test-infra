@@ -73,8 +73,10 @@ simulator, so no flag shadows them. The chart sets them — see
 
 ## Behaviour the flag list does not show
 
-- `--config` and `--topology` are re-read every 5s. State is emitted once at
-  startup and then only when the bytes of either document change.
+- `--config` and `--topology` are re-read once the file events in the
+  directory that holds either have been quiet for 100 ms, and every
+  `--resync-interval` whatever the events. State is emitted once at startup
+  and then only when the bytes of either document change.
 - An unset `--topology`, or one naming a file that does not exist, reads as
   *this cluster declares no topology*. Any other read failure is an error,
   because a nil document would retract the topology already staged on the node.

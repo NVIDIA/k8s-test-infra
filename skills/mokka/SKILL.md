@@ -192,9 +192,11 @@ NVML. Point GFD at Mokka's machine-type file, as the GPU Operator guide does.
   `gpu.failureInjection.enabled=true` and `gpu.failureInjection.mode=<mode>`, or
   a custom profile. See the
   [failure injection guide](https://github.com/NVIDIA/k8s-test-infra/blob/main/docs/guides/failure-injection/README.md).
-- **MIG:** use `nvidia-smi mig` on every profile except `l40s` and `t4`. A
-  runtime repartition changes only the NVML view. What Kubernetes can allocate
-  is the layout the node booted with. See
+- **MIG:** in a cluster, use `nvidia-smi mig` on every profile except `l40s`
+  and `t4`. This does not hold on a standalone host, where no MIG profile table
+  is wired, so no profile serves MIG geometry. A runtime repartition changes
+  only the NVML view. What Kubernetes can allocate is the layout the node
+  booted with. See
   [MIG partitioning](https://github.com/NVIDIA/k8s-test-infra/blob/main/docs/guides/mig/README.md).
 - **To match a real node:** `mokka-capture` records a real GPU node, scrubs the
   capture, and writes a mock profile from it. Install that profile as a custom
