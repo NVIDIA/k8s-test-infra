@@ -1065,24 +1065,11 @@ the next generation. A recreated rack has a new rack UID and may restart its
 rack generation, because assignment ordering across racks is provided by the
 Node-scoped fence.
 
-A rack that keeps its UID but loses its published state, for example after a
-rollback to a release that rewrites the rack status without it, is handled
-like a recreated rack. The leader sees the loss on a bound Node whose
-assignment annotation matches its binding, with the same assignment
-generation, rack UID, and coordinates, when the annotation's minimum is above
-the rack's persisted published generation. A rack with no published state
-counts as generation 0. Normal publication never produces this, because only
-the second phase below writes a minimum, after the rack's published state is
-settled, and publication never lowers the generation. The leader checks
-before it writes a rack's published state, because a plain restart at 1
-would hide the loss on every Node whose minimum is 1. When it sees the loss,
-it gives every bound Node the next assignment generation with the two-phase
-publication below, whose first phase publishes the rack again starting at
-generation 1. The new bindings no longer match the old annotations, so the
-restarted rack does not look lost. Agents order the restarted state by the
-higher assignment generation, so they never take it for the lost state.
-Replicas return retry/not-ready for a Node until its new annotation is
-written.
+A rack that keeps its UID but loses its published state, for example through a
+hand edit of its status, is not repaired. Its published generation then starts
+again at 1 and can fall below the minimums in its Nodes' assignment annotations
+and the rack generations their agents last applied. Such a Node gets no new
+state until the rack's published generation passes them.
 
 Assignment changes use two-phase publication because a rack binding and its
 Node projection cannot be changed in one Kubernetes transaction. A binding is
