@@ -162,7 +162,7 @@ cordon.
 | D8 | How the agent tells an uninstall from a restart | The DaemonSet's UID, kept in `state/install-id` |
 | D9 | Ethernet ports across an agent restart | A faulted port is created down |
 | | **Delivery to node daemons** | |
-| D10 | A container that asks the runtime for GPUs and gets the merged `/sys` | A copy of the GPU CDI spec without `/sys` mounts |
+| D10 | A container that asks the runtime for GPUs and gets the merged `/sys` | A copy of the GPU CDI spec without the PCI `/sys` mounts |
 | D11 | The NIC commands | Same contract as the GPU commands: lock, validation, exit codes |
 | D12 | Removing a NIC's character-device entries | Bind the RDMA classes the node lacks; remove and recreate entries in place |
 | | **Testing and CI** | |
@@ -325,7 +325,7 @@ merged `/sys`, and the container fails to start
 
 | Option | Pros | Cons |
 |---|---|---|
-| **The agent writes a copy of the GPU spec without the `/sys` mounts, kind `nvml-mock.nvidia.com/host-sys-gpu`; for a container that gets the merged `/sys`, the NRI plugin renames the names in `NVIDIA_VISIBLE_DEVICES` to that kind** | The runtime still delivers the GPUs; covers `all`, lists and UUIDs; built by the same function, so it can't drift; without the copy the container starts with the node's `/sys` | One more CDI spec; the container sees the renamed value |
+| **The agent writes a copy of the GPU spec without the PCI `/sys` mounts, kind `nvml-mock.nvidia.com/host-sys-gpu`; for a container that gets the merged `/sys` at `/sys`, the NRI plugin renames the names in `NVIDIA_VISIBLE_DEVICES` to that kind** | The runtime still delivers the GPUs; covers `all`, lists and UUIDs; built by the same function, so it can't drift; without the copy the container starts with the node's `/sys` | One more CDI spec; the container sees the renamed value |
 | The NRI plugin delivers the GPUs itself and sets the variable to `void` | Plugin-only | GPUs arrive another way than on other GPU containers; a list of GPUs loses the merged `/sys` |
 | Drop the `/sys` mounts from `nvidia.com/gpu` | No clash | Breaks Go consumers that read the rendered PCI tree |
 
