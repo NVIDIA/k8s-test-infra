@@ -527,7 +527,8 @@ func TestResolveTargetSerial(t *testing.T) {
 }
 
 // A GPU can be named by the PCI bus ID its profile declares, with the
-// four-digit domain of sysfs or the eight-digit one of NVML, in either case.
+// four-digit domain of sysfs or the eight-digit one of NVML, or in the short
+// BB:DD.F form, domain 0, that the engine and NVML also read, in either case.
 func TestResolveTargetBDF(t *testing.T) {
 	t.Parallel()
 	h100 := loadProfile(t, "h100")
@@ -539,6 +540,8 @@ func TestResolveTargetBDF(t *testing.T) {
 		{spec: "bdf:0000:1A:00.0", want: Target{Index: 0}},
 		{spec: "bdf:00000000:1a:00.0", want: Target{Index: 0}},
 		{spec: "bdf:0000:1b:00.0", want: Target{Index: 1}},
+		{spec: "bdf:1a:00.0", want: Target{Index: 0}},
+		{spec: "bdf:1B:00.0", want: Target{Index: 1}},
 	} {
 		t.Run(tc.spec, func(t *testing.T) {
 			t.Parallel()
@@ -560,11 +563,12 @@ func TestResolveTargetBDF(t *testing.T) {
 	}
 
 	// A malformed bus ID is the caller's mistake, not an unknown GPU: the
-	// fault API answers it with 400. The domain has four or eight digits, the
-	// bus and device two, the function one, and nothing may follow it.
+	// fault API answers it with 400. The domain, when present, has four or
+	// eight digits, the bus and device two, the function one, and nothing may
+	// follow it.
 	for _, busID := range []string{
-		"zz", "", "1a:00.0", "000:1a:00.0", "0000:01a:00.0", "0000:1a:000.0", "0000:1a:00.00",
-		"0000:1a:00.0x", "0000:1a:00:0",
+		"zz", "", "000:1a:00.0", "0000:01a:00.0", "0000:1a:000.0", "0000:1a:00.00",
+		"0000:1a:00.0x", "0000:1a:00:0", "1:00.0", "1a:0.0", "1a:00.00", "1a:00.0x", ":1a:00.0",
 	} {
 		t.Run("malformed "+busID, func(t *testing.T) {
 			t.Parallel()
