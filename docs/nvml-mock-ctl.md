@@ -139,7 +139,7 @@ COMMANDS:
 
 GLOBAL OPTIONS:
    --file string    config override path (default: "/var/lib/nvml-mock/driver/config/overrides.yaml") [$MOCK_NVML_OVERRIDES]
-   --config string  config path for UUID resolution and validation (default: "/var/lib/nvml-mock/driver/config/config.yaml") [$MOCK_NVML_CONFIG]
+   --config string  config path for UUID, serial: and bdf: targets, the --gpu bounds check and validation (default: "/var/lib/nvml-mock/driver/config/config.yaml") [$MOCK_NVML_CONFIG]
    --help, -h       show help
 ```
 
@@ -184,10 +184,14 @@ nvml-mock-ctl watch-allocations [--socket PATH] [--interval D] [--used-fraction 
   name each of those by its bus ID.
 - **`bdf:<bus id>`**: the GPU whose `pci.bus_id` in the profile is this PCI
   address, e.g. `--gpu bdf:0000:1b:00.0`. The domain has four hex digits, as in
-  sysfs, or eight, as in NVML, and case does not matter.
+  sysfs, or eight, as in NVML, and case does not matter. The short form
+  `BB:DD.F`, e.g. `--gpu bdf:1b:00.0`, means domain `0000`, as it does in a
+  profile.
 
 `serial:` and `bdf:` need the profile that `--config` names, and fail without
-it.
+it. Every form names only a GPU the node serves: when `system.num_devices` is
+below the profile's device list, an index, UUID, serial or bus ID of a device
+past it names no GPU.
 
 ### `fail` — inject or clear a failure
 
