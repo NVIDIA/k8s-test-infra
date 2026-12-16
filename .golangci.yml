@@ -36,6 +36,7 @@ linters:
     - bodyclose
     - contextcheck
     - cyclop
+    - depguard
     - errname
     - exhaustive
     - loggercheck
@@ -49,6 +50,23 @@ linters:
     - usestdlibvars
 
   settings:
+    depguard:
+      rules:
+        # The tools the e2e runs on a node come from the e2e tools image,
+        # pinned in deployments/nvml-mock/Dockerfile, never from a download at
+        # run time (AGENTS.md). The download package stays for the Topograph
+        # scenario, which installs the chart of the product it tests the way
+        # its users do.
+        e2e-no-run-time-downloads:
+          files:
+            - "**/tests/e2e/go/**"
+            - "!**/tests/e2e/go/framework/download/**"
+            - "!**/tests/e2e/go/topograph/**"
+          deny:
+            - pkg: net/http
+              desc: "build the tool into the e2e tools image instead of downloading it at run time (AGENTS.md)"
+            - pkg: github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/download
+              desc: "build the tool into the e2e tools image instead of downloading it at run time (AGENTS.md)"
     exhaustive:
       # Treat switches with a `default:` clause as exhaustive. NVML enums
       # (nvml.Return, nvml.ClockType, nvml.TemperatureThresholds, ...) each

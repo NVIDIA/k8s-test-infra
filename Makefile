@@ -251,6 +251,22 @@ mokka-image: ## Build the main Mokka image (node daemon and mock libraries): mak
 		--tag "$(MOKKA_IMAGE)" \
 		.
 
+# The e2e tools image: the image above plus the tools the e2e runs on a node,
+# such as rdma_topo (the Dockerfile's e2e-tools stage), so a run downloads none
+# of them. Never published. The default ref is E2E_TOOLS_IMAGE's default
+# (tests/e2e/go/framework/config/config.go), and the target loads it into the
+# Kind cluster, so `make e2e` finds it there.
+E2E_TOOLS_IMAGE ?= mokka-e2e-tools:dev
+
+.PHONY: e2e-tools-image
+e2e-tools-image: ## Build the e2e tools image and load it into the Kind cluster: make e2e-tools-image [E2E_TOOLS_IMAGE=repo:tag] [KIND_CLUSTER_NAME=mokka]
+	docker build $(if $(MOKKA_IMAGE_PLATFORM),--platform "$(MOKKA_IMAGE_PLATFORM)") \
+		--file deployments/nvml-mock/Dockerfile --target e2e-tools \
+		$(MOKKA_IMAGE_PROXY_ARGS) \
+		--tag "$(E2E_TOOLS_IMAGE)" \
+		.
+	kind load docker-image "$(E2E_TOOLS_IMAGE)" --name "$(KIND_CLUSTER_NAME)"
+
 .PHONY: nvidia-smi-smoke
 nvidia-smi-smoke: ## Run every nvidia-smi the image bundles against its mock NVML, no cluster: make nvidia-smi-smoke [MOKKA_IMAGE=repo:tag]
 	./hack/nvidia-smi-smoke.sh "$(MOKKA_IMAGE)"

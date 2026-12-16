@@ -212,7 +212,7 @@ func newCommand(kubectl string, pin scriptPin) *cli.Command {
 			},
 			&cli.StringFlag{
 				Name:        "rdma-topo",
-				Usage:       "rdma_topo script to run on the nodes instead of downloading the one the e2e lock pins; it must have the pinned sha256",
+				Usage:       "rdma_topo script to run on the nodes instead of downloading the one the e2e pins; it must have the pinned sha256",
 				Destination: &cfg.rdmaTopo,
 			},
 			&cli.StringFlag{

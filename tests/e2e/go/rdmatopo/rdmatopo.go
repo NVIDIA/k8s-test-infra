@@ -1,113 +1,23 @@
 // Copyright 2026 NVIDIA CORPORATION
 // SPDX-License-Identifier: Apache-2.0
 
-// Package rdmatopo runs rdma-core's rdma_topo against a node's rendered PCI
-// tree and checks what it lists: on GB300, the NIC-to-GPU pairs against the
-// GB300 pairing table; on vrnvl72, the NUMA groups against the vrnvl72 one.
-// It has no build tag, so its unit tests run with `go test ./...`.
+// Package rdmatopo parses what rdma-core's `rdma_topo topology -j` lists on a
+// node and checks it: on GB300, the NIC-to-GPU pairs against the GB300
+// pairing table; on vrnvl72, the NUMA groups against the vrnvl72 one. The e2e
+// runs rdma_topo from the e2e tools image. It has no build tag, so its unit
+// tests run with `go test ./...`.
 package rdmatopo
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
-	"time"
 
-	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/download"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/gb300"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/vrnvl72"
 )
-
-// Lock is tests/e2e/rdma-topo.lock.json: the rdma-core commit whose rdma_topo
-// script the e2e runs, and the script's checksum.
-type Lock struct {
-	Repo    string `json:"repo"`
-	Release string `json:"release"`
-	Commit  string `json:"commit"`
-	Script  struct {
-		URL    string `json:"url"`
-		SHA256 string `json:"sha256"`
-	} `json:"script"`
-
-	// backoff is the wait before a download's second attempt, which grows
-	// with each attempt; zero means fetchBackoff. Tests set it short.
-	backoff time.Duration
-}
-
-var (
-	commitRE = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
-)
-
-// LoadLock reads and checks the lock at path.
-func LoadLock(path string) (Lock, error) {
-	var l Lock
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return l, err
-	}
-	if err := json.Unmarshal(data, &l); err != nil {
-		return l, fmt.Errorf("parse %s: %w", path, err)
-	}
-	switch {
-	case !commitRE.MatchString(l.Commit):
-		return l, fmt.Errorf("%s: commit %q is not a full commit hash", path, l.Commit)
-	case !sha256RE.MatchString(l.Script.SHA256):
-		return l, fmt.Errorf("%s: script sha256 %q is not a SHA-256 digest", path, l.Script.SHA256)
-	case !strings.Contains(l.Script.URL, l.Commit):
-		return l, fmt.Errorf("%s: script url %q is not at commit %s", path, l.Script.URL, l.Commit)
-	}
-	return l, nil
-}
-
-// Fetch returns the pinned script from dir, downloading it there first when
-// dir holds no copy with the pinned checksum. The copy is named for that
-// checksum, so a bumped lock never reuses an older script, and a run with a
-// cached copy needs no network.
-func (l Lock) Fetch(ctx context.Context, dir string) (string, error) {
-	path := filepath.Join(dir, "rdma_topo-"+l.Script.SHA256[:12])
-	if body, err := os.ReadFile(path); err == nil && download.Checksum(body) == l.Script.SHA256 {
-		return path, nil
-	}
-	body, err := l.download(ctx)
-	if err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(path+".part", body, 0o600); err != nil {
-		return "", err
-	}
-	return path, os.Rename(path+".part", path)
-}
-
-// fetchAttempts and fetchBackoff bound the download: GitHub's raw host
-// sometimes answers 5xx or stalls for a while, and a run shouldn't fail on
-// one such answer or hang until the suite's timeout on one stall.
-const fetchAttempts = 4
-
-const fetchBackoff = time.Second
-
-func (l Lock) download(ctx context.Context) ([]byte, error) {
-	f := download.File{Name: "rdma_topo", URL: l.Script.URL, SHA256: l.Script.SHA256}
-	return f.Get(ctx, download.Retry{Attempts: fetchAttempts, Backoff: l.backoffStep()})
-}
-
-func (l Lock) backoffStep() time.Duration {
-	if l.backoff > 0 {
-		return l.backoff
-	}
-	return fetchBackoff
-}
 
 // Pair is one NIC-GPU pair `rdma_topo topology -j` lists: a ConnectX NIC's
 // first function, the Data Direct DMA function paired with it, and the GPU
@@ -206,42 +116,33 @@ func checkShape(out []byte, what string, need, deny []string) error {
 	return nil
 }
 
-// Topology runs `python3 -I script topology -j` on the PCI tree whose
-// bus/pci/devices directory is devices, and parses the pairs it lists.
-func Topology(ctx context.Context, script, devices string) ([]Pair, error) {
-	out, err := topology(ctx, script, devices)
-	if err != nil {
-		return nil, err
+// WithoutFunctions drops the pairs any of whose functions is in own. A pod
+// reads the simulated PCI tree merged into the node's own /sys, and rdma_topo
+// lists what it finds there; own holds the node's own functions, such as a
+// ConnectX VF a CI runner may have, so only the simulated ones are checked.
+func WithoutFunctions(pairs []Pair, own map[string]bool) []Pair {
+	kept := make([]Pair, 0, len(pairs))
+	for _, p := range pairs {
+		if !own[p.NIC] && !own[p.DMA] && !own[p.GPU] {
+			kept = append(kept, p)
+		}
 	}
-	return ParseTopology(out)
+	return kept
 }
 
-// NUMATopology runs `python3 -I script topology -j` on the PCI tree whose
-// bus/pci/devices directory is devices, and parses the NUMA complexes it
-// lists.
-func NUMATopology(ctx context.Context, script, devices string) ([]NUMAComplex, error) {
-	out, err := topology(ctx, script, devices)
-	if err != nil {
-		return nil, err
+// NUMAWithoutFunctions drops the functions in own from each complex, and the
+// complexes left with none, for the same reason as WithoutFunctions.
+func NUMAWithoutFunctions(complexes []NUMAComplex, own map[string]bool) []NUMAComplex {
+	isOwn := func(addr string) bool { return own[addr] }
+	kept := make([]NUMAComplex, 0, len(complexes))
+	for _, c := range complexes {
+		c.GPUs = slices.DeleteFunc(slices.Clone(c.GPUs), isOwn)
+		c.NICs = slices.DeleteFunc(slices.Clone(c.NICs), isOwn)
+		if len(c.GPUs)+len(c.NICs) > 0 {
+			kept = append(kept, c)
+		}
 	}
-	return ParseNUMATopology(out)
-}
-
-func topology(ctx context.Context, script, devices string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "python3", "-I", script, "topology", "-j")
-	// rdma_topo reads RDMA_TOPO_DEVDIR in place of /sys/bus/pci/devices/ and
-	// joins names onto it, so it needs the trailing slash.
-	cmd.Env = append(os.Environ(), "RDMA_TOPO_DEVDIR="+strings.TrimSuffix(devices, "/")+"/")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		// rdma_topo prints its own errors, such as a device without a sysfs
-		// key it needs, to stdout.
-		return nil, fmt.Errorf("rdma_topo topology on %s: %w: %s", devices, err,
-			excerpt([]byte(stderr.String()+"\n"+string(out))))
-	}
-	return out, nil
+	return kept
 }
 
 // excerpt is out trimmed, and cut short enough to read in a failure message.
