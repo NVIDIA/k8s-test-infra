@@ -151,7 +151,10 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, spec string, read
 	if err != nil {
 		return nil, err
 	}
-	gpus := targetGPUs(cfg, target)
+	gpus, err := targetGPUs(cfg, target)
+	if err != nil {
+		return nil, err
+	}
 	if err := checkSerial(c.serial, target, gpus); err != nil {
 		return nil, err
 	}
@@ -162,19 +165,20 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, spec string, read
 }
 
 // targetGPUs lists the GPUs target names: every GPU for all, or the one at its
-// index.
-func targetGPUs(cfg *engine.Config, target mockctl.Target) []mockctl.GPU {
+// index. An index the agent does not serve is unknown, so a change never
+// answers 200 for a fault that reaches no GPU, whatever let the target
+// through.
+func targetGPUs(cfg *engine.Config, target mockctl.Target) ([]mockctl.GPU, error) {
 	inventory := mockctl.Inventory(cfg)
 	if target.All {
-		return inventory
+		return inventory, nil
 	}
-	gpus := []mockctl.GPU{}
 	for _, gpu := range inventory {
 		if gpu.Index == target.Index {
-			gpus = append(gpus, gpu)
+			return []mockctl.GPU{gpu}, nil
 		}
 	}
-	return gpus
+	return nil, fmt.Errorf("%w %d: not served", mockctl.ErrUnknownTarget, target.Index)
 }
 
 // checkSerial checks the serial a request expects the GPU it names to have, so
