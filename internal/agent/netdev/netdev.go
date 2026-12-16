@@ -12,6 +12,9 @@
 // Ports live as long as the agent process. When it goes, even by SIGKILL, the
 // kernel closes its descriptors and deletes every tap, wherever it is, so
 // nothing stays on the node; the agent creates the ports again when it starts.
+// A port a NIC fault holds down (package nicfaults) is created down, so a
+// restart or an upgrade never shows it up; the fault applier sets ports down
+// and back up through SetUp while the agent runs.
 //
 // The simulator also keeps the live-ports file (package liveports), which
 // lists a port only while its tap is in the node's namespace. A port moved
@@ -41,6 +44,7 @@ import (
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/nicfaults"
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
 	"github.com/NVIDIA/k8s-test-infra/internal/liveports"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
@@ -101,6 +105,18 @@ type Options struct {
 	LLDPSocketGroup int
 	// NodeName is the system name the node's lldpd announces.
 	NodeName string
+	// Faults is the node's NIC fault source, the one the fault applier
+	// follows; a port it holds down is created down. Nil creates every port
+	// up.
+	Faults FaultSource
+}
+
+// FaultSource is the node's NIC fault source; *nicfaults.Source is one.
+type FaultSource interface {
+	// Refresh reads the fault document again.
+	Refresh() bool
+	// Snapshot is the faults in force as last read.
+	Snapshot() nicfaults.Snapshot
 }
 
 // Simulator owns the node's simulated network interfaces.
@@ -135,6 +151,9 @@ type Simulator struct {
 	// Run makes exist again when they go.
 	staged bool
 	want   []liveports.Port
+	// rdmaPorts is the RDMA port each Ethernet port is, by port name: a
+	// port fault names the RDMA port.
+	rdmaPorts map[string]rdmaPort
 	// links is nil until a port is declared, so a node without Ethernet
 	// ports never opens its network namespace.
 	links links
@@ -158,6 +177,12 @@ type Simulator struct {
 	reported string
 	// lldp is what the lldp component reports.
 	lldp lldpStatus
+}
+
+// rdmaPort is an RDMA device's port.
+type rdmaPort struct {
+	device string
+	number int
 }
 
 // New returns a netdev Simulator. It fails without opts.Board, so a
@@ -231,6 +256,7 @@ func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 	defer s.mu.Unlock()
 	s.off, s.declared = off, len(want)
 	s.staged, s.want = true, want
+	s.rdmaPorts = rdmaPorts(state)
 	s.failed = s.reconcile(want)
 	s.report()
 	s.publish()
@@ -264,6 +290,56 @@ func (s *Simulator) desired(state *agent.State) ([]liveports.Port, string) {
 		return nil, "off: no Ethernet ports, the node's NICs run InfiniBand"
 	}
 	return ports, ""
+}
+
+// rdmaPorts maps each interface on an RDMA port to that port.
+func rdmaPorts(state *agent.State) map[string]rdmaPort {
+	out := map[string]rdmaPort{}
+	for _, d := range state.NICs.Devices {
+		for _, p := range d.Ports {
+			if p.Netdev != "" {
+				out[p.Netdev] = rdmaPort{device: d.Name, number: p.Number}
+			}
+		}
+	}
+	return out
+}
+
+// faultedDown returns the ports a NIC fault holds down, a port fault on
+// their RDMA port or an interface fault, as the fault source reads the
+// document now. It fails open: with no document read, as when the one on
+// the node can't be read or a newer Mokka wrote it, every port comes up, as
+// before faults; s.mu is held.
+func (s *Simulator) faultedDown() map[string]bool {
+	down := map[string]bool{}
+	if s.opts.Faults == nil {
+		return down
+	}
+	s.opts.Faults.Refresh()
+	snap := s.opts.Faults.Snapshot()
+	if snap.Doc == nil {
+		if snap.Err != nil {
+			zap.L().Warn("NIC faults not read; creating every network port up", zap.Error(snap.Err))
+		}
+		return down
+	}
+	for n, p := range s.rdmaPorts {
+		if _, ok := snap.Doc.Port(p.device, p.number); ok {
+			down[n] = true
+		}
+	}
+	for _, f := range snap.Doc.Netdevs {
+		down[f.Name] = true
+	}
+	return down
+}
+
+// createPort creates a port's tap, down when down says a fault holds it.
+func (s *Simulator) createPort(p liveports.Port, down map[string]bool) error {
+	if down[p.Name] {
+		zap.L().Info("creating a faulted network port down", zap.String("port", p.Name))
+	}
+	return s.links.Create(p.Name, p.MAC, !down[p.Name])
 }
 
 // reconcile creates and deletes taps until the live ports are want, and
@@ -372,11 +448,15 @@ func split(want []liveports.Port, kept map[string]bool, existing map[string]link
 // and returns why each other one failed.
 func (s *Simulator) create(want []liveports.Port, kept map[string]bool) map[string]string {
 	failed := map[string]string{}
+	var down map[string]bool
 	for _, p := range want {
 		if kept[p.Name] {
 			continue
 		}
-		if err := s.links.Create(p.Name, p.MAC); err != nil {
+		if down == nil {
+			down = s.faultedDown()
+		}
+		if err := s.createPort(p, down); err != nil {
 			zap.L().Warn("network port not created", zap.String("port", p.Name), zap.Error(err))
 			failed[p.Name] = err.Error()
 			continue
@@ -729,11 +809,15 @@ func (s *Simulator) openLinks() bool {
 // adds it to existing, and returns why each other one failed; s.mu is held.
 func (s *Simulator) createAbsent(existing map[string]link) map[string]string {
 	failed := map[string]string{}
+	var down map[string]bool
 	for _, p := range s.want {
 		if _, ok := existing[p.Name]; ok {
 			continue
 		}
-		if err := s.links.Create(p.Name, p.MAC); err != nil {
+		if down == nil {
+			down = s.faultedDown()
+		}
+		if err := s.createPort(p, down); err != nil {
 			zap.L().Warn("network port not created", zap.String("port", p.Name), zap.Error(err))
 			failed[p.Name] = err.Error()
 			continue
@@ -746,7 +830,8 @@ func (s *Simulator) createAbsent(existing map[string]link) map[string]string {
 // SetUp sets a port's tap up or down, as the NIC fault applier asks, so
 // netlink consumers see the port's link go and come back. A port without a
 // tap in the node's namespace, one away in a pod or not made yet, is left
-// alone, as is every port on a node whose ports were never opened.
+// alone, as is every port on a node whose ports were never opened: one made
+// later reads the faults when it is created.
 func (s *Simulator) SetUp(name string, up bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

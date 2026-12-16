@@ -293,14 +293,37 @@ func TestAFaultSurvivesARestart(t *testing.T) {
 	copyToLayer(t, n.root)
 	require.Equal(t, disabled, n.portState("mlx5_0"), "a restart renders the kept value")
 
-	links := &fakeLinks{down: map[string]bool{}}
-	sim, err := New(n.host, Options{Source: NewSource(n.doc), Links: links})
+	// netdev creates the faulted port's tap down.
+	links := &fakeLinks{down: map[string]bool{eth: true}}
+	src := NewSource(n.doc)
+	sim, err := New(n.host, Options{Source: src, Links: links})
 	require.NoError(t, err)
-	n.sim, n.links = sim, links
+	n.src, n.sim, n.links = src, sim, links
 	n.reconcile(true)
 	require.Equal(t, disabled, n.portState("mlx5_0"))
 	require.Equal(t, link{"down", "0", "1"}, n.link(eth), "no carrier change counted for a link that stayed down")
-	require.Equal(t, []string{eth + " up=false"}, links.calls, "the new tap goes down")
+	require.Empty(t, links.calls, "the tap was created down and stays down")
+
+	n.write("version: 1\n")
+	require.Equal(t, []string{eth + " up=true"}, links.calls, "clearing the fault brings the tap up")
+}
+
+// A tap netdev created down for a fault that cleared before the agent's
+// first pass comes up on that pass; one a fault holds stays down.
+func TestTheFirstPassBringsUpATapNoFaultHolds(t *testing.T) {
+	t.Parallel()
+	n := newNode(t)
+	n.links.down[eth] = true
+
+	n.reconcile(true)
+
+	require.Equal(t, []string{eth + " up=true"}, n.links.calls)
+	require.Empty(t, n.sim.Reason())
+
+	// Later passes leave a tap no fault took down alone.
+	n.links.down[eth] = true
+	n.sim.FollowNICFaults(t.Context())
+	require.Equal(t, []string{eth + " up=true"}, n.links.calls)
 }
 
 // A fault for a port or an interface the node doesn't have is a reason on

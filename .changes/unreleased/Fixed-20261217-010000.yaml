@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  node-agent: an Ethernet port a NIC fault holds down no longer comes up in `ip link` for a few seconds after a node agent restart or upgrade; the agent creates its interface down.
+time: 2026-12-17T01:00:00Z
+custom:
+  Issue: "1637"

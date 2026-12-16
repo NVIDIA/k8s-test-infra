@@ -27,8 +27,10 @@ type links interface {
 	// taps that left it, by name.
 	List() (map[string]link, error)
 	// Create makes the tap for a port, replacing a link of Mokka's with
-	// that name. It refuses a link that isn't Mokka's with errForeignLink.
-	Create(name, mac string) error
+	// that name, and sets it up unless up is false: a port a NIC fault
+	// holds down is created down, so it never shows up. It refuses a link
+	// that isn't Mokka's with errForeignLink.
+	Create(name, mac string, up bool) error
 	// SetUp sets a port's tap in the node's namespace administratively up
 	// or down, and does nothing when it already is, or when the port has no
 	// link there, as one away in a pod has not. It refuses a link that
