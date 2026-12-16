@@ -127,18 +127,9 @@ func (e *Enricher) assign(state *agent.State) ([]agent.HostNIC, []string) {
 			problems = append(problems, fmt.Sprintf("%s: %s already fills %s; the slot stays empty", b.Slot, b.Address, other))
 			continue
 		}
-		d, err := ReadDevice(e.sys, b.Address)
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			problems = append(problems, fmt.Sprintf("%s: the host has no PCI device %s; the slot stays empty", b.Slot, b.Address))
-			continue
-		case err != nil:
-			problems = append(problems, fmt.Sprintf("%s: %v; the slot stays empty", b.Slot, err))
-			continue
-		case !d.Network():
-			f := d.Functions[0]
-			problems = append(problems, fmt.Sprintf("%s: %s is vendor %s class %s, not a Mellanox network controller; the slot stays empty",
-				b.Slot, b.Address, f.Vendor, f.Class))
+		d, problem := e.readNIC(b)
+		if problem != "" {
+			problems = append(problems, problem)
 			continue
 		}
 		used[b.Address] = b.Slot
@@ -155,6 +146,22 @@ func (e *Enricher) assign(state *agent.State) ([]agent.HostNIC, []string) {
 		bound = append(bound, hn)
 	}
 	return bound, problems
+}
+
+// readNIC reads the device b binds, or says why it can't fill b's slot.
+func (e *Enricher) readNIC(b agent.HostNICBinding) (Device, string) {
+	d, err := ReadDevice(e.sys, b.Address)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return d, fmt.Sprintf("%s: the host has no PCI device %s; the slot stays empty", b.Slot, b.Address)
+	case err != nil:
+		return d, fmt.Sprintf("%s: %v; the slot stays empty", b.Slot, err)
+	case !d.Network():
+		f := d.Functions[0]
+		return d, fmt.Sprintf("%s: %s is vendor %s class %s, not a Mellanox network controller; the slot stays empty",
+			b.Slot, b.Address, f.Vendor, f.Class)
+	}
+	return d, ""
 }
 
 func (e *Enricher) off(reason string) {
