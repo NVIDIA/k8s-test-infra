@@ -23,9 +23,10 @@ import (
 // instances are plain IDs, resolved through the engine rather than the handle
 // table.
 //
-// Left to the generated stubs on purpose, rendering N/A in nvidia-smi:
-// placement, mdev UUID, accounting PIDs, utilization, BAR1 and capability
-// queries, heterogeneous mode, and GpuPciId — the guest-side PCI address only
+// Placements, heterogeneous mode and the device vGPU capabilities are in
+// vgpu_placement.go. Left to the generated stubs on purpose, rendering N/A in
+// nvidia-smi: mdev UUID, accounting PIDs, utilization, BAR1 and the type's
+// capability queries, and GpuPciId — the guest-side PCI address only
 // a running guest driver reports. GridLicensableFeatures _v2 and _v3 have
 // layouts of their own and no current caller; the unversioned revision is
 // answered, since a generated stub would hide the guest's license from a

@@ -174,6 +174,19 @@ type OverrideWriter interface {
 	// the capabilities since this one last read the document.
 	SetVgpuSchedulerState(index int, policy string, avgFactor, frequencyHz uint32, base *DeviceConfig) error
 
+	// SetVgpuHeterogeneousMode records whether a host GPU runs in vGPU
+	// heterogeneous mode. It refuses with the error
+	// DeviceConfig.VgpuHeterogeneousModeSettable returns for the document
+	// merged over base, judged under the write's lock: another process may
+	// have started instances or turned MIG on since this one last looked.
+	SetVgpuHeterogeneousMode(index int, enabled bool, base *DeviceConfig) error
+
+	// SetVgpuCapability records one device vGPU capability of a host GPU, by
+	// its config name. It refuses with the error
+	// DeviceConfig.VgpuCapabilitySettable returns for the document merged
+	// over base, judged under the write's lock.
+	SetVgpuCapability(index int, name string, value uint32, base *DeviceConfig) error
+
 	// SetApplicationsClocksRestriction records whether only root may change
 	// the applications clocks.
 	SetApplicationsClocksRestriction(index int, restricted bool) error
@@ -241,26 +254,38 @@ func recordSetterWrite(op string, write func(OverrideWriter) error) nvml.Return 
 		return nvml.ERROR_NO_PERMISSION
 	}
 	if err := write(w); err != nil {
-		if errors.Is(err, ErrCoCoGpusReady) {
-			debugLog("[NVML] %s -> INVALID_STATE: %v\n", op, err)
-			return nvml.ERROR_INVALID_STATE
-		}
-		if errors.Is(err, ErrCoCoGpusRevoked) {
-			debugLog("[NVML] %s -> INVALID_ARGUMENT: %v\n", op, err)
-			return nvml.ERROR_INVALID_ARGUMENT
-		}
-		if errors.Is(err, ErrMIGOnVGPUHost) || errors.Is(err, ErrNotVgpuHost) || errors.Is(err, ErrVgpuInstancesRunning) {
-			debugLog("[NVML] %s -> NOT_SUPPORTED: %v\n", op, err)
-			return nvml.ERROR_NOT_SUPPORTED
-		}
-		if errors.Is(err, ErrVgpuSchedulerUnsupported) {
-			debugLog("[NVML] %s -> INVALID_ARGUMENT: %v\n", op, err)
-			return nvml.ERROR_INVALID_ARGUMENT
-		}
-		warnLog("[NVML] %s -> NO_PERMISSION: %v\n", op, err)
-		return nvml.ERROR_NO_PERMISSION
+		return setterErrorReturn(op, err)
 	}
 	configOverrides.invalidateAfterLocalWrite()
 	debugLog("[NVML] %s\n", op)
 	return nvml.SUCCESS
+}
+
+// setterErrors maps the sentinel errors a writer refuses with to the NVML
+// return the driver documents for the same refusal.
+var setterErrors = []struct {
+	err error
+	ret nvml.Return
+}{
+	{ErrCoCoGpusReady, nvml.ERROR_INVALID_STATE},
+	{ErrCoCoGpusRevoked, nvml.ERROR_INVALID_ARGUMENT},
+	{ErrVgpuHeterogeneousModeInUse, nvml.ERROR_IN_USE},
+	{ErrMIGOnVGPUHost, nvml.ERROR_NOT_SUPPORTED},
+	{ErrNotVgpuHost, nvml.ERROR_NOT_SUPPORTED},
+	{ErrVgpuInstancesRunning, nvml.ERROR_NOT_SUPPORTED},
+	{ErrVgpuCapabilityUnsupported, nvml.ERROR_NOT_SUPPORTED},
+	{ErrVgpuSchedulerUnsupported, nvml.ERROR_INVALID_ARGUMENT},
+}
+
+// setterErrorReturn answers a refused write. Any other failure means the
+// document could not be written, which NVML reports as NO_PERMISSION.
+func setterErrorReturn(op string, err error) nvml.Return {
+	for _, m := range setterErrors {
+		if errors.Is(err, m.err) {
+			debugLog("[NVML] %s -> %d: %v\n", op, m.ret, err)
+			return m.ret
+		}
+	}
+	warnLog("[NVML] %s -> NO_PERMISSION: %v\n", op, err)
+	return nvml.ERROR_NO_PERMISSION
 }

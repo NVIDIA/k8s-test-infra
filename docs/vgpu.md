@@ -121,6 +121,9 @@ as `Host VGPU Mode`.
 | `gpu_instance_profile_id` | not MIG-backed (`0xFFFFFFFF`) | The MIG GPU instance profile behind the type |
 | `device_id` | the board's `pci.device_id` | The PCI device and vendor ID the type presents to its guest, encoded as in the profile's `pci` block |
 | `subsystem_id` | the board's `pci.subsystem_id` | The PCI subsystem and subsystem vendor ID the type presents to its guest |
+| `placement_size` | none | How many of the GPU's placement slots one instance occupies. Required with `placements` |
+| `placements` | none | The slots an instance of the type may start at, in ascending order. See [Placements](#placements-and-heterogeneous-mode) |
+| `homogeneous_placements` | the densest packing of `placements` | The slots instances start at on a GPU running only this type, in ascending order and at least `placement_size` apart. See [Placements](#placements-and-heterogeneous-mode) |
 
 The two PCI IDs are what `nvmlVgpuTypeGetDeviceID` reports. NVML reports them
 per type rather than per board, so each can be set per type; one left unset
@@ -133,9 +136,17 @@ count means one. Instances run from the moment the library loads; no NVML call
 creates or destroys them, and only a [runtime override](#runtime-overrides) of
 `instances` changes the set.
 
-A GPU runs one vGPU type at a time, so every entry names the same type, and
-their counts together are bounded by that type's `max_instances`. When the
-profile sets `memory.total_bytes`, their framebuffer together must fit it.
+Without [heterogeneous mode](#placements-and-heterogeneous-mode) a GPU runs one
+vGPU type at a time, so every entry names the same type, and their counts
+together are bounded by that type's `max_instances`. When the profile sets
+`memory.total_bytes`, every type's `max_instances` instances must fit it, so
+the instances of one type always do.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `type` | required | The `name` of a declared type |
+| `count` | `1` | How many instances of it run |
+| `placements` | none | Heterogeneous mode only. The placements the entry's instances take, in order; an instance without one takes the first placement of its type still free |
 
 ### Host identities
 
@@ -170,10 +181,10 @@ and accounting disabled. Each reports itself licensed, with a permanent
 license.
 
 **Not implemented, `N/A`.** These calls return `NVML_ERROR_NOT_SUPPORTED`, which
-`nvidia-smi` prints as `N/A`: an instance's placement ID, mdev UUID, accounting
-PIDs, utilization and guest PCI bus ID; a type's BAR1 info, capabilities,
-placements and maximum instances per GPU instance; and the device's vGPU
-capabilities, vGPU driver capabilities and heterogeneous mode.
+`nvidia-smi` prints as `N/A`: an instance's mdev UUID, accounting PIDs,
+utilization and guest PCI bus ID; a type's BAR1 info, capabilities, placements
+on a GPU instance and maximum instances per GPU instance; and the device's vGPU
+driver capabilities.
 
 **Errors.** A host-side vGPU call on a GPU that is not in `host_vgpu` mode
 returns `NVML_ERROR_NOT_SUPPORTED`, as a bare-metal driver does, and
@@ -269,6 +280,122 @@ getters do not.
 vGPU. They check their arguments, including the version tag of the v1 structs,
 then return `NVML_ERROR_NOT_SUPPORTED`.
 
+### Placements and heterogeneous mode
+
+A host GPU's framebuffer is divided into a row of placement slots. An instance
+of a type occupies `placement_size` consecutive slots, starting at one of the
+type's `placements`. On an A100 40GB, for example, a 4 GB type might take one
+slot at any of 0–7 and a 10 GB type two slots at 0, 2, 4 or 6. No profile ships
+these numbers; like the types, they come from the vGPU software release.
+
+**Heterogeneous mode** (vGPU 17 and later) lets a GPU run instances of
+different types at once, each at a placement no other instance overlaps:
+
+```yaml
+    vgpu:
+      heterogeneous_mode: true
+      types:
+        - {id: 474, name: "NVIDIA A100-4C", framebuffer_mib: 4096, max_instances: 8,
+           placement_size: 1, placements: [0, 1, 2, 3, 4, 5, 6, 7]}
+        - {id: 476, name: "NVIDIA A100-10C", framebuffer_mib: 10240, max_instances: 4,
+           placement_size: 2, placements: [0, 2, 4, 6]}
+      instances:
+        - type: "NVIDIA A100-10C"
+          placements: [4]               # occupies slots 4 and 5
+        - type: "NVIDIA A100-4C"
+          count: 2                      # take the first free slots, 0 and 1
+```
+
+Pinned instances are placed first, in declaration order, then every other
+instance at the first placement of its type still free. Every type an instance
+names must declare placements, each type is bounded by its own
+`max_instances`, and the instances' framebuffer together must fit
+`memory.total_bytes` when the profile sets it.
+
+Which types may share the GPU depends on the two heterogeneous
+[capabilities](#device-vgpu-capabilities), as NVML defines them: types of
+differing `framebuffer_mib` need `heterogeneous_timeslice_sizes`, and
+differing types of the same `framebuffer_mib` need
+`heterogeneous_timeslice_profiles`. Both are on by default.
+
+What the placement calls report:
+
+| Call | Heterogeneous mode | Homogeneous mode |
+|---|---|---|
+| `nvmlDeviceGetVgpuTypeSupportedPlacements` | the type's `placements` by default; its homogeneous placements when the caller sets `mode` to `NVML_VGPU_PGPU_HOMOGENEOUS_MODE` | the same |
+| `nvmlDeviceGetVgpuTypeCreatablePlacements` | the type's placements no running instance overlaps, while the type is below `max_instances`, its framebuffer fits what the running instances leave of `memory.total_bytes`, and the capabilities allow it beside the running types | the type's homogeneous placements the running instances have not filled; none for a type other than the running one |
+| `nvmlVgpuInstanceGetPlacementId` | the instance's placement | `NVML_INVALID_VGPU_PLACEMENT_ID` (`65535`) |
+| `nvmlDeviceGetVgpuHeterogeneousMode` | `NVML_FEATURE_ENABLED` | `NVML_FEATURE_DISABLED` |
+
+A type's homogeneous placements are its `homogeneous_placements`. A GPU
+running only one type can often pack more instances than fit beside other
+types; NVIDIA's vGPU type tables list an A10-8C at 3 per GPU in equal-size mode
+but 2 in mixed-size mode, for example. When a type omits
+`homogeneous_placements`, they are the densest packing of `placements`: walking
+them in order, each one that does not overlap the one before. `nvidia-smi vgpu -c`
+lists the types the creatable-placements call has a placement for, so a
+homogeneous GPU whose placements are all taken lists none.
+
+A type without placements answers the placement calls with
+`NVML_ERROR_NOT_SUPPORTED`, and an undeclared type ID with
+`NVML_ERROR_INVALID_ARGUMENT`. Both list calls follow NVML's two-call contract:
+a buffer too short for the list returns `NVML_ERROR_INSUFFICIENT_SIZE` with the
+count it needs.
+
+**Setting the mode.** `nvmlDeviceSetVgpuHeterogeneousMode` succeeds only while
+no instance runs on the GPU, and returns `NVML_ERROR_IN_USE` otherwise. A mode
+other than enabled or disabled returns `NVML_ERROR_INVALID_ARGUMENT`. Like the
+[scheduler](#scheduler), a set is recorded in the
+[runtime override](#runtime-overrides) document, here as
+`virtualization.vgpu.heterogeneous_mode`, and advances the failure injection
+call counter.
+
+The heterogeneous-mode calls return `NVML_ERROR_NOT_SUPPORTED` on a host whose
+[capabilities](#device-vgpu-capabilities) support neither heterogeneous
+profiles nor heterogeneous sizes, which by default is one whose types declare
+no placements. The structs are versioned: a call stamped with another version
+returns `NVML_ERROR_ARGUMENT_VERSION_MISMATCH`. The
+`nvmlGpuInstance*VgpuHeterogeneousMode` calls serve MIG-backed vGPU; they check
+their arguments, then return `NVML_ERROR_NOT_SUPPORTED`.
+
+### Device vGPU capabilities
+
+`nvmlDeviceGetVgpuCapabilities` reports what the host GPU's vGPU manager can
+do. The `capabilities` map sets any of them by name, the NVML constant without
+its `NVML_DEVICE_VGPU_CAP_` prefix, in lower case:
+
+```yaml
+    vgpu:
+      capabilities:
+        read_device_buffer_bw: 2000000   # MB/s
+        mini_quarter_gpu: 1
+```
+
+| Name | Default | Settable |
+|---|---|---|
+| `fractional_multi_vgpu` | `0` | no |
+| `heterogeneous_timeslice_profiles` | `1` when a type declares placements, else `0` | no |
+| `heterogeneous_timeslice_sizes` | `1` when a type declares placements, else `0` | no |
+| `read_device_buffer_bw` | `0` | no |
+| `write_device_buffer_bw` | `0` | no |
+| `device_streaming` | `0` | no |
+| `mini_quarter_gpu` | `0` | yes |
+| `compute_media_engine_gpu` | `0` | yes |
+| `warm_update` | `0` | no |
+| `homogeneous_placements` | `1` when a type declares placements, else `0` | no |
+| `mig_timeslicing_supported` | `0` | no |
+| `mig_timeslicing_enabled` | `0` | yes, when `mig_timeslicing_supported` is `1` |
+| `uvm_stun` | `0` | no |
+
+The two buffer bandwidths are values in MB/s; every other capability is `0` or
+`1`. `nvmlDeviceSetVgpuCapabilities` changes only the settable ones and returns
+`NVML_ERROR_NOT_SUPPORTED` for the rest, recording a change in the runtime
+override document as `virtualization.vgpu.capabilities`. An unknown capability
+returns `NVML_ERROR_INVALID_ARGUMENT`. Only the two heterogeneous flags act:
+they decide which mixes of types [heterogeneous mode](#placements-and-heterogeneous-mode)
+accepts and offers as creatable. The mock reports every other value and does not
+act on it.
+
 ## Guest
 
 ```yaml
@@ -328,14 +455,31 @@ The block is checked when the config loads, and each failure names the field:
   least one type.
 - Every type needs a non-zero `id`, a `name` and a non-zero `framebuffer_mib`,
   with `max_instances` between 1 and 999. No two types share an `id` or a
-  `name`.
+  `name`. When the profile sets `memory.total_bytes`, `max_instances` times
+  `framebuffer_mib` does not exceed it.
+- A type with `placements` needs a non-zero `placement_size`, and the other
+  way round, as does one with `homogeneous_placements`. Placements are in
+  ascending order, homogeneous placements at least `placement_size` apart, and
+  each placement plus `placement_size` is at most `65535`.
 - Every instance names a declared type, and its `count` is not negative.
-- All instances name the same type.
-- The instances' total count does not exceed that type's `max_instances`.
+- Without `heterogeneous_mode`, all instances name the same type, their total
+  count does not exceed that type's `max_instances`, nor the number of its
+  homogeneous placements when it declares placements, and no instance has
+  `placements`.
+- With `heterogeneous_mode`, every instance's type declares placements, each
+  type's instances do not exceed its own `max_instances`, an entry pins no more
+  placements than it has instances, each pinned placement is one of its type's
+  and overlaps no other instance, and every unpinned instance finds a free
+  placement. The capabilities must leave heterogeneous profiles or sizes on,
+  and allow each mix the instances run: types of differing framebuffer sizes
+  need heterogeneous sizes, differing types of one size heterogeneous
+  profiles.
 - When the profile sets `memory.total_bytes`, the instances' total framebuffer
   does not exceed it.
-- `guest` is refused under `host_vgpu`; `types`, `instances` and `scheduler`
-  are refused under `vgpu`.
+- `capabilities` names known capabilities, each flag `0` or `1`, and
+  `mig_timeslicing_enabled` only with `mig_timeslicing_supported`.
+- `guest` is refused under `host_vgpu`; `types`, `instances`, `scheduler`,
+  `heterogeneous_mode` and `capabilities` are refused under `vgpu`.
 - A `scheduler` names known policies, at most three of them in
   `capabilities.policies` and none twice, and its `policy` is one of them.
   Each capability range has a non-zero `min` no greater than its `max`.
@@ -363,12 +507,16 @@ back to its built-in defaults with a warning.
     - MIG-backed vGPU types, and so a host with MIG mode on.
     - Creating or destroying instances at runtime.
     - Shipped vGPU type catalogues: an install declares its types.
-    - Charging the instances' framebuffer against the physical GPU's memory.
-    - Placement and heterogeneous-mode APIs.
+    - Carving the physical GPU's memory: the instances' framebuffer is checked
+      against `memory.total_bytes`, and no memory is set aside for them.
+    - Enforcing placements or capabilities beyond what NVML reports: only the
+      heterogeneous flags decide anything, which types may share the GPU.
     - Enforcing the scheduler: its state is reported, and no work is
       time-sliced.
     - `nvmlGetVgpuVersion` and `nvmlSetVgpuVersion`.
     - vGPU metadata and migration compatibility.
-    - Every `Set*` call except the [scheduler's](#scheduler).
+    - Every `Set*` call except the [scheduler's](#scheduler),
+      [heterogeneous mode's](#placements-and-heterogeneous-mode) and the
+      [device vGPU capabilities'](#device-vgpu-capabilities).
     - `nvmlDeviceGetGridLicensableFeatures` v1–v3.
     - KubeVirt or any other VM manager.

@@ -118,6 +118,10 @@ gpu:
     instances: []
     # -- Host only. vGPU scheduler state and capabilities in profile (snake_case) form; {} reports the driver defaults.
     scheduler: {}
+    # -- Host only. Run instances of different types side by side, each at a placement of its own; the types need placement_size and placements.
+    heterogeneousMode: false
+    # -- Host only. Device vGPU capabilities by lower-case name (e.g. mini_quarter_gpu: 1); an omitted one takes the driver default.
+    capabilities: {}
     guest: {}
 
   # Confidential Computing simulation for the whole node. Non-empty fields

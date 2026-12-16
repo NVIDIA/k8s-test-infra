@@ -118,10 +118,31 @@ func validateVGPUHost(v *VirtualizationConfig, boardMiB uint64) error {
 	if err != nil {
 		return err
 	}
-	if err := validateVGPUInstances(v.VGPU.Instances, types, boardMiB); err != nil {
+	if err := validateVGPUTypesFitBoard(v.VGPU.Types, boardMiB); err != nil {
+		return err
+	}
+	if err := validateVGPUCapabilities(v.VGPU); err != nil {
+		return err
+	}
+	if err := validateVGPUHostInstances(v.VGPU, types, boardMiB); err != nil {
 		return err
 	}
 	return validateVGPUScheduler(v.VGPU.Scheduler)
+}
+
+// validateVGPUHostInstances checks the running instances under the rules of
+// the host's heterogeneous mode, then where they sit.
+func validateVGPUHostInstances(v *VGPUConfig, types map[string]VGPUTypeConfig, boardMiB uint64) error {
+	var err error
+	if v.HeterogeneousMode {
+		err = validateHeterogeneousVGPUInstances(v.Instances, types, boardMiB)
+	} else {
+		err = validateVGPUInstances(v.Instances, types)
+	}
+	if err != nil {
+		return err
+	}
+	return validateVGPUPlacementLayout(v)
 }
 
 // validateVGPUScheduler checks the scheduler against its own capabilities, so
@@ -219,17 +240,37 @@ func validateVGPUTypes(types []VGPUTypeConfig) (map[string]VGPUTypeConfig, error
 		case t.MaxInstances < 1 || t.MaxInstances > maxVgpuInstancesPerGPU:
 			return nil, fmt.Errorf("vgpu.types[%d].max_instances: %d is outside 1..%d", i, t.MaxInstances, maxVgpuInstancesPerGPU)
 		}
+		if err := validateVGPUPlacementType(i, t); err != nil {
+			return nil, err
+		}
 		ids[t.ID] = true
 		byName[t.Name] = t
 	}
 	return byName, nil
 }
 
+// validateVGPUTypesFitBoard refuses a type whose max_instances cannot all fit
+// the board's framebuffer, as no real type is declared. The creatable calls
+// then never offer an instance the board could not hold.
+func validateVGPUTypesFitBoard(types []VGPUTypeConfig, boardMiB uint64) error {
+	if boardMiB == 0 {
+		return nil
+	}
+	for i, t := range types {
+		if hi, fbMiB := bits.Mul64(uint64(t.MaxInstances), t.FramebufferMiB); hi != 0 || fbMiB > boardMiB {
+			return fmt.Errorf("vgpu.types[%d]: max_instances %d of %d MiB exceed the board's %d MiB of framebuffer",
+				i, t.MaxInstances, t.FramebufferMiB, boardMiB)
+		}
+	}
+	return nil
+}
+
 // validateVGPUInstances checks the running instances. Without heterogeneous
 // mode a GPU runs one vGPU type at a time, which is also what makes
-// max_instances a per-GPU bound on the whole layout, and the framebuffer in use
-// the instance count times that type's framebuffer.
-func validateVGPUInstances(instances []VGPUInstanceConfig, types map[string]VGPUTypeConfig, boardMiB uint64) error {
+// max_instances a per-GPU bound on the whole layout; the type's max_instances
+// fit the board (validateVGPUTypesFitBoard), so the instances' framebuffer
+// does too.
+func validateVGPUInstances(instances []VGPUInstanceConfig, types map[string]VGPUTypeConfig) error {
 	var (
 		first    string
 		count    uint64
@@ -255,13 +296,6 @@ func validateVGPUInstances(instances []VGPUInstanceConfig, types map[string]VGPU
 			return fmt.Errorf("vgpu.instances: %d instances of %q exceed its max_instances %d", count, first, declared.MaxInstances)
 		}
 	}
-	if boardMiB == 0 {
-		return nil
-	}
-	hi, fbMiB := bits.Mul64(count, declared.FramebufferMiB)
-	if hi != 0 || fbMiB > boardMiB {
-		return fmt.Errorf("vgpu.instances: %d instances of %d MiB exceed the board's %d MiB of framebuffer", count, declared.FramebufferMiB, boardMiB)
-	}
 	return nil
 }
 
@@ -270,14 +304,19 @@ func validateVGPUGuest(v *VGPUConfig) error {
 	if v == nil {
 		return nil
 	}
-	if len(v.Types) > 0 {
-		return errors.New("vgpu.types: only valid under mode host_vgpu")
-	}
-	if len(v.Instances) > 0 {
-		return errors.New("vgpu.instances: only valid under mode host_vgpu")
-	}
-	if v.Scheduler != nil {
-		return errors.New("vgpu.scheduler: only valid under mode host_vgpu")
+	for _, f := range []struct {
+		name string
+		set  bool
+	}{
+		{"types", len(v.Types) > 0},
+		{"instances", len(v.Instances) > 0},
+		{"scheduler", v.Scheduler != nil},
+		{"heterogeneous_mode", v.HeterogeneousMode},
+		{"capabilities", len(v.Capabilities) > 0},
+	} {
+		if f.set {
+			return fmt.Errorf("vgpu.%s: only valid under mode host_vgpu", f.name)
+		}
 	}
 	g := v.Guest
 	if g == nil {

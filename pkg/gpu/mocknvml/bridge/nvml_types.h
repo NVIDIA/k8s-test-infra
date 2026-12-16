@@ -1383,14 +1383,11 @@ _Static_assert(sizeof(nvmlUnitFanSpeeds_t) == 196,
                "nvmlUnitFanSpeeds_t must stay 196 bytes (24 fans plus count) to match the go-nvml ABI");
 typedef struct nvmlUnitInfo_st                              nvmlUnitInfo_t;
 typedef struct nvmlVgpuCreatablePlacementInfo_st            nvmlVgpuCreatablePlacementInfo_t;
-typedef struct nvmlVgpuHeterogeneousMode_st                 nvmlVgpuHeterogeneousMode_t;
 typedef struct nvmlVgpuInstanceUtilizationSample_st         nvmlVgpuInstanceUtilizationSample_t;
 typedef struct nvmlVgpuInstancesUtilizationInfo_st          nvmlVgpuInstancesUtilizationInfo_t;
 typedef struct nvmlVgpuMetadata_st                          nvmlVgpuMetadata_t;
 typedef struct nvmlVgpuPgpuCompatibility_st                 nvmlVgpuPgpuCompatibility_t;
 typedef struct nvmlVgpuPgpuMetadata_st                      nvmlVgpuPgpuMetadata_t;
-typedef struct nvmlVgpuPlacementId_st                       nvmlVgpuPlacementId_t;
-typedef struct nvmlVgpuPlacementList_st                     nvmlVgpuPlacementList_t;
 typedef struct nvmlVgpuProcessUtilizationSample_st          nvmlVgpuProcessUtilizationSample_t;
 typedef struct nvmlVgpuProcessesUtilizationInfo_st          nvmlVgpuProcessesUtilizationInfo_t;
 typedef struct nvmlVgpuRuntimeState_st                      nvmlVgpuRuntimeState_t;
@@ -1777,6 +1774,34 @@ _Static_assert(sizeof(nvmlVgpuSchedulerLogInfo_v2_t) == 11224,
                "nvmlVgpuSchedulerLogInfo_v2_t must stay 11224 bytes to match the go-nvml ABI");
 _Static_assert(sizeof(nvmlVgpuSchedulerState_v2_t) == 16,
                "nvmlVgpuSchedulerState_v2_t must stay 16 bytes to match the go-nvml ABI");
+
+/* vGPU placements and heterogeneous mode. Each is a versioned struct the
+ * caller stamps with NVML_STRUCT_VERSION; nvmlVgpuPlacementList_t is v2, the
+ * revision that added mode. */
+typedef struct nvmlVgpuHeterogeneousMode_v1_st {
+    unsigned int version;      //!< IN: NVML_STRUCT_VERSION(VgpuHeterogeneousMode, 1)
+    unsigned int mode;         //!< nvmlEnableState_t
+} nvmlVgpuHeterogeneousMode_t;
+
+typedef struct nvmlVgpuPlacementId_v1_st {
+    unsigned int version;      //!< IN: NVML_STRUCT_VERSION(VgpuPlacementId, 1)
+    unsigned int placementId;  //!< OUT
+} nvmlVgpuPlacementId_t;
+
+typedef struct nvmlVgpuPlacementList_v2_st {
+    unsigned int  version;       //!< IN: NVML_STRUCT_VERSION(VgpuPlacementList, 2)
+    unsigned int  placementSize; //!< OUT: slots one instance occupies
+    unsigned int  count;         //!< IN/OUT: capacity of placementIds, then the count
+    unsigned int *placementIds;  //!< IN/OUT
+    unsigned int  mode;          //!< IN: NVML_VGPU_PGPU_HETEROGENEOUS_MODE or _HOMOGENEOUS_MODE
+} nvmlVgpuPlacementList_t;
+
+_Static_assert(sizeof(nvmlVgpuHeterogeneousMode_t) == 8,
+               "nvmlVgpuHeterogeneousMode_t must stay 8 bytes to match the go-nvml ABI");
+_Static_assert(sizeof(nvmlVgpuPlacementId_t) == 8,
+               "nvmlVgpuPlacementId_t must stay 8 bytes to match the go-nvml ABI");
+_Static_assert(sizeof(nvmlVgpuPlacementList_t) == 32,
+               "nvmlVgpuPlacementList_t must stay 32 bytes to match the go-nvml ABI");
 
 /*
  * NVML additions (go-nvml v0.13.3-1, deps-consolidated-20260713). Unlike the

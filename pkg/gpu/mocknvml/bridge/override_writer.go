@@ -193,6 +193,18 @@ func (overrideWriter) SetVgpuSchedulerState(index int, policy string, avgFactor,
 	return mockctl.SetVgpuSchedulerState(engine.ConfigOverridePath(), index, policy, avgFactor, frequencyHz, base)
 }
 
+// SetVgpuHeterogeneousMode records the mode
+// nvmlDeviceSetVgpuHeterogeneousMode applied.
+func (overrideWriter) SetVgpuHeterogeneousMode(index int, enabled bool, base *engine.DeviceConfig) error {
+	return mockctl.SetVgpuHeterogeneousMode(engine.ConfigOverridePath(), index, enabled, base)
+}
+
+// SetVgpuCapability records the capability nvmlDeviceSetVgpuCapabilities
+// applied.
+func (overrideWriter) SetVgpuCapability(index int, name string, value uint32, base *engine.DeviceConfig) error {
+	return mockctl.SetVgpuCapability(engine.ConfigOverridePath(), index, name, value, base)
+}
+
 // SetApplicationsClocksRestriction records the restriction
 // nvmlDeviceSetAPIRestriction applied.
 func (overrideWriter) SetApplicationsClocksRestriction(index int, restricted bool) error {

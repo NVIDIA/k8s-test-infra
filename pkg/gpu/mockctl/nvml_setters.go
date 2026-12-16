@@ -320,6 +320,46 @@ func SetVgpuSchedulerState(path string, index int, policy string, avgFactor, fre
 	})
 }
 
+// SetVgpuHeterogeneousMode persists the vGPU heterogeneous mode
+// nvmlDeviceSetVgpuHeterogeneousMode set. It refuses, under the lock, a GPU
+// that the document has since made a non-host, put in MIG mode or started
+// instances on; the errors are DeviceConfig.VgpuHeterogeneousModeSettable's.
+func SetVgpuHeterogeneousMode(path string, index int, enabled bool, base *engine.DeviceConfig) error {
+	return mutateDevice(path, func(d *Doc) error {
+		dev, err := d.resolveDevice(index, base)
+		if err != nil {
+			return err
+		}
+		if err := dev.VgpuHeterogeneousModeSettable(); err != nil {
+			return err
+		}
+		d.SetFields(Target{Index: index}, map[string]any{
+			"virtualization": map[string]any{"vgpu": map[string]any{"heterogeneous_mode": enabled}},
+		})
+		return nil
+	})
+}
+
+// SetVgpuCapability persists the device vGPU capability
+// nvmlDeviceSetVgpuCapabilities set, by its config name. It refuses, under
+// the lock, a GPU that the document has since made a non-host or no longer
+// lets take the value; the errors are DeviceConfig.VgpuCapabilitySettable's.
+func SetVgpuCapability(path string, index int, name string, value uint32, base *engine.DeviceConfig) error {
+	return mutateDevice(path, func(d *Doc) error {
+		dev, err := d.resolveDevice(index, base)
+		if err != nil {
+			return err
+		}
+		if err := dev.VgpuCapabilitySettable(name, value); err != nil {
+			return err
+		}
+		d.SetFields(Target{Index: index}, map[string]any{
+			"virtualization": map[string]any{"vgpu": map[string]any{"capabilities": map[string]any{name: value}}},
+		})
+		return nil
+	})
+}
+
 // resolveDevice is the config the engine will run device index on, merging
 // the document over base, the device's profile config, the way the engine
 // does. A writer judging its write against the device's state reads it here,

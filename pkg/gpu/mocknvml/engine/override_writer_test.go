@@ -371,6 +371,38 @@ func (w *fileOverrideWriter) SetVgpuSchedulerState(index int, policy string, avg
 	}}}})
 }
 
+// Mirrors mockctl.SetVgpuHeterogeneousMode.
+func (w *fileOverrideWriter) SetVgpuHeterogeneousMode(index int, enabled bool, base *DeviceConfig) error {
+	doc, err := w.load()
+	if err != nil {
+		return err
+	}
+	dev, err := MergeDeviceConfig(base, doc.DeviceConfigOverride(index))
+	if err != nil {
+		return err
+	}
+	if err := dev.VgpuHeterogeneousModeSettable(); err != nil {
+		return err
+	}
+	return w.patch(index, map[string]any{"virtualization": map[string]any{"vgpu": map[string]any{"heterogeneous_mode": enabled}}})
+}
+
+// Mirrors mockctl.SetVgpuCapability.
+func (w *fileOverrideWriter) SetVgpuCapability(index int, name string, value uint32, base *DeviceConfig) error {
+	doc, err := w.load()
+	if err != nil {
+		return err
+	}
+	dev, err := MergeDeviceConfig(base, doc.DeviceConfigOverride(index))
+	if err != nil {
+		return err
+	}
+	if err := dev.VgpuCapabilitySettable(name, value); err != nil {
+		return err
+	}
+	return w.patch(index, map[string]any{"virtualization": map[string]any{"vgpu": map[string]any{"capabilities": map[string]any{name: value}}}})
+}
+
 func (w *fileOverrideWriter) SetApplicationsClocksRestriction(index int, restricted bool) error {
 	state := apiUnrestricted
 	if restricted {

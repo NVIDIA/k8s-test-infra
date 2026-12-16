@@ -162,25 +162,35 @@
             "hostVgpuMode": { "type": "string", "enum": ["sriov", "non_sriov"] },
             "types": {
               "type": "array",
-              "description": "Host only. vGPU types every GPU supports, in profile (snake_case) form: id, name, framebuffer_mib, max_instances, and optional class, max_instances_per_vm, license, num_display_heads, resolution, frame_rate_limit, gpu_instance_profile_id, device_id, subsystem_id.",
+              "description": "Host only. vGPU types every GPU supports, in profile (snake_case) form: id, name, framebuffer_mib, max_instances, and optional class, max_instances_per_vm, license, num_display_heads, resolution, frame_rate_limit, gpu_instance_profile_id, device_id, subsystem_id, and placement_size with placements and homogeneous_placements for heterogeneous mode.",
               "items": { "type": "object" }
             },
             "instances": {
               "type": "array",
-              "description": "Host only. Running instances on every GPU, all of one type.",
+              "description": "Host only. Running instances on every GPU: all of one type, or of several in heterogeneous mode, where placements pins them.",
               "items": {
                 "type": "object",
                 "additionalProperties": false,
                 "required": ["type"],
                 "properties": {
                   "type": { "type": "string" },
-                  "count": { "type": "integer", "minimum": 1 }
+                  "count": { "type": "integer", "minimum": 1 },
+                  "placements": { "type": "array", "items": { "type": "integer", "minimum": 0 } }
                 }
               }
             },
             "scheduler": {
               "type": "object",
               "description": "Host only. vGPU scheduler in profile (snake_case) form: policy, avg_factor, frequency_hz, capabilities {policies, timeslice_ns, frequency_hz, avg_factor} and log. Empty reports the driver defaults."
+            },
+            "heterogeneousMode": {
+              "type": "boolean",
+              "description": "Host only. Run instances of different types side by side in vGPU heterogeneous mode; their types need placement_size and placements."
+            },
+            "capabilities": {
+              "type": "object",
+              "additionalProperties": { "type": "integer", "minimum": 0 },
+              "description": "Host only. Device vGPU capabilities by lower-case name without the NVML_DEVICE_VGPU_CAP_ prefix, e.g. mini_quarter_gpu. An omitted one takes the driver default."
             },
             "guest": {
               "type": "object",

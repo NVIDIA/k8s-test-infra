@@ -129,3 +129,84 @@ func gpuInstanceVgpuSchedulerForTest(gpuInstance unsafe.Pointer, stamped bool) m
 		"nvmlGpuInstanceSetVgpuSchedulerState_v2": nvml.Return(nvmlGpuInstanceSetVgpuSchedulerState_v2(gi, &setV2)),
 	}
 }
+
+func vgpuPlacementLayoutsForTest() map[string]uintptr {
+	return map[string]uintptr{
+		"nvmlVgpuHeterogeneousMode_t":          unsafe.Sizeof(C.nvmlVgpuHeterogeneousMode_t{}),
+		"nvmlVgpuPlacementId_t":                unsafe.Sizeof(C.nvmlVgpuPlacementId_t{}),
+		"nvmlVgpuPlacementList_t":              unsafe.Sizeof(C.nvmlVgpuPlacementList_t{}),
+		"nvmlVgpuPlacementList_t.placementIds": unsafe.Offsetof(C.nvmlVgpuPlacementList_t{}.placementIds),
+		"nvmlVgpuPlacementList_t.mode":         unsafe.Offsetof(C.nvmlVgpuPlacementList_t{}.mode),
+	}
+}
+
+// vgpuPlacementsForTest calls a placement query into a list stamped with
+// version, its buffer holding capacity IDs. It returns the list's
+// placementSize and count and the IDs written.
+func vgpuPlacementsForTest(handle unsafe.Pointer, typeID uint32, creatable bool, mode, version, capacity uint32) (uint32, uint32, []uint32, nvml.Return) {
+	ids := make([]C.uint, max(capacity, 1))
+	list := C.nvmlVgpuPlacementList_t{
+		version:      C.uint(version),
+		count:        C.uint(capacity),
+		placementIds: &ids[0],
+		mode:         C.uint(mode),
+	}
+	query := nvmlDeviceGetVgpuTypeSupportedPlacements
+	if creatable {
+		query = nvmlDeviceGetVgpuTypeCreatablePlacements
+	}
+	ret := query(deviceForTest(handle), C.nvmlVgpuTypeId_t(typeID), &list)
+	n := min(uint32(list.count), capacity)
+	out := make([]uint32, 0, n)
+	for i := range n {
+		out = append(out, uint32(ids[i]))
+	}
+	return uint32(list.placementSize), uint32(list.count), out, nvml.Return(ret)
+}
+
+// vgpuHeterogeneousModeForTest gets the device's heterogeneous mode through a
+// struct stamped with version.
+func vgpuHeterogeneousModeForTest(handle unsafe.Pointer, version uint32) (uint32, nvml.Return) {
+	mode := C.nvmlVgpuHeterogeneousMode_t{version: C.uint(version)}
+	ret := nvmlDeviceGetVgpuHeterogeneousMode(deviceForTest(handle), &mode)
+	return uint32(mode.mode), nvml.Return(ret)
+}
+
+func vgpuSetHeterogeneousModeForTest(handle unsafe.Pointer, version, mode uint32) nvml.Return {
+	m := C.nvmlVgpuHeterogeneousMode_t{version: C.uint(version), mode: C.uint(mode)}
+	return nvml.Return(nvmlDeviceSetVgpuHeterogeneousMode(deviceForTest(handle), &m))
+}
+
+// gpuInstanceVgpuHeterogeneousModeForTest calls both GPU-instance
+// heterogeneous mode exports with a struct stamped with version.
+func gpuInstanceVgpuHeterogeneousModeForTest(gpuInstance unsafe.Pointer, version uint32) map[string]nvml.Return {
+	gi := C.nvmlGpuInstance_t(gpuInstance)
+	get := C.nvmlVgpuHeterogeneousMode_t{version: C.uint(version)}
+	set := C.nvmlVgpuHeterogeneousMode_t{version: C.uint(version), mode: C.uint(nvml.FEATURE_ENABLED)}
+	return map[string]nvml.Return{
+		"nvmlGpuInstanceGetVgpuHeterogeneousMode": nvml.Return(nvmlGpuInstanceGetVgpuHeterogeneousMode(gi, &get)),
+		"nvmlGpuInstanceSetVgpuHeterogeneousMode": nvml.Return(nvmlGpuInstanceSetVgpuHeterogeneousMode(gi, &set)),
+	}
+}
+
+func vgpuPlacementIDForTest(instance, version uint32) (uint32, nvml.Return) {
+	p := C.nvmlVgpuPlacementId_t{version: C.uint(version)}
+	ret := nvmlVgpuInstanceGetPlacementId(C.nvmlVgpuInstance_t(instance), &p)
+	return uint32(p.placementId), nvml.Return(ret)
+}
+
+func vgpuCapabilityForTest(handle unsafe.Pointer, capability uint32) (uint32, nvml.Return) {
+	var value C.uint
+	ret := nvmlDeviceGetVgpuCapabilities(deviceForTest(handle), C.nvmlDeviceVgpuCapability_t(capability), &value)
+	return uint32(value), nvml.Return(ret)
+}
+
+func vgpuSetCapabilityForTest(handle unsafe.Pointer, capability uint32, state nvml.EnableState) nvml.Return {
+	return nvml.Return(nvmlDeviceSetVgpuCapabilities(deviceForTest(handle),
+		C.nvmlDeviceVgpuCapability_t(capability), C.nvmlEnableState_t(state)))
+}
+
+// Struct version tags the placement exports expect, for tests.
+func placementListVersionForTest() uint32     { return placementListVersion() }
+func heterogeneousModeVersionForTest() uint32 { return heterogeneousModeVersion() }
+func placementIDVersionForTest() uint32       { return placementIDVersion() }
