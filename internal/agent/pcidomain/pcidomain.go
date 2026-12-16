@@ -168,12 +168,12 @@ func (c *chooser) running() Map {
 }
 
 // keep renders d as to, as the running node does, and reports a host that
-// now uses to.
+// now uses to, unless d is off the bus and renders as declared.
 func (c *chooser) keep(d, to uint16) {
 	if to != d {
 		c.m[d] = to
 	}
-	if len(c.in.Host[to]) > 0 {
+	if len(c.in.Host[to]) > 0 && (to != d || !c.in.OffBus[d]) {
 		c.clash(fmt.Sprintf("%04x", to), "the host now uses PCI domain %04x, which the node renders for declared domain %04x (%s); "+
 			"the node keeps its addresses until it restarts", to, d, summary(c.in.Host[to]))
 	}

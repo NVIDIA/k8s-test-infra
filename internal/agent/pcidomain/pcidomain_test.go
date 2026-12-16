@@ -378,6 +378,14 @@ func TestOffBusDomainStays(t *testing.T) {
 	})
 	require.Equal(t, Map{8: 1}, m)
 	require.Empty(t, st.Problems)
+
+	// A running node keeps it as declared, with no clash.
+	m, st = Choose(Input{
+		Declared: Declared(s), OffBus: OffBus(s), Fits: Fits(s), Running: Map{0: 0, 8: 1},
+		Host: Host{0: {{Address: "0000:00:00.0"}}, 8: {{Address: "0008:00:00.0"}}},
+	})
+	require.Equal(t, Map{8: 1}, m)
+	require.Empty(t, st.Problems)
 }
 
 // An NVLink address that shares its domain with a function on the bus moves
