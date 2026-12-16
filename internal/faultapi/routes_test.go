@@ -6,6 +6,7 @@ package faultapi
 import (
 	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -178,6 +179,73 @@ func TestUnknownTargetIs404JSON(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 	require.Equal(t, `cannot resolve --gpu "vm:a/1" (not 'all', an index, or a known UUID)`, errorOf(t, rec))
 	require.NoFileExists(t, cfg.OverridesPath)
+}
+
+// stagedServing is staged with the profile's system.num_devices set to n, as
+// the agent stages it when GPU_COUNT serves fewer GPUs than the profile lists:
+// the devices past n stay in the list.
+func stagedServing(t *testing.T, profile string, n int) Config {
+	t.Helper()
+	cfg := staged(t, profile)
+	data, err := os.ReadFile(cfg.ConfigPath)
+	require.NoError(t, err)
+	trimmed := strings.Replace(string(data), "\nsystem:\n", fmt.Sprintf("\nsystem:\n  num_devices: %d\n", n), 1)
+	require.NotEqual(t, string(data), trimmed, "%s.yaml has no system block", profile)
+	require.NoError(t, os.WriteFile(cfg.ConfigPath, []byte(trimmed), 0o600))
+	return cfg
+}
+
+// A GPU past the served count is not there, though the staged profile still
+// lists its UUID, serial and bus ID. A change that names it, by any kind of
+// target, answers 404 and writes nothing, so no fault waits in the overrides
+// for the count to grow. GPU 6 of h100.yaml is past a count of 4.
+func TestChangePastTheServedCountIs404(t *testing.T) {
+	t.Parallel()
+
+	for _, target := range []string{
+		"6", "GPU-01000100-0000-0000-0000-000000000006", "serial:1562821083906", "bdf:0000:CA:00.0",
+	} {
+		t.Run(target, func(t *testing.T) {
+			t.Parallel()
+			cfg := stagedServing(t, "h100", 4)
+
+			rec := do(routes(t, cfg), http.MethodPost, "/v1/gpus/"+target+"/fail", `{"mode":"lost"}`)
+
+			require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+			errorOf(t, rec)
+			require.NoFileExists(t, cfg.OverridesPath)
+		})
+	}
+}
+
+// The API's own guard behind ResolveTarget: a target that names no GPU the
+// agent serves is unknown, so a change is refused rather than answered 200
+// with no GPUs. all names every served GPU, and an index one.
+func TestTargetGPUsRefusesAnUnservedGPU(t *testing.T) {
+	t.Parallel()
+	cfg, err := mockctl.LoadConfig(stagedServing(t, "h100", 4).ConfigPath)
+	require.NoError(t, err)
+
+	_, err = targetGPUs(cfg, mockctl.Target{Index: 6})
+	require.ErrorIs(t, err, mockctl.ErrUnknownTarget)
+	require.EqualError(t, err, "unknown GPU 6: not served")
+
+	gpus, err := targetGPUs(cfg, mockctl.Target{Index: 3})
+	require.NoError(t, err)
+	require.Equal(t, []int{3}, indices(gpus))
+
+	gpus, err = targetGPUs(cfg, mockctl.Target{All: true})
+	require.NoError(t, err)
+	require.Equal(t, []int{0, 1, 2, 3}, indices(gpus))
+}
+
+// indices lists the index of each GPU.
+func indices(gpus []mockctl.GPU) []int {
+	out := make([]int, len(gpus))
+	for i, gpu := range gpus {
+		out[i] = gpu.Index
+	}
+	return out
 }
 
 // Until the agent stages the profile there are no GPUs to list.
