@@ -1126,7 +1126,7 @@ func TestProcessNextLogsReconciliationFailureToGlobalLogger(t *testing.T) {
 func TestProcessNextLogsRoutineCacheRetriesAtDebug(t *testing.T) {
 	// Replacing the process-wide logger precludes parallel execution.
 	for _, routine := range []error{
-		sgpuinventory.ErrRackCacheStale, sgpuinventory.ErrAllocationInputChanged,
+		sgpuinventory.ErrRackCacheStale, sgpuinventory.ErrRackSpecChanged, sgpuinventory.ErrAllocationInputChanged,
 		sgpustatus.ErrManifestBehind, sgpuprojection.ErrNodeCacheStale,
 	} {
 		core, logs := observer.New(zap.DebugLevel)

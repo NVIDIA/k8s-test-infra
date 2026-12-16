@@ -67,6 +67,11 @@ type Mutations interface {
 // an owned live rack missing from the informer cache.
 var ErrRackCacheStale = errors.New("owned rack is missing from the informer cache")
 
+// ErrRackSpecChanged requests a rate-limited retry when a rack's stored spec
+// differs from the cached spec that reconciliation computed its update from,
+// such as before the informer observes the previous reconcile's write.
+var ErrRackSpecChanged = errors.New("stored rack spec differs from the informer cache")
+
 // ProfileIssue identifies an unresolved or invalid group profile.
 type ProfileIssue struct {
 	RackGroup   string
@@ -1061,7 +1066,7 @@ func (r *Reconciler) mutateRack(
 				return apierrors.NewConflict(mokkav1alpha1.Resource("sgpuracks"), base.Name, errors.New("rack UID changed"))
 			}
 			if !equality.Semantic.DeepEqual(latest.Spec, base.Spec) {
-				return apierrors.NewConflict(mokkav1alpha1.Resource("sgpuracks"), base.Name, errors.New("rack spec changed concurrently"))
+				return ErrRackSpecChanged
 			}
 		}
 		first = false

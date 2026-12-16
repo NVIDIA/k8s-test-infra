@@ -853,6 +853,7 @@ func processNext[T comparable](
 // its rate-limited retry is routine rather than a failure.
 func routineRequeue(err error) bool {
 	return errors.Is(err, sgpuinventory.ErrRackCacheStale) ||
+		errors.Is(err, sgpuinventory.ErrRackSpecChanged) ||
 		errors.Is(err, sgpuinventory.ErrAllocationInputChanged) ||
 		errors.Is(err, sgpustatus.ErrManifestBehind) ||
 		errors.Is(err, sgpuprojection.ErrNodeCacheStale)
