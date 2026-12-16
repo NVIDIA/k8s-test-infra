@@ -1,8 +1,9 @@
 # node-agent
 
-The process the nvml-mock DaemonSet runs. A single `start` command compiles a
-GPU profile into on-host state, keeps the node converged as that profile
-changes, and serves the two probes the kubelet reads.
+The process the nvml-mock DaemonSet runs. Its `start` command compiles a GPU
+profile into on-host state, keeps the node converged as that profile changes,
+and serves the two probes the kubelet reads. On a host without Kubernetes,
+[`purge`](#purge) removes what a standalone install left.
 
 [Node Daemon](../components/node-daemon.md) covers what it does on the node —
 the simulators it drives, the reconcile waves and teardown. This page is the
@@ -10,8 +11,9 @@ command line.
 
 ## Flags
 
-All flags belong to the `start` subcommand. Each also reads one environment
-variable; the flag wins when both are set.
+The flags in this table belong to the `start` subcommand; [`purge`](#purge)
+has its own. Each also reads one environment variable; the flag wins when both
+are set.
 
 | Flag | Environment variable | Default | Description |
 |------|----------------------|---------|-------------|
@@ -140,6 +142,45 @@ simulators through `MOCK_IB`, `MOCK_IB_PING_FABRIC`, `MOCK_IB_PING_PORT` and
 `MOCK_FABRICMANAGER_INIT_DELAY`, which reach the same fields.
 
 The binary is installed in the nvml-mock image at `/usr/local/bin/node-agent`.
+
+## purge
+
+Removes what a standalone install, an agent run with `--mode=standalone`,
+leaves on its host. It is the uninstall step: stop the agent, then run it as
+root.
+
+```bash
+node-agent purge [--host-root=/] [--api-socket=/run/mokka/api.sock] [--force]
+```
+
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| `--host-root` | `MOKKA_AGENT_HOST_ROOT` | `/` | Where the host filesystem is mounted in this process's namespace. Must be absolute: any other value, empty included, fails with `refusing to purge: --host-root must be an absolute path` |
+| `--api-socket` | none | `/run/mokka/api.sock` | Unix socket a running agent serves the fault API on. Not rooted at `--host-root` |
+| `--force` | none | `false` | Purge even while VM attachments exist |
+
+Below `--host-root`, purge removes:
+
+- `var/lib/nvml-mock`, the staging area: the staged driver tree with its
+  runtime overrides, and `standalone/boot` and `kernellog/announced.json`,
+  which standalone mode keeps across agent restarts.
+- `run/mokka`, the fault API's directory.
+- `run/nvidia/driver`, once it has unmounted the agent's own bind mount of the
+  driver tree there, and then `run/nvidia` if that left it empty.
+
+It prints `removed <path>` for each of the first three that existed, so a
+second run prints nothing. `/run/cdi` stays: the agent removes its CDI specs
+when it stops.
+
+Purge changes nothing, prints `node-agent: <error>` on stderr and exits `1`
+when:
+
+- An agent answers on `--api-socket`: `mokka-agent is running (fault API answers on <path>); stop it first`. A socket that is missing, or that refuses the connection as the one a crashed agent leaves does, means no agent runs. Any other failure to connect, such as `permission denied` for a user who may not use a root agent's socket, fails with `cannot tell whether mokka-agent is running: <error>`.
+- A VM attachment exists, a `var/lib/nvml-mock/vms/<vm>/attachment.yaml`, and `--force` is not set: `VM attachments exist: <vm>, <vm>; detach them or pass --force`, with the VMs sorted.
+- `<host-root>/proc/self/mountinfo` lists a mount point at or under a path purge removes, so removal would cross into another filesystem: `refusing to purge across mounts: <mount point>, <mount point>; unmount them first`, in the mount table's order. A foreign mount on `run/nvidia/driver` counts: purge unmounts only the agent's own.
+
+Purge tells that the agent runs only from `--api-socket`: an agent started
+with another socket, or with none, passes the first check.
 
 ## See also
 
