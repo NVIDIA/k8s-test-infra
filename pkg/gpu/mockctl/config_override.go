@@ -591,10 +591,10 @@ func targetErrorf(kind error, format string, args ...any) error {
 }
 
 // ResolveTarget interprets a --gpu spec: "all", a device index, a UUID,
-// "serial:<serial>" or "bdf:<bus id>". A numeric index is bounds-checked
-// against cfg.NumDevices when available, so a typo like `--gpu 8` on an 8-GPU
-// node fails loudly instead of silently writing overrides to a bucket no
-// device ever reads.
+// "serial:<serial>" or "bdf:<bus id>". Every kind is bounded by cfg.NumDevices,
+// the GPUs served, when available, so a typo like `--gpu 8` on an 8-GPU node,
+// or the UUID of a GPU the profile lists past the served count, fails loudly
+// instead of silently writing overrides to a bucket no device ever reads.
 //
 // A target that names no GPU matches ErrUnknownTarget, and a serial that
 // several GPUs share matches ErrAmbiguousTarget. A malformed serial or bus ID
@@ -619,9 +619,16 @@ func ResolveTarget(spec string, cfg *engine.Config) (Target, error) {
 	}
 	if cfg != nil && cfg.YAMLConfig != nil {
 		for _, dev := range cfg.YAMLConfig.Devices {
-			if dev.UUID == spec {
-				return Target{Index: dev.Index}, nil
+			if dev.UUID != spec {
+				continue
 			}
+			// The profile lists the GPU, but the engine serves only the
+			// first NumDevices.
+			if cfg.NumDevices > 0 && (dev.Index < 0 || dev.Index >= cfg.NumDevices) {
+				return Target{}, targetErrorf(ErrUnknownTarget,
+					"UUID %q names GPU %d, out of range [0,%d)", spec, dev.Index, cfg.NumDevices)
+			}
+			return Target{Index: dev.Index}, nil
 		}
 	}
 	return Target{}, targetErrorf(ErrUnknownTarget, "cannot resolve --gpu %q (not 'all', an index, or a known UUID)", spec)
