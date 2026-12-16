@@ -52,6 +52,7 @@ make e2e-nri              # node-wide NRI injection
 make e2e-nfd              # NFD label provenance
 make e2e-network-operator # the Network Operator places its SR-IOV device plugin on NIC nodes (gb300; E2E_PROFILES=vrnvl72)
 make e2e-gpu-nic          # one DRA claim takes a GPU and a NIC on its NUMA node through dranet (tilt ci -- --dra; gb300; E2E_PROFILES=vrnvl72)
+make e2e-host-nics        # a node's own NICs, faked in a Kind worker's /sys, fill gb300's NIC slots (tilt ci -- --dra; gb300; throwaway cluster)
 make e2e-mig              # MIG partitions through the device plugin
 make e2e-vgpu             # vGPU host and guest
 make e2e-cc               # Confidential Computing (pins h100)

@@ -62,3 +62,9 @@ var NUMANFDValues []byte
 //
 //go:embed dranet-values.yaml
 var DranetValues []byte
+
+// FakeHostNICsScript lays a generated sysfs tree of ConnectX NICs over a Kind
+// node's /sys, for the host-nics scenario.
+//
+//go:embed fake-host-nics.sh
+var FakeHostNICsScript []byte
