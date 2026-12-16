@@ -83,6 +83,17 @@ func TestModeKeepsEnv(t *testing.T) {
 	require.Equal(t, "/x", cmd.String("host-root"))
 }
 
+// A blank MOKKA_AGENT_API_SOCKET= in the unit's EnvironmentFile turns the
+// fault API's socket off, as --api-socket="" does: the empty value counts as
+// set, so the mode keeps it. Not parallel: it sets the environment.
+func TestModeKeepsEmptyAPISocketEnv(t *testing.T) {
+	t.Setenv("MOKKA_AGENT_API_SOCKET", "")
+
+	cmd, _ := startMode(t, "--mode=standalone")
+
+	require.Empty(t, cmd.String("api-socket"))
+}
+
 // Node mode, the default, keeps every current default and every gate, and
 // opens no fault API listener in the pod.
 func TestModeNodeUnchanged(t *testing.T) {
