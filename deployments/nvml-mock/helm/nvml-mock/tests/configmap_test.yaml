@@ -911,6 +911,43 @@ tests:
           path: data["config.yaml"]
           pattern: "(?m)^ +scheduler:\\n +frequency_hz: 960\\n +policy: equal_share"
 
+  - it: should pass a heterogeneous vGPU host's placements and capabilities through
+    set:
+      gpu:
+        profile: a100
+        vgpu:
+          mode: host
+          heterogeneousMode: true
+          capabilities:
+            mini_quarter_gpu: 1
+          types:
+            - id: 474
+              name: "NVIDIA A100-4C"
+              framebuffer_mib: 4096
+              max_instances: 8
+              placement_size: 1
+              placements: [0, 1, 2, 3, 4, 5, 6, 7]
+              homogeneous_placements: [0, 1, 2, 3, 4, 5, 6, 7]
+          instances:
+            - type: "NVIDIA A100-4C"
+              placements: [3]
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: "heterogeneous_mode: true"
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: "(?m)^ +capabilities:\\n +mini_quarter_gpu: 1"
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: "placement_size: 1"
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: "(?m)^ +homogeneous_placements:\\n +- 0"
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: "- placements:\\n +- 3\\n +type: NVIDIA A100-4C"
+
   - it: should leave the scheduler out of a vGPU host that declares none
     set:
       gpu:
@@ -926,6 +963,9 @@ tests:
       - notMatchRegex:
           path: data["config.yaml"]
           pattern: "scheduler:"
+      - notMatchRegex:
+          path: data["config.yaml"]
+          pattern: "heterogeneous_mode|capabilities:"
 
   - it: should make every GPU a vGPU guest with the declared host driver
     set:

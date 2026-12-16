@@ -45,6 +45,21 @@ const vgpuHostValues = `gpu:
         count: 2
 `
 
+// vgpuHeterogeneousValues runs a 10C instance pinned at placement 4 in
+// heterogeneous mode, so a 4C instance can still join it.
+const vgpuHeterogeneousValues = `gpu:
+  vgpu:
+    mode: host
+    hostVgpuMode: sriov
+    heterogeneousMode: true
+    types:
+      - {id: 474, name: "NVIDIA A100-4C", framebuffer_mib: 4096, max_instances: 8, placement_size: 1, placements: [0, 1, 2, 3, 4, 5, 6, 7]}
+      - {id: 476, name: "NVIDIA A100-10C", framebuffer_mib: 10240, max_instances: 4, placement_size: 2, placements: [0, 2, 4, 6]}
+    instances:
+      - type: "NVIDIA A100-10C"
+        placements: [4]
+`
+
 const vgpuGuestValues = `gpu:
   vgpu:
     mode: guest
@@ -108,6 +123,24 @@ var _ = Describe("nvml-mock vGPU", Label("vgpu"), Ordered, func() {
 			verbose := nvidiaSMIOnNode(ctx, h, node, "vgpu", "-s", "-v", "-i", "0")
 			Expect(verbose).To(MatchRegexp(`vGPU Type ID\s+:\s+0x1da`))
 			Expect(verbose).To(MatchRegexp(`Max Instances\s+:\s+10`))
+		})
+	})
+
+	Context("heterogeneous host", Label("vgpu-host", "vgpu-heterogeneous"), Ordered, func() {
+		BeforeAll(func(ctx SpecContext) {
+			installNvmlMock(ctx, h, p, vgpuHeterogeneousValues)
+		})
+
+		It("reports the instance's placement under nvidia-smi vgpu -q", func(ctx SpecContext) {
+			out := nvidiaSMIOnNode(ctx, h, node, "vgpu", "-q", "-i", "0")
+			Expect(out).To(MatchRegexp(`vGPU Name\s+:\s+NVIDIA A100-10C`))
+			Expect(out).To(MatchRegexp(`Placement ID\s+:\s+4\b`), "the instance sits where the values pin it:\n%s", out)
+		})
+
+		It("lists another type beside the running one under nvidia-smi vgpu -c", func(ctx SpecContext) {
+			out := nvidiaSMIOnNode(ctx, h, node, "vgpu", "-c", "-i", "0")
+			Expect(out).To(ContainSubstring("NVIDIA A100-4C"), "heterogeneous mode lets a 4C instance join the 10C one:\n%s", out)
+			Expect(out).To(ContainSubstring("NVIDIA A100-10C"))
 		})
 	})
 

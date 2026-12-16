@@ -136,11 +136,16 @@ func (d *ConfigurableDevice) declaresVgpuHost(v *VirtualizationConfig) bool {
 	if v == nil {
 		return false
 	}
-	var boardMiB uint64
+	return validateVGPUHost(v, d.vgpuBoardMiB()) == nil
+}
+
+// vgpuBoardMiB is the framebuffer vGPU instances share, or 0 when the
+// profile sets no memory total and so leaves it unbounded.
+func (d *ConfigurableDevice) vgpuBoardMiB() uint64 {
 	if m := d.cfg().Memory; m != nil {
-		boardMiB = m.TotalBytes >> 20
+		return m.TotalBytes >> 20
 	}
-	return validateVGPUHost(v, boardMiB) == nil
+	return 0
 }
 
 // GetAPIRestriction reports whether only root may call a restrictable API.

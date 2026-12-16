@@ -406,6 +406,12 @@ install that waits for it would time out with no reason given.
 {{- with .Values.gpu.vgpu.scheduler -}}
 {{- $_ := set $vgpu "scheduler" . -}}
 {{- end -}}
+{{- if .Values.gpu.vgpu.heterogeneousMode -}}
+{{- $_ := set $vgpu "heterogeneous_mode" true -}}
+{{- end -}}
+{{- with .Values.gpu.vgpu.capabilities -}}
+{{- $_ := set $vgpu "capabilities" . -}}
+{{- end -}}
 {{- else -}}
 {{- $_ := set $virt "mode" "vgpu" -}}
 {{- /*

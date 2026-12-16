@@ -1034,6 +1034,13 @@ type VGPUConfig struct {
 	// Scheduler overrides the time-sliced vGPU scheduler a host reports. An
 	// omitted block, or an omitted field, takes the driver default.
 	Scheduler *VGPUSchedulerConfig `json:"scheduler,omitempty"`
+	// HeterogeneousMode lets a host run instances of different types at
+	// once, each at a placement of its own.
+	HeterogeneousMode bool `json:"heterogeneous_mode,omitempty"`
+	// Capabilities are the values nvmlDeviceGetVgpuCapabilities reports,
+	// keyed by the capability's name without its NVML_DEVICE_VGPU_CAP_
+	// prefix, in lower case. An omitted one takes the driver's.
+	Capabilities map[string]uint32 `json:"capabilities,omitempty"`
 }
 
 // VGPUSchedulerConfig is the vGPU scheduler of a host GPU: how its running
@@ -1096,6 +1103,16 @@ type VGPUTypeConfig struct {
 	// guest, encoded as in PCIConfig. Zero takes the board's.
 	DeviceID    uint32 `json:"device_id,omitzero"`
 	SubsystemID uint32 `json:"subsystem_id,omitzero"`
+	// PlacementSize is how many of the GPU's placement slots one instance
+	// occupies, and Placements the slots an instance may start at. A type
+	// without placements has none to report and cannot run in heterogeneous
+	// mode.
+	PlacementSize uint32   `json:"placement_size,omitzero"`
+	Placements    []uint32 `json:"placements,omitempty"`
+	// HomogeneousPlacements are where instances start on a GPU running only
+	// this type, which can pack more of them than Placements allows side by
+	// side. Omitted, they are the densest packing of Placements.
+	HomogeneousPlacements []uint32 `json:"homogeneous_placements,omitempty"`
 }
 
 // VGPUResolution is a vGPU type's maximum display resolution.
@@ -1109,6 +1126,10 @@ type VGPUResolution struct {
 type VGPUInstanceConfig struct {
 	Type  string `json:"type"`
 	Count int    `json:"count,omitempty"`
+	// Placements pins the entry's instances, in order, to these placements
+	// of their type. Heterogeneous mode only; an instance without one takes
+	// the first placement still free.
+	Placements []uint32 `json:"placements,omitempty"`
 }
 
 // VGPUGuestConfig is what a VM learns about its host from the vGPU: the host

@@ -165,12 +165,12 @@ func TestValidateVGPU_RejectsInconsistentBlocks(t *testing.T) {
 			v.VGPU.Instances = []VGPUInstanceConfig{{Type: "NVIDIA A100-4C"}, {Type: "NVIDIA A100-4C"}}
 		}, `device_defaults.virtualization.vgpu.instances: 2 instances of "NVIDIA A100-4C" exceed its max_instances 1`},
 		"framebuffer that overflows": {vgpuHostYAML, func(v *VirtualizationConfig) { v.VGPU.Types[0].FramebufferMiB = 1 << 63 },
-			"device_defaults.virtualization.vgpu.instances: 2 instances of 9223372036854775808 MiB exceed the board's 40960 MiB of framebuffer"},
+			"device_defaults.virtualization.vgpu.types[0]: max_instances 10 of 9223372036854775808 MiB exceed the board's 40960 MiB of framebuffer"},
 		"mixed types": {vgpuHostYAML, func(v *VirtualizationConfig) {
 			v.VGPU.Instances = append(v.VGPU.Instances, VGPUInstanceConfig{Type: "NVIDIA A100-5C"})
 		}, `device_defaults.virtualization.vgpu.instances[1].type: "NVIDIA A100-5C" differs from "NVIDIA A100-4C"; a GPU runs one vGPU type at a time`},
 		"framebuffer over board memory": {vgpuHostYAML, func(v *VirtualizationConfig) { v.VGPU.Types[0].FramebufferMiB = 40960 },
-			"device_defaults.virtualization.vgpu.instances: 2 instances of 40960 MiB exceed the board's 40960 MiB of framebuffer"},
+			"device_defaults.virtualization.vgpu.types[0]: max_instances 10 of 40960 MiB exceed the board's 40960 MiB of framebuffer"},
 		"guest block on a host": {vgpuHostYAML, func(v *VirtualizationConfig) {
 			v.VGPU.Guest = &VGPUGuestConfig{HostDriverVersion: "550", HostDriverBranch: "r550"}
 		}, "device_defaults.virtualization.vgpu.guest: only valid under mode vgpu"},
@@ -287,4 +287,162 @@ func TestVirtualizationConfig_Guest(t *testing.T) {
 
 	var none *VirtualizationConfig
 	require.Nil(t, none.Guest())
+}
+
+const vgpuHeterogeneousHostYAML = `
+version: "1.0"
+system:
+  driver_version: "550.163.01"
+  num_devices: 1
+device_defaults:
+  memory:
+    total_bytes: 42949672960
+  virtualization:
+    mode: host_vgpu
+    host_vgpu_mode: sriov
+    vgpu:
+      heterogeneous_mode: true
+      types:
+        - id: 474
+          name: "NVIDIA A100-4C"
+          framebuffer_mib: 4096
+          max_instances: 8
+          placement_size: 1
+          placements: [0, 1, 2, 3, 4, 5, 6, 7]
+        - id: 476
+          name: "NVIDIA A100-10C"
+          framebuffer_mib: 10240
+          max_instances: 4
+          placement_size: 2
+          placements: [0, 2, 4, 6]
+        - id: 475
+          name: "NVIDIA A100-5C"
+          framebuffer_mib: 5120
+          max_instances: 8
+      instances:
+        - type: "NVIDIA A100-4C"
+          count: 2
+        - type: "NVIDIA A100-10C"
+          placements: [4]
+`
+
+func TestValidateVGPU_AcceptsHeterogeneousHost(t *testing.T) {
+	t.Parallel()
+	require.NoError(t, validateYAMLConfig(decodeVGPUConfig(t, vgpuHeterogeneousHostYAML, nil)))
+	require.NoError(t, validateYAMLConfig(decodeVGPUConfig(t, vgpuHeterogeneousHostYAML, func(v *VirtualizationConfig) {
+		v.VGPU.Capabilities = map[string]uint32{"read_device_buffer_bw": 4000, "mini_quarter_gpu": 1}
+	})))
+	require.NoError(t, validateYAMLConfig(decodeVGPUConfig(t, vgpuHeterogeneousHostYAML, func(v *VirtualizationConfig) {
+		v.VGPU.Capabilities = map[string]uint32{"heterogeneous_timeslice_profiles": 0}
+	})), "heterogeneous sizes alone allow types of differing sizes")
+}
+
+// Equal-size mode can pack more instances than the mixed-size placements fit
+// side by side, as an A10-8C does: three on a GPU running only that type, two
+// beside other types.
+func TestValidateVGPU_AcceptsDeclaredHomogeneousPlacements(t *testing.T) {
+	t.Parallel()
+	require.NoError(t, validateYAMLConfig(decodeVGPUConfig(t, vgpuHeterogeneousHostYAML, func(v *VirtualizationConfig) {
+		v.VGPU.HeterogeneousMode = false
+		v.VGPU.Types[1].MaxInstances = 3
+		v.VGPU.Types[1].PlacementSize = 4
+		v.VGPU.Types[1].Placements = []uint32{0, 4}
+		v.VGPU.Types[1].HomogeneousPlacements = []uint32{0, 4, 8}
+		v.VGPU.Instances = []VGPUInstanceConfig{{Type: "NVIDIA A100-10C", Count: 3}}
+	})))
+}
+
+func TestValidateVGPU_RejectsBadPlacements(t *testing.T) {
+	t.Parallel()
+	const prefix = "device_defaults.virtualization."
+	for name, tc := range map[string]struct {
+		mutate func(v *VirtualizationConfig)
+		want   string
+	}{
+		"placements without a size": {func(v *VirtualizationConfig) { v.VGPU.Types[0].PlacementSize = 0 },
+			"vgpu.types[0].placement_size is required with placements"},
+		"a size without placements": {func(v *VirtualizationConfig) { v.VGPU.Types[0].Placements = nil },
+			"vgpu.types[0].placements: placement_size 1 needs at least one placement"},
+		"unordered placements": {func(v *VirtualizationConfig) { v.VGPU.Types[1].Placements = []uint32{0, 4, 2} },
+			"vgpu.types[1].placements[2]: 2 does not follow 4; list placements in ascending order"},
+		"placement past the last slot": {func(v *VirtualizationConfig) { v.VGPU.Types[1].Placements = []uint32{65534} },
+			"vgpu.types[1].placements[0]: 65534 plus placement_size 2 passes the last placement slot, 65534"},
+		"type without placements": {func(v *VirtualizationConfig) {
+			v.VGPU.Instances = append(v.VGPU.Instances, VGPUInstanceConfig{Type: "NVIDIA A100-5C"})
+		}, `vgpu.instances[2].type: "NVIDIA A100-5C" declares no placements, which heterogeneous_mode needs`},
+		"type over max_instances": {func(v *VirtualizationConfig) { v.VGPU.Instances[1].Count = 5 },
+			`vgpu.instances: 5 instances of "NVIDIA A100-10C" exceed its max_instances 4`},
+		"framebuffer over board memory": {func(v *VirtualizationConfig) { v.VGPU.Instances[1].Count = 4 },
+			"vgpu.instances: the instances' framebuffer exceeds the board's 40960 MiB"},
+		"more homogeneous instances than placements fit": {func(v *VirtualizationConfig) {
+			v.VGPU.HeterogeneousMode = false
+			v.VGPU.Types[1].Placements = []uint32{0, 2}
+			v.VGPU.Instances = []VGPUInstanceConfig{{Type: "NVIDIA A100-10C", Count: 3}}
+		}, `vgpu.instances: 3 instances of "NVIDIA A100-10C" exceed its 2 homogeneous placements`},
+		"type whose max_instances exceed the board": {func(v *VirtualizationConfig) { v.VGPU.Types[1].FramebufferMiB = 12288 },
+			"vgpu.types[1]: max_instances 4 of 12288 MiB exceed the board's 40960 MiB of framebuffer"},
+		"homogeneous placements closer than placement_size": {func(v *VirtualizationConfig) {
+			v.VGPU.Types[1].HomogeneousPlacements = []uint32{0, 1}
+		}, "vgpu.types[1].homogeneous_placements[1]: 1 overlaps the instance at 0; list placements in ascending order, placement_size 2 apart"},
+		"homogeneous placement past the last slot": {func(v *VirtualizationConfig) {
+			v.VGPU.Types[1].HomogeneousPlacements = []uint32{65534}
+		}, "vgpu.types[1].homogeneous_placements[0]: 65534 plus placement_size 2 passes the last placement slot, 65534"},
+		"homogeneous placements without a size": {func(v *VirtualizationConfig) {
+			v.VGPU.Types[2].HomogeneousPlacements = []uint32{0}
+		}, "vgpu.types[2].placement_size is required with placements"},
+		"mixed sizes with heterogeneous sizes off": {func(v *VirtualizationConfig) {
+			v.VGPU.Capabilities = map[string]uint32{"heterogeneous_timeslice_sizes": 0}
+		}, `vgpu.instances: "NVIDIA A100-4C" and "NVIDIA A100-10C" differ in framebuffer size, which capabilities.heterogeneous_timeslice_sizes turns off`},
+		"mixed types of one size with heterogeneous profiles off": {func(v *VirtualizationConfig) {
+			v.VGPU.Types = append(v.VGPU.Types, VGPUTypeConfig{ID: 480, Name: "NVIDIA A100-4Q", FramebufferMiB: 4096, MaxInstances: 8,
+				PlacementSize: 1, Placements: []uint32{0, 1, 2, 3, 4, 5, 6, 7}})
+			v.VGPU.Instances = []VGPUInstanceConfig{{Type: "NVIDIA A100-4C"}, {Type: "NVIDIA A100-4Q"}}
+			v.VGPU.Capabilities = map[string]uint32{"heterogeneous_timeslice_profiles": 0}
+		}, `vgpu.instances: "NVIDIA A100-4C" and "NVIDIA A100-4Q" are different types, which capabilities.heterogeneous_timeslice_profiles turns off`},
+		"more placements than instances": {func(v *VirtualizationConfig) { v.VGPU.Instances[1].Placements = []uint32{4, 6} },
+			"vgpu.instances[1].placements: 2 placements for 1 instances"},
+		"placement the type lacks": {func(v *VirtualizationConfig) { v.VGPU.Instances[1].Placements = []uint32{3} },
+			`vgpu.instances[1].placements[0]: 3 is not a placement of "NVIDIA A100-10C"`},
+		"overlapping placements": {func(v *VirtualizationConfig) {
+			v.VGPU.Instances[0].Placements = []uint32{0, 5}
+		}, "vgpu.instances[1].placements[0]: 4 overlaps another instance"},
+		"no placement left": {func(v *VirtualizationConfig) {
+			v.VGPU.Instances = []VGPUInstanceConfig{
+				{Type: "NVIDIA A100-4C", Count: 3, Placements: []uint32{1, 5, 7}},
+				{Type: "NVIDIA A100-10C", Count: 1, Placements: []uint32{2}},
+				{Type: "NVIDIA A100-10C", Count: 1},
+			}
+		}, `vgpu.instances[2]: no placement of "NVIDIA A100-10C" is left free for instance 0`},
+		"placements without heterogeneous mode": {func(v *VirtualizationConfig) {
+			v.VGPU.HeterogeneousMode = false
+			v.VGPU.Instances = []VGPUInstanceConfig{{Type: "NVIDIA A100-10C", Placements: []uint32{4}}}
+		}, "vgpu.instances[0].placements: only valid with heterogeneous_mode"},
+		"heterogeneous mode the capabilities rule out": {func(v *VirtualizationConfig) {
+			v.VGPU.Capabilities = map[string]uint32{"heterogeneous_timeslice_profiles": 0, "heterogeneous_timeslice_sizes": 0}
+		}, "vgpu.heterogeneous_mode: capabilities turn off both heterogeneous_timeslice_profiles and heterogeneous_timeslice_sizes"},
+		"unknown capability": {func(v *VirtualizationConfig) { v.VGPU.Capabilities = map[string]uint32{"turbo": 1} },
+			`vgpu.capabilities: "turbo" is not one of fractional_multi_vgpu, heterogeneous_timeslice_profiles, ` +
+				`heterogeneous_timeslice_sizes, read_device_buffer_bw, write_device_buffer_bw, device_streaming, mini_quarter_gpu, ` +
+				`compute_media_engine_gpu, warm_update, homogeneous_placements, mig_timeslicing_supported, mig_timeslicing_enabled, uvm_stun`},
+		"flag capability above 1": {func(v *VirtualizationConfig) { v.VGPU.Capabilities = map[string]uint32{"warm_update": 2} },
+			"vgpu.capabilities.warm_update: 2 is not 0 or 1"},
+		"MIG time-slicing enabled but unsupported": {func(v *VirtualizationConfig) {
+			v.VGPU.Capabilities = map[string]uint32{"mig_timeslicing_enabled": 1}
+		}, "vgpu.capabilities.mig_timeslicing_enabled: needs mig_timeslicing_supported"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.EqualError(t, validateYAMLConfig(decodeVGPUConfig(t, vgpuHeterogeneousHostYAML, tc.mutate)), prefix+tc.want)
+		})
+	}
+}
+
+func TestValidateVGPU_RejectsHostFieldsOnAGuest(t *testing.T) {
+	t.Parallel()
+	require.EqualError(t, validateYAMLConfig(decodeVGPUConfig(t, vgpuGuestYAML, func(v *VirtualizationConfig) {
+		v.VGPU.HeterogeneousMode = true
+	})), "device_defaults.virtualization.vgpu.heterogeneous_mode: only valid under mode host_vgpu")
+	require.EqualError(t, validateYAMLConfig(decodeVGPUConfig(t, vgpuGuestYAML, func(v *VirtualizationConfig) {
+		v.VGPU.Capabilities = map[string]uint32{"warm_update": 1}
+	})), "device_defaults.virtualization.vgpu.capabilities: only valid under mode host_vgpu")
 }

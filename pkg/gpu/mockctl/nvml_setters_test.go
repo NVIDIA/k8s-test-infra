@@ -825,6 +825,13 @@ func TestSetVgpuSchedulerState(t *testing.T) {
 		requireNoDocument(t, path)
 	})
 
+	t.Run("refused on a host whose types declare no placements", func(t *testing.T) {
+		t.Parallel()
+		path := overridePath(t)
+		require.ErrorIs(t, SetVgpuHeterogeneousMode(path, 0, true, idleVgpuHost()), engine.ErrVgpuCapabilityUnsupported)
+		requireNoDocument(t, path)
+	})
+
 	t.Run("refused when MIG is on", func(t *testing.T) {
 		t.Parallel()
 		path := overridePath(t)
@@ -870,4 +877,80 @@ func requireNoDocument(t *testing.T, path string) {
 	doc, err := Load(path)
 	require.NoError(t, err)
 	require.NotContains(t, doc.Devices, "0")
+}
+
+func TestSetVgpuHeterogeneousMode(t *testing.T) {
+	t.Parallel()
+
+	t.Run("records the mode over the profile", func(t *testing.T) {
+		t.Parallel()
+		path := overridePath(t)
+		base := idleVgpuHost()
+		base.Virtualization.VGPU.Types[0].PlacementSize = 1
+		base.Virtualization.VGPU.Types[0].Placements = []uint32{0, 1, 2, 3}
+		require.NoError(t, SetVgpuHeterogeneousMode(path, 0, true, base))
+
+		doc, err := Load(path)
+		require.NoError(t, err)
+		cfg, err := engine.MergeDeviceConfig(base, doc.Devices["0"])
+		require.NoError(t, err)
+		require.True(t, cfg.Virtualization.VGPU.HeterogeneousMode)
+		require.Len(t, cfg.Virtualization.VGPU.Types, 1, "the profile's types survive the write")
+	})
+
+	t.Run("refused while instances run", func(t *testing.T) {
+		t.Parallel()
+		path := overridePath(t)
+		base := idleVgpuHost()
+		base.Virtualization.VGPU.Instances = []engine.VGPUInstanceConfig{{Type: "NVIDIA A100-4C"}}
+		require.ErrorIs(t, SetVgpuHeterogeneousMode(path, 0, true, base), engine.ErrVgpuHeterogeneousModeInUse)
+		requireNoDocument(t, path)
+	})
+
+	t.Run("refused when MIG is on", func(t *testing.T) {
+		t.Parallel()
+		path := overridePath(t)
+		base := idleVgpuHost()
+		base.MIG = &engine.MIGConfig{ModeCurrent: "enabled"}
+		require.ErrorIs(t, SetVgpuHeterogeneousMode(path, 0, true, base), engine.ErrMIGOnVGPUHost)
+		requireNoDocument(t, path)
+	})
+
+	t.Run("refused off a host", func(t *testing.T) {
+		t.Parallel()
+		path := overridePath(t)
+		require.ErrorIs(t, SetVgpuHeterogeneousMode(path, 0, true, vgpuCapableBase()), engine.ErrNotVgpuHost)
+		requireNoDocument(t, path)
+	})
+}
+
+func TestSetVgpuCapability(t *testing.T) {
+	t.Parallel()
+
+	t.Run("records a settable capability", func(t *testing.T) {
+		t.Parallel()
+		path := overridePath(t)
+		base := idleVgpuHost()
+		require.NoError(t, SetVgpuCapability(path, 0, "mini_quarter_gpu", 1, base))
+
+		doc, err := Load(path)
+		require.NoError(t, err)
+		cfg, err := engine.MergeDeviceConfig(base, doc.Devices["0"])
+		require.NoError(t, err)
+		require.Equal(t, map[string]uint32{"mini_quarter_gpu": 1}, cfg.Virtualization.VGPU.Capabilities)
+	})
+
+	t.Run("refuses a query-only capability", func(t *testing.T) {
+		t.Parallel()
+		path := overridePath(t)
+		require.ErrorIs(t, SetVgpuCapability(path, 0, "warm_update", 1, idleVgpuHost()), engine.ErrVgpuCapabilityUnsupported)
+		requireNoDocument(t, path)
+	})
+
+	t.Run("refuses MIG time-slicing the GPU does not support", func(t *testing.T) {
+		t.Parallel()
+		path := overridePath(t)
+		require.ErrorIs(t, SetVgpuCapability(path, 0, "mig_timeslicing_enabled", 1, idleVgpuHost()), engine.ErrVgpuCapabilityUnsupported)
+		requireNoDocument(t, path)
+	})
 }

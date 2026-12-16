@@ -65,6 +65,9 @@ type VgpuInstance struct {
 	VMID          string
 	ECCMode       nvml.EnableState
 	GPUInstanceID uint32
+	// PlacementID is where the instance sits on its GPU in heterogeneous
+	// mode, and INVALID_VGPU_PLACEMENT_ID otherwise.
+	PlacementID uint32
 }
 
 // VMDriverVersion is the driver version the guest reports. NVML returns this
@@ -146,21 +149,43 @@ func supportedTypeIDs(v *VGPUConfig) []uint32 {
 
 // VgpuCreatableTypeIDs lists what could still be created. Without
 // heterogeneous mode a GPU runs one type at a time, so once an instance is
-// running only its type is creatable, and only until the GPU is full.
+// running only its type is creatable, and only until the GPU is full. In
+// heterogeneous mode a type is creatable while a placement of it is free.
 func (d *ConfigurableDevice) VgpuCreatableTypeIDs() ([]uint32, nvml.Return) {
 	v, ret := d.vgpuHost()
 	if ret != nvml.SUCCESS {
 		return nil, ret
+	}
+	if v.VGPU.HeterogeneousMode {
+		ids := []uint32{}
+		for _, t := range v.VGPU.Types {
+			if t.PlacementSize > 0 && len(heterogeneousCreatable(v.VGPU, t, d.vgpuBoardMiB())) > 0 {
+				ids = append(ids, t.ID)
+			}
+		}
+		return ids, nvml.SUCCESS
 	}
 	active := d.vgpuInstances(v.VGPU)
 	if len(active) == 0 {
 		return supportedTypeIDs(v.VGPU), nvml.SUCCESS
 	}
 	t := active[0].Type
-	if len(active) >= int(t.MaxInstances) {
+	if len(active) >= int(t.MaxInstances) || !homogeneousPlacementFree(v.VGPU, t.ID, len(active)) {
 		return []uint32{}, nvml.SUCCESS
 	}
 	return []uint32{t.ID}, nvml.SUCCESS
+}
+
+// homogeneousPlacementFree reports whether a homogeneous GPU running n
+// instances of the type has a placement left for one more, so the creatable
+// types agree with the creatable placements. A type without placements is
+// bounded by max_instances alone.
+func homogeneousPlacementFree(v *VGPUConfig, typeID uint32, n int) bool {
+	t, ok := vgpuTypeConfig(v, typeID)
+	if !ok || t.PlacementSize == 0 {
+		return true
+	}
+	return n < len(homogeneousPlacements(t))
 }
 
 // VgpuActiveInstanceIDs lists the running instances.
@@ -239,6 +264,7 @@ func (d *ConfigurableDevice) resolveVgpuType(t VGPUTypeConfig) VgpuType {
 func (d *ConfigurableDevice) vgpuInstances(v *VGPUConfig) []VgpuInstance {
 	types := vgpuTypesByName(v)
 	ecc := d.vgpuECCMode()
+	placements := d.vgpuPlacementIDs(v)
 	var out []VgpuInstance
 	for _, entry := range v.Instances {
 		t, ok := types[entry.Type]
@@ -253,7 +279,7 @@ func (d *ConfigurableDevice) vgpuInstances(v *VGPUConfig) []VgpuInstance {
 				warnLog("GPU %d: more than %d vGPU instances declared; the rest are skipped\n", d.index, maxVgpuInstancesPerGPU)
 				return out
 			}
-			out = append(out, d.newVgpuInstance(resolved, slot, ecc))
+			out = append(out, d.newVgpuInstance(resolved, slot, ecc, placementAt(placements, slot)))
 		}
 	}
 	return out
@@ -276,7 +302,8 @@ func (d *ConfigurableDevice) vgpuInstance(v *VGPUConfig, slot int) (VgpuInstance
 		// Compared as an offset so an unvalidated count cannot overflow.
 		n := max(entry.Count, 1)
 		if slot-first < n {
-			return d.newVgpuInstance(d.resolveVgpuType(t), slot, d.vgpuECCMode()), true
+			placement := placementAt(d.vgpuPlacementIDs(v), slot)
+			return d.newVgpuInstance(d.resolveVgpuType(t), slot, d.vgpuECCMode(), placement), true
 		}
 		first += n
 	}
@@ -298,7 +325,16 @@ func (d *ConfigurableDevice) vgpuECCMode() nvml.EnableState {
 	return nvml.FEATURE_DISABLED
 }
 
-func (d *ConfigurableDevice) newVgpuInstance(t VgpuType, slot int, ecc nvml.EnableState) VgpuInstance {
+// placementAt is slot's entry in a layout from vgpuPlacementIDs, which is
+// empty without heterogeneous mode.
+func placementAt(placements []uint32, slot int) uint32 {
+	if slot < len(placements) {
+		return placements[slot]
+	}
+	return nvml.INVALID_VGPU_PLACEMENT_ID
+}
+
+func (d *ConfigurableDevice) newVgpuInstance(t VgpuType, slot int, ecc nvml.EnableState, placement uint32) VgpuInstance {
 	return VgpuInstance{
 		ID:            vgpuInstanceID(d.index, slot),
 		Type:          t,
@@ -306,6 +342,7 @@ func (d *ConfigurableDevice) newVgpuInstance(t VgpuType, slot int, ecc nvml.Enab
 		VMID:          vgpuDerivedUUID(d.UUID, "vm", slot),
 		ECCMode:       ecc,
 		GPUInstanceID: vgpuNotMIGBacked,
+		PlacementID:   placement,
 	}
 }
 

@@ -23,7 +23,7 @@ package main
 */
 import "C"
 
-// 64 stub functions for unimplemented NVML functions.
+// 55 stub functions for unimplemented NVML functions.
 // These return NVML_ERROR_NOT_SUPPORTED (3).
 
 //export nvmlDeviceGetDriverModel
@@ -76,16 +76,6 @@ func nvmlDeviceGetPgpuMetadataString(device C.nvmlDevice_t, pgpuMetadata *C.char
 	return stubReturn("nvmlDeviceGetPgpuMetadataString")
 }
 
-//export nvmlDeviceGetVgpuCapabilities
-func nvmlDeviceGetVgpuCapabilities(device C.nvmlDevice_t, capability C.nvmlDeviceVgpuCapability_t, capResult *C.uint) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetVgpuCapabilities")
-}
-
-//export nvmlDeviceGetVgpuHeterogeneousMode
-func nvmlDeviceGetVgpuHeterogeneousMode(device C.nvmlDevice_t, pHeterogeneousMode *C.nvmlVgpuHeterogeneousMode_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetVgpuHeterogeneousMode")
-}
-
 //export nvmlDeviceGetVgpuInstancesUtilizationInfo
 func nvmlDeviceGetVgpuInstancesUtilizationInfo(device C.nvmlDevice_t, vgpuUtilInfo *C.nvmlVgpuInstancesUtilizationInfo_t) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceGetVgpuInstancesUtilizationInfo")
@@ -104,16 +94,6 @@ func nvmlDeviceGetVgpuProcessUtilization(device C.nvmlDevice_t, lastSeenTimeStam
 //export nvmlDeviceGetVgpuProcessesUtilizationInfo
 func nvmlDeviceGetVgpuProcessesUtilizationInfo(device C.nvmlDevice_t, vgpuProcUtilInfo *C.nvmlVgpuProcessesUtilizationInfo_t) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceGetVgpuProcessesUtilizationInfo")
-}
-
-//export nvmlDeviceGetVgpuTypeCreatablePlacements
-func nvmlDeviceGetVgpuTypeCreatablePlacements(device C.nvmlDevice_t, vgpuTypeId C.nvmlVgpuTypeId_t, pPlacementList *C.nvmlVgpuPlacementList_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetVgpuTypeCreatablePlacements")
-}
-
-//export nvmlDeviceGetVgpuTypeSupportedPlacements
-func nvmlDeviceGetVgpuTypeSupportedPlacements(device C.nvmlDevice_t, vgpuTypeId C.nvmlVgpuTypeId_t, pPlacementList *C.nvmlVgpuPlacementList_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetVgpuTypeSupportedPlacements")
 }
 
 //export nvmlDeviceGetVgpuUtilization
@@ -144,16 +124,6 @@ func nvmlDeviceSetNvLinkUtilizationControl(device C.nvmlDevice_t, link C.uint, c
 //export nvmlDeviceSetNvlinkNvleReady_v1
 func nvmlDeviceSetNvlinkNvleReady_v1(device C.nvmlDevice_t, setNvleReady *C.nvmlNvlinkSetNvleReady_v1_t) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceSetNvlinkNvleReady_v1")
-}
-
-//export nvmlDeviceSetVgpuCapabilities
-func nvmlDeviceSetVgpuCapabilities(device C.nvmlDevice_t, capability C.nvmlDeviceVgpuCapability_t, state C.nvmlEnableState_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceSetVgpuCapabilities")
-}
-
-//export nvmlDeviceSetVgpuHeterogeneousMode
-func nvmlDeviceSetVgpuHeterogeneousMode(device C.nvmlDevice_t, pHeterogeneousMode *C.nvmlVgpuHeterogeneousMode_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceSetVgpuHeterogeneousMode")
 }
 
 //export nvmlDeviceSetupNvlinkNvleEncryptionKey_v1
@@ -201,19 +171,9 @@ func nvmlGpuInstanceGetCreatableVgpus(gpuInstance C.nvmlGpuInstance_t, pVgpus *C
 	return stubReturn("nvmlGpuInstanceGetCreatableVgpus")
 }
 
-//export nvmlGpuInstanceGetVgpuHeterogeneousMode
-func nvmlGpuInstanceGetVgpuHeterogeneousMode(gpuInstance C.nvmlGpuInstance_t, pHeterogeneousMode *C.nvmlVgpuHeterogeneousMode_t) C.nvmlReturn_t {
-	return stubReturn("nvmlGpuInstanceGetVgpuHeterogeneousMode")
-}
-
 //export nvmlGpuInstanceGetVgpuTypeCreatablePlacements
 func nvmlGpuInstanceGetVgpuTypeCreatablePlacements(gpuInstance C.nvmlGpuInstance_t, pCreatablePlacementInfo *C.nvmlVgpuCreatablePlacementInfo_t) C.nvmlReturn_t {
 	return stubReturn("nvmlGpuInstanceGetVgpuTypeCreatablePlacements")
-}
-
-//export nvmlGpuInstanceSetVgpuHeterogeneousMode
-func nvmlGpuInstanceSetVgpuHeterogeneousMode(gpuInstance C.nvmlGpuInstance_t, pHeterogeneousMode *C.nvmlVgpuHeterogeneousMode_t) C.nvmlReturn_t {
-	return stubReturn("nvmlGpuInstanceSetVgpuHeterogeneousMode")
 }
 
 //export nvmlSetVgpuVersion
@@ -304,11 +264,6 @@ func nvmlVgpuInstanceGetMdevUUID(vgpuInstance C.nvmlVgpuInstance_t, mdevUuid *C.
 //export nvmlVgpuInstanceGetMetadata
 func nvmlVgpuInstanceGetMetadata(vgpuInstance C.nvmlVgpuInstance_t, vgpuMetadata *C.nvmlVgpuMetadata_t, bufferSize *C.uint) C.nvmlReturn_t {
 	return stubReturn("nvmlVgpuInstanceGetMetadata")
-}
-
-//export nvmlVgpuInstanceGetPlacementId
-func nvmlVgpuInstanceGetPlacementId(vgpuInstance C.nvmlVgpuInstance_t, pPlacement *C.nvmlVgpuPlacementId_t) C.nvmlReturn_t {
-	return stubReturn("nvmlVgpuInstanceGetPlacementId")
 }
 
 //export nvmlVgpuInstanceGetRuntimeStateSize
