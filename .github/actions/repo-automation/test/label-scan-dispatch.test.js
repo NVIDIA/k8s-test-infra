@@ -229,3 +229,16 @@ test("native scans reject dispatch identifiers and never create a report", async
   assert.equal(result.report, null);
   assert.deepEqual(github.writes, []);
 });
+
+test("metadata dispatch still re-verifies a PR whose labels and policy comment are already current", async () => {
+  const github = fake({ labels: [] });
+  assert.ifError((await invoke("metadata-labels", github)).error);
+  github.calls.length = 0;
+  const result = await invoke("metadata-labels", github);
+  assert.ifError(result.error);
+  assert.equal(result.report.results[0].status, "unchanged");
+  assert.equal(result.value.results[0].status, "unchanged");
+  assert.ok(github.calls.filter(({ op }) => op === "pr").length >= 4,
+    "dispatch reports attest a fresh and final fence even when nothing is written");
+  assert.equal(github.calls.some(({ op }) => op === "comment-write"), false);
+});

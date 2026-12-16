@@ -31,6 +31,22 @@ function createFakeGitHub(initialState = []) {
   const users = clone(options.users ?? {});
   const collaboratorAccess = clone(options.collaboratorAccess ?? {});
   const workflowRuns = clone(options.workflowRuns ?? []);
+  // The latest head reset (see getLastHeadReset): null for none, or an Error to fail the lookup.
+  // By default the live head was force-pushed long before any test comment.
+  const headReset = options.headReset === undefined ? undefined : clone(options.headReset);
+  // GitHub's edit history of each bot comment by id, oldest first. commentWrittenAt gives the time
+  // of a seeded comment's only revision, and commentRevisions a full history; writes add a
+  // revision at policyWriteTime.
+  const actionsEditor = { type: "Bot", login: "github-actions" };
+  const commentRevisions = new Map([
+    ...Object.entries(options.commentWrittenAt ?? {}).map(([id, editedAt]) => [Number(id),
+      [{ editedAt, body: comments.find((comment) => comment.id === Number(id))?.body ?? null, editor: actionsEditor }]]),
+    ...Object.entries(clone(options.commentRevisions ?? {})).map(([id, revisions]) => [Number(id), revisions]),
+  ]);
+  let policyWriteTime = options.policyWriteTime ?? "2026-12-15T12:00:00Z";
+  const addRevision = (id, body) => {
+    commentRevisions.set(id, [...(commentRevisions.get(id) ?? []), { editedAt: policyWriteTime, body, editor: actionsEditor }]);
+  };
   const evaluationWorkflowRuns = clone(options.evaluationWorkflowRuns ?? []);
   const mergeStates = clone(options.mergeStates ?? []);
   const branches = clone(options.branches ?? {});
@@ -56,6 +72,7 @@ function createFakeGitHub(initialState = []) {
     listPullRequestReviews: [],
     getPullRequestReview: [],
     getIssueComment: [],
+    getLastHeadReset: [],
     listIssueComments: [],
     getUserIdentity: [],
     getCollaboratorAccess: [],
@@ -82,6 +99,8 @@ function createFakeGitHub(initialState = []) {
     enableAutoMerge: [],
     disableAutoMerge: [],
     getPolicyComment: [],
+    getPolicyCommentNode: [],
+    getCommentRevisionBefore: [],
     planPolicyComment: [],
     upsertPolicyComment: [],
   };
@@ -167,7 +186,15 @@ function createFakeGitHub(initialState = []) {
       record("getIssueComment", { commentId });
       const comment = issueComments.get(commentId);
       if (comment === undefined) throw new Error(`missing issue comment: ${commentId}`);
-      return clone(comment);
+      return clone({ createdAt: "2026-01-01T00:00:00Z", ...comment });
+    },
+
+    async getLastHeadReset(prNumber) {
+      record("getLastHeadReset", { prNumber });
+      if (options.headReset instanceof Error) throw options.headReset;
+      if (headReset !== undefined) return clone(headReset);
+      const live = pullRequests[Math.max(0, Math.min(calls.getPullRequest.length - 1, pullRequests.length - 1))];
+      return { type: "HeadRefForcePushedEvent", createdAt: "2000-01-01T00:00:00Z", afterOid: live.headOid };
     },
 
     async listIssueComments(prNumber) {
@@ -355,6 +382,29 @@ function createFakeGitHub(initialState = []) {
         : { action: "create", id: null, body: null };
     },
 
+    async getPolicyCommentNode(prNumber, marker) {
+      record("getPolicyCommentNode", { prNumber, marker });
+      const matches = comments.filter(
+        (comment) => comment.author === automationLogin && comment.body.includes(marker),
+      );
+      if (matches.length > 1) throw new Error("duplicate policy comments");
+      return matches.length === 1
+        ? { action: "update", id: matches[0].id, body: matches[0].body, nodeId: `IC_${matches[0].id}` }
+        : { action: "create", id: null, body: null, nodeId: null };
+    },
+
+    async getCommentRevisionBefore(nodeId, before) {
+      record("getCommentRevisionBefore", { nodeId, before });
+      if (options.revisionFailure instanceof Error) throw options.revisionFailure;
+      const revisions = commentRevisions.get(Number(nodeId.replace(/^IC_/, ""))) ?? [];
+      const earlier = revisions.filter(({ editedAt }) => Date.parse(editedAt) < Date.parse(before));
+      return earlier.length === 0 ? null : clone(earlier.at(-1));
+    },
+
+    setPolicyWriteTime(value) {
+      policyWriteTime = value;
+    },
+
     async planPolicyComment(prNumber, marker) {
       record("planPolicyComment", { prNumber, marker });
       const matches = comments.filter(
@@ -387,10 +437,12 @@ function createFakeGitHub(initialState = []) {
       }
       if (matches.length === 1) {
         matches[0].body = body;
+        addRevision(matches[0].id, body);
         return { action: "updated", id: matches[0].id };
       }
       const comment = { id: comments.length + 1, body, author: automationLogin };
       comments.push(comment);
+      addRevision(comment.id, body);
       return { action: "created", id: comment.id };
     },
 

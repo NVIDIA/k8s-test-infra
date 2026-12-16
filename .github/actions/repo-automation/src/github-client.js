@@ -100,6 +100,25 @@ function nonEmptyString(value, name) {
   return value;
 }
 
+const MAX_COMMENT_EDIT_PAGES = 20;
+
+function revision(editedAt, body, editor) {
+  return {
+    editedAt,
+    body: typeof body === "string" ? body : null,
+    editor: typeof editor?.login === "string" && typeof editor.__typename === "string"
+      ? { type: editor.__typename, login: editor.login }
+      : null,
+  };
+}
+
+const HEAD_RESET_TYPES = new Set([
+  "HeadRefForcePushedEvent",
+  "HeadRefDeletedEvent",
+  "HeadRefRestoredEvent",
+  "ReopenedEvent",
+]);
+
 function commitOid(value, name) {
   if (typeof value !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value)) {
     throw new TypeError(`${name} must be a 40- or 64-digit hexadecimal OID`);
@@ -343,6 +362,10 @@ function createGitHubClient(octokit, owner, repo, options = {}) {
   if (typeof sleep !== "function") throw new TypeError("sleep must be a function");
   const now = options.now ?? Date.now;
   if (typeof now !== "function") throw new TypeError("now must be a function");
+  // Counts every HTTP request, including retries, pages and GraphQL, for the job summary.
+  const counting = typeof octokit?.hook?.before === "function";
+  let requests = 0;
+  if (counting) octokit.hook.before("request", () => { requests += 1; });
 
   async function call(operation, request, retrySafe = false) {
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -436,6 +459,7 @@ function createGitHubClient(octokit, owner, repo, options = {}) {
 
   const rootTreeByRevision = new Map();
   const entriesByTree = new Map();
+  const contentByRevisionPath = new Map();
 
   async function rootTreeForRevision(revision) {
     if (!rootTreeByRevision.has(revision)) {
@@ -515,9 +539,10 @@ function createGitHubClient(octokit, owner, repo, options = {}) {
         action: "update",
         id: positiveInteger(matches[0].id, "comment id"),
         body: matches[0].body,
+        nodeId: typeof matches[0].node_id === "string" && matches[0].node_id !== "" ? matches[0].node_id : null,
       };
     }
-    return { action: "create", id: null, body: null };
+    return { action: "create", id: null, body: null, nodeId: null };
   }
 
   async function writePolicyComment(prNumber, marker, body, plan) {
@@ -674,6 +699,7 @@ function createGitHubClient(octokit, owner, repo, options = {}) {
         author: normalizedLogin(data?.user?.login, "live comment author"),
         authorType: nonEmptyString(data?.user?.type, "live comment author type"),
         edited: data?.updated_at !== data?.created_at,
+        createdAt: typeof data?.created_at === "string" ? data.created_at : null,
       };
     },
 
@@ -756,6 +782,9 @@ function createGitHubClient(octokit, owner, repo, options = {}) {
     async getContentAtRevision(path, revision) {
       const repositoryContentPath = repositoryPath(path);
       nonEmptyString(revision, "content revision");
+      // A full commit OID names immutable content. Reuse only reads that passed the checks below.
+      const cacheKey = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(revision) ? `${revision}\0${repositoryContentPath}` : null;
+      if (cacheKey !== null && contentByRevisionPath.has(cacheKey)) return contentByRevisionPath.get(cacheKey);
       const treeBlobOid = await regularBlobForPath(repositoryContentPath, revision);
       const response = await call("getContentAtDefaultBranch", () => octokit.rest.repos.getContent({
         owner, repo, path: repositoryContentPath, ref: revision,
@@ -779,7 +808,57 @@ function createGitHubClient(octokit, owner, repo, options = {}) {
       const blob = await call("getPolicyBlob", () => octokit.rest.git.getBlob({
         owner, repo, file_sha: treeBlobOid,
       }), true);
-      return decodeBlob(blob.data);
+      const content = decodeBlob(blob.data);
+      if (cacheKey !== null) contentByRevisionPath.set(cacheKey, content);
+      return content;
+    },
+
+    async compareCommits(base, head) {
+      const baseOid = commitOid(base, "compare base");
+      const headOid = commitOid(head, "compare head");
+      // GitHub lists changed files only on the first page; one commit per page keeps the response small.
+      const response = await call("compareCommits", () => octokit.rest.repos.compareCommitsWithBasehead({
+        owner, repo, basehead: `${baseOid}...${headOid}`, per_page: 1,
+      }), true);
+      const data = response.data;
+      const text = (value) => (typeof value === "string" && value !== "" ? value : null);
+      return {
+        status: text(data?.status),
+        aheadBy: Number.isSafeInteger(data?.ahead_by) ? data.ahead_by : null,
+        behindBy: Number.isSafeInteger(data?.behind_by) ? data.behind_by : null,
+        files: Array.isArray(data?.files) ? data.files.map((file) => ({
+          path: text(file?.filename),
+          previousPath: text(file?.previous_filename),
+          status: text(file?.status),
+        })) : null,
+      };
+    },
+
+    async listSuccessfulWorkflowRuns(workflowFile, event, branch) {
+      nonEmptyString(workflowFile, "workflow file");
+      nonEmptyString(event, "workflow event");
+      nonEmptyString(branch, "workflow branch");
+      const response = await call("listWorkflowRuns", () => octokit.rest.actions.listWorkflowRuns({
+        owner, repo, workflow_id: workflowFile, event, branch, status: "success", per_page: 10,
+      }), true);
+      const runs = response.data?.workflow_runs;
+      if (!Array.isArray(runs)) throw new TypeError("workflow run list must be an array");
+      const text = (value) => (typeof value === "string" ? value : null);
+      return runs.map((run) => ({
+        id: Number.isSafeInteger(run?.id) ? run.id : null,
+        event: text(run?.event),
+        status: text(run?.status),
+        conclusion: text(run?.conclusion),
+        headBranch: text(run?.head_branch),
+        headSha: text(run?.head_sha),
+        path: text(run?.path),
+        createdAt: text(run?.created_at),
+        repository: text(run?.repository?.full_name)?.toLowerCase() ?? null,
+      }));
+    },
+
+    requestCount() {
+      return counting ? requests : null;
     },
 
     async getContentAtDefaultBranch(path) {
@@ -1081,7 +1160,110 @@ function createGitHubClient(octokit, owner, repo, options = {}) {
     },
 
     async getPolicyComment(prNumber, marker) {
+      const { action, id, body } = await readPolicyComment(prNumber, marker);
+      return { action, id, body };
+    },
+
+    // The same read with the comment's GraphQL node ID, for its edit history.
+    async getPolicyCommentNode(prNumber, marker) {
       return readPolicyComment(prNumber, marker);
+    },
+
+    // The revision of a comment that was current just before a time: the newest entry of GitHub's
+    // edit history edited strictly before it, with its full body and editor. A comment never
+    // edited has one revision, from its creation. Returns null when no revision predates the time
+    // or GitHub no longer has its body.
+    async getCommentRevisionBefore(nodeId, before) {
+      nonEmptyString(nodeId, "comment node ID");
+      const limit = typeof before === "string" ? Date.parse(before) : Number.NaN;
+      if (!Number.isFinite(limit)) throw new TypeError("revision time must be a timestamp");
+      let after = null;
+      let newest = Number.POSITIVE_INFINITY;
+      for (let page = 0; page < MAX_COMMENT_EDIT_PAGES; page += 1) {
+        const response = await call("getCommentRevisionBefore", () => octokit.graphql(`
+          query($id: ID!, $after: String) {
+            node(id: $id) {
+              ... on IssueComment {
+                createdAt
+                body
+                author { __typename login }
+                userContentEdits(first: 50, after: $after) {
+                  totalCount
+                  pageInfo { hasNextPage endCursor }
+                  nodes { editedAt diff editor { __typename login } }
+                }
+              }
+            }
+          }
+        `, { id: nodeId, after }), true);
+        const comment = response?.node;
+        const edits = comment?.userContentEdits;
+        if (!Number.isSafeInteger(edits?.totalCount) || edits.totalCount < 0 || !Array.isArray(edits.nodes)
+          || typeof edits.pageInfo?.hasNextPage !== "boolean") {
+          throw new TypeError("comment edit history is invalid");
+        }
+        if (edits.totalCount === 0) {
+          const created = typeof comment.createdAt === "string" ? Date.parse(comment.createdAt) : Number.NaN;
+          if (edits.nodes.length !== 0 || !Number.isFinite(created)) throw new TypeError("comment edit history is invalid");
+          return created < limit ? revision(comment.createdAt, comment.body, comment.author) : null;
+        }
+        for (const edit of edits.nodes) {
+          const edited = typeof edit?.editedAt === "string" ? Date.parse(edit.editedAt) : Number.NaN;
+          // GitHub lists edits newest first; any other order is not trusted.
+          if (!Number.isFinite(edited) || edited > newest) throw new TypeError("comment edit history is out of order");
+          newest = edited;
+          if (edited < limit) return revision(edit.editedAt, edit.diff, edit.editor);
+        }
+        if (!edits.pageInfo.hasNextPage) return null;
+        if (typeof edits.pageInfo.endCursor !== "string" || edits.pageInfo.endCursor === "") {
+          throw new TypeError("comment edit history is invalid");
+        }
+        after = edits.pageInfo.endCursor;
+      }
+      throw new Error("comment edit history exceeds the page limit");
+    },
+
+    // The latest event that can set a PR head to a commit other than a descendant of the previous
+    // head: a force push, a head branch deletion or restore, or a reopen. Other head updates are
+    // fast-forward pushes. Returns null when the PR has none.
+    async getLastHeadReset(prNumber) {
+      positiveInteger(prNumber, "PR number");
+      const response = await call("getLastHeadReset", () => octokit.graphql(`
+        query($owner: String!, $repo: String!, $number: Int!) {
+          repository(owner: $owner, name: $repo) {
+            pullRequest(number: $number) {
+              timelineItems(last: 1, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT, HEAD_REF_DELETED_EVENT, HEAD_REF_RESTORED_EVENT, REOPENED_EVENT]) {
+                filteredCount
+                nodes {
+                  __typename
+                  ... on HeadRefForcePushedEvent { createdAt afterCommit { oid } }
+                  ... on HeadRefDeletedEvent { createdAt }
+                  ... on HeadRefRestoredEvent { createdAt }
+                  ... on ReopenedEvent { createdAt }
+                }
+              }
+            }
+          }
+        }
+      `, { owner, repo, number: prNumber }), true);
+      const items = response?.repository?.pullRequest?.timelineItems;
+      const count = items?.filteredCount;
+      if (!Number.isSafeInteger(count) || count < 0 || !Array.isArray(items.nodes)
+        || items.nodes.length !== Math.min(count, 1)) {
+        throw new TypeError("PR head reset history is invalid");
+      }
+      if (count === 0) return null;
+      const [event] = items.nodes;
+      if (!HEAD_RESET_TYPES.has(event?.__typename) || typeof event.createdAt !== "string"
+        || !Number.isFinite(Date.parse(event.createdAt))) {
+        throw new TypeError("PR head reset event is invalid");
+      }
+      const after = event.__typename === "HeadRefForcePushedEvent" ? event.afterCommit?.oid : undefined;
+      return {
+        type: event.__typename,
+        createdAt: event.createdAt,
+        afterOid: typeof after === "string" ? commitOid(after, "force push head OID") : null,
+      };
     },
 
     async planPolicyComment(prNumber, marker) {

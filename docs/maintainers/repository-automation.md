@@ -139,9 +139,26 @@ To hand the merge to another controller, follow the cutover in
 
 With `REPOSITORY_AUTOMATION_METADATA_ENABLED=true`, **PR metadata** scans all
 open pull requests hourly, at minute 17. GitHub can delay scheduled runs. There is
-no creation-date or update-date filter. A push to `main` also scans open
-requests based on `main`. The scheduled scan covers every valid base branch in
-this repository, including stacked pull requests and PRs created by bots.
+no creation-date or update-date filter. The scheduled scan covers every valid base branch in
+this repository, including stacked pull requests and PRs created by bots. It is
+the recovery path for every request that an earlier scan deferred.
+
+A push to `main` always runs the conflict scan for requests based on `main`. It
+runs the full metadata scan only when a shared input may have changed since the
+last successful scheduled scan:
+
+| Push range since the last scheduled scan | Metadata scan |
+| --- | --- |
+| Changes `.github/repo-automation/**`, any `OWNERS` file, `OWNERS_ALIASES`, `.github/actions/repo-automation/**`, or `.github/workflows/pr-metadata.yml` (by either path of a rename) | Full scan of requests based on `main` |
+| Changes none of them | Skipped |
+| No successful scheduled run in the last 2 hours, a compare that is not a fast-forward, 300 or more changed files, a rename or copy without its source path, or any API failure | Full scan |
+
+The range runs from the commit of the newest successful scheduled run to the
+trusted `main` tip, not from the push's `before` SHA. A pending push run that
+GitHub cancels in the shared concurrency group therefore cannot hide a policy
+change from the next push. A skipped push does not retry deferred requests;
+the next scheduled scan does. The job needs `actions: read` to find that run.
+Schedules and dispatches always scan everything.
 
 The conflict scan adds `needs-rebase` only when GitHub reports `CONFLICTING` for
 the current head and base tip. It removes that label only when GitHub reports
@@ -154,35 +171,95 @@ The metadata scan repairs `kind/*`, `size/*`, `area/*`, and
 `do-not-merge/work-in-progress`. It uses the same classifiers as PR metadata.
 An invalid title preserves existing kind labels; size, area, and draft labels
 can still be repaired. Invalid configuration preserves all existing labels.
-The scan refreshes the trusted policy comment even when labels already match.
-It validates configuration, title, DCO, and OWNERS before it emits current-head
-metadata evidence. Failed validation removes that evidence and records the
-diagnostics. It does not request reviewers. It preserves conflict,
+The trusted policy comment is refreshed even when labels already match.
+Validation covers configuration, title, DCO, and OWNERS before current-head
+metadata evidence is emitted. Failed validation removes that evidence and records the
+diagnostics. The scan does not request reviewers. It preserves conflict,
 approval, hold, and other labels outside its metadata ownership.
+
+A scheduled or push scan never writes the policy comment itself, because it
+runs outside the per-PR concurrency group that **Commands** also use to rewrite
+that comment. When a comment is missing or its metadata section is out of date,
+the scan lists the pull request in its `comment-repairs` output and the summary
+overview, and the `comment-repair` job starts one matrix job for each listed
+pull request, at most 4 at a time. The scan publishes no repairs if an initial
+read fails. A later label write failure leaves already queued repairs available
+to run. Each repair job joins
+`repository-automation-pr-<number>` with `queue: max`, so it runs between, never
+during, the command and PR metadata runs for that pull request, and never cancels
+a pending one. It resolves the trusted `main` commit again and repeats the full
+label and comment reconciliation for that pull request with fresh reads,
+including the fenced comment write described below. A command summary that
+differs from the rendered comment is not metadata evidence, so it alone queues
+no repair, and that summary stays in the comment until the next pull request
+event, repair, or dispatch rewrites it. When nothing needs a repair, no repair job starts. Dispatched scans
+still write comments directly, in their own group; see
+[Dispatched label scan reports](#dispatched-label-scan-reports).
+
+A human who adds or removes a managed label on a pull request into `main`
+triggers the same reconciliation for that pull request only, while its live
+base is still `main` at the first read and before every write. An edit of
+`kind/*`, `size/*`, `area/*`, or `needs-rebase` runs both the conflict repair
+and the metadata label repair, which restore those labels from live state.
+GitHub keeps one pending run in the label edit group, so a newer edit replaces
+a pending one; because every run repairs both kinds of label, the newer run
+also covers the replaced edit, whichever label it changed. Neither one adds or removes `do-not-merge/work-in-progress`: a
+manual edit of that label triggers nothing, and a repair of another label keeps
+its current state, so a work-in-progress block set by hand on a ready pull
+request survives until the next scheduled scan. Draft transitions and the
+scheduled scan still keep it in step with the draft state. Edits by bots and
+apps, and edits of any other label, including `lgtm`, `approved`, and
+`do-not-merge/hold`, do nothing. A label edit is label-only: its only writes
+add or remove a single `kind/*`, `size/*`, `area/*`, or `needs-rebase` label
+on that pull request, and it never replaces the label set. It does not read,
+create, update, or delete the policy comment, so it writes no metadata
+evidence or command state and cannot race a command over the comment. It
+requests no reviewers and does not rerun the metadata policy check. It still
+checks the live head, title, draft state, base tip, and trusted policy revision
+before each write, and defers when any of them changed. A stale or missing
+policy comment stays as it is until the next scheduled scan or PR event. The
+run is titled `PR metadata label edit on #<number>`. Its completion triggers
+**Merge evaluation**, but both jobs skip it before entering their concurrency
+groups, so it cannot replace a pending evaluation. Label edits use their own
+per-PR concurrency group,
+`repository-automation-pr-<number>-label-edit`, with the default single pending
+run, so a burst of edits cannot delay or cancel a command run. Writes that the automation makes
+with the workflow token do not trigger workflows, so a repair cannot loop.
 
 The refresh preserves valid command state, including a hold, from the same
 trusted bot comment. Duplicate comments, invalid state, or a changed comment
-stop the refresh. The API has no atomic compare-and-swap for comments.
-Commands and pull request metadata runs for the same pull request share one
-concurrency group, so they never rewrite its comment at the same time. Scans
-run in their own group, and only the final comment read limits their
-read-to-write race with a concurrent command.
+stop the refresh. The API has no atomic compare-and-swap for comments, so every
+native writer of the comment runs in the pull request's shared concurrency
+group, `repository-automation-pr-<number>`: **Commands**, the **PR metadata**
+`pull-request` job for pull request events, and the `comment-repair` job. They
+never rewrite the comment at the same time, in either order. All three use
+`queue: max`, described in [Queued commands](#queued-commands).
 
 Both scans fully read their candidate list before the first mutation and
 reject a list above 100 requests instead of silently omitting requests. They
 repeat live identity checks before each write. Metadata also checks the base
 tip, derived labels, and the exact trusted policy revision. The job summary
-records each request as applied, unchanged, deferred, or failed. Each scan also
-logs the same bounded JSON with the prefix `Repository automation conflict-labels: `
-or `Repository automation metadata-labels: `. These reports can be read through
+starts with an overview: status, trigger, coverage (a full scan or a skipped
+one, with the reason and baseline, or the single pull request of a label edit,
+pull request event, or comment repair), duration, API request count, and the number of requests
+applied, unchanged, deferred, failed, and not processed. It then lists the
+deferred and failed requests by reason, followed by the exact JSON. Each scan also
+logs that JSON with the prefix `Repository automation conflict-labels: `
+or `Repository automation metadata-labels: `, and its duration and request count
+with the prefix `Repository automation <mode> metrics: `. These lines can be read through
 the job-log API. A later API failure reports earlier writes; it does not claim
 that they were rolled back. Review both reports and the current open list before
 declaring a sweep complete. Investigate every deferred, failed, or missing request.
 
-An initially correct metadata label set still needs fresh evidence and input
-checks. The scan verifies the stored comment and final labels, then repeats its
-live input checks. If a successful label update is still absent at the next read, the scan stops and
-reports the partial result instead of repeating the same update. The hourly
+A scheduled or push scan records a request as unchanged after its first read
+when its managed labels already match. If its comment also matches, it writes
+nothing and repeats no input checks; a later change reaches the request through
+its own PR event or the next scan. Otherwise it queues the comment repair
+without another read. The repair job takes the fenced write path: it verifies
+the stored comment and final labels, then repeats its live input checks. If a successful label update is still absent at the next read, the scan stops and
+reports the partial result instead of repeating the same update. Within one
+run, OWNERS and alias content read at a full commit SHA is fetched once and
+reused only after it passes the Git tree checks. The hourly
 schedule limits routine API use; the workflow token's actual rate limit is
 not assumed. A large first backfill can require another run after an API
 failure. Check the per-PR results before retrying.
@@ -362,9 +439,17 @@ not copied into command state.
 
 ### Queued commands
 
-GitHub keeps at most one pending run in a concurrency group, so a newer
-**Commands** or **PR metadata** run for the same pull request cancels a pending
-**Commands** run. Each **Commands** run therefore lists the pull request comments
+The shared per-PR group uses `queue: max`: GitHub keeps up to 100 pending runs
+in it instead of one, so a newer **Commands**, **PR metadata**, or comment repair
+run no longer cancels a pending **Commands** run. When 100 runs are already
+pending, GitHub cancels each further run. Pending runs start in the order they
+began waiting for the group, not the order of their comments, and GitHub does
+not guarantee that order. The label edit group, the dispatch groups, and the
+global scan group keep the default single pending run. `queue: max` cannot be
+combined with `cancel-in-progress: true`.
+
+A run can still be cancelled by a full queue, a manual cancellation, or a job
+that fails before it starts. Each **Commands** run therefore lists the pull request comments
 and first applies the `/hold`, `/unhold`, and `/retest` commands from unprocessed
 comments that are older than its own comment, in comment ID order, then its own.
 A run started by a comment without commands also does this. Each comment must
@@ -392,6 +477,63 @@ line results of the last processed comment, and the job summary lists every
 processed comment ID. A comment whose run was cancelled stays unapplied until the next
 **Commands** run for that pull request, and is dropped if that run starts more
 than 24 hours later.
+
+A run can start long after its comment, so a run's own `/lgtm` or `/approve`
+counts only when a trusted record shows that the live head was already the head
+when the comment was written. A head update that is not a fast-forward push
+appears in the pull request timeline as a force push, a head branch deletion or
+restore, or a reopen. Without such a head reset, a head seen before the comment
+that is still live has been the head ever since. The run reads the latest head
+reset from the timeline and accepts either of these records:
+
+- The latest head reset is a force push to the live head, made before the
+  comment.
+- The policy comment as it stood when the comment was written recorded the live
+  head. That revision is the newest one in GitHub's edit history for the comment
+  edited before the comment was written, and `github-actions[bot]` must have
+  made it. No head reset may fall within 11 minutes before that revision. This
+  is longer than any job that writes the policy comment, so it covers the
+  writer's read of the head. **Commands** always write the command summary and
+  the metadata writers never do. The summary therefore tells which writer made
+  the revision. That writer's head is the state marker's head for **Commands**
+  and the metadata head marker's head for a metadata writer. Later writes do not
+  change which revision counts. For example, an earlier queued command, or a
+  metadata run between the comment and its run, does not change it.
+
+Times are compared to the second, and ties are not proof. Otherwise, the
+command grants no evidence. This includes a missing or invalid record and a
+failed timeline or edit history lookup. The comment is recorded as processed,
+and the command summary asks for a re-issue on the current head with the code
+`stale-head-evidence`. `/hold`, `/unhold`, `/retest`, and other commands in the
+same comment still apply. The proof concerns the time the comment was written.
+The run does not read it again before writing, but it still stops if the head
+changed.
+
+Existing pull requests need no rollout. A policy comment that a metadata writer
+left with a valid metadata head marker already counts, for forks and for
+stacked pull requests into other branches alike. A pull request whose metadata
+is invalid has no such marker until **Commands** write the comment.
+
+A review written just after a push, before its **PR metadata** run updates the
+comment, is asked to re-issue. The rejection writes the policy comment with the
+live head, so a re-issue written after it counts. The exception is a recent
+head reset that is not a force push to the live head, such as a reopen, a head
+branch restore, or a force push followed by a fast-forward push. A re-issue
+counts only once some policy comment write lands more than 11 minutes after
+that reset. Waiting alone does not create such a write, but each processed
+rejection is one. The safe recovery is to re-issue more than 11 minutes after
+the reset, and to re-issue once more if that is rejected too.
+
+The check assumes that GitHub shows a head reset in the timeline by the time
+the run reads it. It also assumes that GitHub's edit history gives each
+revision's full text and edit time. The edit history read stops after 1,000
+revisions, and a longer history is not proof. Native review approvals and
+review-body `/lgtm` are not affected.
+
+If a newer comment's run starts before the pending run of an older `/lgtm` or
+`/approve`, the newer run catches the older comment up as above: it is rejected
+with a request to re-issue it, and its own run then finds it already processed
+and changes nothing.
 
 ### Dispatched label scan reports
 
@@ -423,8 +565,14 @@ including requests with initially correct labels. An acknowledged update that is
 absent at the next read fails the scan. Unknown mergeability, changed state,
 or an invalid policy leaves coverage unresolved and has no output label hash.
 The complete reports can thus be checked against a later live observation.
-Native PR, push, and scheduled runs keep their existing summary and behavior;
-they do not create these report files. Keep the hourly recovery schedule until
+Native PR, push, and scheduled runs do not create these report files, and
+only they may record an already-current request without the fresh and final reads.
+A dispatched scan still refreshes policy comments itself, from its own
+concurrency group, so its reports can attest the final comment. This is the
+same race with a concurrent command on the same pull request that scheduled
+scans had before they queued comment repairs: only the dispatch's final comment
+read limits it, and a command written between that read and the write can be
+overwritten. Dispatch label scans only when no command is expected. Keep the hourly recovery schedule until
 the poll-driven dispatch path has passed its live activation checks.
 
 ## LGTM in pull request reviews
@@ -463,6 +611,13 @@ malformed, duplicate, or wrong-context command-state records remain blocked.
 
 - Keep top-level workflow permissions empty. Grant permissions per job.
 - Keep every external action pinned to a complete commit SHA.
+- The pinned actionlint 1.7.12 does not know the concurrency `queue` key
+  ([rhysd/actionlint#654](https://github.com/rhysd/actionlint/issues/654)).
+  `.github/actionlint.yaml` ignores only that diagnostic, only in
+  `commands.yml` and `pr-metadata.yml`, and
+  `.github/actions/repo-automation/test/workflow-queue.test.js` checks the exact
+  concurrency settings of those two files instead. Remove the exception when the pinned actionlint
+  release supports `queue`.
 - Keep the automation checkout separate from the target checkout.
 - Resolve the default branch through GitHub and check out its exact commit SHA.
 - Do not enable credentials, submodules, or LFS in the automation checkout.

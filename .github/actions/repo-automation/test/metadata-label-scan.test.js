@@ -5,6 +5,7 @@ const { Buffer } = require("node:buffer");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
+const { createEmptyState, serializePolicyState } = require("../src/commands/state.js");
 const { loadConfig } = require("../src/config.js");
 const { run } = require("../src/index.js");
 
@@ -13,6 +14,8 @@ const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
 const NEXT = "c".repeat(40);
 const POLICY = "d".repeat(40);
+const SCANNED = "e".repeat(40);
+const NOW = Date.parse("2026-12-15T12:00:00Z");
 const repository = { name: "k8s-test-infra", full_name: "NVIDIA/k8s-test-infra", owner: { login: "NVIDIA" } };
 const schedule = { repository, schedule: "*/15 * * * *" };
 const preserved = ["needs-rebase", "approved", "do-not-merge/hold", "maintainer/custom"];
@@ -110,6 +113,21 @@ function fakeGitHub(options = {}) {
       if (!options.stalled) labels.get(number).delete(label);
     },
   };
+  if (options.pushScope !== undefined) {
+    const scope = options.pushScope;
+    github.listSuccessfulWorkflowRuns = async (...args) => read("listSuccessfulWorkflowRuns", args.join(","),
+      scope.runs ?? [{ event: "schedule", status: "completed", conclusion: "success", headBranch: "main",
+        headSha: SCANNED, path: ".github/workflows/pr-metadata.yml", repository: "nvidia/k8s-test-infra",
+        createdAt: new Date(NOW - 30 * 60_000).toISOString() }]);
+    github.compareCommits = async (...args) => {
+      if (scope.compareFailure) {
+        calls.push({ operation: "compareCommits", key: args.join("...") });
+        throw new Error("compare unavailable");
+      }
+      return read("compareCommits", args.join("..."), { status: "ahead", aheadBy: 2, behindBy: 0,
+        files: (scope.files ?? ["pkg/a.go"]).map((path) => ({ path, previousPath: null, status: "modified" })) });
+    };
+  }
   for (const operation of [
     "requestReviewers", "listPullRequestReviews", "listRequestedReviewers", "getConflictState",
     "addPolicyLabel", "removePolicyLabel", "setMergePolicyCheck", "disableAutoMerge",
@@ -130,6 +148,7 @@ async function invoke(githubClient, options = {}) {
     getInput(name) {
       if (name === "mode") return "metadata-labels";
       if (name === "policy-revision") return options.policyRevision === undefined ? POLICY : options.policyRevision;
+      if (name === "pr-number") return options.prNumber ?? "";
       return "";
     },
     getBooleanInput() { return options.dryRun ?? false; },
@@ -141,6 +160,7 @@ async function invoke(githubClient, options = {}) {
     summary = await run({
       core, githubClient, owner: "NVIDIA", repo: "k8s-test-infra", workspace: repositoryRoot,
       eventName: options.eventName ?? "schedule", event: options.event ?? schedule,
+      now: options.now ?? (() => 0),
     });
   } catch (error) {
     if (!options.captureFailure) throw error;
@@ -150,6 +170,8 @@ async function invoke(githubClient, options = {}) {
   }
   const serialized = outputs.get("summary");
   assert.equal(typeof serialized, "string");
+  assert.equal(outputs.get("comment-repairs"),
+    Array.isArray(summary.commentRepairs) ? JSON.stringify(summary.commentRepairs) : undefined);
   assert.deepEqual(JSON.parse(serialized), summary);
   assert.ok(Buffer.byteLength(serialized, "utf8") <= 64 * 1024);
   assert.equal(serialized.includes("private-body-must-not-enter-the-summary"), false);
@@ -158,6 +180,16 @@ async function invoke(githubClient, options = {}) {
     /^(?:kind\/|size\/|area\/)/i.test(label) || label.toLowerCase() === "do-not-merge/work-in-progress"),
   "scan writes must stay inside the metadata label allowlist");
   return summary;
+}
+
+// Runs a native scan and then, like the workflow's matrix job, one repair run per queued PR.
+async function scanAndRepair(githubClient, options = {}) {
+  const summary = await invoke(githubClient, options);
+  const repairs = [];
+  for (const number of summary.commentRepairs ?? []) {
+    repairs.push(await invoke(githubClient, { ...options, prNumber: String(number) }));
+  }
+  return { summary, repairs };
 }
 
 function reports(summary, number, outcome) {
@@ -190,7 +222,8 @@ test("successful metadata scan publishes the exact output JSON to the action log
   const summary = await invoke(github, { outputs, info });
   assert.deepEqual([...github.labels.get(42)].sort(), desired);
   assert.ok(reports(summary, 42, /applied|updated/i));
-  assert.deepEqual(info, [`Repository automation metadata-labels: ${outputs.get("summary")}`]);
+  assert.deepEqual(info, [`Repository automation metadata-labels: ${outputs.get("summary")}`,
+    `Repository automation metadata-labels metrics: {"durationMs":0,"apiRequests":null}`]);
 });
 
 test("scheduled metadata scan repairs all old open PRs and preserves other labels", async () => {
@@ -294,8 +327,10 @@ for (const policyRevision of ["", "not-a-commit"]) {
 }
 
 test("a main push scans old PRs with unchanged heads and matching bases", async () => {
-  const github = fakeGitHub({ pullRequests: [pullRequest(), pullRequest({ number: 43, nodeId: "PR_43", baseBranch: "release-1.2" })] });
-  await invoke(github, { eventName: "push", event: push("main") });
+  const github = fakeGitHub({ pullRequests: [pullRequest(), pullRequest({ number: 43, nodeId: "PR_43", baseBranch: "release-1.2" })],
+    pushScope: { files: [".github/repo-automation/areas.yml"] } });
+  const summary = await invoke(github, { eventName: "push", event: push("main"), now: () => NOW });
+  assert.equal(summary.scope.decision, "full");
   assert.ok(github.mutations.length > 0);
   assert.ok(github.mutations.every((entry) => entry.number === 42));
 });
@@ -316,10 +351,13 @@ test("metadata scan apply followed by replay performs no additional label writes
   assert.deepEqual(github.mutations, firstWrites);
 });
 
-test("initially correct metadata labels refresh trusted evidence after fresh input checks", async () => {
+test("initially correct metadata labels queue a comment repair that refreshes evidence after fresh input checks", async () => {
   const github = fakeGitHub({ labels: [...preserved, ...desired] });
-  const summary = await invoke(github);
-  assert.ok(reports(summary, 42, /applied/i));
+  const { summary, repairs: [repair] } = await scanAndRepair(github);
+  assert.deepEqual(summary.commentRepairs, [42]);
+  assert.ok(reports(summary, 42, /unchanged/i));
+  assert.ok(reports(repair, 42, /applied/i));
+  assert.equal(repair.candidates, 1);
   assert.deepEqual(github.mutations, []);
   assert.equal(github.commentWrites.length, 1);
   for (const operation of ["getPullRequest", "getBranch", "getDefaultBranchRevision", "listPullRequestFiles", "listIssueLabels"]) {
@@ -552,7 +590,8 @@ for (const [name, options, expectedError] of [
     assert.ok(Buffer.byteLength(serialized, "utf8") <= 64 * 1024);
     assert.deepEqual(codeBlocks, [{ content: serialized, language: "json" }]);
     assert.deepEqual(published, ["codeBlock", "write"]);
-    assert.deepEqual(info, [`Repository automation metadata-labels: ${serialized}`]);
+    assert.deepEqual(info, [`Repository automation metadata-labels: ${serialized}`,
+      `Repository automation metadata-labels metrics: {"durationMs":0,"apiRequests":null}`]);
     assert.equal(serialized.includes("private-body-must-not-enter-the-summary"), false);
     assert.deepEqual(github.forbidden, []);
   });
@@ -568,5 +607,443 @@ for (const [eventName, event] of [
   test(`${eventName} with an unsupported or ambiguous form cannot run metadata labels`, async () => {
     const github = fakeGitHub();
     await noWrite(github, { eventName, event, expectedFailure: /event|route|ambiguous|unsupported|scan/i });
+  });
+}
+
+function readsOf(github, operation) {
+  return github.calls.filter((entry) => entry.operation === operation).length;
+}
+
+test("an ordinary main push skips the metadata scan without reading any pull request", async () => {
+  const github = fakeGitHub({ labels: [], pushScope: { files: ["pkg/a.go", "docs/guide.md"] } });
+  const summary = await invoke(github, { eventName: "push", event: push("main"), now: () => NOW });
+  assert.deepEqual(summary, { mode: "metadata-labels", dryRun: false, status: "skipped", target: "all", results: [],
+    commentRepairs: [], scope: { decision: "skipped",
+      reason: "no shared policy, OWNERS, alias or automation input changed since the last full scan",
+      baseline: SCANNED } });
+  assert.deepEqual(github.calls.map(({ operation, key }) => [operation, key]), [
+    ["listSuccessfulWorkflowRuns", "pr-metadata.yml,schedule,main"],
+    ["compareCommits", `${SCANNED}...${POLICY}`],
+  ]);
+  assert.deepEqual(github.mutations, []);
+  assert.deepEqual(github.commentWrites, []);
+});
+
+for (const [name, files] of [
+  ["policy", [".github/repo-automation/policy.yml"]],
+  ["OWNERS", ["pkg/OWNERS"]],
+  ["alias", ["OWNERS_ALIASES"]],
+  ["automation", [".github/actions/repo-automation/dist/index.js"]],
+]) {
+  test(`a main push that changes a ${name} input repairs every main-based PR`, async () => {
+    const github = fakeGitHub({ labels: [], pushScope: { files: ["pkg/a.go", ...files] } });
+    const summary = await invoke(github, { eventName: "push", event: push("main"), now: () => NOW });
+    assert.equal(summary.scope.decision, "full");
+    assert.deepEqual(summary.scope.changedInputs, files);
+    assert.equal(summary.candidates, 1);
+    assert.deepEqual([...github.labels.get(42)].sort(), desired);
+    assert.deepEqual(summary.commentRepairs, [42]);
+    assert.deepEqual(github.commentWrites, []);
+  });
+}
+
+test("a main push whose change information is unavailable scans everything", async () => {
+  const github = fakeGitHub({ labels: [], pushScope: { compareFailure: true } });
+  const summary = await invoke(github, { eventName: "push", event: push("main"), now: () => NOW });
+  assert.deepEqual(summary.scope, { decision: "full",
+    reason: "change information since the last full scan is unavailable" });
+  assert.equal(summary.status, "complete");
+  assert.deepEqual([...github.labels.get(42)].sort(), desired);
+});
+
+test("a main push after a stale scheduled baseline scans everything", async () => {
+  const github = fakeGitHub({ labels: [], pushScope: { runs: [{ event: "schedule", status: "completed",
+    conclusion: "success", headBranch: "main", headSha: SCANNED, path: ".github/workflows/pr-metadata.yml",
+    repository: "nvidia/k8s-test-infra", createdAt: "2026-12-15T09:00:00Z" }] } });
+  const summary = await invoke(github, { eventName: "push", event: push("main"), now: () => NOW });
+  assert.equal(summary.scope.reason, "last successful scheduled full scan is older than 2 hours");
+  assert.deepEqual([...github.labels.get(42)].sort(), desired);
+});
+
+test("schedules never consult push change information", async () => {
+  const github = fakeGitHub({ pushScope: { files: ["pkg/a.go"] } });
+  const summary = await invoke(github, { now: () => NOW });
+  assert.equal(summary.scope, undefined);
+  assert.equal(readsOf(github, "listSuccessfulWorkflowRuns") + readsOf(github, "compareCommits"), 0);
+});
+
+async function settled(options = {}) {
+  const github = fakeGitHub({ pullRequests: [pullRequest(), pullRequest({ number: 43, nodeId: "PR_43" })], ...options });
+  await scanAndRepair(github);
+  github.calls.length = 0;
+  github.commentWrites.length = 0;
+  github.mutations.length = 0;
+  return github;
+}
+
+test("a scheduled scan records already-current PRs as unchanged after a single read", async () => {
+  const github = await settled();
+  const summary = await invoke(github);
+  assert.deepEqual(summary.results.map(({ prNumber, status }) => [prNumber, status]), [[42, "unchanged"], [43, "unchanged"]]);
+  assert.equal(summary.status, "complete");
+  assert.equal(readsOf(github, "getPullRequest"), 2);
+  assert.equal(readsOf(github, "getPolicyComment"), 2);
+  assert.deepEqual(github.mutations, []);
+  assert.deepEqual(github.commentWrites, []);
+});
+
+test("a stale policy comment with correct labels is refreshed by its repair job through the fenced write path", async () => {
+  const github = await settled();
+  const stale = github.comments.get(43);
+  github.comments.set(43, { ...stale, body: stale.body.replace("Head:", "Head (stale):") });
+  const summary = await invoke(github);
+  assert.deepEqual(summary.results.map(({ prNumber, status }) => [prNumber, status]), [[42, "unchanged"], [43, "unchanged"]]);
+  assert.deepEqual(summary.commentRepairs, [43]);
+  assert.deepEqual(github.commentWrites, []);
+  const repair = await invoke(github, { prNumber: "43" });
+  assert.deepEqual(repair.results.map(({ prNumber, status }) => [prNumber, status]), [[43, "applied"]]);
+  assert.deepEqual(github.commentWrites, [{ number: 43, id: stale.id }]);
+  assert.equal(github.comments.get(43).body, stale.body);
+  assert.deepEqual(github.mutations, []);
+  assert.ok(github.calls.filter((entry) => entry.operation === "getPullRequest" && entry.key === 43).length >= 3,
+    "a refresh must repeat the live input checks");
+});
+
+test("a removed managed label on a settled PR is repaired with fresh checks", async () => {
+  const github = await settled();
+  github.labels.get(42).delete("size/M");
+  const summary = await invoke(github);
+  assert.deepEqual(summary.results.map(({ prNumber, status }) => [prNumber, status]), [[42, "applied"], [43, "unchanged"]]);
+  assert.deepEqual(github.mutations, [{ operation: "addIssueLabel", number: 42, label: "size/M" }]);
+  assert.ok(github.calls.filter((entry) => entry.operation === "getPullRequest" && entry.key === 42).length >= 3);
+});
+
+test("a settled scheduled scan of 60 PRs stays within its read budget", async () => {
+  const pullRequests = Array.from({ length: 60 }, (_, index) => pullRequest({ number: 100 + index, nodeId: `PR_${100 + index}` }));
+  const github = await settled({ pullRequests });
+  const summary = await invoke(github);
+  assert.equal(summary.results.filter(({ status }) => status === "unchanged").length, 60);
+  // listOpenPullRequestNumbers plus at most 9 reads per already-current PR.
+  assert.ok(github.calls.length <= 1 + 60 * 9, `scan used ${github.calls.length} reads`);
+});
+
+function markdownSummary() {
+  const parts = [];
+  return { parts,
+    addHeading(text) { parts.push({ heading: text }); return this; },
+    addRaw(text) { parts.push({ raw: text }); return this; },
+    addCodeBlock(content) { parts.push({ code: content }); return this; },
+    async write() { return this; } };
+}
+
+test("the job summary shows trigger, coverage, timing, requests and every deferral reason", async () => {
+  const github = fakeGitHub({ labels: [], pullRequests: [
+    pullRequest(),
+    pullRequest({ number: 43, nodeId: "PR_43", baseBranch: "release-1.2" }),
+    pullRequest({ number: 44, nodeId: "PR_44", baseBranch: "release-1.2" }),
+  ], pushScope: { files: ["OWNERS"] } });
+  github.requestCount = () => 37;
+  const jobSummary = markdownSummary();
+  let clock = NOW;
+  await invoke(github, { eventName: "push", event: push("main"), jobSummary,
+    now: () => { clock += 1_250; return clock; } });
+  const raw = jobSummary.parts.find((part) => part.raw !== undefined).raw;
+  assert.match(raw, /Status: \*\*deferred\*\*\. Trigger: push\. Coverage: full scan of 3 open PRs \(shared policy, OWNERS, alias or automation inputs changed since the last full scan\); baseline eeeeeeeeeeee\./);
+  assert.match(raw, /API requests: 37\./);
+  assert.match(raw, /Duration: \d+\.\d s\./);
+  assert.match(raw, /\| 1 \| 0 \| 2 \| 0 \| 0 \|/);
+  assert.match(raw, /Changed shared inputs: OWNERS\./);
+  assert.match(raw, /\*\*Deferred\*\*\n\n- unsupported live PR identity or state: #43, #44/);
+  assert.deepEqual(jobSummary.parts.map((part) => Object.keys(part)[0]), ["heading", "raw", "code"]);
+});
+
+test("the job summary says when a push skipped the metadata scan", async () => {
+  const github = fakeGitHub({ pushScope: { files: ["pkg/a.go"] } });
+  const jobSummary = markdownSummary();
+  await invoke(github, { eventName: "push", event: push("main"), jobSummary, now: () => NOW });
+  const raw = jobSummary.parts.find((part) => part.raw !== undefined).raw;
+  assert.match(raw, /Status: \*\*skipped\*\*\. Trigger: push\. Coverage: skipped: no shared policy, OWNERS, alias or automation input changed since the last full scan; baseline eeeeeeeeeeee\./);
+  assert.match(raw, /API requests: not measured\./);
+  assert.match(raw, /\| 0 \| 0 \| 0 \| 0 \| 0 \|/);
+});
+
+for (const [name, options, coverage] of [
+  ["a label edit", { eventName: "pull_request_target", event: { repository, action: "unlabeled", number: 42,
+    label: { name: "size/M" }, sender: { login: "maintainer", type: "User" },
+    pull_request: { number: 42, base: { ref: "main" } } } }, "label edit of #42 only"],
+  ["a comment repair", { prNumber: "42" }, "policy comment repair of #42 only"],
+]) {
+  test(`the job summary of ${name} names its single PR instead of a full scan`, async () => {
+    const github = fakeGitHub();
+    const jobSummary = markdownSummary();
+    await invoke(github, { ...options, jobSummary });
+    const raw = jobSummary.parts.find((part) => part.raw !== undefined).raw;
+    assert.ok(raw.includes(`Coverage: ${coverage}.`), raw);
+    assert.doesNotMatch(raw, /full scan/);
+  });
+}
+
+test("a failed scan's job summary counts unprocessed candidates instead of hiding them", async () => {
+  const github = fakeGitHub({ pullRequests: [pullRequest(), pullRequest({ number: 43, nodeId: "PR_43" }),
+    pullRequest({ number: 44, nodeId: "PR_44" })], failure: { operation: "getPullRequest", key: 43 } });
+  const jobSummary = markdownSummary();
+  await invoke(github, { jobSummary, captureFailure: true });
+  const raw = jobSummary.parts.find((part) => part.raw !== undefined).raw;
+  assert.match(raw, /Status: \*\*failed\*\*/);
+  assert.match(raw, /\| 0 \| 0 \| 0 \| 1 \| 2 \|/);
+  assert.match(raw, /\*\*Failed\*\*\n\n- initial read failed: #43/);
+});
+
+function metadataLabelEdit(action, name, sender = { login: "maintainer", type: "User" }, base = "main") {
+  return { repository, action, number: 42, label: { name }, sender,
+    pull_request: { number: 42, base: { ref: base } } };
+}
+
+// A label edit may only add or remove single labels: every comment, evidence and reviewer
+// operation fails the test if it is called.
+function labelOnly(github) {
+  for (const operation of ["getPolicyComment", "upsertPolicyComment", "listPullRequestCommits",
+    "getContentAtRevision", "getUserIdentity", "listIssueComments", "requestReviewers"]) {
+    github[operation] = async () => {
+      github.forbidden.push(operation);
+      throw new Error(`label edits must not call ${operation}`);
+    };
+  }
+  return github;
+}
+
+async function settledLabelEditTarget() {
+  const github = fakeGitHub({ pullRequests: [pullRequest(), pullRequest({ number: 43, nodeId: "PR_43", baseBranch: "main" })] });
+  await scanAndRepair(github);
+  github.calls.length = 0;
+  github.commentWrites.length = 0;
+  github.mutations.length = 0;
+  return labelOnly(github);
+}
+
+test("a human removing a derived metadata label gets it back without scanning other PRs", async () => {
+  const github = await settledLabelEditTarget();
+  github.labels.get(42).delete("size/M");
+  const summary = await invoke(github, { eventName: "pull_request_target", event: metadataLabelEdit("unlabeled", "size/M") });
+  assert.deepEqual(summary.results.map(({ prNumber, status }) => [prNumber, status]), [[42, "applied"]]);
+  assert.equal(summary.candidates, 1);
+  assert.deepEqual(github.mutations, [{ operation: "addIssueLabel", number: 42, label: "size/M" }]);
+  assert.equal(readsOf(github, "listOpenPullRequestNumbers"), 0);
+  assert.ok(github.calls.every(({ key }) => !Number.isInteger(key) || key === 42));
+  assert.ok(github.calls.filter((entry) => entry.operation === "getPullRequest").length >= 3,
+    "a label edit write must repeat the live fence");
+});
+
+test("a human adding a metadata label that the PR does not derive has it removed", async () => {
+  const github = await settledLabelEditTarget();
+  github.labels.get(42).add("area/ci");
+  await invoke(github, { eventName: "pull_request_target", event: metadataLabelEdit("labeled", "area/ci") });
+  assert.deepEqual(github.mutations, [{ operation: "removeIssueLabel", number: 42, label: "area/ci" }]);
+  assert.deepEqual([...github.labels.get(42)].sort(), [...preserved, ...desired].sort());
+});
+
+test("a size repair on a ready PR keeps a manual work-in-progress block", async () => {
+  const github = await settledLabelEditTarget();
+  github.labels.get(42).add("Do-Not-Merge/Work-In-Progress");
+  github.labels.get(42).delete("size/M");
+  github.labels.get(42).add("size/XL");
+  const summary = await invoke(github, { eventName: "pull_request_target", event: metadataLabelEdit("labeled", "size/XL") });
+  assert.deepEqual(summary.results.map(({ prNumber, status }) => [prNumber, status]), [[42, "applied"]]);
+  assert.deepEqual(github.mutations, [
+    { operation: "addIssueLabel", number: 42, label: "size/M" },
+    { operation: "removeIssueLabel", number: 42, label: "size/XL" },
+  ]);
+  assert.ok(github.labels.get(42).has("Do-Not-Merge/Work-In-Progress"));
+});
+
+test("a label edit on a draft PR without the work-in-progress label does not add it", async () => {
+  const github = fakeGitHub({ pullRequests: [pullRequest({ draft: true })], labels: [...preserved, "kind/feature", "area/docs"] });
+  await invoke(github, { eventName: "pull_request_target", event: metadataLabelEdit("unlabeled", "size/M") });
+  assert.deepEqual(github.mutations, [{ operation: "addIssueLabel", number: 42, label: "size/M" }]);
+  assert.equal(github.labels.get(42).has("do-not-merge/work-in-progress"), false);
+});
+
+test("the hourly scan still repairs the work-in-progress label in both directions", async () => {
+  const github = fakeGitHub({ pullRequests: [pullRequest(), pullRequest({ number: 43, nodeId: "PR_43", draft: true })],
+    labelsByNumber: { 42: [...preserved, ...desired, "do-not-merge/work-in-progress"], 43: [...preserved, ...desired] } });
+  await invoke(github);
+  assert.deepEqual(github.mutations, [
+    { operation: "removeIssueLabel", number: 42, label: "do-not-merge/work-in-progress" },
+    { operation: "addIssueLabel", number: 43, label: "do-not-merge/work-in-progress" },
+  ]);
+});
+
+test("a label edit that leaves derived labels intact writes nothing", async () => {
+  const github = await settledLabelEditTarget();
+  const summary = await invoke(github, { eventName: "pull_request_target", event: metadataLabelEdit("labeled", "KIND/feature") });
+  assert.deepEqual(summary.results.map(({ prNumber, status }) => [prNumber, status]), [[42, "unchanged"]]);
+  assert.deepEqual(github.mutations, []);
+  assert.deepEqual(github.commentWrites, []);
+});
+
+for (const [name, prepare] of [
+  ["missing", (github) => github.comments.delete(42)],
+  ["stale", (github) => {
+    const current = github.comments.get(42);
+    github.comments.set(42, { ...current, body: current.body.replace("Head:", "Head (stale):") });
+  }],
+]) {
+  test(`a label edit repairs labels and leaves a ${name} policy comment untouched`, async () => {
+    const github = await settledLabelEditTarget();
+    prepare(github);
+    const before = JSON.stringify(github.comments.get(42) ?? null);
+    github.labels.get(42).delete("kind/feature");
+    const summary = await invoke(github, { eventName: "pull_request_target", event: metadataLabelEdit("unlabeled", "kind/feature") });
+    assert.deepEqual(summary.results.map(({ prNumber, status }) => [prNumber, status]), [[42, "applied"]]);
+    assert.deepEqual(github.mutations, [{ operation: "addIssueLabel", number: 42, label: "kind/feature" }]);
+    assert.deepEqual(github.commentWrites, []);
+    assert.equal(JSON.stringify(github.comments.get(42) ?? null), before);
+  });
+}
+
+test("a concurrent /approve between the label read and the mutation keeps its evidence and labels", async () => {
+  const github = await settledLabelEditTarget();
+  github.labels.get(42).delete("size/M");
+  github.labels.get(42).delete("area/docs");
+  const state = serializePolicyState({ ...createEmptyState({ repository: "nvidia/k8s-test-infra", pullRequest: 42,
+    policyDigest: "f".repeat(64), headOid: HEAD }), approvals: [] });
+  const add = github.addIssueLabel.bind(github);
+  let injected = false;
+  github.addIssueLabel = async (number, label) => {
+    if (!injected) {
+      // The command and merge evaluator land after the fresh fence read and before this write.
+      injected = true;
+      const current = github.comments.get(42);
+      github.comments.set(42, { ...current,
+        body: current.body.replace("<!-- repo-automation-policy:v1 -->", `<!-- repo-automation-policy:v1 -->\n${state}`) });
+      github.labels.get(42).add("approved");
+      github.labels.get(42).add("lgtm");
+    }
+    return add(number, label);
+  };
+  const commentAfterApprove = () => JSON.stringify(github.comments.get(42));
+  const summary = await invoke(github, { eventName: "pull_request_target", event: metadataLabelEdit("unlabeled", "size/M") });
+  assert.deepEqual(summary.results.map(({ prNumber, status }) => [prNumber, status]), [[42, "applied"]]);
+  assert.deepEqual(github.mutations, [
+    { operation: "addIssueLabel", number: 42, label: "area/docs" },
+    { operation: "addIssueLabel", number: 42, label: "size/M" },
+  ]);
+  assert.ok(github.comments.get(42).body.includes(state), "command evidence must survive");
+  assert.equal(commentAfterApprove(), JSON.stringify(github.comments.get(42)));
+  assert.deepEqual(github.commentWrites, []);
+  assert.deepEqual([...github.labels.get(42)].sort(), [...preserved, ...desired, "lgtm"].sort());
+});
+
+test("a label edit with matching labels reads the PR once and writes nothing", async () => {
+  const github = await settledLabelEditTarget();
+  const summary = await invoke(github, { eventName: "pull_request_target", event: metadataLabelEdit("unlabeled", "area/ci") });
+  assert.deepEqual(summary.results.map(({ prNumber, status }) => [prNumber, status]), [[42, "unchanged"]]);
+  assert.equal(readsOf(github, "getPullRequest"), 1);
+  assert.deepEqual(github.mutations, []);
+  assert.deepEqual(github.commentWrites, []);
+});
+
+test("a label edit after the trusted policy moved writes nothing", async () => {
+  const github = await settledLabelEditTarget();
+  github.labels.get(42).delete("size/M");
+  const summary = await invoke(github, { eventName: "pull_request_target", event: metadataLabelEdit("unlabeled", "size/M"),
+    policyRevision: "9".repeat(40) });
+  assert.deepEqual(summary.results.map(({ prNumber, status }) => [prNumber, status]), [[42, "deferred"]]);
+  assert.deepEqual(github.mutations, []);
+});
+
+test("a head change between the label read and the write defers without writes", async () => {
+  const github = await settledLabelEditTarget();
+  github.labels.get(42).delete("size/M");
+  const get = github.getPullRequest.bind(github);
+  let reads = 0;
+  github.getPullRequest = async (number) => {
+    const value = await get(number);
+    reads += 1;
+    return reads > 1 ? { ...value, headOid: NEXT } : value;
+  };
+  const summary = await invoke(github, { eventName: "pull_request_target", event: metadataLabelEdit("unlabeled", "size/M") });
+  assert.deepEqual(summary.results.map(({ prNumber, status }) => [prNumber, status]), [[42, "deferred"]]);
+  assert.deepEqual(github.mutations, []);
+});
+
+test("a label edit defers without writes when the live base is no longer main", async () => {
+  const github = labelOnly(fakeGitHub({ pullRequests: [pullRequest({ baseBranch: "release-1.2" })], labels: [...preserved] }));
+  const summary = await invoke(github, { eventName: "pull_request_target", event: metadataLabelEdit("unlabeled", "size/M") });
+  assert.deepEqual(summary.results.map(({ prNumber, status }) => [prNumber, status]), [[42, "deferred"]]);
+  assert.deepEqual(github.mutations, []);
+});
+
+test("a label edit defers without writes when the base leaves main before the write", async () => {
+  const github = await settledLabelEditTarget();
+  github.labels.get(42).delete("size/M");
+  const get = github.getPullRequest.bind(github);
+  let reads = 0;
+  github.getPullRequest = async (number) => {
+    const value = await get(number);
+    reads += 1;
+    return reads > 1 ? { ...value, baseBranch: "release-1.2" } : value;
+  };
+  const summary = await invoke(github, { eventName: "pull_request_target", event: metadataLabelEdit("unlabeled", "size/M") });
+  assert.deepEqual(summary.results.map(({ prNumber, status }) => [prNumber, status]), [[42, "deferred"]]);
+  assert.deepEqual(github.mutations, []);
+});
+
+// GitHub keeps one pending label edit run per PR, so a conflict label edit can replace a pending
+// metadata label edit. Each run therefore repairs the metadata labels too.
+test("a conflict label edit also repairs metadata labels, covering a replaced pending edit", async () => {
+  const github = await settledLabelEditTarget();
+  github.labels.get(42).delete("size/M");
+  const summary = await invoke(github, { eventName: "pull_request_target", event: metadataLabelEdit("labeled", "Needs-Rebase") });
+  assert.deepEqual(summary.results.map(({ prNumber, status }) => [prNumber, status]), [[42, "applied"]]);
+  assert.deepEqual(github.mutations, [{ operation: "addIssueLabel", number: 42, label: "size/M" }]);
+  assert.deepEqual(github.commentWrites, []);
+});
+
+test("a comment repair job is not a label edit route and a label edit cannot name another PR", async () => {
+  const github = await settledLabelEditTarget();
+  await noWrite(github, { eventName: "pull_request_target", event: metadataLabelEdit("unlabeled", "size/M"),
+    prNumber: "43", expectedFailure: /comment repair pull request is invalid/ });
+  assert.deepEqual(github.calls, []);
+});
+
+for (const [name, event] of [
+  ["a bot", metadataLabelEdit("unlabeled", "size/M", { login: "dependabot[bot]", type: "Bot" })],
+  ["an organization sender", metadataLabelEdit("unlabeled", "size/M", { login: "NVIDIA", type: "Organization" })],
+  ["an approval label", metadataLabelEdit("unlabeled", "approved")],
+  ["an LGTM label", metadataLabelEdit("labeled", "lgtm")],
+  ["a hold label", metadataLabelEdit("labeled", "do-not-merge/hold")],
+  ["a needs-approval label", metadataLabelEdit("unlabeled", "do-not-merge/needs-approval")],
+  ["an added work-in-progress label", metadataLabelEdit("labeled", "do-not-merge/work-in-progress")],
+  ["a removed work-in-progress label", metadataLabelEdit("unlabeled", "Do-Not-Merge/Work-In-Progress")],
+  ["a custom label", metadataLabelEdit("labeled", "maintainer/custom")],
+  ["a non-main base", metadataLabelEdit("unlabeled", "size/M", undefined, "release-1.2")],
+]) {
+  test(`a label edit by or for ${name} cannot run metadata labels`, async () => {
+    const github = await settledLabelEditTarget();
+    github.labels.get(42).delete("size/M");
+    await noWrite(github, { eventName: "pull_request_target", event, expectedFailure: /event route/ });
+    assert.deepEqual(github.calls, []);
+  });
+}
+
+for (const [phase, options, repairs] of [
+  ["initial read", { failure: { operation: "listPullRequestFiles", key: 43 } }, []],
+  ["label mutation", { mutationFailure: 43 }, [42]],
+]) {
+  test(`a later ${phase} failure publishes only eligible comment repairs`, async () => {
+    const github = fakeGitHub({
+      pullRequests: [pullRequest(), pullRequest({ number: 43, nodeId: "PR_43" })],
+      labelsByNumber: { 42: desired },
+      ...options,
+    });
+    const outputs = new Map();
+    await assert.rejects(invoke(github, { outputs }), new RegExp(`${phase} failed for PR 43`));
+    assert.deepEqual(JSON.parse(outputs.get("comment-repairs")), repairs);
+    const summary = JSON.parse(outputs.get("summary"));
+    assert.deepEqual(summary.commentRepairs, repairs);
+    assert.equal(summary.results[0].comment, repairs.length ? "repair queued" : undefined);
+    assert.deepEqual(github.commentWrites, []);
+    if (phase === "initial read") assert.deepEqual(github.mutations, []);
   });
 }

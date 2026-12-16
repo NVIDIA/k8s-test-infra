@@ -1034,3 +1034,32 @@ test("a caught-up self-/lgtm by an approver author is neither recorded nor shown
   assert.deepEqual(result.rejectedBacklogEvidence, []);
   assert.equal(github.metadataSnapshot().comments[0].body.includes("stale-backlog-evidence"), false);
 });
+
+for (const [older, newer, held] of [["/unhold", "/hold", true], ["/hold", "/unhold", false]]) {
+  test(`a delayed ${older} skipped as a no-op cannot undo a newer ${newer}`, async () => {
+    const initiallyHeld = older === "/hold";
+    const issueComments = [command(100, older), command(101, newer)];
+    if (initiallyHeld) issueComments.unshift(command(99, "/hold"));
+    const github = createFakeGitHub(state({ issueComments }));
+    if (initiallyHeld) await runEvent(github, 99);
+    const result = await runEvent(github, 101);
+    assert.deepEqual(result.processedCommentIds, [101]);
+    const before = github.metadataSnapshot();
+    const delayed = await runEvent(github, 100);
+    assert.equal(persistedState(github).hold?.sourceId ?? null, held ? 101 : null);
+    assert.equal(github.metadataSnapshot().labels.includes("do-not-merge/hold"), held);
+    assert.deepEqual(github.metadataSnapshot(), before);
+    assert.deepEqual(delayed.apply.attempted, []);
+  });
+}
+
+test("a delayed /retest below the highest processed ID cannot rerun failed jobs", async () => {
+  const github = createFakeGitHub(state({
+    comments: [storedPolicyComment({ processedCommandIds: [101, 98] })],
+    issueComments: [command(100, "/retest", { author: "pr-author" })],
+    workflowRuns: [failedRun()],
+  }));
+  const result = await runEvent(github, 100);
+  assert.deepEqual(github.calls.rerunFailedJobs, []);
+  assert.deepEqual(result.apply.attempted, []);
+});

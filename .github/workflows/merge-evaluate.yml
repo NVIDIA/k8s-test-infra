@@ -36,7 +36,11 @@ permissions: {}
 
 jobs:
   evaluate:
-    if: ${{ vars.REPOSITORY_AUTOMATION_MERGE_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch) }}
+    if: >-
+      ${{ vars.REPOSITORY_AUTOMATION_MERGE_ENABLED == 'true'
+      && (github.event_name != 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch)
+      && (github.event_name != 'workflow_run' || github.event.workflow_run.name != 'PR metadata'
+      || !startsWith(github.event.workflow_run.display_title, 'PR metadata label edit on #')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -89,7 +93,11 @@ jobs:
   # Keeps lgtm, approved and do-not-merge labels current without the merge-policy check or
   # auto-merge, so labels keep flowing when another controller owns the merge.
   policy-labels:
-    if: ${{ vars.REPOSITORY_AUTOMATION_POLICY_LABELS_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch) }}
+    if: >-
+      ${{ vars.REPOSITORY_AUTOMATION_POLICY_LABELS_ENABLED == 'true'
+      && (github.event_name != 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch)
+      && (github.event_name != 'workflow_run' || github.event.workflow_run.name != 'PR metadata'
+      || !startsWith(github.event.workflow_run.display_title, 'PR metadata label edit on #')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

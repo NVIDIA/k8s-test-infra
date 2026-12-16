@@ -32,6 +32,7 @@ const MAX_REASON_LENGTH = 200;
 const MAX_LISTED_FAILURES = 5;
 const ZERO_OID = "0".repeat(40);
 const SUCCESS_SUMMARY = "Repository merge policy passed.";
+const LABEL_EDIT_TITLE = /^PR metadata label edit on #[1-9][0-9]{0,14}$/;
 const TRUSTED_WORKFLOWS = Object.freeze(new Map([
   ["Review observer", Object.freeze({
     path: ".github/workflows/review-observer.yml",
@@ -137,6 +138,10 @@ async function candidatesFor({ event, eventName, github, repository, prNumber })
     if (run?.id !== event.workflow_run.id) return [];
     const expected = trustedRun(run, repository);
     if (expected === null) return [];
+    // pr-metadata.yml titles a label edit run after its pull request. Such a run only adds or removes
+    // kind, size, area and conflict labels; it never changes a do-not-merge label, the policy comment
+    // or its evidence, so it gives merge evaluation nothing new.
+    if (run.name === "PR metadata" && LABEL_EDIT_TITLE.test(run.displayTitle ?? "")) return [];
     if (expected.titleNumber !== undefined) {
       // A skipped run still evaluates the pull request it names: an edited or
       // deleted /lgtm comment skips the command job but withdraws evidence.

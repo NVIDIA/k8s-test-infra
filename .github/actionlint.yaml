@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 NVIDIA CORPORATION
+
+# actionlint 1.7.12 does not know the GitHub Actions concurrency `queue` key yet
+# (rhysd/actionlint#654). Only this exact diagnostic is ignored, and only in the two
+# workflows whose shared per-PR jobs use `queue: max`; every other check still runs
+# on them, including the concurrency group expressions.
+# .github/actions/repo-automation/test/workflow-queue.test.js checks the exact
+# concurrency settings of those two files instead. Remove this file once a pinned
+# actionlint release supports `queue`.
+paths:
+  .github/workflows/commands.yml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'
+  .github/workflows/pr-metadata.yml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'
