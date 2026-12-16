@@ -188,6 +188,37 @@ func TestLookupDoesNotRetryADeniedCall(t *testing.T) {
 	require.EqualValues(t, 1, calls.Load())
 }
 
+// A missing pod is asked once.
+func TestLookupDoesNotRetryAMissingPod(t *testing.T) {
+	t.Parallel()
+	client, calls := apiServer(t, 0, 0)
+
+	_, err := Lookup(t.Context(), client, "mokka", "gone", time.Minute, time.Millisecond)
+
+	require.Error(t, err)
+	require.EqualValues(t, 1, calls.Load())
+}
+
+// A pod no controller owns, as one made by hand, is asked once.
+func TestLookupDoesNotRetryAPodWithNoController(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "mokka",
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "DaemonSet", Name: "x", UID: "ds-1"}}}})
+	}))
+	t.Cleanup(srv.Close)
+	client, err := podevents.CoreClient(&rest.Config{Host: srv.URL})
+	require.NoError(t, err)
+
+	_, err = Lookup(t.Context(), client, "mokka", "p", time.Minute, time.Millisecond)
+
+	require.ErrorIs(t, err, errNoController)
+	require.EqualValues(t, 1, calls.Load())
+}
+
 // An API that answers after a few failures is asked again.
 func TestLookupRetriesAnAPIThatIsntReady(t *testing.T) {
 	t.Parallel()
@@ -209,5 +240,5 @@ func TestLookupGivesUpAfterTheTimeout(t *testing.T) {
 	_, err := Lookup(t.Context(), client, "mokka", "nvml-mock-abcde", 200*time.Millisecond, 10*time.Millisecond)
 
 	require.Error(t, err)
-	require.Less(t, time.Since(start), 5*time.Second)
+	require.Less(t, time.Since(start), time.Second)
 }
