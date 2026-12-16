@@ -177,7 +177,7 @@ func TestUnknownTargetIs404JSON(t *testing.T) {
 	rec := do(routes(t, cfg), http.MethodPost, "/v1/gpus/vm:a%2F1/fail", `{"mode":"lost"}`)
 
 	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
-	require.Equal(t, `cannot resolve --gpu "vm:a/1" (not 'all', an index, or a known UUID)`, errorOf(t, rec))
+	require.Equal(t, `cannot resolve GPU target "vm:a/1" (not 'all', an index, a known UUID, serial:<serial> or bdf:<bus id>)`, errorOf(t, rec))
 	require.NoFileExists(t, cfg.OverridesPath)
 }
 
@@ -368,7 +368,7 @@ func TestBadRequestIs400(t *testing.T) {
 	for _, tc := range []struct{ name, method, target, body, want string }{
 		{
 			name: "malformed target", method: http.MethodPost, target: "/v1/gpus/bdf:zz/fail", body: `{"mode":"lost"}`,
-			want: `bdf target "zz" is not a PCI bus ID (expected DDDD:BB:DD.F or DDDDDDDD:BB:DD.F)`,
+			want: `bdf target "zz" is not a PCI bus ID (expected DDDD:BB:DD.F, DDDDDDDD:BB:DD.F or BB:DD.F)`,
 		},
 		{
 			name: "serial with all", method: http.MethodPost, target: "/v1/gpus/all/fail",

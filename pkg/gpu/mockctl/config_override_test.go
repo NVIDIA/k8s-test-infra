@@ -442,7 +442,7 @@ func TestResolveTargetRefusesGPUsPastTheServedCount(t *testing.T) {
 	trimmed := trimmedProfile(t, "h100", 4)
 
 	for _, tc := range []struct{ spec, want string }{
-		{spec: "6", want: "--gpu index 6 out of range [0,4)"},
+		{spec: "6", want: "GPU index 6 out of range [0,4)"},
 		{
 			spec: "GPU-01000100-0000-0000-0000-000000000006",
 			want: `UUID "GPU-01000100-0000-0000-0000-000000000006" names GPU 6, out of range [0,4)`,
@@ -522,7 +522,7 @@ func TestResolveTargetSerial(t *testing.T) {
 		t.Parallel()
 		_, err := ResolveTarget("SERIAL:1562821083900", h100)
 		require.EqualError(t, err,
-			`cannot resolve --gpu "SERIAL:1562821083900" (not 'all', an index, or a known UUID)`)
+			`cannot resolve GPU target "SERIAL:1562821083900" (not 'all', an index, a known UUID, serial:<serial> or bdf:<bus id>)`)
 	})
 }
 
@@ -574,7 +574,7 @@ func TestResolveTargetBDF(t *testing.T) {
 			t.Parallel()
 			_, err := ResolveTarget("bdf:"+busID, h100)
 			require.EqualError(t, err,
-				`bdf target "`+busID+`" is not a PCI bus ID (expected DDDD:BB:DD.F or DDDDDDDD:BB:DD.F)`)
+				`bdf target "`+busID+`" is not a PCI bus ID (expected DDDD:BB:DD.F, DDDDDDDD:BB:DD.F or BB:DD.F)`)
 			require.NotErrorIs(t, err, ErrUnknownTarget)
 		})
 	}
@@ -583,7 +583,7 @@ func TestResolveTargetBDF(t *testing.T) {
 		t.Parallel()
 		_, err := ResolveTarget("BDF:0000:1a:00.0", h100)
 		require.EqualError(t, err,
-			`cannot resolve --gpu "BDF:0000:1a:00.0" (not 'all', an index, or a known UUID)`)
+			`cannot resolve GPU target "BDF:0000:1a:00.0" (not 'all', an index, a known UUID, serial:<serial> or bdf:<bus id>)`)
 	})
 }
 
@@ -609,7 +609,7 @@ func TestResolveTargetSerialAndBDFNeedTheProfile(t *testing.T) {
 	// The syntax is checked first: a malformed target stays malformed with
 	// or without a profile.
 	for _, tc := range []struct{ spec, want string }{
-		{spec: "bdf:zz", want: `bdf target "zz" is not a PCI bus ID (expected DDDD:BB:DD.F or DDDDDDDD:BB:DD.F)`},
+		{spec: "bdf:zz", want: `bdf target "zz" is not a PCI bus ID (expected DDDD:BB:DD.F, DDDDDDDD:BB:DD.F or BB:DD.F)`},
 		{spec: "serial:", want: `serial target needs a serial after "serial:"`},
 	} {
 		t.Run("malformed without a profile "+tc.spec, func(t *testing.T) {
@@ -643,19 +643,20 @@ func TestResolveTargetRefusesAnEmptySpec(t *testing.T) {
 	}
 }
 
-// The index and UUID errors read exactly as they always have, and now also
-// match ErrUnknownTarget, so a caller can tell an unknown GPU from a malformed
-// target without parsing the text.
-func TestResolveTargetKeepsMessages(t *testing.T) {
+// The index and UUID errors match ErrUnknownTarget, so a caller can tell an
+// unknown GPU from a malformed target without parsing the text. Their text
+// suits both callers, nvml-mock-ctl's --gpu and the fault API's path, and
+// lists every form a target takes.
+func TestResolveTargetUnknownMessages(t *testing.T) {
 	t.Parallel()
 	h100 := loadProfile(t, "h100")
 
 	for _, tc := range []struct{ spec, want string }{
-		{spec: "8", want: "--gpu index 8 out of range [0,8)"},
-		{spec: "-1", want: "--gpu index -1 out of range [0,8)"},
+		{spec: "8", want: "GPU index 8 out of range [0,8)"},
+		{spec: "-1", want: "GPU index -1 out of range [0,8)"},
 		{
 			spec: "GPU-ffffffff-0000-0000-0000-000000000000",
-			want: `cannot resolve --gpu "GPU-ffffffff-0000-0000-0000-000000000000" (not 'all', an index, or a known UUID)`,
+			want: `cannot resolve GPU target "GPU-ffffffff-0000-0000-0000-000000000000" (not 'all', an index, a known UUID, serial:<serial> or bdf:<bus id>)`,
 		},
 	} {
 		t.Run(tc.spec, func(t *testing.T) {
