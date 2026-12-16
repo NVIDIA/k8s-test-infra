@@ -434,6 +434,28 @@ func TestPurgeCommandReadsHostRootFromEnv(t *testing.T) {
 	require.Equal(t, "/srv/host", purgeFlags(t).String("host-root"))
 }
 
+// --api-socket reads the variable start's --api-socket reads, so a shell
+// carrying the unit's environment dials the socket the agent serves. Not
+// parallel: it sets the environment.
+func TestPurgeCommandReadsAPISocketFromEnv(t *testing.T) {
+	t.Setenv("MOKKA_AGENT_API_SOCKET", "/srv/mokka/api.sock")
+
+	require.Equal(t, "/srv/mokka/api.sock", purgeFlags(t).String("api-socket"))
+}
+
+// A blank MOKKA_AGENT_API_SOCKET, which turns start's socket off, leaves
+// purge no socket to tell a running agent by, so it refuses rather than
+// reading that as no agent. Not parallel: it sets the environment.
+func TestPurgeCommandRefusesABlankAPISocketEnv(t *testing.T) {
+	t.Setenv("MOKKA_AGENT_API_SOCKET", "")
+	root := t.TempDir()
+	installUnder(t, root)
+
+	err := newCLI().Run(t.Context(), []string{"node-agent", "purge", "--host-root", root})
+	require.ErrorContains(t, err, "cannot tell whether mokka-agent is running: ")
+	requireUntouched(t, root)
+}
+
 // The command dials the --api-socket it is given, so an agent serving the
 // fault API anywhere but the default socket still blocks the purge.
 func TestPurgeCommandChecksItsAPISocket(t *testing.T) {
