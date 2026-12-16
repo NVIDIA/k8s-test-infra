@@ -42,9 +42,10 @@ func purgeCommand() *cli.Command {
 			},
 			// Not rooted at --host-root, as start's is not: a host path.
 			&cli.StringFlag{
-				Name:  "api-socket",
-				Value: faultapi.DefaultSocket,
-				Usage: "Unix socket a running agent serves the fault API on; purge refuses while an agent answers there",
+				Name:    "api-socket",
+				Value:   faultapi.DefaultSocket,
+				Sources: cli.EnvVars("MOKKA_AGENT_API_SOCKET"),
+				Usage:   "Unix socket a running agent serves the fault API on; purge refuses while an agent answers there",
 			},
 			&cli.BoolFlag{
 				Name:  "force",
