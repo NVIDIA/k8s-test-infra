@@ -33,6 +33,10 @@ import (
 // DefaultSocket is where a standalone agent serves the fault API.
 const DefaultSocket = "/run/mokka/api.sock"
 
+// defaultIdleTimeout is how long a connection may idle between requests
+// before the server closes it.
+const defaultIdleTimeout = time.Minute
+
 // Config configures the fault API.
 type Config struct {
 	// Socket is the Unix socket to serve on without authentication: a host
@@ -63,13 +67,17 @@ type Server struct {
 	cert  tls.Certificate
 	unix  net.Listener
 	tcp   net.Listener
+	// idleTimeout closes a connection that idles this long between
+	// requests, so a peer that took its 401 does not hold it until the
+	// agent stops.
+	idleTimeout time.Duration
 }
 
 // New checks cfg and loads what Addr needs: the certificate pair, and the
 // bearer token, the token file's content without surrounding whitespace. Addr
 // is refused without all three of TLSCert, TLSKey and TokenFile.
 func New(cfg Config) (*Server, error) {
-	s := &Server{cfg: cfg}
+	s := &Server{cfg: cfg, idleTimeout: defaultIdleTimeout}
 	if cfg.Addr == "" {
 		return s, nil
 	}
@@ -248,7 +256,12 @@ func (s *Server) Serve(ctx context.Context) error {
 
 	g, gctx := errgroup.WithContext(ctx)
 	for _, l := range listeners {
-		srv := &http.Server{Handler: l.handler, ReadHeaderTimeout: 5 * time.Second, ErrorLog: errorLog}
+		srv := &http.Server{
+			Handler:           l.handler,
+			ReadHeaderTimeout: 5 * time.Second,
+			IdleTimeout:       s.idleTimeout,
+			ErrorLog:          errorLog,
+		}
 		g.Go(func() error {
 			zap.L().Info("serving the fault API",
 				zap.String("network", l.ln.Addr().Network()), zap.String("addr", l.ln.Addr().String()))
