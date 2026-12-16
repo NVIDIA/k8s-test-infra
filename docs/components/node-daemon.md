@@ -35,7 +35,7 @@ outlive a reconcile.
 | `ib` | The RDMA device classes (`/sys/class/infiniband`, `infiniband_mad`, `infiniband_verbs`, `/dev/infiniband`), the IB shims and CLI tools, and the `mock-ib` daemon serving UMAD and verbs. On a node whose RDMA devices come from its NIC slots, the devices sit on their NICs' PCI functions; see [RDMA devices on their NICs](#rdma-devices-on-their-nics) |
 | `kernellog` | Announces injected Xids on the node's kernel log, the way a driver's printk does                                                                         |
 | `netdev` | On a profile with NIC slots, a [network interface per Ethernet port](#network-ports) in the node's network namespace, the live-ports file that lists them, and an `lldpd` that lists each scale-out port's [LLDP neighbor](#lldp-neighbors) |
-| `nic-faults` | The [NIC faults](#nic-faults) that `nvml-mock-ctl nic` sets: a port's RDMA state, its interface's link and its tap, and port and interface counters, in the rendered tree and the merged `/sys` |
+| `nic-faults` | The [NIC faults](#nic-faults) that `nvml-mock-ctl nic` sets: a port's RDMA state, its interface's link and its tap, and port and interface counters, in the rendered tree and the merged `/sys`; it reports the missing character device faults `sys-overlay` can't apply |
 | `sys-overlay` | Keeps a shared PCI tree for [PCI discovery](nri-plugin.md#pci-discovery). With NIC slots and the `NodeNetworkSurfaces` [feature gate](../feature-gates.md) enabled, `Apply` adds the network entries for [selected node daemons](nri-plugin.md#the-merged-sys) |
 | `procfs-hook` | On profiles with NIC slots, with the `NodeNetworkSurfaces` [feature gate](../feature-gates.md) on: the [procfs hook](mokka-procfs-hook.md) binary the NRI plugin injects into [selected node daemons](nri-plugin.md#node-daemons-that-read-the-node), and copies of the node's own `/proc/driver` entries beside the simulated `nvidia/` |
 
@@ -395,6 +395,7 @@ kernel would:
 | Port down | The RDMA port's `state` (`1: DOWN`) and `phys_state` (`3: Disabled`); its interface's `operstate` (`down`), `carrier` (`0`) and `carrier_changes` (one more); an Ethernet port's tap goes down, so `ip link` and netlink consumers see the link go |
 | Interface down | The interface's `operstate`, `carrier` and `carrier_changes`, and its tap; the RDMA port stays as it is |
 | Counter | One counter of a port, in its `counters/` or `hw_counters/` folder, or of an interface: `carrier_changes` or one in `statistics/` |
+| Missing character devices | The device's `umadN`, `issmN` and `uverbsN` entries leave the merged `/sys/class/infiniband_mad` and `infiniband_verbs`; the rendered tree keeps them |
 
 The simulator owns these files: every port and interface no fault holds shows
 the value the renderer seeded, so clearing a fault restores it. It writes the
@@ -414,11 +415,21 @@ fault holds an interface's `carrier_changes`, a link change adds nothing, so
 the count never goes down. The folder a counter's file is in comes from the
 renderer's own counter lists.
 
+A missing character device fault changes no file. `sys-overlay`, which keeps
+the merged `/sys` layer, follows the same fault document: in each RDMA class
+the node's kernel lacks, it leaves the device's entries out of the layer, also
+when the tree is rendered again, and builds each one aside and moves it back
+in, whole, once the fault clears. The NRI plugin binds those classes from the
+layer, so the change shows in running containers, by name as well. A class
+the kernel has is overlaid with the node's own entries, where a removed entry
+would stay readable, so the entries stay there and `nic-faults` reports the
+fault as not applied.
+
 The document lives in the agent's state folder, and the files are run-time
 values, so a fault holds across an agent restart and an upgrade; GPU
 overrides don't. The document is versioned, and each kind of fault a release adds raises
 the version: version 1 holds port and interface faults, version 2 adds
-counter faults, and `nvml-mock-ctl` writes the lowest version that holds the
+counter faults, version 3 missing character devices, and `nvml-mock-ctl` writes the lowest version that holds the
 faults in force. An agent that finds a version newer than it reads keeps the
 faults it last read and says why under the `nic-faults`
 component of `/readyz`, as it does for a fault naming a port or interface the

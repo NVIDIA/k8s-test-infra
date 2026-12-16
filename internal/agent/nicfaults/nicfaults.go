@@ -23,6 +23,14 @@
 // it holds in its state folder (HeldRelPath), so a fault removed while the
 // agent was down still resets its counter.
 //
+// A missing character device fault takes an RDMA device's umad, issm and
+// uverbs class entries out of the merged /sys. The sysfs layer
+// (internal/agent/sysoverlay) removes them, following the same source, in the
+// classes the node's kernel lacks, which selected containers get bound from
+// the layer. A class the kernel has is overlaid, and an overlay keeps a
+// removed entry readable by name and an entry put back unreadable, so the
+// fault isn't applied there: the Simulator says so as its reason.
+//
 // Files change in the rendered tree and in the copy the merged /sys serves
 // (nicsysfs.WriteServed), in place and at a fixed size, so a consumer already
 // running sees the change at once and never half of it. The rendered files
@@ -339,7 +347,36 @@ func (s *Simulator) applyDoc(doc *faults.Doc) []string {
 			problems = append(problems, err.Error())
 		}
 	}
-	return append(problems, s.showCounters(boot, doc)...)
+	problems = append(problems, s.showCounters(boot, doc)...)
+	return append(problems, s.charDeviceProblems(doc)...)
+}
+
+// charDeviceProblems says which missing character device faults the sysfs
+// layer can't apply: a device the node lacks or that has no character
+// devices, and the classes the node's kernel has, which stay overlaid.
+func (s *Simulator) charDeviceProblems(doc *faults.Doc) []string {
+	var problems []string
+	for _, f := range doc.MissingCharDevices {
+		if !slices.ContainsFunc(s.ports, func(p port) bool { return p.device == f.Device }) {
+			problems = append(problems, f.String()+": no such RDMA device on this node")
+			continue
+		}
+		entries, err := nicsysfs.RenderedCharDevices(s.host.Root, f.Device)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: %v", f, err))
+		}
+		if len(entries) == 0 {
+			problems = append(problems, "device "+f.Device+": the node renders no umad, issm or uverbs entry for it")
+			continue
+		}
+		for _, class := range slices.Sorted(maps.Keys(entries)) {
+			if _, err := os.Stat(s.host.SysPath(class)); err == nil {
+				problems = append(problems, fmt.Sprintf("%s: kept in /sys/%s, which the node's kernel has: "+
+					"selected containers see it through an overlay, which would keep a removed entry readable", f, class))
+			}
+		}
+	}
+	return problems
 }
 
 const carrierChanges = "carrier_changes"

@@ -102,13 +102,22 @@ func (s *Source) Refresh() bool {
 	} else {
 		zap.L().Info("NIC fault document read", zap.String("path", s.path),
 			zap.Int("ports", len(next.Doc.Ports)), zap.Int("netdevs", len(next.Doc.Netdevs)),
-			zap.Int("counters", len(next.Doc.Counters)))
+			zap.Int("counters", len(next.Doc.Counters)), zap.Int("missingCharDevices", len(next.Doc.MissingCharDevices)))
 	}
 	select {
 	case s.changed <- struct{}{}:
 	default:
 	}
 	return true
+}
+
+// MissingCharDevices are the RDMA devices whose character devices the faults
+// in force take away; none before a document parsed.
+func (s Snapshot) MissingCharDevices() []string {
+	if s.Doc == nil {
+		return nil
+	}
+	return s.Doc.MissingCharDeviceNames()
 }
 
 func sameSnapshot(a, b Snapshot) bool {
@@ -119,7 +128,8 @@ func sameSnapshot(a, b Snapshot) bool {
 		return a.Doc == b.Doc
 	}
 	return slices.Equal(a.Doc.Ports, b.Doc.Ports) && slices.Equal(a.Doc.Netdevs, b.Doc.Netdevs) &&
-		slices.EqualFunc(a.Doc.Counters, b.Doc.Counters, sameCounter)
+		slices.EqualFunc(a.Doc.Counters, b.Doc.Counters, sameCounter) &&
+		slices.Equal(a.Doc.MissingCharDevices, b.Doc.MissingCharDevices)
 }
 
 // sameCounter compares Since as an instant, which == on time.Time doesn't.

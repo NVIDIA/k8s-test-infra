@@ -4,8 +4,8 @@
 **without** a Helm upgrade, image rebuild, or pod restart. Use it to inject
 failures, flip ECC state, or tweak metrics (temperature, power, utilization,
 clocks, fan, …) on the fly while a test is in flight. Its `nic` commands take
-a simulated NIC port or interface down, or change its counters; see
-[NIC faults](#nic-faults).
+a simulated NIC port or interface down, change its counters, or remove an
+RDMA device's character devices; see [NIC faults](#nic-faults).
 
 - **Boot-time state** comes from the Helm profile / `config.yaml` (see the
   [Helm chart README](helm-chart.md) and
@@ -137,7 +137,7 @@ COMMANDS:
    status             print the overrides currently in effect
    reset              clear the targeted overrides, returning the device(s) to the pristine profile
    watch-allocations  mirror each pod's nvidia.com/gpu claim into memory.used_bytes/free_bytes
-   nic                take a NIC port or interface down, or change its counters (faults survive pod restarts)
+   nic                take a NIC port or interface down, change its counters, or remove its character devices (faults survive pod restarts)
    help, h            Shows a list of commands or help for one command
 
 GLOBAL OPTIONS:
@@ -172,6 +172,7 @@ nvml-mock-ctl nic port --device <rdma-device> [--port N] --state down|up
 nvml-mock-ctl nic netdev --name <interface> --operstate down|up
 nvml-mock-ctl nic counter (--device <rdma-device> [--port N] | --netdev <interface>) --name <counter>
               (--value V | --add N | --rate R | --clear | --reset)
+nvml-mock-ctl nic chardev --device <rdma-device> [--clear]
 nvml-mock-ctl nic status
 nvml-mock-ctl nic clear
 ```
@@ -584,8 +585,9 @@ healthy ones reported success through the no-write path above.
 
 On a profile with NIC slots, with the `NodeNetworkSurfaces`
 [feature gate](feature-gates.md) on, `nvml-mock-ctl nic` takes one of the
-node's simulated NIC ports or interfaces down, or changes one of its
-counters. The node agent shows the fault
+node's simulated NIC ports or interfaces down, changes one of its
+counters, or removes an RDMA device's character devices. The node agent shows
+the fault
 within a second everywhere the kernel would: the files below, in the agent's
 tree and in the [merged `/sys`](components/nri-plugin.md#the-merged-sys) that
 selected node daemons such as a NIC health monitor or node_exporter read, and,
@@ -599,6 +601,7 @@ go down.
 | `nic port ... --state up`, `nic netdev ... --operstate up` | Clears that fault: each file gets back the value the node booted with, and the tap comes back up, counting another carrier change |
 | `nic counter --device <dev> [--port N] --name <c> ...` | One counter of the port, in `/sys/class/infiniband/<dev>/ports/<N>/counters/` or `hw_counters/`, as [Counter faults](#counter-faults) describes |
 | `nic counter --netdev <if> --name <c> ...` | One counter of the interface: `carrier_changes`, or one in `statistics/` |
+| `nic chardev --device <dev> [--clear]` | The device's entries in `/sys/class/infiniband_mad` (`umadN`, and `issmN` where rendered) and `/sys/class/infiniband_verbs` (`uverbsN`) go from the merged `/sys`, or come back with `--clear`, as [Missing character devices](#missing-character-devices) describes |
 | `nic status` | Prints each fault in force and whether the node's files show it; for a counter, its value now and what the node shows |
 | `nic clear` | Clears every NIC fault; each counter a fault changed goes back to 0 |
 
@@ -682,6 +685,44 @@ without one stays version 1, so a Mokka that predates counter faults keeps
 applying port and interface faults, and refuses by its version, on its
 `/readyz`, a document it can't apply in full.
 
+### Missing character devices
+
+`nic chardev --device <dev>` models a node where udev or `ib_umad` failed: the
+device and its ports stay up, but selected containers no longer find the
+device's character devices. Its `umadN` and `issmN` entries leave
+`/sys/class/infiniband_mad`, and its `uverbsN` entry leaves
+`/sys/class/infiniband_verbs`, both from the listing and by name, so a
+`cat /sys/class/infiniband_verbs/uverbs0/ibdev` fails with `No such file or
+directory`. `--clear` brings them back within a second, whole, including to a
+reader that looked an entry up while it was gone. A NIC health monitor that
+checks these classes, such as NVSentinel's `InfiniBandCharDeviceCheck`,
+reports the device fatal during the fault and recovered after it.
+
+```bash
+kubectl -n mokka exec "$POD" -- nvml-mock-ctl nic chardev --device mlx5_0
+kubectl -n mokka exec "$POD" -- nvml-mock-ctl nic status
+kubectl -n mokka exec "$POD" -- nvml-mock-ctl nic chardev --device mlx5_0 --clear
+```
+
+The command refuses, with exit code 2, a device the node renders no
+character devices for. What it changes is the merged `/sys` only: the
+agent's own tree under `/var/lib/nvml-mock/sys`, the verbs device below its
+PCI function (`.../infiniband_verbs/uverbsN`), the device's other files, its
+ports and the staged `/dev/infiniband` files stay as they are.
+
+The fault applies to the RDMA classes the node's kernel lacks, which the NRI
+plugin serves to selected containers through a bind of Mokka's layer (see
+[The merged /sys](components/nri-plugin.md#the-merged-sys)). On a node whose
+kernel has a class, such as one where the agent loaded `ib_umad`, that class
+is merged with the node's own entries through an overlay, which would keep a
+removed entry readable; there the entries stay, `nic status` shows the fault
+`not applied yet`, and the `nic-faults` component of `/readyz` names the
+class.
+
+A document with a missing character device fault is version 3 of
+`nic-faults.yaml`, and goes back to the lowest version that holds its other
+faults when the fault clears.
+
 ## Reset semantics
 
 | Action | Effect on runtime overrides | Result |
@@ -695,6 +736,7 @@ applying port and interface faults, and refuses by its version, on its
 | `helm upgrade` (profile/values change) | rolls the DaemonSet pod (config checksum + `RollingUpdate`), so the node daemon wipes `overrides.yaml` on the new pod | **all** overrides reset to the new pristine config; only an upgrade that does not recreate the nvml-mock pod leaves an config override in place |
 | `nvml-mock-ctl nic clear`, or `--state up` / `--operstate up` | removes every NIC fault, or the one named, from `nic-faults.yaml` | the ports and interfaces show the values they booted with within a second |
 | `nvml-mock-ctl nic counter ... --reset` | removes the counter's fault from `nic-faults.yaml` | the counter reads 0 within a second |
+| `nvml-mock-ctl nic chardev --device <dev> --clear` | removes the device's fault from `nic-faults.yaml` | its character device entries are back in the merged `/sys` within a second |
 | DaemonSet pod restart or `helm upgrade`, with NIC faults in force | none: `nic-faults.yaml` is not an override and stays | every NIC fault stays in force; the faulted ports never show up |
 
 ## Worked examples

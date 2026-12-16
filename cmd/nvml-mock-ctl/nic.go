@@ -39,7 +39,7 @@ const (
 func nicCommand() *cli.Command {
 	return &cli.Command{
 		Name:  "nic",
-		Usage: "take a NIC port or interface down, or change its counters (faults survive pod restarts)",
+		Usage: "take a NIC port or interface down, change its counters, or remove its character devices (faults survive pod restarts)",
 		Flags: []cli.Flag{
 			&cli.StringFlag{
 				Name:  "root",
@@ -51,6 +51,7 @@ func nicCommand() *cli.Command {
 			nicPortCommand(),
 			nicNetdevCommand(),
 			nicCounterCommand(),
+			nicCharDevCommand(),
 			nicStatusCommand(),
 			nicClearCommand(),
 		},
@@ -147,6 +148,9 @@ func nicStatusCommand() *cli.Command {
 					growth = fmt.Sprintf("growing %g/s", f.RatePerSecond)
 				}
 				fprintf(out, "%s: %d, %s, %s\n", f, f.At(now), growth, counterShown(root, f))
+			}
+			for _, f := range doc.MissingCharDevices {
+				fprintf(out, "%s: missing, %s\n", f, charDevicesShown(root, f))
 			}
 			return nil
 		},

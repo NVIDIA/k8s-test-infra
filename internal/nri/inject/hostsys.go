@@ -182,10 +182,20 @@ func attachProcfsHook(cfg Config, container Container, adjustment *Adjustment) {
 // only mount point: the layer's class directory is stacked over the node's,
 // and each of the node's own classes is bound back as it is, so only the
 // classes the node lacks sit behind that overlay and no node entry goes stale
-// there (see nodeClasses):
+// there (see nodeClasses). Each RDMA class the node lacks is then bound from
+// the layer above that overlay, as the node's own classes are bound back:
 //
 //	<dest>/class                     Mokka's class directories over /sys/class
 //	<dest>/class/<class>             each of the node's own classes, bound back
+//	<dest>/class/<rdma class>        each RDMA class the node lacks, bound from the layer
+//
+// An overlay keeps what it looked up, so an entry the agent removes from the
+// layer, as a missing character device fault does with a device's umad and
+// uverbs entries, would still read by name through it, and one it puts back
+// would stay unreadable to a consumer that looked it up while it was gone. A
+// bind serves the layer's entries as they are. A class the node has stays
+// overlaid, beside the node's own entries, and the agent applies no such
+// fault there.
 //
 // class/net links each simulated port into its function's net/<port>, as
 // the kernel links a physical NIC's netdev, so a consumer that reads the PCI
@@ -257,6 +267,9 @@ type sysMerge struct {
 	hostEntries []string
 	// rdmaClasses are the RDMA classes stacked over the node's own.
 	rdmaClasses []string
+	// layerClasses are the RDMA classes the node lacks, bound from the layer
+	// over the overlay of /sys/class.
+	layerClasses []string
 	// hostClasses are the node's own classes, bound back over an overlay of
 	// /sys/class as a whole; nil where the node lacks no RDMA class the
 	// layer has entries in.
@@ -268,16 +281,24 @@ func planSysMerge(cfg Config) sysMerge {
 	layer := syslayer.Dir(cfg.HostOverlayPath)
 	plan := sysMerge{layer: layer, ports: livePorts(cfg), hostEntries: nodeDevices(cfg, layer), classNet: servesClassNet(cfg, layer)}
 	lacking := false
+	var lackingClasses []string
 	for _, class := range syslayer.RDMAClasses {
 		switch {
 		case servesClass(cfg, class):
 			plan.rdmaClasses = append(plan.rdmaClasses, class)
-		case layerHas(cfg, class):
-			lacking = true
+		case !layerHasDir(cfg, class):
+		default:
+			// Bound even while a fault leaves it empty, so its entries
+			// show once the fault clears.
+			lackingClasses = append(lackingClasses, class)
+			lacking = lacking || layerHas(cfg, class)
 		}
 	}
 	if lacking {
 		plan.hostClasses = nodeClasses(cfg)
+		if len(plan.hostClasses) > 0 {
+			plan.layerClasses = lackingClasses
+		}
 	}
 	return plan
 }
@@ -326,6 +347,9 @@ func (p sysMerge) classMounts(dest string) []Mount {
 				continue
 			}
 			mounts = append(mounts, sysBind(filepath.Join(nodeSysfs, rel), filepath.Join(dest, rel)))
+		}
+		for _, class := range p.layerClasses {
+			mounts = append(mounts, sysBind(filepath.Join(p.layer, class), filepath.Join(dest, class)))
 		}
 	}
 	if p.classNet {
@@ -686,6 +710,12 @@ func servesClassNet(cfg Config, layer string) bool {
 		}
 	}
 	return true
+}
+
+// layerHasDir says whether the layer has the directory rel, empty or not.
+func layerHasDir(cfg Config, rel string) bool {
+	info, err := os.Stat(filepath.Join(syslayer.Dir(cfg.HostOverlayPath), rel))
+	return err == nil && info.IsDir()
 }
 
 // layerHas says whether the layer's class directory rel has entries: the

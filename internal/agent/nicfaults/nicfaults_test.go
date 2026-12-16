@@ -351,7 +351,7 @@ func TestANewerDocumentKeepsTheFaultsInForce(t *testing.T) {
 	n.reconcile(true)
 	n.write(portDown)
 
-	n.write("version: 3\nports: []\n")
+	n.write("version: 4\nports: []\n")
 	require.Equal(t, disabled, n.portState("mlx5_0"))
 	require.Contains(t, n.sim.Reason(), "newer than this Mokka reads")
 
@@ -366,7 +366,7 @@ func TestNoDocumentReadChangesNothing(t *testing.T) {
 	t.Parallel()
 	n := newNode(t)
 	require.NoError(t, os.MkdirAll(filepath.Dir(n.doc), 0o755))
-	require.NoError(t, os.WriteFile(n.doc, []byte("version: 3\n"), 0o644))
+	require.NoError(t, os.WriteFile(n.doc, []byte("version: 4\n"), 0o644))
 	require.NoError(t, nicsysfs.WriteRuntime(n.root, nicsysfs.RDMA, "mlx5_0", "ports/1/state", "1: DOWN"))
 
 	n.reconcile(true)

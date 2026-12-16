@@ -8,7 +8,7 @@ description: >-
   choosing a GPU profile, running the NVIDIA device plugin, DRA driver, GPU
   Operator, HAMi, NFD, DCGM exporter, NVSentinel, Slurm/Slinky or Topograph
   on top, injecting GPU failures and Xid, ECC, temperature or NVLink faults
-  or NIC port, link-down and counter faults with nvml-mock-ctl, CI lanes on CPU runners, and troubleshooting "no GPUs",
+  or NIC port, link-down, counter and missing character device faults with nvml-mock-ctl, CI lanes on CPU runners, and troubleshooting "no GPUs",
   "0 allocatable", missing nvidia-smi and NRI injection. Triggers on "Mokka",
   "nvml-mock", "mock GPU", "fake GPU", "simulated GPU", "GPU-free kind
   cluster", "test without GPUs". Not for CUDA execution, NCCL, RDMA or
@@ -188,7 +188,11 @@ NVML. Point GFD at Mokka's machine-type file, as the GPU Operator guide does.
   --name symbol_error --rate 10` grows a port counter (`--value`, `--add`
   once; `--netdev <if> --name carrier_changes` for an interface); `--clear`
   stops the growth and keeps the value, and `--reset` or `nic clear` sets it
-  back to 0. Counters never go down otherwise.
+  back to 0. Counters never go down otherwise. `nvml-mock-ctl nic chardev
+  --device mlx5_0` removes the device's `umad`, `issm` and `uverbs` entries
+  from `/sys/class/infiniband_mad` and `infiniband_verbs` in the merged `/sys`
+  (`--clear` brings them back), on nodes whose kernel lacks those classes,
+  such as Kind on Docker Desktop.
   Run `nvml-mock-ctl <command> --help` before using a flag you have not
   confirmed in the docs. `--gpu` takes an index, `all`, or a UUID; a UUID
   works only for devices whose profile declares a `uuid:`.
