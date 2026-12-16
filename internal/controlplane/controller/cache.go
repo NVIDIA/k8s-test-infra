@@ -257,7 +257,9 @@ func (c *informerCache) NodeAssignment(name string, uid types.UID) (sgpuassignme
 	return nodeAssignment(record.Node())
 }
 
-// nodeAssignment decodes the Node's own assignment annotation.
+// nodeAssignment ignores an annotation that names another Node UID. Assignment
+// generations count per Node UID, so a Node recreated with the old Node's
+// metadata starts its own count instead of continuing the old one.
 func nodeAssignment(node *corev1.Node) (sgpuassignment.Assignment, bool) {
 	assignment, err := sgpuassignment.DecodeAssignment(node.Annotations[sgpumetadata.AssignmentAnnotation])
 	if err != nil || assignment.NodeUID != node.UID {

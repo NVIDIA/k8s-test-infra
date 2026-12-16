@@ -56,8 +56,6 @@ func (a Assignment) Describes(rack *mokkav1alpha1.SGPURack, slot *mokkav1alpha1.
 	return a.Generation >= 1 && a.Generation == slot.NodeRef.AssignmentGeneration && a.names(rack, slot)
 }
 
-// names reports whether the assignment names the binding in slot of rack, at
-// any generation.
 func (a Assignment) names(rack *mokkav1alpha1.SGPURack, slot *mokkav1alpha1.SGPURackNode) bool {
 	return a.NodeUID == slot.NodeRef.UID && a.Rack == (ObjectReference{Name: rack.Name, UID: rack.UID}) &&
 		a.RackGroup == rack.Spec.Identity.RackGroup && a.RackIndex == rack.Spec.Identity.RackIndex &&

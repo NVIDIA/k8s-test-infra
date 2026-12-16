@@ -80,13 +80,14 @@ type objectReference struct {
 }
 
 type binding struct {
-	nodeName             string
-	nodeUID              types.UID
-	rackName             string
-	rackUID              types.UID
-	rackIndex            int32
-	nodeIndex            int32
-	assignmentGeneration int64
+	nodeName                string
+	nodeUID                 types.UID
+	rackName                string
+	rackUID                 types.UID
+	rackIndex               int32
+	nodeIndex               int32
+	assignmentGeneration    int64
+	rackPublishedGeneration int64
 }
 
 func main() {
@@ -214,6 +215,14 @@ func check(o options, inventory *mokkav1alpha1.SGPUInventory, racks *mokkav1alph
 		if len(rack.Spec.Nodes) != o.nodesPerRack {
 			addError("rack %q has %d logical Nodes, want %d", rack.Name, len(rack.Spec.Nodes), o.nodesPerRack)
 		}
+		published := rack.Status.Published
+		if published == nil || published.RackSpecGeneration != rack.Generation {
+			addError("rack %q published state does not cover its spec generation %d", rack.Name, rack.Generation)
+		}
+		var publishedGeneration int64
+		if published != nil {
+			publishedGeneration = published.Generation
+		}
 		assignedInRack := 0
 		for nodeIndex := range rack.Spec.Nodes {
 			slot := &rack.Spec.Nodes[nodeIndex]
@@ -231,7 +240,7 @@ func check(o options, inventory *mokkav1alpha1.SGPUInventory, racks *mokkav1alph
 			bindings[slot.NodeRef.UID] = binding{
 				nodeName: slot.NodeRef.Name, nodeUID: slot.NodeRef.UID,
 				rackName: rack.Name, rackUID: rack.UID, rackIndex: index, nodeIndex: slot.Index,
-				assignmentGeneration: slot.NodeRef.AssignmentGeneration,
+				assignmentGeneration: slot.NodeRef.AssignmentGeneration, rackPublishedGeneration: publishedGeneration,
 			}
 		}
 		if rack.Status.ObservedGeneration != rack.Generation || int(rack.Status.AssignedNodes) != assignedInRack {
@@ -295,6 +304,10 @@ func check(o options, inventory *mokkav1alpha1.SGPUInventory, racks *mokkav1alph
 			projected.NodeUID != node.UID || projected.Generation < 1 ||
 			projected.Generation != want.assignmentGeneration || projected.MinRackPublishedGeneration < 1 {
 			addError("Node %q projection does not match its exact rack binding", node.Name)
+		}
+		if projected.MinRackPublishedGeneration > want.rackPublishedGeneration {
+			addError("Node %q minimum rack published generation %d is above its rack's published generation %d",
+				node.Name, projected.MinRackPublishedGeneration, want.rackPublishedGeneration)
 		}
 		digestRecords = append(digestRecords, node.Name+"\x00"+string(node.UID)+"\x00"+encoded)
 	}

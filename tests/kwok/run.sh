@@ -281,6 +281,7 @@ rack_statuses_ready() {
 		all(.items[];
 			. as $rack |
 			$rack.status.observedGeneration == $rack.metadata.generation and
+			$rack.status.published.rackSpecGeneration == $rack.metadata.generation and
 			($rack.status.assignedNodes // 0) == ([$rack.spec.nodes[] | select(.nodeRef != null)] | length) and
 			any($rack.status.conditions[]?;
 				.type == "Ready" and

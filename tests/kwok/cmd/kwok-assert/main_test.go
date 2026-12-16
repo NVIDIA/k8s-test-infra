@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -45,6 +46,37 @@ func TestCheckRejectsAProjectionAtAnotherAssignmentGeneration(t *testing.T) {
 
 	require.False(t, got.Success)
 	require.Contains(t, got.Errors, `Node "mokka-node-000000" projection does not match its exact rack binding`)
+}
+
+func TestCheckRejectsARackWhosePublishedStateMissesItsSpec(t *testing.T) {
+	for name, mutate := range map[string]func(*mokkav1alpha1.SGPURackStatus){
+		"missing": func(status *mokkav1alpha1.SGPURackStatus) { status.Published = nil },
+		"behind":  func(status *mokkav1alpha1.SGPURackStatus) { status.Published.RackSpecGeneration = 0 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			o, inventory, racks, nodes := validFixture(t)
+			mutate(&racks.Items[0].Status)
+
+			got := check(o, inventory, racks, nodes)
+
+			require.False(t, got.Success)
+			require.Contains(t, got.Errors,
+				fmt.Sprintf("rack %q published state does not cover its spec generation 1", racks.Items[0].Name))
+		})
+	}
+}
+
+func TestCheckRejectsAMinimumAboveTheRacksPublishedGeneration(t *testing.T) {
+	o, inventory, racks, nodes := validFixture(t)
+	// A rack that loses its published state publishes again from 1, below the
+	// minimum its Nodes still carry.
+	racks.Items[0].Status.Published.Generation = 1
+
+	got := check(o, inventory, racks, nodes)
+
+	require.Equal(t, []string{
+		`Node "mokka-node-000000" minimum rack published generation 2 is above its rack's published generation 1`,
+	}, got.Errors)
 }
 
 func TestCheckAcceptsTheTombstoneOfAReleasedNode(t *testing.T) {
@@ -157,6 +189,7 @@ func validFixture(t *testing.T) (options, *mokkav1alpha1.SGPUInventory, *mokkav1
 		},
 		Status: mokkav1alpha1.SGPURackStatus{
 			ObservedGeneration: 1, AssignedNodes: 1,
+			Published:  &mokkav1alpha1.SGPURackPublication{Generation: 2, RackSpecGeneration: 1},
 			Conditions: conditions("Ready"),
 		},
 	}

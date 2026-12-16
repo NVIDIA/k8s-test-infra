@@ -4,6 +4,7 @@
 package controller
 
 import (
+	"encoding/json/v2"
 	"slices"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ import (
 
 	mokkav1alpha1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	sgpuassignment "github.com/NVIDIA/k8s-test-infra/internal/sgpu/assignment"
+	sgpuinventory "github.com/NVIDIA/k8s-test-infra/internal/sgpu/inventory"
 	sgpumetadata "github.com/NVIDIA/k8s-test-infra/internal/sgpu/metadata"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/rackrender"
 	mokkafake "github.com/NVIDIA/k8s-test-infra/pkg/generated/clientset/versioned/fake"
@@ -136,6 +138,70 @@ func TestControllerRepublishesAProfileEditWithoutWritingNodes(t *testing.T) {
 	for node, resourceVersion := range resourceVersions {
 		require.Equal(t, resourceVersion, nodes.snapshot(node).ResourceVersion, "Node %s must be unchanged", node)
 	}
+}
+
+func TestControllerRepublishesARuntimePolicyWithoutWritingNodes(t *testing.T) {
+	nodes, mokka, _ := startPublicationAcceptance(t)
+	inventory := acceptanceInventory()
+	createAcceptanceInventory(t, mokka, inventory, acceptanceProfile(1))
+	rack := rackrender.RackName(inventory.Name, inventory.UID, "compute", 0)
+	nodes.create(acceptanceNode("node", "node-uid", 1))
+	waitForAssignment(t, nodes, mokka, "node", rack, 1)
+	resourceVersion := nodes.snapshot("node").ResourceVersion
+	patches := nodes.patchCalls()
+
+	warm := createAcceptancePolicy(t, mokka, "compute-warm", 1,
+		mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"compute"}}, 50)
+
+	waitForPublishedPolicies(t, mokka, rack, inventory.Generation, []types.UID{"node-uid"}, warm.UID)
+	require.Never(t, func() bool { return nodes.patchCalls() != patches }, 300*time.Millisecond, 10*time.Millisecond,
+		"a runtime policy writes no Node")
+	require.Equal(t, resourceVersion, nodes.snapshot("node").ResourceVersion, "the bound Node must be unchanged")
+}
+
+func TestControllerUpgradesAnOldAssignmentWithOneNodeWrite(t *testing.T) {
+	nodes := newAcceptanceNodeClient()
+	mokka := mokkafake.NewSimpleClientset()
+	installAcceptanceAPIReactors(t, mokka)
+	inventory := acceptanceInventory()
+	rackName := rackrender.RackName(inventory.Name, inventory.UID, "compute", 0)
+	stopLeader := runAcceptanceController(t, nodes, mokka)
+	createAcceptanceInventory(t, mokka, inventory, acceptanceProfile(1))
+	nodes.create(acceptanceNode("node", "node-uid", 1))
+	waitForAssignment(t, nodes, mokka, "node", rackName, 1)
+	stopLeader()
+
+	// Without a leader, the state becomes what v0.8.0 leaves: a binding without
+	// an assignment generation, a rack without published state, and an
+	// annotation that names the inventory and profile but no generation.
+	rack := getAcceptanceRack(t.Context(), t, mokka, rackName)
+	rack.Spec.Nodes[0].NodeRef.AssignmentGeneration = 0
+	rack, err := mokka.MokkaV1alpha1().SGPURacks().Update(t.Context(), rack,
+		metav1.UpdateOptions{FieldManager: sgpuinventory.RackFieldManager})
+	require.NoError(t, err)
+	rack.Status.Published = nil
+	rack, err = mokka.MokkaV1alpha1().SGPURacks().UpdateStatus(t.Context(), rack, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	legacy, err := json.Marshal(map[string]any{
+		"v":         1,
+		"inventory": map[string]any{"name": rack.Spec.InventoryRef.Name, "uid": rack.Spec.InventoryRef.UID},
+		"rack":      map[string]any{"name": rack.Name, "uid": rack.UID},
+		"profile": map[string]any{
+			"name": rack.Spec.ProfileRef.Name, "uid": rack.Spec.ProfileRef.UID, "revision": rack.Spec.ProfileRef.Revision,
+		},
+		"rackGroup": "compute", "rackIndex": 0, "nodeIndex": 0, "nodeUID": "node-uid",
+	})
+	require.NoError(t, err)
+	nodes.update("node", func(node *corev1.Node) {
+		node.Annotations[sgpumetadata.AssignmentAnnotation] = string(legacy)
+	})
+	patches := nodes.patchCalls()
+
+	runAcceptanceController(t, nodes, mokka)
+
+	waitForAssignment(t, nodes, mokka, "node", rackName, 1)
+	require.Never(t, func() bool { return nodes.patchCalls() != patches+1 }, 300*time.Millisecond, 10*time.Millisecond,
+		"the upgrade writes the Node exactly once, so the Node keeps its assigned label throughout")
 }
 
 // waitForAssignment waits until the Node publishes its binding in the rack at
