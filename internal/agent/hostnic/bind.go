@@ -24,7 +24,12 @@ import (
 //   - Switch ports and root ports stay only while a kept function or a GPU
 //     sits below them, so a domain only the filled devices used is no longer
 //     declared, and the pcidomain enricher doesn't move it.
+//
+// It never writes to n's slices in place: the source may hand the same
+// NICs to a later pass, which must start from every declared slot.
 func Bind(n *nicstate.NICs, bound []agent.HostNIC) {
+	n.Functions, n.Devices, n.Netdevs = slices.Clone(n.Functions), slices.Clone(n.Devices), slices.Clone(n.Netdevs)
+	n.Instances, n.Bridges, n.RootPorts = slices.Clone(n.Instances), slices.Clone(n.Bridges), slices.Clone(n.RootPorts)
 	v3 := make(map[string]string, len(bound)) // by slot
 	for _, hn := range bound {
 		v3[hn.Slot] = hn.V3

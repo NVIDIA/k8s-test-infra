@@ -92,7 +92,9 @@ func (e *Enricher) Enrich(ctx context.Context, state *agent.State) error {
 	case !e.opts.NetworkSurfaces:
 		e.off(OffGate)
 		return nil
-	case !state.NICsDeclared || state.NICs.Empty():
+	case !state.NICsDeclared && !state.NICsKept, state.NICs.Empty():
+		// A rejected declaration keeps its last NICs (NICsKept), and its
+		// bindings with them.
 		e.off(OffNoSlots)
 		return nil
 	}

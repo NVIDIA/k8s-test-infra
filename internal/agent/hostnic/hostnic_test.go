@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/hostnic/fakehost"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 )
@@ -62,6 +63,32 @@ func TestBind(t *testing.T) {
 	require.Empty(t, n.Netdevs)
 	require.Equal(t, []nicstate.RootPort{{Address: "0008:00:00.0", RootComplex: "pci0008:00"}}, n.RootPorts)
 	require.Len(t, n.Bridges, 3, "the GPU's and the Data Direct function's switch ports stay")
+}
+
+// Bind leaves the slices it was given as they were, so a later pass over
+// the same NICs starts from every declared slot.
+func TestBindDoesNotWriteThroughItsInput(t *testing.T) {
+	t.Parallel()
+	n := twoSlots()
+	orig := twoSlots()
+	copied := n
+	Bind(&copied, []agent.HostNIC{{Slot: "nic0", V3: "host-v3"}})
+	require.Equal(t, orig, n)
+}
+
+// A node that keeps its last NICs after a rejected declaration keeps their
+// bindings too, rather than simulating NICs beside the host's.
+func TestEnrichBindsKeptNICs(t *testing.T) {
+	t.Parallel()
+	h := host.New(t.TempDir())
+	require.NoError(t, fakehost.Write(h.SysPath(), fakehost.FourNICs()))
+	s := &agent.State{
+		NICs: twoSlots(), NICsKept: true, NICError: "nics.slots: not a list",
+		HostNICBindings: []agent.HostNICBinding{{Slot: "nic0", Address: "0000:05:00"}},
+	}
+	require.NoError(t, NewEnricher(h, Options{NetworkSurfaces: true}).Enrich(t.Context(), s))
+	require.Len(t, s.HostNICs, 1)
+	require.Empty(t, s.NICs.Devices)
 }
 
 // A host NIC without a V3 leaves the simulated one, which pairs with
