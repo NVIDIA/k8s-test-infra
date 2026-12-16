@@ -62,6 +62,7 @@ install)
     done
     cp -a "$fake"/. "$stage"/
     for e in "$real"/*; do
+      [ -e "$e" ] || [ -L "$e" ] || continue
       n=${e##*/}
       [ -L "$e" ] && continue
       [ -e "$fake/$n" ] && continue
