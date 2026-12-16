@@ -62,6 +62,7 @@ func newCLI() *cli.Command {
 		Usage: "Mokka Node Agent — simulates GPU infrastructure on a single node",
 		Commands: []*cli.Command{
 			startCommand(),
+			purgeCommand(),
 		},
 	}
 }
