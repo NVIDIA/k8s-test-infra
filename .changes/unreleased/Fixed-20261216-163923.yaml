@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  node agent: reading the live-ports file while netdev rewrote it could join two versions into a malformed list, failing the sys overlay's port links until the next retry. The file is now read in one read.
+time: 2026-12-16T23:39:23Z
