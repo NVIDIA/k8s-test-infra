@@ -32,10 +32,10 @@ var runtimeOwned = map[Kind][]string{
 	},
 }
 
-// fixedSize are the run-time values a reader parses as a number or as the
-// kernel's "<n>: <NAME>" state: written in place, a value of another length
-// needs a write and a truncate, and a reader between the two reads a mix of
-// both values, such as "1: DOWN\nE\n". Each of these files is kept at
+// fixedSize are the run-time values a reader parses as a number: written in
+// place, a value of another length needs a write and a truncate, and a reader
+// between the two reads a mix of both values, such as "7\n345\n" between
+// "12345\n" and "7\n". Each of these files is kept at
 // FixedSize bytes instead, the value padded with spaces after its newline,
 // so every change is one write of the same length and a reader sees the old
 // value or the new one. Readers of these files trim whitespace (sysfs
@@ -60,27 +60,34 @@ func matches(patterns []string, rel string) bool {
 	return false
 }
 
+// isFixedSize reports whether fixedSize names rel, relative to an entry of
+// kind k.
+func isFixedSize(k Kind, rel string) bool {
+	return matches(fixedSize[k], rel)
+}
+
 // runtimeContents is the file contents of a run-time value, padded to
 // FixedSize where fixedSize names the file.
 func runtimeContents(k Kind, rel, value string) string {
-	v := strings.TrimSuffix(value, "\n") + "\n"
-	if !matches(fixedSize[k], rel) || len(v) >= FixedSize {
-		return v
-	}
-	return v + strings.Repeat(" ", FixedSize-len(v))
+	return pad(isFixedSize(k, rel), strings.TrimSuffix(value, "\n")+"\n")
 }
 
-// padLike pads contents as seed is padded: to FixedSize when seed is a
-// fixed-size file's contents, and unchanged otherwise.
-func padLike(seed, contents string) string {
-	if len(seed) != FixedSize || !strings.HasSuffix(seed, " ") {
+// pad pads contents, a value and its newline, to FixedSize when fixed and
+// the value fits; otherwise contents are returned as they are.
+func pad(fixed bool, contents string) string {
+	if !fixed || len(contents) >= FixedSize {
 		return contents
 	}
-	v := runtimeValue(contents) + "\n"
-	if len(v) >= FixedSize {
+	return contents + strings.Repeat(" ", FixedSize-len(contents))
+}
+
+// repad is contents an earlier writer left, padded to FixedSize when fixed:
+// an agent before fixed-size files wrote values unpadded.
+func repad(fixed bool, contents string) string {
+	if !fixed {
 		return contents
 	}
-	return v + strings.Repeat(" ", FixedSize-len(v))
+	return pad(true, runtimeValue(contents)+"\n")
 }
 
 // runtimeValue is the value a run-time file's contents hold.
@@ -191,23 +198,18 @@ func saveSeeds(root string, s seeds) error {
 
 // mergeRuntime is a three-way merge of one runtime file: base is the record
 // last seeded (known says there is one), record the one now, seed the file
-// contents of the boot value it holds, and the file holds whatever a
-// run-time writer made of it. An
+// contents of the boot value it holds, fixed whether fixedSize names the
+// file, and the file holds whatever a run-time writer made of it. An
 // unchanged record keeps the file; a changed one, or a file that doesn't exist
 // yet, takes the new boot value, because the declaration changed what the
 // device boots with. A file Clear took comes back with its kept value, if it
 // has one, while the record is unchanged.
-func mergeRuntime(full, base string, known bool, record, seed, kept string) error {
+func mergeRuntime(full, base string, known bool, record, seed, kept string, fixed bool) error {
 	same := known && base == record
 	cur, err := os.ReadFile(full)
 	switch {
 	case err == nil && same:
-		// An agent before fixed-size files wrote this value unpadded; pad it
-		// once, so its next change is a write of the same size.
-		if padded := padLike(seed, string(cur)); padded != string(cur) {
-			return writeInPlace(full, padded)
-		}
-		return nil
+		return repadInPlace(full, string(cur), fixed)
 	case err == nil && string(cur) == seed:
 		return nil
 	}
@@ -215,9 +217,18 @@ func mergeRuntime(full, base string, known bool, record, seed, kept string) erro
 		return err
 	}
 	if err != nil && same && kept != "" {
-		return writeInPlace(full, padLike(seed, kept))
+		return writeInPlace(full, repad(fixed, kept))
 	}
 	return writeInPlace(full, seed)
+}
+
+// repadInPlace pads full, which holds cur, once, so its next change is a
+// write of the same size; it writes nothing when cur is already padded.
+func repadInPlace(full, cur string, fixed bool) error {
+	if padded := repad(fixed, cur); padded != cur {
+		return writeInPlace(full, padded)
+	}
+	return nil
 }
 
 // ErrNotRendered is returned by WriteRuntime for a device, netdev or file the
@@ -233,7 +244,8 @@ var ErrNotRendered = errors.New("not rendered")
 // rename: the tree is served to running consumers through an overlay that
 // keeps the inodes it looked up, and a rename would leave them reading the
 // old file. A file fixedSize names keeps its size, so a reader never sees
-// part of one value and part of another.
+// part of one value and part of another; a value that doesn't fit, FixedSize
+// bytes or more, is an error.
 func WriteRuntime(root string, k Kind, name, rel, value string) error {
 	if !RuntimeOwned(k, rel) {
 		return fmt.Errorf("%s/%s: not a run-time value", name, rel)
@@ -245,6 +257,9 @@ func WriteRuntime(root string, k Kind, name, rel, value string) error {
 	full := filepath.Join(dir, rel)
 	if fi, err := os.Lstat(full); err != nil || !fi.Mode().IsRegular() {
 		return fmt.Errorf("%s/%s: %w", name, rel, ErrNotRendered)
+	}
+	if v := strings.TrimSuffix(value, "\n"); isFixedSize(k, rel) && len(v) >= FixedSize {
+		return fmt.Errorf("%s/%s: %q and its newline don't fit the file's %d bytes", name, rel, v, FixedSize)
 	}
 	return writeInPlace(full, runtimeContents(k, rel, value))
 }
@@ -261,9 +276,7 @@ func ReadRuntime(root string, k Kind, name, rel string) (string, error) {
 
 // writeInPlace replaces full's contents with one write to the existing
 // inode, creating it when it doesn't exist. It writes before it shortens the
-// file, so a reader never finds it empty, and shortens it only when the file
-// is longer: contents of the file's own size go in one write, which a reader
-// sees whole.
+// file, so a reader never finds it empty.
 func writeInPlace(full, contents string) error {
 	f, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE, 0o644)
 	if err != nil {
@@ -271,10 +284,7 @@ func writeInPlace(full, contents string) error {
 	}
 	_, err = f.WriteAt([]byte(contents), 0)
 	if err == nil {
-		var fi os.FileInfo
-		if fi, err = f.Stat(); err == nil && fi.Size() > int64(len(contents)) {
-			err = f.Truncate(int64(len(contents)))
-		}
+		err = f.Truncate(int64(len(contents)))
 	}
 	return errors.Join(err, f.Close())
 }

@@ -21,20 +21,29 @@ type nicRow struct {
 }
 
 // hcaFiles are the per-HCA attributes NICSysfs reads, relative to
-// infiniband/<hca>/, each with the nicRow field a line of it fills.
+// infiniband/<hca>/, each with the nicRow field a line of it fills. The first
+// line that fills a field wins: a counter is padded with spaces after its
+// newline, which grep prints as a second line.
 var hcaFiles = []struct {
 	path string
 	set  func(n *nicRow, line string)
 }{
-	{"device/vendor", func(n *nicRow, v string) { n.vendor = v }},
-	{"device/numa_node", func(n *nicRow, v string) { n.numa = v }},
+	{"device/vendor", func(n *nicRow, v string) { setFirst(&n.vendor, v) }},
+	{"device/numa_node", func(n *nicRow, v string) { setFirst(&n.numa, v) }},
 	{"device/uevent", func(n *nicRow, v string) {
 		if slot, ok := strings.CutPrefix(v, "PCI_SLOT_NAME="); ok {
-			n.slot = slot
+			setFirst(&n.slot, slot)
 		}
 	}},
-	{"ports/1/counters/port_xmit_wait", func(n *nicRow, v string) { n.xmitWait = v }},
-	{"ports/1/hw_counters/rnr_nak_retry_err", func(n *nicRow, v string) { n.rnrNakRetry = v }},
+	{"ports/1/counters/port_xmit_wait", func(n *nicRow, v string) { setFirst(&n.xmitWait, v) }},
+	{"ports/1/hw_counters/rnr_nak_retry_err", func(n *nicRow, v string) { setFirst(&n.rnrNakRetry, v) }},
+}
+
+// setFirst sets field to v unless an earlier line already set it.
+func setFirst(field *string, v string) {
+	if *field == "" {
+		*field = v
+	}
 }
 
 // parseHCAFiles groups `grep -H` output over infiniband/<hca>/<file> by HCA,
