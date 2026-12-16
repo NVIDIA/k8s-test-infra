@@ -47,9 +47,10 @@ func TestNUMAOverridesComeFromTheNodesSys(t *testing.T) {
 	}, s.numaOverrides(state))
 }
 
-// The directory holds exactly the overrides. A changed node is written
-// through the same inode, so a container that bound the file reads it; an
-// override that goes loses its directory.
+// The directory holds the overrides. A changed node is written through the
+// same inode, so a container that bound the file reads it. An override that
+// goes first loses its directory record, so the plugin binds it no more but
+// a bind it already handed out still has its source, then goes entirely.
 func TestNUMAOverridesAreWrittenInPlaceAndPruned(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "sys-numa")
@@ -68,8 +69,13 @@ func TestNUMAOverridesAreWrittenInPlaceAndPruned(t *testing.T) {
 	require.NoError(t, writeNUMAOverrides(dir, map[string]numaOverride{"0000:07:00.0": b}))
 	require.Equal(t, "0\n", readStaged(t, dir, "0000:07:00.0", "numa_node"))
 	require.Equal(t, before, inode(t, filepath.Join(dir, "0000:07:00.0", "numa_node")), "rewritten in place")
-	require.NoDirExists(t, filepath.Join(dir, "0000:05:00.0"), "an unbound NIC's override goes")
+	require.NoFileExists(t, filepath.Join(dir, "0000:05:00.0", "dir"), "an unbound NIC's override is retired")
+	require.Equal(t, "0\n", readStaged(t, dir, "0000:05:00.0", "numa_node"), "a retired override keeps its bind source for one wave")
 
+	require.NoError(t, writeNUMAOverrides(dir, map[string]numaOverride{"0000:07:00.0": b}))
+	require.NoDirExists(t, filepath.Join(dir, "0000:05:00.0"), "a retired override goes on the next wave")
+
+	require.NoError(t, writeNUMAOverrides(dir, nil))
 	require.NoError(t, writeNUMAOverrides(dir, nil))
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
