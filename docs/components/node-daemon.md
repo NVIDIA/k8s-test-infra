@@ -410,6 +410,31 @@ component of `/readyz`, as it does for a fault naming a port or interface the
 node doesn't have, a tap it couldn't set, or a fault on a node that shows no
 network surfaces. None of these fails the probe.
 
+#### Install-owned state
+
+A fault outlives the agent but not the install. The agent can't tell an
+uninstall from a restart, since both reach it as `SIGTERM`, so it records
+which install the node's state belongs to: at start it reads its own pod and
+keeps the UID of the pod's controller, the chart's DaemonSet, in
+`/var/lib/nvml-mock/state/install-id`. A restart, an upgrade and a rollback
+keep that UID; an uninstall ends it. An agent of another install removes the
+install-owned state before it renders anything, so a reinstall starts with
+healthy NICs:
+
+| File in `/var/lib/nvml-mock/state` | Why it goes |
+|---|---|
+| `nic-faults.yaml` | The NIC faults in force |
+| `nicsysfs-kept.json` | The run-time values the renderer gives back, such as a faulted port's `state`; left alone, a port would come back down with no fault to clear |
+
+The list lives in one place, `install.Owned` in the agent; new run-time state
+that outlives the agent joins it. Boot values, such as
+`nicsysfs-seeds.json`, stay. State without a marker, from an agent before
+install IDs, is kept and claimed, so upgrading to this agent keeps a fault.
+Reading the pod needs `get pods` in the release namespace, which the chart's
+Role grants. Without it, or without a reachable API, the agent logs why,
+starts at once, or after 15 seconds of an unreachable API, and keeps the
+state. Re-creating the DaemonSet by hand counts as a new install.
+
 Not covered: the mock verbs server still reports every port active, so
 libibverbs consumers such as `ibv_devinfo` don't see a port fault, and a tap
 moved into a pod, as dranet moves one, is left to its owner. A tap the agent
@@ -479,7 +504,8 @@ function starts again from its boot values, as a device the kernel
 re-enumerates does. A port that kept its LID keeps it, and the sweep gives the
 other ports LIDs no port holds. Both files stay in `/var/lib/nvml-mock/state`
 when the node leaves its NIC slots or the gate turns off, so the values come
-back when it returns to them.
+back when it returns to them; a new install drops the kept values (see
+[install-owned state](#install-owned-state)).
 
 With the InfiniBand mock tier off (`infiniband.mockTier: off`), the node shows
 no RDMA devices from its NIC slots, as it shows none from the `infiniband`
