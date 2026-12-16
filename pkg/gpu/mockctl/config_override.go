@@ -574,8 +574,8 @@ var (
 )
 
 // targetError is a target that names no single GPU. Its text is the whole
-// message, so the index and UUID errors read as nvml-mock-ctl has always
-// printed them; Unwrap gives the sentinel that classifies it.
+// message, worded for both callers, nvml-mock-ctl's --gpu and the fault API's
+// path; Unwrap gives the sentinel that classifies it.
 type targetError struct {
 	kind error
 	msg  string
@@ -613,7 +613,7 @@ func ResolveTarget(spec string, cfg *engine.Config) (Target, error) {
 	}
 	if idx, err := strconv.Atoi(spec); err == nil {
 		if cfg != nil && cfg.NumDevices > 0 && (idx < 0 || idx >= cfg.NumDevices) {
-			return Target{}, targetErrorf(ErrUnknownTarget, "--gpu index %d out of range [0,%d)", idx, cfg.NumDevices)
+			return Target{}, targetErrorf(ErrUnknownTarget, "GPU index %d out of range [0,%d)", idx, cfg.NumDevices)
 		}
 		return Target{Index: idx}, nil
 	}
@@ -637,7 +637,8 @@ func ResolveTarget(spec string, cfg *engine.Config) (Target, error) {
 			return Target{Index: dev.Index}, nil
 		}
 	}
-	return Target{}, targetErrorf(ErrUnknownTarget, "cannot resolve --gpu %q (not 'all', an index, or a known UUID)", spec)
+	return Target{}, targetErrorf(ErrUnknownTarget,
+		"cannot resolve GPU target %q (not 'all', an index, a known UUID, serial:<serial> or bdf:<bus id>)", spec)
 }
 
 // resolveSerial finds the GPU with the given serial, as the profile declares
@@ -681,7 +682,7 @@ func resolveSerial(serial string, cfg *engine.Config) (Target, error) {
 func resolveBDF(busID string, cfg *engine.Config) (Target, error) {
 	want, ok := parseBDF(busID)
 	if !ok {
-		return Target{}, fmt.Errorf("bdf target %q is not a PCI bus ID (expected DDDD:BB:DD.F or DDDDDDDD:BB:DD.F)", busID)
+		return Target{}, fmt.Errorf("bdf target %q is not a PCI bus ID (expected DDDD:BB:DD.F, DDDDDDDD:BB:DD.F or BB:DD.F)", busID)
 	}
 	if err := requireProfile(cfg); err != nil {
 		return Target{}, err
