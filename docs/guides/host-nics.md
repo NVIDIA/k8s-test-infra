@@ -120,8 +120,11 @@ remove NICs on the node, restart the `nvml-mock` pod on it.
   with some slots simulated and some bound, and detecting the bindings
   automatically are tracked in
   [#1450](https://github.com/NVIDIA/k8s-test-infra/issues/1450).
-- GPU containers that Mokka injects without the merged `/sys` don't see the
-  bound NICs.
+- The slot's NUMA node shows only in the two views the NRI plugin stacks on a
+  container's `/sys`: the merged `/sys` and the PCI discovery view. A GPU
+  container served the rendered PCI tree lists and reads the bound NICs
+  through a read-only mount of the node's `/sys/devices`, with the kernel's
+  `numa_node`.
 - A slot on a NUMA node the host doesn't have shows that node number for its
   NIC, with no CPUs or memory behind it.
 
