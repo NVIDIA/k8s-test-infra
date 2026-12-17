@@ -26,10 +26,87 @@ import (
 type hostNICBinding = agent.HostNICBinding
 
 // fakeHostNICs are the host NICs the scenario lays over the node's /sys:
-// four ConnectX NICs at 0000:05:00 to 0000:08:00 with two functions each,
+// four ConnectX NICs, by default at 0000:05:00 to 0000:08:00 (freeHostNICs
+// moves them off addresses the node uses), with two functions each,
 // mlx5_0 to mlx5_7, synthetic V3s and numa_node -1, as a VM with one NUMA
 // node shows them.
 func fakeHostNICs() []fakehost.NIC { return fakehost.FourNICs() }
+
+// sharedV3HostNICs are fakeHostNICs with one V3 for all four, as emulated
+// ConnectX NICs whose VPD is one fixed image have it.
+func sharedV3HostNICs() []fakehost.NIC {
+	nics := fakeHostNICs()
+	for i := range nics {
+		nics[i].V3 = nics[0].V3
+	}
+	return nics
+}
+
+// sharedV3 reports whether nic's V3 is missing or another of host has it,
+// so the node pairs nic by its slot's V3 instead.
+func sharedV3(host []fakehost.NIC, nic fakehost.NIC) bool {
+	n := 0
+	for _, other := range host {
+		if other.V3 == nic.V3 {
+			n++
+		}
+	}
+	return nic.V3 == "" || n > 1
+}
+
+// freeHostNICs moves nics off the PCI addresses the node uses (used, its
+// /sys/bus/pci/devices entries), so a fake name never hides one of the
+// node's own root ports or devices: each NIC takes the first free root port
+// 0000:00:1c.0 to 0000:00:1f.7 and the first bus from 05 on which the node
+// has no function. missing is a further free device, one the fake host
+// doesn't have either.
+func freeHostNICs(nics []fakehost.NIC, used []string) (out []fakehost.NIC, missing string, err error) {
+	taken := map[string]bool{}
+	for _, addr := range used {
+		taken[addr] = true
+		if len(addr) >= len("0000:00") {
+			taken[addr[:len("0000:00")]] = true // its bus
+		}
+	}
+	ports := freeRootPorts(taken)
+	if len(ports) < len(nics) {
+		return nil, "", fmt.Errorf("%d free root ports for %d fake NICs", len(ports), len(nics))
+	}
+	buses := freeBuses(taken, len(nics)+1)
+	if len(buses) <= len(nics) {
+		return nil, "", fmt.Errorf("%d free buses in domain 0000 for %d fake NICs and a missing one", len(buses), len(nics))
+	}
+	out = make([]fakehost.NIC, 0, len(nics))
+	for i, nic := range nics {
+		nic.Address, nic.RootPort = buses[i]+":00", ports[i]
+		out = append(out, nic)
+	}
+	return out, buses[len(nics)] + ":00", nil
+}
+
+// freeRootPorts are the root ports 0000:00:1c.0 to 0000:00:1f.7 not taken.
+func freeRootPorts(taken map[string]bool) []string {
+	var out []string
+	for dev := 0x1c; dev <= 0x1f; dev++ {
+		for fn := range 8 {
+			if p := fmt.Sprintf("0000:00:%02x.%d", dev, fn); !taken[p] {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// freeBuses are up to n buses of domain 0000, from 05 on, not taken.
+func freeBuses(taken map[string]bool, n int) []string {
+	out := make([]string, 0, n)
+	for bus := 0x05; bus <= 0xff && len(out) < n; bus++ {
+		if b := fmt.Sprintf("0000:%02x", bus); !taken[b] {
+			out = append(out, b)
+		}
+	}
+	return out
+}
 
 // hostNICBindings binds the fake host NICs to gb300's slots in order.
 func hostNICBindings(nics []fakehost.NIC) []hostNICBinding {
@@ -189,9 +266,15 @@ func pairNICs(d sysPCIDump) []nicPair {
 		if p.Function == "" {
 			p.Function = filepath.Base(path)
 		}
-		if dd, ok := dataDirect[pf.V3]; ok && pf.V3 != "" {
-			p.DataDirect = dd.Address
-			p.GPU = gpuBelowSwitchOf(dd, gpus)
+		switch dd := dataDirect[pf.V3]; {
+		case pf.V3 == "" || len(dd) == 0:
+		case len(dd) > 1:
+			// Every Data Direct function with the V3 matches: a consumer
+			// can't tell which GPU is the NIC's.
+			p.DataDirect = fmt.Sprintf("ambiguous(%d)", len(dd))
+		default:
+			p.DataDirect = dd[0].Address
+			p.GPU = gpuBelowSwitchOf(dd[0], gpus)
 		}
 		out = append(out, p)
 	}
@@ -200,14 +283,14 @@ func pairNICs(d sysPCIDump) []nicPair {
 
 // indexPCIFunctions indexes functions by path, Data Direct functions by
 // their VPD V3, and lists the GPUs.
-func indexPCIFunctions(fns []sysPCIFunction) (byPath, dataDirect map[string]sysPCIFunction, gpus []sysPCIFunction) {
+func indexPCIFunctions(fns []sysPCIFunction) (byPath map[string]sysPCIFunction, dataDirect map[string][]sysPCIFunction, gpus []sysPCIFunction) {
 	byPath = map[string]sysPCIFunction{}
-	dataDirect = map[string]sysPCIFunction{}
+	dataDirect = map[string][]sysPCIFunction{}
 	for _, f := range fns {
 		byPath[f.Path] = f
 		switch {
 		case f.Vendor == dataDirectVendor && f.Device == dataDirectDevice && f.V3 != "":
-			dataDirect[f.V3] = f
+			dataDirect[f.V3] = append(dataDirect[f.V3], f)
 		case f.Vendor == gpuVendor && strings.HasPrefix(f.Class, gpuClassPrefix):
 			gpus = append(gpus, f)
 		}
@@ -232,8 +315,9 @@ func gpuBelowSwitchOf(dd sysPCIFunction, gpus []sysPCIFunction) string {
 // wantNICPairs is how the scenario's RDMA devices pair on a node whose host
 // NICs fill the slots of bindings: each function of a slot's host NIC with
 // the slot's Data Direct function and the GPU the slot serves, as the
-// profile declares them in nics. RDMA devices are numbered over the host
-// functions in order, as fakehost names them.
+// profile declares them in nics. They pair by the host NIC's V3, or by the
+// slot's declared one where host NICs share a V3. RDMA devices are numbered
+// over the host functions in order, as fakehost names them.
 func wantNICPairs(nics nicstate.NICs, host []fakehost.NIC, bindings []hostNICBinding) ([]nicPair, error) {
 	slotOf := map[string]string{}
 	for _, b := range bindings {
@@ -255,9 +339,13 @@ func wantNICPairs(nics nicstate.NICs, host []fakehost.NIC, bindings []hostNICBin
 		if j < 0 {
 			return nil, fmt.Errorf("slot %s has no Data Direct function", slot)
 		}
+		v3 := nic.V3
+		if sharedV3(host, nic) {
+			v3 = nics.Functions[j].VPD["V3"]
+		}
 		for _, fn := range hostNICFunctions(nic) {
 			out = append(out, nicPair{
-				RDMA: fmt.Sprintf("mlx5_%d", n), Function: fn, V3: nic.V3,
+				RDMA: fmt.Sprintf("mlx5_%d", n), Function: fn, V3: v3,
 				DataDirect: nics.Functions[j].Address, GPU: gpuAt[nics.Instances[i].GPUs[0]],
 			})
 			n++
@@ -292,6 +380,37 @@ func hostNICComponentWants(host []fakehost.NIC, bindings []hostNICBinding, numa 
 		}
 		b := bindings[i]
 		out = append(out, fmt.Sprintf("%s=%s (%s) numa_node %d", b.Slot, b.Address, strings.Join(rdma, ","), numa[b.Slot]))
+	}
+	return out
+}
+
+// mokkaV3Want is the part of the host-nics /readyz component that names the
+// slots of bindings whose host NICs share a V3, so the node gives them their
+// slots'; empty when none does.
+func mokkaV3Want(host []fakehost.NIC, bindings []hostNICBinding) string {
+	var slots []string
+	for i, nic := range host {
+		if nic.V3 != "" && sharedV3(host, nic) {
+			slots = append(slots, bindings[i].Slot)
+		}
+	}
+	if len(slots) == 0 {
+		return ""
+	}
+	return "Mokka V3 on " + strings.Join(slots, ", ") + " (host V3 shared)"
+}
+
+// gpuNICs is, by GPU, the host NICs (DDDD:BB:DD) whose ports pair with it.
+func gpuNICs(pairs []nicPair) map[string][]string {
+	out := map[string][]string{}
+	for _, p := range pairs {
+		if p.GPU == "" {
+			continue
+		}
+		nic := p.Function[:strings.LastIndexByte(p.Function, '.')]
+		if !slices.Contains(out[p.GPU], nic) {
+			out[p.GPU] = append(out[p.GPU], nic)
+		}
 	}
 	return out
 }

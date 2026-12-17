@@ -5,6 +5,7 @@ package hostnic
 
 import (
 	"io/fs"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/hostnic/fakehost"
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
 )
 
 // twoSlots is two NIC slots, each a network device on 0000 below its own
@@ -164,4 +166,142 @@ func TestEnrichTakesTheSlotsNUMANode(t *testing.T) {
 	p := health.Probe{Components: map[string]health.Probe{}}
 	board.Merge(&p)
 	require.Contains(t, p.Components[Component].Reason, "nic0=0000:05:00 (mlx5_0,mlx5_1) numa_node 1; nic1=0000:06:00 (mlx5_2,mlx5_3)")
+}
+
+// A slot's V3 is the one its filled network device declares.
+func TestSlotV3s(t *testing.T) {
+	t.Parallel()
+	n := twoSlots()
+	n.Functions[0].VPD = nil // nic0's network function has none
+	require.Equal(t, map[string]string{"nic1": "sim-nic1"}, SlotV3s(&n), "the Data Direct function's V3 doesn't count")
+}
+
+// Two host NICs with one V3 each get their slot's, which Data Direct
+// functions keep and each host function's vpd shows; the host's bytes are
+// not written through. A slot that declares no V3 can't help, and says so.
+func TestEnrichGivesSharedV3sTheSlots(t *testing.T) {
+	t.Parallel()
+	h := host.New(t.TempDir())
+	nics := fakehost.FourNICs()
+	nics[1].V3 = nics[0].V3
+	require.NoError(t, fakehost.Write(h.SysPath(), nics))
+	board := health.NewBoard()
+	s := &agent.State{
+		NICs: twoSlots(), NICsDeclared: true,
+		HostNICBindings: []agent.HostNICBinding{{Slot: "nic0", Address: "0000:05:00"}, {Slot: "nic1", Address: "0000:06:00"}},
+	}
+	require.NoError(t, NewEnricher(h, Options{NetworkSurfaces: true, Board: board}).Enrich(t.Context(), s))
+	require.Len(t, s.HostNICs, 2)
+	for _, hn := range s.HostNICs {
+		require.True(t, hn.MokkaV3)
+		require.Equal(t, "sim-"+hn.Slot, hn.V3)
+		require.Equal(t, nics[0].V3, hn.HostV3)
+		for _, f := range hn.Functions {
+			kw, err := pcisysfs.DecodeVPD(f.VPD)
+			require.NoError(t, err)
+			require.Equal(t, "sim-"+hn.Slot, kw["V3"], f.Address)
+			host, err := os.ReadFile(h.SysPath("bus/pci/devices", f.Address, "vpd"))
+			require.NoError(t, err)
+			kw, err = pcisysfs.DecodeVPD(host)
+			require.NoError(t, err)
+			require.Equal(t, nics[0].V3, kw["V3"], "the host's file is unchanged")
+		}
+	}
+	for _, f := range s.NICs.Functions {
+		require.Equal(t, "sim-"+f.Slot, f.VPD["V3"], "Data Direct %s", f.Address)
+	}
+	p := health.Probe{Components: map[string]health.Probe{}}
+	board.Merge(&p)
+	require.Contains(t, p.Components[Component].Reason, "; Mokka V3 on nic0, nic1 (host V3 shared)")
+
+	s = &agent.State{
+		NICs: twoSlots(), NICsDeclared: true,
+		HostNICBindings: []agent.HostNICBinding{{Slot: "nic0", Address: "0000:05:00"}, {Slot: "nic1", Address: "0000:06:00"}},
+	}
+	for i := range s.NICs.Functions {
+		s.NICs.Functions[i].VPD = nil
+	}
+	require.NoError(t, NewEnricher(h, Options{NetworkSurfaces: true, Board: board}).Enrich(t.Context(), s))
+	for _, hn := range s.HostNICs {
+		require.False(t, hn.MokkaV3)
+		require.Equal(t, nics[0].V3, hn.V3, "the host's V3 stays")
+	}
+	p = health.Probe{Components: map[string]health.Probe{}}
+	board.Merge(&p)
+	require.Contains(t, p.Components[Component].Reason,
+		"nic0: 0000:05:00 shares its VPD V3 with another host NIC, and the slot declares none, so pairing by V3 is ambiguous")
+}
+
+// A host NIC whose V3 only a NIC no binding names shares gets its slot's:
+// the merged /sys shows that NIC too, with the same V3. Functions of one
+// NIC and a Mellanox function that isn't a network controller don't share.
+func TestEnrichGivesAV3SharedWithAnUnboundNICTheSlots(t *testing.T) {
+	t.Parallel()
+	h := host.New(t.TempDir())
+	nics := fakehost.FourNICs()
+	nics[2].V3 = nics[0].V3 // 0000:07:00, bound to no slot
+	nics[3].V3 = nics[1].V3
+	nics[3].Class = "0x080100" // a Data Direct function, not a NIC
+	require.NoError(t, fakehost.Write(h.SysPath(), nics))
+	s := &agent.State{
+		NICs: twoSlots(), NICsDeclared: true,
+		HostNICBindings: []agent.HostNICBinding{{Slot: "nic0", Address: "0000:05:00"}, {Slot: "nic1", Address: "0000:06:00"}},
+	}
+	board := health.NewBoard()
+	require.NoError(t, NewEnricher(h, Options{NetworkSurfaces: true, Board: board}).Enrich(t.Context(), s))
+	require.Len(t, s.HostNICs, 2)
+	nic0, nic1 := s.HostNICs[0], s.HostNICs[1]
+	require.True(t, nic0.MokkaV3, "nic0 shares its V3 with the unbound 0000:07:00")
+	require.Equal(t, "sim-nic0", nic0.V3)
+	require.False(t, nic1.MokkaV3, "nic1's two functions and a Data Direct function share nothing")
+	require.Equal(t, nics[1].V3, nic1.V3)
+	p := health.Probe{Components: map[string]health.Probe{}}
+	board.Merge(&p)
+	require.Contains(t, p.Components[Component].Reason, "; Mokka V3 on nic0 (host V3 shared)")
+}
+
+// HostV3s lists each Mellanox network device once by V3, bound or not.
+func TestHostV3s(t *testing.T) {
+	t.Parallel()
+	h := host.New(t.TempDir())
+	nics := fakehost.FourNICs()
+	nics[2].V3 = nics[0].V3
+	nics[3].Vendor = "8086"
+	require.NoError(t, fakehost.Write(h.SysPath(), nics))
+	got, err := HostV3s(h.SysPath())
+	require.NoError(t, err)
+	require.Equal(t, map[string][]string{
+		nics[0].V3: {"0000:05:00", "0000:07:00"},
+		nics[1].V3: {"0000:06:00"},
+	}, got)
+	_, err = HostV3s(t.TempDir())
+	require.Error(t, err)
+}
+
+// A Mellanox function that isn't a network controller, such as gb300's Data
+// Direct function (class 0x0801), is not a NIC to bind.
+func TestNetworkRefusesAMellanoxNonNetworkFunction(t *testing.T) {
+	t.Parallel()
+	require.False(t, Device{Functions: []Function{{Vendor: "0x15b3", Class: "0x080100"}}}.Network())
+	require.True(t, Device{Functions: []Function{{Vendor: "0x15b3", Class: "0x020000"}}}.Network())
+}
+
+// With the NodeNetworkSurfaces gate off, bindings change nothing and the
+// component says why.
+func TestEnrichWithTheGateOffChangesNothing(t *testing.T) {
+	t.Parallel()
+	h := host.New(t.TempDir())
+	require.NoError(t, fakehost.Write(h.SysPath(), fakehost.FourNICs()))
+	board := health.NewBoard()
+	s := &agent.State{
+		NICs: twoSlots(), NICsDeclared: true,
+		HostNICBindings: []agent.HostNICBinding{{Slot: "nic0", Address: "0000:05:00"}},
+	}
+	want := *s
+	want.NICs = twoSlots()
+	require.NoError(t, NewEnricher(h, Options{NetworkSurfaces: false, Board: board}).Enrich(t.Context(), s))
+	require.Equal(t, &want, s)
+	p := health.Probe{Components: map[string]health.Probe{}}
+	board.Merge(&p)
+	require.Equal(t, "off: "+OffGate, p.Components[Component].Reason)
 }

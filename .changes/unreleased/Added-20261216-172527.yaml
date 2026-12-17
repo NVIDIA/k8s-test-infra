@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  node-agent: bound host NICs whose VPD `V3` another host NIC also has, bound or not, or that have none, pair with one GPU each: Mokka gives each its slot's `V3` in the Data Direct functions and in its `vpd` in Mokka's `/sys` view. See [the host NICs guide](docs/guides/host-nics.md).
+time: 2026-12-17T00:25:27Z
+custom:
+  Issue: "1679"

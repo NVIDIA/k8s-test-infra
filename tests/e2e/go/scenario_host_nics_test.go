@@ -22,6 +22,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/hostnic/fakehost"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/source"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/assertions"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/assets"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/cluster"
@@ -44,9 +45,6 @@ const (
 	// renderedSysDir is the node agent's rendered PCI tree on the node, the
 	// /sys a GPU container reads.
 	renderedSysDir = nriOverlayHostPath + "/sys"
-
-	// missingHostNIC is a device the fake host doesn't have.
-	missingHostNIC = "0000:0f:00"
 )
 
 // A node with ConnectX NICs of its own binds them to gb300's NIC slots with
@@ -63,11 +61,14 @@ const (
 // puts the release's values back.
 var _ = Describe("Host NICs in NIC slots", Label("host-nics"), Ordered, ContinueOnFailure, func() {
 	var (
-		h        *harness.Harness
-		node     cluster.Node
-		values   []byte
-		host     = fakeHostNICs()
-		bindings = hostNICBindings(host)
+		h      *harness.Harness
+		node   cluster.Node
+		values []byte
+		// host are the fake NICs, at addresses BeforeAll picks free on the
+		// node, and missing a device neither the node nor they have.
+		host     []fakehost.NIC
+		missing  string
+		bindings []hostNICBinding
 		// declared is the profile's NIC state, before any binding.
 		declared nicstate.NICs
 		check    kube.PodRef
@@ -88,7 +89,8 @@ var _ = Describe("Host NICs in NIC slots", Label("host-nics"), Ordered, Continue
 		var err error
 		values, err = h.Helm.UserValues(ctx, "nvml-mock", nvmlMockNamespace)
 		Expect(err).NotTo(HaveOccurred(), "read the values of the nvml-mock release")
-		declared, err = source.ResolveNICs(deployedDocument(ctx, h), "e2e")
+		// The node's own name: the V3s a slot declares derive from it.
+		declared, err = source.ResolveNICs(deployedDocument(ctx, h), node.Name)
 		Expect(err).NotTo(HaveOccurred(), "resolve the deployed NIC declaration")
 
 		// Cleanups run last first: the NICs leave the node, then the
@@ -101,20 +103,15 @@ var _ = Describe("Host NICs in NIC slots", Label("host-nics"), Ordered, Continue
 			rolloutRestart(ctx, h, nvmlMockNamespace, "nvml-mock")
 		})
 		DeferCleanup(func(ctx SpecContext) { removeFakeHostNICs(ctx, node.Container) })
-		installFakeHostNICs(ctx, node.Container, host)
+		host, missing = installFakeHostNICs(ctx, node.Container, fakeHostNICs())
+		bindings = hostNICBindings(host)
 
 		bindHostNICs(ctx, h, values, bindings)
 
-		check = kube.PodRef{Namespace: gpuNICNamespace, Pod: hostNICsCheckPod}
-		manifest := hostNICsCheckPodManifest(node.Name)
 		DeferCleanup(func(ctx SpecContext) {
-			Expect(h.Kube.Delete(ctx, manifest)).To(Succeed(), "delete %s", check.Pod)
+			Expect(h.Kube.Delete(ctx, hostNICsCheckPodManifest(node.Name))).To(Succeed(), "delete %s", hostNICsCheckPod)
 		})
-		Expect(h.Kube.Delete(ctx, manifest)).To(Succeed(), "delete an earlier %s", check.Pod)
-		Expect(h.Kube.Apply(ctx, manifest)).To(Succeed(), "apply %s", check.Pod)
-		Eventually(func() (string, error) {
-			return h.Kube.PodPhase(ctx, check.Namespace, check.Pod)
-		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Equal("Running"))
+		check = startHostNICsCheckPod(ctx, h, node.Name)
 	})
 
 	AfterEach(func(ctx SpecContext) { collectHostNICsOnFailure(ctx, h, node) })
@@ -127,6 +124,7 @@ var _ = Describe("Host NICs in NIC slots", Label("host-nics"), Ordered, Continue
 		for _, want := range hostNICComponentWants(host, bindings, slotNUMANodes(declared)) {
 			Expect(c.Reason).To(ContainSubstring(want))
 		}
+		Expect(c.Reason).NotTo(ContainSubstring("Mokka V3"), "unique host V3s stay the host's")
 		AddReportEntry("host-nics", c.Reason)
 
 		// The rendered tree links the node's own pci0000:00 (or the
@@ -239,10 +237,10 @@ var _ = Describe("Host NICs in NIC slots", Label("host-nics"), Ordered, Continue
 
 	It("reports a binding to a device the host lacks and keeps the others", Label("host-nics-invalid"), func(ctx SpecContext) {
 		bad := slices.Clone(bindings)
-		bad[3].Address = missingHostNIC
+		bad[3].Address = missing
 		bindHostNICs(ctx, h, values, bad)
 
-		want := fmt.Sprintf("%s: the host has no PCI device %s; the slot stays empty", bad[3].Slot, missingHostNIC)
+		want := fmt.Sprintf("%s: the host has no PCI device %s; the slot stays empty", bad[3].Slot, missing)
 		c := hostNICsComponent(ctx, h, node.Name)
 		Expect(c.OK).To(BeTrue(), "a bad binding never fails /readyz")
 		Expect(c.Reason).To(ContainSubstring(want))
@@ -250,13 +248,93 @@ var _ = Describe("Host NICs in NIC slots", Label("host-nics"), Ordered, Continue
 			Expect(c.Reason).To(ContainSubstring(w))
 		}
 		AddReportEntry("host-nics", c.Reason)
+		// Only the scenario node's agent, since the restart: the chart binds
+		// every node, so the other worker, which has no fake NICs, reports
+		// the same message, and an earlier run's Events outlive their pods.
+		Eventually(func() (string, error) {
+			pod, err := h.Kube.RunningPodOnNode(ctx, nvmlMockNamespace, nvmlMockSelector, node.Name)
+			if err != nil {
+				return "", err
+			}
+			return h.Kube.KubectlCombined(ctx, "get", "events", "-n", nvmlMockNamespace,
+				"--field-selector", "reason="+hostnic.ReasonInvalid+",involvedObject.name="+pod,
+				"-o", `jsonpath={range .items[*]}{.message}{"\n"}{end}`)
+		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
+			Should(ContainSubstring(want), "a %s Event from the agent on %s", hostnic.ReasonInvalid, node.Name)
+	})
+
+	// Last: it puts another set of fake NICs on the node.
+	It("pairs each GPU with one NIC when the host NICs share a V3", Label("host-nics-shared-v3"), func(ctx SpecContext) {
+		removeFakeHostNICs(ctx, node.Container)
+		shared, _ := installFakeHostNICs(ctx, node.Container, sharedV3HostNICs())
+		Expect(hostNICBindings(shared)).To(Equal(bindings), "the shared-V3 NICs take the first set's addresses")
+		bindHostNICs(ctx, h, values, bindings)
+
+		want := mokkaV3Want(shared, bindings)
+		Eventually(func() string { return hostNICsComponent(ctx, h, node.Name).Reason }).
+			WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
+			Should(ContainSubstring(want))
+		AddReportEntry("host-nics", hostNICsComponent(ctx, h, node.Name).Reason)
 		Eventually(func() (string, error) {
 			return h.Kube.KubectlCombined(ctx, "get", "events", "-n", nvmlMockNamespace,
-				"--field-selector", "reason="+hostnic.ReasonInvalid, "-o", `jsonpath={range .items[*]}{.message}{"\n"}{end}`)
+				"--field-selector", "reason="+hostnic.ReasonBound, "-o", `jsonpath={range .items[*]}{.message}{"\n"}{end}`)
 		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
-			Should(ContainSubstring(want), "a %s Event", hostnic.ReasonInvalid)
+			Should(ContainSubstring(want), "a %s Event", hostnic.ReasonBound)
+
+		// The plugin binds the vpd overrides when a container starts, so the
+		// check pod starts again once the agent has staged them.
+		Eventually(func() (string, error) {
+			res, err := runner.RunQuiet(ctx, "docker", "exec", node.Container, "sh", "-c",
+				"grep -lx vpd "+nriOverlayHostPath+"/"+syslayer.FunctionOverridesRelPath+"/*/"+syslayer.OverrideRecordName+" | wc -l")
+			return strings.TrimSpace(res.Stdout), err
+		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
+			Should(Equal(strconv.Itoa(2*len(shared))), "a staged vpd for every host function")
+		Expect(h.Kube.Delete(ctx, hostNICsCheckPodManifest(node.Name))).To(Succeed())
+		check = startHostNICsCheckPod(ctx, h, node.Name)
+
+		res, err := h.Kube.ExecSh(ctx, check, pciDumpScript("/sys"))
+		Expect(err).NotTo(HaveOccurred(), res.Combined())
+		dump, err := parsePCIDump(res.Stdout)
+		Expect(err).NotTo(HaveOccurred())
+		got := pairNICs(dump)
+		AddReportEntry("pairs", got)
+		wantPairs, err := wantNICPairs(declared, shared, bindings)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(Equal(wantPairs), "the merged /sys pairs %v", got)
+		byGPU := gpuNICs(got)
+		Expect(byGPU).To(HaveLen(len(shared)), "a GPU for each NIC")
+		for gpu, nics := range byGPU {
+			Expect(nics).To(HaveLen(1), "GPU %s pairs with %v", gpu, nics)
+		}
+
+		// The node's own files keep the host's V3.
+		res, err = runner.RunQuiet(ctx, "docker", "exec", node.Container, "sh", "-c", pciDumpScript("/sys"))
+		Expect(err).NotTo(HaveOccurred(), res.Combined())
+		onNode, err := parsePCIDump(res.Stdout)
+		Expect(err).NotTo(HaveOccurred())
+		for _, nic := range shared {
+			for _, fn := range hostNICFunctions(nic) {
+				i := slices.IndexFunc(onNode.Functions, func(f sysPCIFunction) bool { return f.Address == fn })
+				Expect(i).To(BeNumerically(">=", 0), "%s on the node", fn)
+				Expect(onNode.Functions[i].V3).To(Equal(shared[0].V3), "%s's vpd on the node", fn)
+			}
+		}
 	})
 })
+
+// startHostNICsCheckPod starts the pod that reads the merged /sys on node,
+// in place of an earlier one.
+func startHostNICsCheckPod(ctx context.Context, h *harness.Harness, node string) kube.PodRef {
+	GinkgoHelper()
+	check := kube.PodRef{Namespace: gpuNICNamespace, Pod: hostNICsCheckPod}
+	manifest := hostNICsCheckPodManifest(node)
+	Expect(h.Kube.Delete(ctx, manifest)).To(Succeed(), "delete an earlier %s", check.Pod)
+	Expect(h.Kube.Apply(ctx, manifest)).To(Succeed(), "apply %s", check.Pod)
+	Eventually(func() (string, error) {
+		return h.Kube.PodPhase(ctx, check.Namespace, check.Pod)
+	}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Equal("Running"))
+	return check
+}
 
 // slotOfFunction is the slot whose binding holds fn, DDDD:BB:DD.F.
 func slotOfFunction(bindings []hostNICBinding, fn string) string {
@@ -268,8 +346,10 @@ func slotOfFunction(bindings []hostNICBinding, fn string) string {
 	return ""
 }
 
-// installFakeHostNICs lays the fake NICs over the node's /sys.
-func installFakeHostNICs(ctx context.Context, container string, nics []fakehost.NIC) {
+// installFakeHostNICs lays nics over the node's /sys, moved to addresses the
+// node doesn't use (freeHostNICs), and returns them as laid, with a device
+// address neither the node nor they have.
+func installFakeHostNICs(ctx context.Context, container string, nics []fakehost.NIC) ([]fakehost.NIC, string) {
 	GinkgoHelper()
 	script := filepath.Join(GinkgoT().TempDir(), "fake-host-nics.sh")
 	Expect(os.WriteFile(script, assets.FakeHostNICsScript, 0o755)).To(Succeed())
@@ -279,6 +359,10 @@ func installFakeHostNICs(ctx context.Context, container string, nics []fakehost.
 	res, err = runner.RunQuiet(ctx, "docker", "exec", container, "bash", fakeHostNICsScript, "parent")
 	Expect(err).NotTo(HaveOccurred(), res.Combined())
 	parent := strings.TrimSpace(res.Stdout)
+	res, err = runner.RunQuiet(ctx, "docker", "exec", container, "ls", "/sys/bus/pci/devices")
+	Expect(err).NotTo(HaveOccurred(), res.Combined())
+	nics, missing, err := freeHostNICs(nics, strings.Fields(res.Stdout))
+	Expect(err).NotTo(HaveOccurred())
 	tree := GinkgoT().TempDir()
 	Expect(fakehost.WriteAt(filepath.Join(tree, "src"), parent, nics)).To(Succeed())
 	res, err = runner.Run(ctx, "docker", "exec", container, "mkdir", "-p", fakeHostNICsDir)
@@ -287,14 +371,16 @@ func installFakeHostNICs(ctx context.Context, container string, nics []fakehost.
 	Expect(err).NotTo(HaveOccurred(), res.Combined())
 	res, err = runner.Run(ctx, "docker", "exec", container, "bash", fakeHostNICsScript, "install", fakeHostNICsDir)
 	Expect(err).NotTo(HaveOccurred(), res.Combined())
-	AddReportEntry("fake host NICs", fmt.Sprintf("%d, root complex below /sys/devices/%s", len(nics), parent))
+	AddReportEntry("fake host NICs", fmt.Sprintf("%d at %s.., root complex below /sys/devices/%s", len(nics), nics[0].Address, parent))
+	return nics, missing
 }
 
 // removeFakeHostNICs takes the fake NICs off the node.
 func removeFakeHostNICs(ctx context.Context, container string) {
 	GinkgoHelper()
+	// The remove step's status, not rm's, is the command's.
 	res, err := runner.Run(ctx, "docker", "exec", container, "sh", "-c",
-		"test ! -e "+fakeHostNICsScript+" || bash "+fakeHostNICsScript+" remove "+fakeHostNICsDir+"; rm -f "+fakeHostNICsScript)
+		"test ! -e "+fakeHostNICsScript+" || bash "+fakeHostNICsScript+" remove "+fakeHostNICsDir+"; rc=$?; rm -f "+fakeHostNICsScript+"; exit $rc")
 	Expect(err).NotTo(HaveOccurred(), res.Combined())
 }
 
@@ -367,7 +453,7 @@ func collectHostNICsOnFailure(ctx context.Context, h *harness.Harness, node clus
 	c.Kubectl(ctx, "dranet-logs.txt", "logs", "-n", dranetNamespace, "-l", "app.kubernetes.io/name=dranet", "--tail=200")
 	if node.Container != "" {
 		res, _ := runner.RunQuiet(ctx, "docker", "exec", node.Container, "sh", "-c",
-			"ls -l /sys/bus/pci/devices "+renderedSysDir+"/bus/pci/devices "+renderedSysDir+"/devices; ls -lR "+nriOverlayHostPath+"/sys-numa")
+			"ls -l /sys/bus/pci/devices "+renderedSysDir+"/bus/pci/devices "+renderedSysDir+"/devices; ls -lR "+nriOverlayHostPath+"/"+syslayer.FunctionOverridesRelPath)
 		AddReportEntry("node PCI view", res.Combined())
 	}
 }

@@ -104,14 +104,22 @@ install)
 remove)
   dir=$2
   [ -d "$dir" ] || exit 0
+  # Every unmount is tried; a fixture mount still there afterwards fails the
+  # step, and the directory stays, since removing below a mount would
+  # remove the node's own files.
   if [ -f "$dir/merged" ]; then
-    tac "$dir/merged" | while read -r m; do umount -l "$m" || true; done
+    tac "$dir/merged" | while read -r m; do umount -l "$m" || echo "umount $m failed" >&2; done
   fi
-  awk '$1 == "fake-host-nics" {print $2}' /proc/mounts | sort -r | while read -r m; do umount -l "$m" || true; done
+  awk '$1 == "fake-host-nics" {print $2}' /proc/mounts | sort -r | while read -r m; do umount -l "$m" || echo "umount $m failed" >&2; done
+  left=$(awk '$1 == "fake-host-nics" {print $2}' /proc/mounts)
+  if [ -n "$left" ]; then
+    echo "fake-host-nics mounts left: $left" >&2
+    exit 1
+  fi
   if [ -f "$dir/devfiles" ]; then
     xargs -r rm -f < "$dir/devfiles"
   fi
-  rm -rf "$dir"
+  rm -rf --one-file-system "$dir"
   ;;
 
 *)

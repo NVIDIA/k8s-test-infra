@@ -25,7 +25,7 @@ import (
 func (s *Simulator) FinishStage(state *agent.State) {
 	s.work.Lock()
 	defer s.work.Unlock()
-	s.stageNUMAOverrides(state)
+	s.stageFunctionOverrides(state)
 	s.pciWanted = s.opts.PCIDiscovery && state.HasPCITopology()
 	s.pciReady = false
 	// Node daemons bypass the staging gate. Leave their network marker

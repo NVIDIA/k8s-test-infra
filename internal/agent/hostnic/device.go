@@ -34,6 +34,8 @@ type Function struct {
 	RDMA []string
 	// VPD holds the function's VPD keywords; nil without a readable VPD.
 	VPD map[string]string
+	// RawVPD is the function's vpd file as read; nil without one.
+	RawVPD []byte
 }
 
 // Device is the functions of one host PCI device, DDDD:BB:DD, in address
@@ -86,14 +88,57 @@ func ReadDevice(sys, addr string) (Device, error) {
 	return d, nil
 }
 
+// HostV3s is, by VPD V3, the host's Mellanox network devices, DDDD:BB:DD,
+// that hold it, bound to a slot or not, read from sys, the host's /sys. The
+// functions of one device count as one device. Consumers see every one of
+// them in the merged /sys, so a V3 two devices hold pairs ambiguously
+// whether or not both are bound.
+func HostV3s(sys string) (map[string][]string, error) {
+	dir := filepath.Join(sys, "bus/pci/devices")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("read the host's PCI devices: %w", err)
+	}
+	out := map[string][]string{}
+	for _, e := range entries {
+		p := filepath.Join(dir, e.Name())
+		if readAttr(p, "vendor") != vendorMellanox || !strings.HasPrefix(readAttr(p, "class"), classNetwork) {
+			continue
+		}
+		v3, _, _ := readVPD(p)
+		if dev := deviceOf(e.Name()); v3["V3"] != "" && !slices.Contains(out[v3["V3"]], dev) {
+			out[v3["V3"]] = append(out[v3["V3"]], dev)
+		}
+	}
+	return out, nil
+}
+
+// readAttr reads attribute attr of the function at p. One that can't be
+// read reads empty, which the binding check reports as a wrong vendor or
+// class.
+func readAttr(p, attr string) string {
+	b, _ := os.ReadFile(filepath.Join(p, attr))
+	return strings.TrimSpace(string(b))
+}
+
+// readVPD reads and decodes the vpd file of the function at p: its keywords
+// and its bytes. Reading vpd needs root and a device that answers; without
+// it the function has no V3.
+func readVPD(p string) (map[string]string, []byte, bool) {
+	b, err := os.ReadFile(filepath.Join(p, "vpd"))
+	if err != nil {
+		return nil, nil, false
+	}
+	kw, err := pcisysfs.DecodeVPD(b)
+	if err != nil {
+		return nil, nil, false
+	}
+	return kw, b, true
+}
+
 func readFunction(dir, name string) Function {
 	p := filepath.Join(dir, name)
-	read := func(attr string) string {
-		// An attribute that can't be read reads empty, which the binding
-		// check reports as a wrong vendor or class.
-		b, _ := os.ReadFile(filepath.Join(p, attr))
-		return strings.TrimSpace(string(b))
-	}
+	read := func(attr string) string { return readAttr(p, attr) }
 	f := Function{Address: name, Vendor: read("vendor"), Class: read("class")}
 	// A lookup entry that isn't a link shows nothing through the tree; the
 	// function still binds, and pcibus skips the empty link.
@@ -103,10 +148,10 @@ func readFunction(dir, name string) Function {
 			f.RDMA = append(f.RDMA, e.Name())
 		}
 	}
-	// Reading vpd needs root and a device that answers; without it the
-	// function has no V3, which the binding check reports.
-	if b, err := os.ReadFile(filepath.Join(p, "vpd")); err == nil {
-		f.VPD, _ = pcisysfs.DecodeVPD(b)
+	// Without a readable vpd the function has no V3, which the binding
+	// check reports.
+	if kw, b, ok := readVPD(p); ok {
+		f.VPD, f.RawVPD = kw, b
 	}
 	return f
 }

@@ -638,13 +638,15 @@ spec:
               mountPath: {{ .Values.nri.cdiSpecDir }}
               readOnly: true
             {{- if include "nvml-mock.mergedSys" . }}
-            # The node's network devices, where the plugin checks that a
-            # simulated port's interface exists before it mounts over the
-            # kernel's entry for it; the container's own /sys shows the pod's
-            # network namespace. Only this directory: readOnly on a hostPath
-            # /sys would leave its submounts, such as /sys/fs/cgroup, writable.
-            - name: node-sysfs-net
-              mountPath: /host/sys/devices/virtual/net
+            # The node's devices, where the plugin checks that a simulated
+            # port's interface exists before it mounts over the kernel's entry
+            # for it, and that a host NIC function's numa_node or vpd does
+            # before it binds an override over it; the container's own /sys
+            # shows the pod's network namespace. Only this directory:
+            # readOnly on a hostPath /sys would leave its submounts, such as
+            # /sys/fs/cgroup, writable.
+            - name: node-sysfs-devices
+              mountPath: /host/sys/devices
               readOnly: true
             {{- end }}
         {{- end }}
@@ -750,9 +752,9 @@ spec:
             type: DirectoryOrCreate
         {{- end }}
         {{- if include "nvml-mock.mergedSys" . }}
-        - name: node-sysfs-net
+        - name: node-sysfs-devices
           hostPath:
-            path: /sys/devices/virtual/net
+            path: /sys/devices
             type: Directory
         {{- end }}
         {{- end }}

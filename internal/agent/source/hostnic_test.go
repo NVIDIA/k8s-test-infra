@@ -21,6 +21,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcidomain"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/rdmasource"
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
+	"github.com/NVIDIA/k8s-test-infra/internal/mountview"
 	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
 )
 
@@ -108,6 +109,7 @@ func TestHostNICsFillSlots(t *testing.T) {
 	p := n.component()
 	require.True(t, p.OK)
 	require.Contains(t, p.Reason, "nic3=0000:08:00 (mlx5_6,mlx5_7) numa_node 1")
+	require.Contains(t, p.Reason, "nic0=0000:05:00 (mlx5_0,mlx5_1) numa_node 0")
 	// Each host function shows its slot's network NUMA node in Mokka's /sys
 	// view: nic0 and nic1 on 0, nic2 and nic3 on 1.
 	require.Equal(t, map[string]int{
@@ -148,7 +150,10 @@ func TestHostNICsFillSlots(t *testing.T) {
 
 	target, err := os.Readlink(n.host.RootPath(pcisysfs.SysDevicesRelPath, "pci0000:00"))
 	require.NoError(t, err)
-	require.Equal(t, "/sys/devices/pci0000:00", target)
+	require.Equal(t, pcisysfs.HostSysMountPath+"/devices/pci0000:00", target, "the node's root complex where a served container has it")
+	target, err = os.Readlink(n.host.RootPath("driver", pcisysfs.SysDevicesRelPath, "pci0000:00"))
+	require.NoError(t, err)
+	require.Equal(t, "/sys/devices/pci0000:00", target, "the DRA driver reads the driver root's copy and keeps the node's /sys")
 	target, err = os.Readlink(filepath.Join(devices, "0000:05:00.1"))
 	require.NoError(t, err)
 	require.Equal(t, "../../../devices/pci0000:00/0000:00:1c.0/0000:05:00.1", target)
@@ -223,22 +228,112 @@ func TestHostNICBindingFailsOpen(t *testing.T) {
 	}
 }
 
-// A host NIC without a VPD V3 still fills its slot, so the node simulates no
-// NIC beside it, but its Data Direct function keeps the simulated V3 and
-// pairs with nothing, which is reported.
-func TestHostNICWithoutV3BindsUnpaired(t *testing.T) {
-	nics := fakehost.FourNICs()
-	nics[0].V3 = ""
-	n := newHostNICNode(t, nics)
-	state := n.run(fourBindings)
-	require.Len(t, state.HostNICs, 4)
-	require.Equal(t, []string{hostnic.ReasonInvalid + ": nic0: 0000:05:00 has no VPD V3, so its GPUs pair with no NIC"}, n.events.warnings)
+// slotV3s are, by slot, the V3 each rendered Data Direct function's vpd
+// holds.
+func (n *hostNICNode) slotV3s(state *agent.State) map[string]string {
+	n.t.Helper()
+	out := map[string]string{}
 	for _, f := range state.NICs.Functions {
-		if f.Slot == "nic0" {
-			require.NotEmpty(t, f.VPD["V3"])
-			require.NotEqual(t, nics[1].V3, f.VPD["V3"])
-			require.False(t, strings.HasPrefix(f.VPD["V3"], "feedc0de"), "the simulated V3 stays")
+		b, err := os.ReadFile(n.host.RootPath(pcisysfs.PCIDevicesRelPath, f.Address, "vpd"))
+		require.NoError(n.t, err)
+		vpd, err := pcisysfs.DecodeVPD(b)
+		require.NoError(n.t, err)
+		out[f.Slot] = vpd["V3"]
+	}
+	return out
+}
+
+// shownV3 is the V3 Mokka's /sys view shows for hn's function i: its
+// override, or else the host's own vpd.
+func (n *hostNICNode) shownV3(hn agent.HostNIC, i int) map[string]string {
+	n.t.Helper()
+	b := hn.Functions[i].VPD
+	if b == nil {
+		var err error
+		b, err = os.ReadFile(n.host.SysPath("bus/pci/devices", hn.Functions[i].Address, "vpd"))
+		require.NoError(n.t, err)
+	}
+	vpd, err := pcisysfs.DecodeVPD(b)
+	require.NoError(n.t, err)
+	return vpd
+}
+
+// Host NICs whose VPD is one fixed image share one V3, so every Data Direct
+// function would match every NIC. Each slot then pairs by the V3 a simulated
+// NIC there has: its Data Direct function keeps it, and each host function's
+// vpd shows it in Mokka's /sys view, the host's bytes otherwise. The node's
+// /sys is never written; /readyz and the Event name the slots.
+func TestHostNICsSharingAV3PairByTheirSlots(t *testing.T) {
+	nics := fakehost.FourNICs()
+	for i := range nics {
+		nics[i].V3 = nics[0].V3
+	}
+	n := newHostNICNode(t, nics)
+	hostTree := snapshot(t, n.host.SysPath())
+	state := n.run(fourBindings)
+
+	require.Empty(t, n.events.warnings)
+	require.Len(t, n.events.normals, 1)
+	require.Contains(t, n.events.normals[0], "; Mokka V3 on nic0, nic1, nic2, nic3 (host V3 shared)")
+	require.Contains(t, n.component().Reason, "Mokka V3 on nic0, nic1, nic2, nic3 (host V3 shared)")
+
+	dataDirect := n.slotV3s(state)
+	require.Len(t, dataDirect, 4)
+	seen := map[string]bool{}
+	for _, hn := range state.HostNICs {
+		require.True(t, hn.MokkaV3, hn.Slot)
+		require.Equal(t, nics[0].V3, hn.HostV3)
+		require.Equal(t, dataDirect[hn.Slot], hn.V3, hn.Slot)
+		require.False(t, seen[hn.V3], "%s shares %s", hn.Slot, hn.V3)
+		seen[hn.V3] = true
+		for i := range hn.Functions {
+			vpd := n.shownV3(hn, i)
+			require.Equal(t, hn.V3, vpd["V3"], hn.Functions[i].Address)
+			require.Equal(t, "MOCK-PN-0001", vpd["PN"], "the host's other keywords stay")
+			require.Equal(t, "Mock ConnectX NIC", vpd[pcisysfs.VPDNameKeyword])
 		}
+	}
+	require.Equal(t, hostTree, snapshot(t, n.host.SysPath()), "the node's /sys is never written")
+}
+
+// Only the NICs that share a V3, or have none, get their slot's; a NIC with
+// a unique V3 keeps it. A host NIC with no vpd file at all fills its slot
+// but pairs with nothing, which is reported.
+func TestHostNICsKeepAUniqueV3(t *testing.T) {
+	nics := fakehost.FourNICs()
+	nics[1].V3 = nics[0].V3
+	nics[2].V3 = ""
+	n := newHostNICNode(t, nics)
+	require.NoError(t, os.Remove(n.host.SysPath("devices/pci0000:00/0000:00:1c.3/0000:08:00.0/vpd")))
+	require.NoError(t, os.Remove(n.host.SysPath("devices/pci0000:00/0000:00:1c.3/0000:08:00.1/vpd")))
+	state := n.run(fourBindings)
+
+	require.Equal(t, []string{hostnic.ReasonInvalid +
+		": nic3: 0000:08:00 has no VPD V3 and no vpd file to show Mokka's in, so its GPUs pair with no NIC"}, n.events.warnings)
+	reason := n.component().Reason
+	require.Contains(t, reason, "Mokka V3 on nic0, nic1 (host V3 shared); Mokka V3 on nic2 (no host V3)")
+	dataDirect := n.slotV3s(state)
+	for _, hn := range state.HostNICs {
+		switch hn.Slot {
+		case "nic0", "nic1", "nic2":
+			require.True(t, hn.MokkaV3, hn.Slot)
+			require.Equal(t, dataDirect[hn.Slot], n.shownV3(hn, 0)["V3"], hn.Slot)
+			require.NotEqual(t, nics[0].V3, hn.V3, hn.Slot)
+		case "nic3":
+			require.False(t, hn.MokkaV3)
+			require.Nil(t, hn.Functions[0].VPD)
+			require.NotEmpty(t, dataDirect[hn.Slot], "the Data Direct function keeps the simulated V3")
+		}
+	}
+
+	unique := fakehost.FourNICs()
+	n = newHostNICNode(t, unique)
+	state = n.run(fourBindings)
+	require.NotContains(t, n.component().Reason, "Mokka V3")
+	for i, hn := range state.HostNICs {
+		require.False(t, hn.MokkaV3)
+		require.Equal(t, unique[i].V3, hn.V3)
+		require.Nil(t, hn.Functions[0].VPD, "a unique V3 needs no override")
 	}
 }
 
@@ -293,6 +388,55 @@ func TestRemovedBindingTakesItsHostLinks(t *testing.T) {
 	_, err := os.Lstat(n.host.RootPath(pcisysfs.PCIDevicesRelPath, "0000:08:00.0"))
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.FileExists(t, n.host.SysPath("devices/pci0000:00/0000:00:1c.3/0000:08:00.0/vendor"))
+
+	// The pass that drops the last binding, with the domain move failing
+	// open (a host it can't read), renders the slots' NICs in domain 0000,
+	// below the root complex the tree still links to the node's own until
+	// pcisysfs replaces the link. Retracting their entries first must not
+	// walk into the node's /sys.
+	hostDev := n.host.SysPath("devices/pci0000:00/0000:00:00.0/0000:01:00.0/0000:02:00.0/0000:03:00.0/infiniband/mlx5_9/node_guid")
+	require.NoError(t, os.MkdirAll(filepath.Dir(hostDev), 0o755))
+	require.NoError(t, os.WriteFile(hostDev, []byte("0000:0000:0000:0009\n"), 0o644))
+	hostTree := snapshot(t, n.host.SysPath())
+	n.chain[1] = pcidomain.NewEnricher(host.New(t.TempDir()), pcidomain.Options{NetworkSurfaces: true})
+	state = n.run("")
+	require.Empty(t, state.HostNICs)
+	require.Empty(t, state.PCIDomains.Remaps, "0000 renders as declared")
+	require.DirExists(t, n.host.RootPath(pcisysfs.SysDevicesRelPath, "pci0000:00/0000:00:00.0/0000:01:00.0/0000:02:00.0/0000:03:00.0/infiniband"),
+		"a simulated NIC now renders where the host link was")
+	require.Equal(t, hostTree, snapshot(t, n.host.SysPath()), "the node's /sys is unchanged")
+}
+
+// A GPU container, served the tree as the CRI spec mounts it (over
+// /sys/devices and /sys/bus/pci/devices, the node's /sys/devices at
+// pcisysfs.HostSysMountPath), reads a bound host NIC's function, its VPD and
+// its RDMA device from the node, and the slot's simulated Data Direct
+// function from the tree.
+func TestHostNICsReadInAServedContainer(t *testing.T) {
+	n := newHostNICNode(t, fakehost.FourNICs())
+	state := n.run(fourBindings)
+	view := mountview.View{
+		{Container: "/sys/devices", Host: n.host.RootPath(pcisysfs.SysDevicesRelPath)},
+		{Container: "/sys/bus/pci/devices", Host: n.host.RootPath(pcisysfs.PCIDevicesRelPath)},
+		{Container: pcisysfs.HostSysMountPath + "/devices", Host: n.host.SysPath("devices")},
+	}
+	fn := "/sys/bus/pci/devices/0000:05:00.0"
+	vendor, err := view.ReadFile(fn + "/vendor")
+	require.NoError(t, err)
+	require.Equal(t, "0x15b3\n", string(vendor))
+	b, err := view.ReadFile(fn + "/vpd")
+	require.NoError(t, err)
+	vpd, err := pcisysfs.DecodeVPD(b)
+	require.NoError(t, err)
+	require.Equal(t, state.HostNICs[0].V3, vpd["V3"])
+	guid, err := view.ReadFile(fn + "/infiniband/mlx5_0/node_guid")
+	require.NoError(t, err)
+	require.Equal(t, "0000:0000:0000:0001\n", string(guid))
+
+	dd := state.NICs.Functions[0].Address
+	vendor, err = view.ReadFile("/sys/bus/pci/devices/" + dd + "/vendor")
+	require.NoError(t, err)
+	require.Equal(t, "0x15b3\n", string(vendor), dd)
 }
 
 // The bindings nics.hostNICs sets reach the node agent as it reads them.
