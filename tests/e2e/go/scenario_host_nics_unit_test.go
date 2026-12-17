@@ -52,6 +52,19 @@ func TestHostNICsPairLikeTopograph(t *testing.T) {
 		{RDMA: "mlx5_1", Function: "0000:06:00.0", V3: "bb"},
 	}, pairNICs(d))
 
+	shared := strings.ReplaceAll(dump, "0009:03:00.0 0x15b3 0x2100 0x080100 "+sw+"/0009:02:00.0/0009:03:00.0 "+vpdBase64(t, "aa"),
+		"0009:03:00.0 0x15b3 0x2100 0x080100 "+sw+"/0009:02:00.0/0009:03:00.0 "+vpdBase64(t, "aa")+"\n"+
+			"0008:03:00.0 0x15b3 0x2100 0x080100 /sys/devices/pci0008:00/0008:00:00.0/0008:03:00.0 "+vpdBase64(t, "aa"))
+	d, err = parsePCIDump(shared)
+	require.NoError(t, err)
+	require.Equal(t, nicPair{RDMA: "mlx5_0", Function: "0000:05:00.0", V3: "aa", DataDirect: "ambiguous(2)"}, pairNICs(d)[0],
+		"two Data Direct functions with one V3 pair with no GPU")
+	require.Equal(t, map[string][]string{"0009:06:00.0": {"0000:05:00"}}, gpuNICs([]nicPair{
+		{RDMA: "mlx5_0", Function: "0000:05:00.0", GPU: "0009:06:00.0"},
+		{RDMA: "mlx5_1", Function: "0000:05:00.1", GPU: "0009:06:00.0"},
+		{RDMA: "mlx5_2", Function: "0000:06:00.0"},
+	}))
+
 	_, err = parsePCIDump("0000:05:00.0 0x15b3\n--\n")
 	require.Error(t, err, "a short line")
 	_, err = parsePCIDump("no separator")
@@ -106,6 +119,21 @@ func TestHostNICValuesBindGB300Slots(t *testing.T) {
 	for slot, want := range map[string]int32{"nic0": 0, "nic1": 0, "nic2": 1, "nic3": 1} {
 		require.Equal(t, want, numa[slot], slot)
 	}
+	require.Empty(t, mokkaV3Want(host, bindings), "unique V3s keep the host's")
+
+	// Host NICs that share a V3 pair by their slots' declared V3s, still
+	// one GPU each.
+	shared := sharedV3HostNICs()
+	pairs, err = wantNICPairs(nics, shared, bindings)
+	require.NoError(t, err)
+	v3s := map[string]bool{}
+	for _, p := range pairs {
+		require.NotEqual(t, shared[0].V3, p.V3, p.String())
+		v3s[p.V3] = true
+	}
+	require.Len(t, v3s, 4)
+	require.Len(t, gpuNICs(pairs), 4)
+	require.Equal(t, "Mokka V3 on nic0, nic1, nic2, nic3 (host V3 shared)", mokkaV3Want(shared, bindings))
 	require.Equal(t, "nic2", slotOfFunction(bindings, "0000:07:00.1"))
 	require.Equal(t, "nic0=0000:05:00 (mlx5_0,mlx5_1) numa_node 0", hostNICComponentWants(host, bindings, slotNUMANodes(nics))[0])
 }

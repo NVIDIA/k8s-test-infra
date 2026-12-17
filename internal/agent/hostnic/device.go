@@ -34,6 +34,8 @@ type Function struct {
 	RDMA []string
 	// VPD holds the function's VPD keywords; nil without a readable VPD.
 	VPD map[string]string
+	// RawVPD is the function's vpd file as read; nil without one.
+	RawVPD []byte
 }
 
 // Device is the functions of one host PCI device, DDDD:BB:DD, in address
@@ -106,7 +108,9 @@ func readFunction(dir, name string) Function {
 	// Reading vpd needs root and a device that answers; without it the
 	// function has no V3, which the binding check reports.
 	if b, err := os.ReadFile(filepath.Join(p, "vpd")); err == nil {
-		f.VPD, _ = pcisysfs.DecodeVPD(b)
+		if kw, err := pcisysfs.DecodeVPD(b); err == nil {
+			f.VPD, f.RawVPD = kw, b
+		}
 	}
 	return f
 }
