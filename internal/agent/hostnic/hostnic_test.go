@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -304,4 +305,51 @@ func TestEnrichWithTheGateOffChangesNothing(t *testing.T) {
 	p := health.Probe{Components: map[string]health.Probe{}}
 	board.Merge(&p)
 	require.Equal(t, "off: "+OffGate, p.Components[Component].Reason)
+}
+
+// networkOnlySlots is twoSlots without the Data Direct functions: each slot
+// is one network device, as a ConnectX-9 slot with no Data Direct device is.
+func networkOnlySlots() nicstate.NICs {
+	n := twoSlots()
+	n.Functions = slices.DeleteFunc(n.Functions, func(f nicstate.Function) bool { return f.Type == "dataDirect" })
+	return n
+}
+
+// A slot pairs by V3 while it keeps a function its host NIC doesn't fill.
+func TestV3Slots(t *testing.T) {
+	t.Parallel()
+	n := twoSlots()
+	require.Equal(t, map[string]bool{"nic0": true, "nic1": true}, V3Slots(&n))
+	n = networkOnlySlots()
+	require.Empty(t, V3Slots(&n))
+}
+
+// Host NICs in slots that pair by no V3 bind with whatever V3 they have,
+// shared or none, and nothing is reported: no Mokka V3, no problem.
+func TestEnrichNeedsNoV3WithoutDataDirect(t *testing.T) {
+	t.Parallel()
+	h := host.New(t.TempDir())
+	nics := fakehost.EightConnectX9NICs()
+	nics[1].V3 = nics[0].V3
+	nics[2].V3 = ""
+	require.NoError(t, fakehost.Write(h.SysPath(), nics))
+	board := health.NewBoard()
+	s := &agent.State{
+		NICs: networkOnlySlots(), NICsDeclared: true,
+		HostNICBindings: []agent.HostNICBinding{{Slot: "nic0", Address: "0000:06:00"}, {Slot: "nic1", Address: "0000:07:00"}},
+	}
+	require.NoError(t, NewEnricher(h, Options{NetworkSurfaces: true, Board: board}).Enrich(t.Context(), s))
+	require.Len(t, s.HostNICs, 2)
+	for _, hn := range s.HostNICs {
+		require.False(t, hn.MokkaV3, hn.Slot)
+		for _, f := range hn.Functions {
+			require.Nil(t, f.VPD, "%s shows the host's vpd", f.Address)
+		}
+	}
+	require.Equal(t, nics[0].V3, s.HostNICs[0].V3)
+	require.Empty(t, s.HostNICs[1].V3)
+	require.Empty(t, s.NICs.Functions)
+	p := health.Probe{Components: map[string]health.Probe{}}
+	board.Merge(&p)
+	require.Equal(t, "bound nic0=0000:06:00 (mlx5_1) numa_node 0; nic1=0000:07:00 (mlx5_2) numa_node 0", p.Components[Component].Reason)
 }

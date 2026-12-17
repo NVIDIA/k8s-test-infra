@@ -18,10 +18,11 @@ import (
 // function by: the ASIC's UUID.
 const v3Keyword = "V3"
 
-// assignV3s gives each host NIC in bound whose V3 is missing, or shared with
-// another Mellanox network device of the host, bound or not, its slot's V3
-// (slotV3, the one a simulated NIC in the slot has), so each slot pairs by a
-// V3 of its own. Some hosts give every NIC the same V3, such as emulated
+// assignV3s gives each host NIC in bound whose slot pairs by V3 (v3Slots)
+// and whose V3 is missing, or shared with another Mellanox network device of
+// the host, bound or not, its slot's V3 (slotV3, the one a simulated NIC in
+// the slot has), so each slot pairs by a V3 of its own. A NIC in a slot that
+// pairs by nothing keeps the host's V3, or none, and needs nothing. Some hosts give every NIC the same V3, such as emulated
 // ConnectX NICs whose VPD is one fixed image; every GPU's Data Direct
 // function would then match every NIC, and a NIC no binding names still
 // shows in the merged /sys. hostV3s is the host's devices by V3 (HostV3s);
@@ -30,7 +31,7 @@ const v3Keyword = "V3"
 // replaced (agent.HostFunction.VPD). devices are bound's devices, in the
 // same order. A NIC with a unique V3 keeps it. The problems name the NICs
 // this can't help, which keep the host's V3.
-func assignV3s(bound []agent.HostNIC, devices []Device, slotV3 map[string]string, hostV3s map[string][]string) []string {
+func assignV3s(bound []agent.HostNIC, devices []Device, slotV3 map[string]string, v3Slots map[string]bool, hostV3s map[string][]string) []string {
 	owners := map[string]map[string]bool{}
 	own := func(v3, dev string) {
 		if v3 == "" {
@@ -52,7 +53,7 @@ func assignV3s(bound []agent.HostNIC, devices []Device, slotV3 map[string]string
 	var problems []string
 	for i := range bound {
 		hn := &bound[i]
-		if hn.HostV3 != "" && len(owners[hn.HostV3]) == 1 {
+		if !v3Slots[hn.Slot] || hn.HostV3 != "" && len(owners[hn.HostV3]) == 1 {
 			continue
 		}
 		if p := giveSlotV3(hn, devices[i], slotV3[hn.Slot]); p != "" {
