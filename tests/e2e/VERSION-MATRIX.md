@@ -21,8 +21,8 @@ explains why.
 |---|---|---|---|
 | NVIDIA Device Plugin (standalone) | v0.18.2 | `nvcr.io/nvidia/k8s-device-plugin:v0.18.2` | **Pinned** + runs in CI (`e2e-nri` ×6 profiles, `e2e-multi-node`) |
 | NVIDIA Device Plugin (GPU Operator operand) | v0.20.2 | from the `gpu-operator` v26.7.3 chart | Pinned by the chart; runs in CI |
-| DRA Driver (GPU) | 0.5.0 | `nvidia/dra-driver-nvidia-gpu` (Helm) | **Pinned** + runs in CI (`e2e-dra`, `e2e-compute-domain`, `e2e-gpu-nic`) |
-| dranet | v1.5.0 | `oci://registry.k8s.io/networking/charts/dranet` (Helm), `registry.k8s.io/networking/dranet:v1.5.0`; chart unchanged, values in `tests/e2e/go/assets/dranet-values.yaml` | **Pinned** + runs in CI (`e2e-gpu-nic`, gb300 and vrnvl72) |
+| DRA Driver (GPU) | 0.5.0 | `nvidia/dra-driver-nvidia-gpu` (Helm) | **Pinned** + runs in CI (`e2e-dra`, `e2e-compute-domain`, `e2e-gpu-nic`, `e2e-host-nics`) |
+| dranet | v1.5.0 | `oci://registry.k8s.io/networking/charts/dranet` (Helm), `registry.k8s.io/networking/dranet:v1.5.0`; chart unchanged, values in `tests/e2e/go/assets/dranet-values.yaml` | **Pinned** + runs in CI (`e2e-gpu-nic`, gb300 and vrnvl72; `e2e-host-nics`, gb300) |
 | Node Feature Discovery | v0.19.0 | `nfd/node-feature-discovery` (Helm) | **Pinned** + runs in CI |
 | GPU Operator | v26.7.3 | `nvidia/gpu-operator` (Helm) | **Pinned** + runs in CI |
 | NVIDIA Network Operator | 26.10.0 | `nvidia/network-operator` (Helm), chart defaults | **Pinned** + runs in CI (`e2e-network-operator`, gb300 and vrnvl72) |

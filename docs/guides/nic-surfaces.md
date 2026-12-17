@@ -99,7 +99,7 @@ Mokka renders, as the
 [claim section](dra.md#optional-a-gpu-and-its-nearest-nic-in-one-claim)
 shows. To use the host's ConnectX NICs in place of simulated ones, bind them
 to the profile's NIC slots with `nics.hostNICs`
-([Host NICs in NIC slots](../components/node-daemon.md#host-nics-in-nic-slots)).
+([A node's own NICs in its NIC slots](host-nics.md)).
 
 ## Check what a node renders
 

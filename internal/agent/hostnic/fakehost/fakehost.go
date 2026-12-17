@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
 )
@@ -29,6 +30,13 @@ type NIC struct {
 	V3 string
 	// Vendor and Class override 15b3 and 0x020000.
 	Vendor, Class string
+}
+
+// netdevName is function f's netdev, named as udev names a ConnectX port,
+// such as enp5s0f1np1, so it never takes a name the node has, such as eth0.
+func netdevName(nic NIC, f int) string {
+	bus, _ := strconv.ParseUint(nic.Address[5:7], 16, 8)
+	return fmt.Sprintf("enp%ds0f%dnp%d", bus, f, f)
 }
 
 // FourNICs is a host with four ConnectX NICs, two functions each, at
@@ -48,20 +56,25 @@ func FourNICs() []NIC {
 }
 
 // Write writes the tree for nics below sys, as if sys were /sys, with the
-// root complex at devices/pciDDDD:00. RDMA devices are mlx5_<n>, verbs
-// devices uverbs<n> and netdevs eth<n>, numbered over every function in
-// order.
-func Write(sys string, nics []NIC) error {
+// root complex at devices/pciDDDD:00. RDMA devices are mlx5_<n> and verbs
+// devices uverbs<n>, numbered over every function in order; netdevs are
+// enp<bus>s0f<f>np<f>.
+func Write(sys string, nics []NIC) error { return WriteAt(sys, "", nics) }
+
+// WriteAt is Write with the root complex below devices/<parent>, as on a
+// kernel that puts pci0000:00 below a platform device, such as
+// platform/40000000.pci on arm64; an empty parent puts it at the top.
+func WriteAt(sys, parent string, nics []NIC) error {
 	n := 0
 	for _, nic := range nics {
-		rc := "pci" + nic.Address[:4] + ":00"
+		rc := filepath.Join(parent, "pci"+nic.Address[:4]+":00")
 		for f := range nic.Functions {
 			bdf := fmt.Sprintf("%s.%d", nic.Address, f)
 			rel := filepath.Join("devices", rc, nic.RootPort, bdf)
-			if err := writeFunction(sys, rel, nic, n); err != nil {
+			if err := writeFunction(sys, rel, nic, f, n); err != nil {
 				return fmt.Errorf("%s: %w", bdf, err)
 			}
-			rdma, verbs, netdev := fmt.Sprintf("mlx5_%d", n), fmt.Sprintf("uverbs%d", n), fmt.Sprintf("eth%d", n)
+			rdma, verbs, netdev := fmt.Sprintf("mlx5_%d", n), fmt.Sprintf("uverbs%d", n), netdevName(nic, f)
 			links := map[string]string{
 				filepath.Join("bus/pci/devices", bdf):            filepath.Join("../../..", rel),
 				filepath.Join("class/infiniband", rdma):          filepath.Join("../..", rel, "infiniband", rdma),
@@ -81,10 +94,11 @@ func Write(sys string, nics []NIC) error {
 	return nil
 }
 
-// writeFunction writes the attributes of function n at rel below sys.
-func writeFunction(sys, rel string, nic NIC, n int) error {
+// writeFunction writes the attributes of function f of nic, the node's n-th,
+// at rel below sys.
+func writeFunction(sys, rel string, nic NIC, f, n int) error {
 	fn := filepath.Join(sys, rel)
-	rdma, verbs, netdev := fmt.Sprintf("mlx5_%d", n), fmt.Sprintf("uverbs%d", n), fmt.Sprintf("eth%d", n)
+	rdma, verbs, netdev := fmt.Sprintf("mlx5_%d", n), fmt.Sprintf("uverbs%d", n), netdevName(nic, f)
 	files := map[string]string{
 		"vendor":                            "0x" + or(nic.Vendor, "15b3"),
 		"device":                            "0x1023",

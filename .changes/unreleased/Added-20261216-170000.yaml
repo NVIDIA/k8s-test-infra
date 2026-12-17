@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  docs: [A node's own NICs in its NIC slots](docs/guides/host-nics.md) shows how to bind a node's ConnectX NICs with `nics.hostNICs`, and `make e2e-host-nics` checks it on Kind with fake NICs laid over a worker's `/sys`.
+time: 2026-12-17T00:00:00Z
+custom:
+  Issue: "1663"

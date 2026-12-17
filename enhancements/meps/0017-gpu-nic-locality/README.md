@@ -25,6 +25,7 @@ in MEP-0016.
   - [Enablement and health](#enablement-and-health)
   - [Testing and CI](#testing-and-ci)
   - [The agent image](#the-agent-image)
+  - [Host NICs in NIC slots](#host-nics-in-nic-slots)
   - [Test plan](#test-plan)
 - [Open Questions](#open-questions)
 - [Drawbacks](#drawbacks)
@@ -230,6 +231,10 @@ node_exporter metrics are unchanged, and their GPUs keep their PCI addresses
 | D29 | rdma-core in the agent image | rdma-core 55.0 built from source on bookworm |
 | | **RDMA device files** | |
 | D30 | RDMA device files | Real character devices on major 120 in the agent's directory; bound over a selected container's `/dev/infiniband` |
+| | **Host NICs in NIC slots** (amendment) | |
+| D31 | How a node's own NICs fill NIC slots | An explicit list, `nics.hostNICs`: slot to PCI device; Mokka checks each binding and fails open per slot |
+| D32 | What a bound slot renders | Host-owned surfaces: the host NIC stays as the host shows it; the slot keeps only its GPU side, whose Data Direct functions take the host NIC's `V3`; unlisted slots render nothing on a node that binds any |
+| D33 | A bound NIC's NUMA node | The slot's declared `numaNode`, as `numa_node` in Mokka's `/sys` view only; `pcieRoot` stays the host's |
 
 ### Rendering the NIC tree
 
@@ -897,6 +902,85 @@ own `/sys` and files, with a warning: dranet also finds a device's name
 through the simulated function's `infiniband` directory, so the simulated
 devices beside the node's files would resolve to the node's.
 
+### Host NICs in NIC slots
+
+This amendment covers nodes that have ConnectX NICs of their own: a lab
+machine, a cloud VM with a Mellanox VF, or a VM with emulated NICs. Before it,
+such a node could only run the profile's simulated NICs beside its own, and
+the domain move ([D5](#d5-pci-addresses-on-a-host-that-uses-the-same-domain))
+took the host's domain away from the profile. With it, the user names, per
+NIC slot, the host NIC that backs it, and Mokka renders only what the hardware
+lacks around it: the GPUs, their PCIe tree and, on profiles that declare them,
+the Data Direct functions that pair each NIC with its GPU.
+
+#### D31. How a node's own NICs fill NIC slots
+
+| Option | Pros | Cons |
+|---|---|---|
+| **An explicit list, `nics.hostNICs: [{slot, address}]`, one PCI device (`DDDD:BB:DD`, every function) per slot** | Deterministic; an error names the slot; the values document the intent; a node without it renders as before | The user must know the host's addresses |
+| Detect: fill the slots with the host's Mellanox network devices in PCI order ([#1450](https://github.com/NVIDIA/k8s-test-infra/issues/1450)) | No input | Changes silently when the PCI order or the NIC count changes; a wrong order pairs NICs with the wrong GPUs and looks right |
+| Values only: override `nics.slots` with the host's addresses and `V3` values | No Mokka change | The host's `V3`s copied by hand; the domain still moves; GPU containers see no NIC |
+
+The `hostnic` enricher runs first in the agent's chain, before `pcidomain`. It
+checks each binding: the slot exists, no other slot takes the device, and the
+device is a Mellanox network controller (vendor `15b3`, class `02xx`). A
+binding that fails leaves its slot empty and the others bound, and is reported
+on the `host-nics` `/readyz` component, which never fails the probe, and as a
+`HostNICBindingInvalid` Warning Event per slot and reason. A host NIC without
+a VPD `V3` fills its slot but pairs with no GPU, and that is reported too.
+Detection stays with #1450, on top of this code.
+
+#### D32. What a bound slot renders
+
+A host NIC is a host-owned surface: Mokka never renders, moves or writes
+anything of it.
+
+- The slot's network device is not rendered: no PCI functions, RDMA devices,
+  netdevs, or switch and root ports only it used. The host's device, driver,
+  netdevs, RDMA devices and LLDP stay as they are.
+- The rest of the slot renders as declared. A Data Direct function takes the
+  host NIC's VPD `V3`, so a consumer that pairs by `V3` pairs the host NIC
+  with the slot's GPU, crosswise on `gb300` as on the real tray.
+- Declared domains only the dropped devices used no longer count for the move
+  ([D5](#d5-pci-addresses-on-a-host-that-uses-the-same-domain)), so on
+  `gb300` the host keeps `0000`.
+- The rendered PCI tree links the bound functions and their
+  `class/infiniband` entries to the node's own root complex, so a GPU
+  container served the tree finds them beside the GPUs. The tree replaces
+  `/sys/devices` there, so the link points at
+  `/run/nvml-mock/host-sys/devices`, where such a container gets the node's
+  own `/sys/devices`, read-only. The renderer never writes or removes
+  anything below such a link. The merged `/sys` and the PCI discovery view
+  hold no copy of them: they show the node's own entries
+  ([D14](#d14-merging-simulated-entries-into-a-hostpath-sys)), with the
+  slot's NUMA node ([D33](#d33-a-bound-nics-numa-node)).
+
+| Option for slots no binding names | Pros | Cons |
+|---|---|---|
+| **Rendered as nothing on a node that binds any** | No RDMA name, verbs minor or `/dev/infiniband` clash with the host's to solve | A host with fewer NICs than the profile shows fewer NICs |
+| Rendered as declared next to the host's | Covers a partly equipped host | Needs simulated names and minors around the host's, and a bind of `/dev/infiniband` that doesn't hide the host's files ([D30](#d30-rdma-device-files)) |
+
+Mixed nodes stay with
+[#1450](https://github.com/NVIDIA/k8s-test-infra/issues/1450).
+
+#### D33. A bound NIC's NUMA node
+
+A VM with one NUMA node reports `numa_node = -1` for its NICs. DRA drivers
+then publish no `resource.kubernetes.io/numaNode` for them, so a claim that
+aligns a GPU and a NIC with `matchAttribute` on it never allocates, while
+Mokka's GPUs carry the NUMA nodes their profile declares.
+
+| Option | Pros | Cons |
+|---|---|---|
+| **Show the slot's declared `numaNode` as each bound function's `numa_node` in Mokka's `/sys` view: the agent stages one file per function beside the sysfs layer, and the NRI plugin binds it read-only over that file in the merged `/sys` and the PCI discovery view** | Reaches dranet, Topograph and the GPU DRA driver through the delivery they already use; the slot decides the value, no new setting; the kernel is untouched; the files stay under the node's hostPath after an uninstall until the next install's staging prunes them, and nothing binds them while the plugin is gone | Only selected containers see it; it applies when a container is created, so a consumer restarts after a change; a slot on a NUMA node the host lacks shows a node with no CPUs |
+| Place the GPUs on the NIC's NUMA node (`-1`) or PCI root | No NIC-side change | A GPU without a NUMA node loses the attribute too; a shared root needs the domain move reversed, and no real tray has a GPU on its NIC's root |
+| Write the kernel's `numa_node` (root can, for an online node or `-1`) | Every reader sees it | Changes and taints the host kernel, outlives an uninstall, and can't name a node the host lacks |
+
+`pcieRoot` stays the host's: on the captured trays no GPU shares a PCI root
+with a NIC's network function, so a claim on it stays pending, as on the
+hardware. A function the plugin can't find, or without a `numa_node` file (a
+kernel without `CONFIG_NUMA`), keeps the kernel's value, with a log line.
+
 ### Test plan
 
 - Unit tests per renderer package against rendered trees, including the
@@ -925,6 +1009,14 @@ devices beside the node's files would resolve to the node's.
 - The legacy path ([D2](#d2-legacy-infiniband-block)): the InfiniBand e2e and
   `ib` unit tests, unmodified, on profiles without NIC slots, and a `gb300`
   e2e leg with the gate off.
+- The host NIC e2e on `gb300` (`make e2e-host-nics`): four fake ConnectX
+  NICs (synthetic IDs, `numa_node` -1) laid over a Kind worker's `/sys` and
+  bound to the slots. No domain moves and nothing renders in `0000`; in the
+  merged `/sys` each host port pairs with its slot's GPU by `V3`, the RDMA
+  classes are the node's own, and each function shows its slot's NUMA node;
+  dranet publishes it and a GPU + NIC claim on `numaNode` allocates; a binding
+  to a missing device is reported and the others stay bound
+  ([D31](#d31-how-a-nodes-own-nics-fill-nic-slots)–[D33](#d33-a-bound-nics-numa-node)).
 - Off `main` ([D25](#d25-topograph-on-main)): the Topograph e2e checks every
   health component, then runs unmodified Topograph on Kind and checks pairs,
   NIC addresses and switch names against the fixed tables, a port flap, and

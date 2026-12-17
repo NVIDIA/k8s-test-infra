@@ -347,6 +347,13 @@ func setNICValues(ctx context.Context, h *harness.Harness, orig []byte, leg *nic
 	GinkgoHelper()
 	data, err := releaseValuesFor(orig, leg)
 	Expect(err).NotTo(HaveOccurred(), "build the values of nvml-mock")
+	setReleaseValues(ctx, h, data)
+}
+
+// setReleaseValues upgrades the nvml-mock release to exactly data, its user
+// values as JSON, resetting what it held before, and waits for the rollout.
+func setReleaseValues(ctx context.Context, h *harness.Harness, data []byte) {
+	GinkgoHelper()
 	// Not GinkgoT().TempDir(): this also runs as a cleanup, which can't
 	// register one.
 	dir, err := os.MkdirTemp("", "gpu-nic-")
@@ -363,12 +370,12 @@ func setNICValues(ctx context.Context, h *harness.Harness, orig []byte, leg *nic
 		ValuesFiles: []string{values},
 		Wait:        true,
 		Timeout:     config.HelmTimeout(),
-	})).To(Succeed(), "set the NIC values of nvml-mock: %s", data)
+	})).To(Succeed(), "set the values of nvml-mock: %s", data)
 	got, err := h.Helm.UserValues(ctx, "nvml-mock", nvmlMockNamespace)
 	Expect(err).NotTo(HaveOccurred(), "read the values of the nvml-mock release")
 	same, err := sameValues(got, data)
 	Expect(err).NotTo(HaveOccurred(), "compare the values of the nvml-mock release")
-	Expect(same).To(BeTrue(), "the values of nvml-mock after the upgrade, which must keep nothing an earlier leg set:\n%s\nwant:\n%s", got, data)
+	Expect(same).To(BeTrue(), "the values of nvml-mock after the upgrade, which must keep nothing an earlier step set:\n%s\nwant:\n%s", got, data)
 	assertions.WaitDaemonSetReady(ctx, h.Kube, nvmlMockNamespace, "nvml-mock", config.ReadyTimeout(), config.PollInterval())
 }
 
