@@ -111,6 +111,9 @@ type Simulator struct {
 	// heldDown are the taps a fault took down, which come back up when it
 	// clears.
 	heldDown map[string]bool
+	// adopted is whether a pass has seen the node's interfaces since the
+	// agent started (see adoptTaps).
+	adopted bool
 	// reason says what the last pass couldn't apply; empty when it applied
 	// everything.
 	reason string
@@ -183,8 +186,8 @@ func (s *Simulator) FinishStage(*agent.State) { s.apply() }
 func (s *Simulator) FollowNICFaults(context.Context) { s.apply() }
 
 // FollowLivePorts applies the faults again when the live ports change, as
-// they do when netdev makes a port's tap again: the new tap comes up, and a
-// fault must take it down.
+// they do when netdev makes a port's tap again. netdev creates a faulted tap
+// down from the faults it read; this pass covers a fault that changed since.
 func (s *Simulator) FollowLivePorts(context.Context) { s.apply() }
 
 // NICFaultsChanged implements agent.NICFaultsChanger: the source's changes.
@@ -233,8 +236,10 @@ func (s *Simulator) applyDoc(doc *faults.Doc) []string {
 	ifDown, problems := s.downInterfaces(doc)
 	linkDown, portProblems := s.showPorts(boot, doc, ifDown)
 	problems = append(problems, portProblems...)
+	maps.Copy(linkDown, ifDown)
+	problems = append(problems, s.adoptTaps(linkDown)...)
 	for _, n := range slices.Sorted(maps.Keys(s.netdevs)) {
-		if err := s.showLink(boot, n, s.netdevs[n], linkDown[n] || ifDown[n]); err != nil {
+		if err := s.showLink(boot, n, s.netdevs[n], linkDown[n]); err != nil {
 			problems = append(problems, err.Error())
 		}
 	}
@@ -353,6 +358,34 @@ func (s *Simulator) showLink(boot nicsysfs.BootValues, netdev string, ethernet, 
 		return fmt.Errorf("interface %s: %w", netdev, err)
 	}
 	return nil
+}
+
+// adoptTaps, on the agent's first pass over the node's interfaces, takes
+// over the taps netdev created at start, and returns what it couldn't set.
+// netdev creates a faulted port down from the faults it read then, so a
+// fault that cleared before this pass would leave a tap down that no fault
+// holds. Each Ethernet tap no fault holds now is set up, which changes
+// nothing on one already up; the taps are this agent's own, so it fights no
+// other owner of the link.
+// A tap netdev creates again later, for a fault that clears before the next
+// pass, stays down until the next fault on it clears; the window is one pass.
+func (s *Simulator) adoptTaps(linkDown map[string]bool) []string {
+	if s.adopted || len(s.netdevs) == 0 || s.opts.Links == nil {
+		return nil
+	}
+	s.adopted = true
+	var problems []string
+	for _, n := range slices.Sorted(maps.Keys(s.netdevs)) {
+		if !s.netdevs[n] || linkDown[n] {
+			continue
+		}
+		if err := s.opts.Links.SetUp(n, true); err != nil {
+			// Held, so the next pass tries again.
+			s.heldDown[n] = true
+			problems = append(problems, fmt.Sprintf("interface %s: bring the tap up: %v", n, err))
+		}
+	}
+	return problems
 }
 
 // showTap takes an Ethernet interface's tap down while a fault holds it, and

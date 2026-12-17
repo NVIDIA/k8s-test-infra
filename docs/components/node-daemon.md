@@ -90,7 +90,9 @@ A veth with the alias, left by a daemon from before taps, is replaced.
 The ports live as long as the daemon's process. A crash, a `SIGKILL` or an
 uninstall leaves no links on the node, because the kernel deletes a tap when
 the daemon's descriptor closes, and the daemon creates the ports again
-when it starts, with new interface indexes. A port that something else deletes
+when it starts, with new interface indexes. A port a [NIC fault](#nic-faults)
+holds down is created down, so its link never shows up across a restart or an
+upgrade; the others come up. A port that something else deletes
 comes back at once, and one that couldn't be created is tried again every 30
 seconds. A port moved into a pod's network namespace, as dranet does, stays
 there and is not created again; one that comes back is down, as the kernel
@@ -404,18 +406,21 @@ simulated: a faulted port stays down until the fault clears.
 
 The document lives in the agent's state folder, and the files are run-time
 values, so a fault holds across an agent restart and an upgrade; GPU
-overrides don't. The document is versioned: an agent that finds one a newer
-Mokka wrote keeps the faults it last read and says why under the `nic-faults`
+overrides don't. `netdev` reads the faults whenever it creates a tap and
+creates a faulted Ethernet port's tap down, so netlink consumers see no up
+event for it. Until it has read a fault document, for example when the one on
+the node can't be parsed at start, it creates every tap up; after that, a bad
+edit keeps the faults last read. The document is versioned: an agent that
+finds one a newer Mokka wrote keeps the faults it last read and says why under the `nic-faults`
 component of `/readyz`, as it does for a fault naming a port or interface the
 node doesn't have, a tap it couldn't set, or a fault on a node that shows no
 network surfaces. None of these fails the probe.
 
 Not covered: the mock verbs server still reports every port active, so
 libibverbs consumers such as `ibv_devinfo` don't see a port fault, and a tap
-moved into a pod, as dranet moves one, is left to its owner. The agent makes
-an Ethernet port's tap again when it restarts, and while a fault holds, the
-new tap comes up and goes down at the next pass; the port's files stay down
-throughout.
+moved into a pod, as dranet moves one, is left to its owner. During a
+restart every Ethernet port is gone for a moment, faulted or not
+([#1167](https://github.com/NVIDIA/k8s-test-infra/issues/1167)).
 
 ### RDMA device files
 
