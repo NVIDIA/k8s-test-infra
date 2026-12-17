@@ -73,10 +73,13 @@ simulator, so no flag shadows them. The chart sets them — see
 
 ## Behaviour the flag list does not show
 
-- `--config` and `--topology` are re-read once the file events in the
-  directory that holds either have been quiet for 100 ms, and every
-  `--resync-interval` whatever the events. State is emitted once at startup
-  and then only when the bytes of either document change.
+- `--config` and `--topology` are re-read 100 ms after the last file event
+  that names either document, the board's MIG profile table, or a `..` entry
+  Kubernetes renames a ConfigMap through, or after a watch error. Events for
+  other files in the same directories neither trigger nor delay a re-read.
+  Both are also re-read every `--resync-interval`, whatever the events. State
+  is emitted once at startup and then only when the bytes of either document
+  or of the MIG profile table change.
 - An unset `--topology`, or one naming a file that does not exist, reads as
   *this cluster declares no topology*. Any other read failure is an error,
   because a nil document would retract the topology already staged on the node.
