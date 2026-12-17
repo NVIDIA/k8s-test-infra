@@ -1253,3 +1253,22 @@ func TestLeavesHostLinkedFunctionsToTheNode(t *testing.T) {
 		require.Equal(t, "1: CA\n", read(t, nodeType))
 	}
 }
+
+// A class whose only entries are host devices the tree links to simulates
+// nothing, so the node loads no module for it; a simulated entry beside
+// them does.
+func TestAClassOfHostEntriesOnlyIsNotRendered(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.hostNIC()
+	sim := f.simulator(true)
+
+	simulated, err := sim.renderedClass(syslayer.ClassInfinibandRelPath)
+	require.NoError(t, err)
+	require.False(t, simulated)
+
+	f.rdmaDevice("mlx5_0")
+	simulated, err = sim.renderedClass(syslayer.ClassInfinibandRelPath)
+	require.NoError(t, err)
+	require.True(t, simulated)
+}
