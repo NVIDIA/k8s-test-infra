@@ -942,7 +942,10 @@ anything of it.
   netdevs, RDMA devices and LLDP stay as they are.
 - The rest of the slot renders as declared. A Data Direct function takes the
   host NIC's VPD `V3`, so a consumer that pairs by `V3` pairs the host NIC
-  with the slot's GPU, crosswise on `gb300` as on the real tray.
+  with the slot's GPU, crosswise on `gb300` as on the real tray. On
+  `vrnvl72` each ConnectX-9 slot is one network function with no Data Direct
+  device, so a bound slot renders nothing: the host NIC carries the slot's
+  NUMA node ([D33](#d33-a-bound-nics-numa-node)) and nothing pairs by `V3`.
 - Declared domains only the dropped devices used no longer count for the move
   ([D5](#d5-pci-addresses-on-a-host-that-uses-the-same-domain)), so on
   `gb300` the host keeps `0000`.
@@ -1005,7 +1008,9 @@ keywords stay the host's. The node agent stages it per function beside
 `numa_node` (D33), and the NRI plugin binds it the same way: the two files
 are one mechanism with a record per function that lists the files to bind.
 It fails open: a NIC without a `vpd` file keeps no `V3` and pairs with no
-GPU, and a slot that declares no `V3` keeps the host's, both reported.
+GPU, and a slot that declares no `V3` keeps the host's, both reported. Only
+slots that keep a Data Direct function pair by `V3`: elsewhere, as on
+`vrnvl72`, a missing or shared `V3` is left as it is and not reported.
 `/readyz` `host-nics` and the `HostNICBound` Event name the slots that pair
 by Mokka's `V3`.
 
@@ -1037,15 +1042,19 @@ by Mokka's `V3`.
 - The legacy path ([D2](#d2-legacy-infiniband-block)): the InfiniBand e2e and
   `ib` unit tests, unmodified, on profiles without NIC slots, and a `gb300`
   e2e leg with the gate off.
-- The host NIC e2e on `gb300` (`make e2e-host-nics`): four fake ConnectX
-  NICs (synthetic IDs, `numa_node` -1) laid over a Kind worker's `/sys` and
-  bound to the slots. No domain moves and nothing renders in `0000`; in the
-  merged `/sys` each host port pairs with its slot's GPU by `V3`, the RDMA
-  classes are the node's own, and each function shows its slot's NUMA node;
-  dranet publishes it and a GPU + NIC claim on `numaNode` allocates; a binding
-  to a missing device is reported and the others stay bound; with four NICs
-  that share one `V3`, each GPU pairs with exactly one NIC through its slot's
-  `V3`, and the node's own `vpd` files keep the shared one
+- The host NIC e2e on `gb300` and `vrnvl72` (`make e2e-host-nics`): fake
+  ConnectX NICs (synthetic IDs, `numa_node` -1) laid over a Kind worker's
+  `/sys` and bound to the slots, four two-function NICs on `gb300` and eight
+  single-function ConnectX-9 NICs on `vrnvl72`. Every slot binds, no domain
+  moves and nothing renders in `0000`; the unbound frontend slot and the
+  bound slots' network devices render nothing; in the merged `/sys`, on
+  `gb300`, each host port pairs with its slot's GPU by `V3`; the RDMA classes
+  are the node's own, and each function shows its slot's NUMA node; dranet
+  publishes it and a GPU + NIC claim on `numaNode` allocates; a binding to a
+  missing device is reported and the others stay bound. With NICs that share
+  one `V3`, on `gb300` each GPU pairs with exactly one NIC through its slot's
+  `V3` and the node's own `vpd` files keep the shared one; on `vrnvl72` they
+  bind as they are, with nothing reported
   ([D31](#d31-how-a-nodes-own-nics-fill-nic-slots)–[D34](#d34-a-bound-nic-whose-v3-is-missing-or-shared)).
 - Off `main` ([D25](#d25-topograph-on-main)): the Topograph e2e checks every
   health component, then runs unmodified Topograph on Kind and checks pairs,

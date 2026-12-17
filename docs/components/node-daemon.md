@@ -318,7 +318,10 @@ other slot takes the device, and the device is a Mellanox network controller
   the PCI discovery view. That `vpd` is the host's own bytes with only the
   `V3` value replaced and the checksum recomputed; the host's file is
   unchanged. A host NIC with a unique `V3` keeps it. One with no `vpd` file
-  at all still fills its slot, but pairs with no GPU;
+  at all still fills its slot, but pairs with no GPU. A slot with nothing
+  left to pair by `V3`, such as each of `vrnvl72`'s ConnectX-9 slots, which
+  have no Data Direct device, needs no `V3`: its host NIC binds with the
+  host's, shared or none, and nothing is reported;
 - links the host NIC's functions and RDMA devices into the rendered tree
   through the node's own root complex. The tree replaces `/sys/devices` in a
   GPU container, so that link points at `/run/nvml-mock/host-sys/devices`,
