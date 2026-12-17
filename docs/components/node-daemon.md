@@ -310,8 +310,13 @@ other slot takes the device, and the device is a Mellanox network controller
   NICs with GPUs by `V3` pairs the host NIC with the slot's GPU. A host NIC
   without a `V3` still fills its slot, but pairs with no GPU;
 - links the host NIC's functions and RDMA devices into the rendered tree
-  through the node's own root complex, so a GPU container sees them beside
-  the simulated GPUs. Nothing below such a link is ever written or removed.
+  through the node's own root complex. The tree replaces `/sys/devices` in a
+  GPU container, so that link points at `/run/nvml-mock/host-sys/devices`,
+  where every GPU container served the tree (through the CDI spec or the NRI
+  plugin) gets the node's own `/sys/devices`, read-only. Such a container
+  lists and reads the host NIC's functions, their VPD and their RDMA devices
+  beside the simulated GPUs. Nothing below such a link is ever written or
+  removed.
 
 Slots no binding names render nothing on a node that binds any, and declared
 domains only the bound devices used no longer move. A binding the node can't
