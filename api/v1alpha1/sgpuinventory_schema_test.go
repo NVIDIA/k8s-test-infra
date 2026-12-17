@@ -4,6 +4,7 @@
 package v1alpha1
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,6 +111,7 @@ func TestSGPUInventoryCRDNodeSourceRules(t *testing.T) {
 		cpuOrMemory        = "node template capacity cannot set cpu or memory"
 		gpuCapacity        = "node template capacity cannot set nvidia.com/ resources"
 		pods               = "node template capacity must set pods to a whole number of at least 1"
+		taintEffect        = "node template taints must have the effect NoSchedule, PreferNoSchedule or NoExecute"
 		nodeNameTooLong    = "the inventory name and the ID of a rack group with node source Mokka have at most 56 characters together"
 		external           = NodeSourceExternal
 	)
@@ -182,6 +184,27 @@ func TestSGPUInventoryCRDNodeSourceRules(t *testing.T) {
 		// Kubernetes 1.28 has no quantity() in CEL, so pods must be written out.
 		"pods in thousands": {mutate: setPods("1k"), err: pods},
 		"one pod":           {mutate: setPods("1")},
+		"every taint effect of a Node": {
+			mutate: func(_ *SGPUInventory, g *RackGroup) {
+				g.Node.Template.Taints = []corev1.Taint{
+					{Key: "a", Effect: corev1.TaintEffectNoSchedule},
+					{Key: "b", Effect: corev1.TaintEffectPreferNoSchedule},
+					{Key: "c", Effect: corev1.TaintEffectNoExecute},
+				}
+			},
+		},
+		"misspelled taint effect": {mutate: setTaintEffect("NoSchedul"), err: taintEffect},
+		"empty taint effect":      {mutate: setTaintEffect(""), err: taintEffect},
+		// Without a bound, the effect rule exceeds the CEL cost budget.
+		"65 taints": {
+			mutate: func(_ *SGPUInventory, g *RackGroup) {
+				for i := range 65 {
+					g.Node.Template.Taints = append(g.Node.Template.Taints,
+						corev1.Taint{Key: fmt.Sprintf("t%d", i), Effect: corev1.TaintEffectNoSchedule})
+				}
+			},
+			err: "must have at most 64 items",
+		},
 		// A Node's name is <inventory>-<group ID>-<5 random characters>.
 		"Node names of 63 characters": {
 			mutate: func(i *SGPUInventory, g *RackGroup) { i.Name, g.ID = strings.Repeat("i", 28), strings.Repeat("g", 28) },
@@ -291,6 +314,12 @@ func provisionedInventory() *SGPUInventory {
 func setPods(pods string) func(*SGPUInventory, *RackGroup) {
 	return func(_ *SGPUInventory, g *RackGroup) {
 		g.Node.Template.Capacity[corev1.ResourcePods] = resource.MustParse(pods)
+	}
+}
+
+func setTaintEffect(effect corev1.TaintEffect) func(*SGPUInventory, *RackGroup) {
+	return func(_ *SGPUInventory, g *RackGroup) {
+		g.Node.Template.Taints = []corev1.Taint{{Key: "dedicated", Effect: effect}}
 	}
 }
 

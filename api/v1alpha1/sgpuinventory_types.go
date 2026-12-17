@@ -132,7 +132,9 @@ type RackGroupNode struct {
 
 	// Template shapes the Nodes that the KWOK provisioner creates. It is
 	// allowed only with source Mokka. Left out, the Nodes get the defaults of
-	// an empty template: KWOK's taint and 110 pods.
+	// an empty template: KWOK's taint and 110 pods. The inventory is not
+	// accepted while Kubernetes would refuse the template's labels, taints or
+	// capacity on a Node.
 	// +optional
 	Template *NodeTemplate `json:"template,omitempty"`
 }
@@ -173,6 +175,8 @@ type NodeTemplate struct {
 	// +optional
 	// +listType=atomic
 	// +kubebuilder:default:={{key: "kwok.x-k8s.io/node", value: "fake", effect: "NoSchedule"}}
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:XValidation:rule="self.all(t, t.effect in ['NoSchedule', 'PreferNoSchedule', 'NoExecute'])",message="node template taints must have the effect NoSchedule, PreferNoSchedule or NoExecute"
 	Taints []corev1.Taint `json:"taints,omitzero"` // omitempty would drop an empty list, and the API server would store the default
 
 	// Capacity is each Node's capacity and allocatable for resources that the

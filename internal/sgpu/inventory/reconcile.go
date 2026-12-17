@@ -1163,6 +1163,9 @@ func validateInventory(inventory *mokkav1alpha1.SGPUInventory) error {
 		if err := allocate.ValidatePlacementSelector(group.NodeSelector(), group.Node.Type); err != nil {
 			return fmt.Errorf("rack group %q selector: %w", group.ID, err)
 		}
+		if err := validateNodeTemplate(group.Node.Template); err != nil {
+			return fmt.Errorf("rack group %q: %w", group.ID, err)
+		}
 	}
 	return nil
 }
