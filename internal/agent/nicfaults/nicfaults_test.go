@@ -350,7 +350,7 @@ func TestTheFirstPassRetriesATapItCouldNotBringUp(t *testing.T) {
 	t.Parallel()
 	n := newNode(t)
 	n.links.down[eth] = true
-	n.links.err = fmt.Errorf("boom")
+	n.links.err = errors.New("boom")
 
 	n.reconcile(true)
 	require.Contains(t, n.sim.Reason(), "bring the tap up")
