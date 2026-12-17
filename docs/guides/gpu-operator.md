@@ -190,6 +190,29 @@ that does not exist. Confirm with `helm get values gpu-operator`.
 **GFD labels the node `kind`.** `GFD_MACHINE_TYPE_FILE` is missing from the
 overlay.
 
+**A GPU pod lists `Mock NVIDIA A100-SXM4-40GB` instead of the node's profile.**
+The device plugin's CDI spec gives the pod the nvml-mock library but not the
+profile, so the library falls back to its built-in default unless the
+[NRI plugin](../components/nri-plugin.md) injects the pod. The chart runs that
+plugin by default from 0.5.0. Upgrade an older release as
+[Set Up NRI Injection](nri-injection.md#install-mokka) describes. The
+`--reset-then-reuse-values` flag that keeps your overrides needs Helm 3.14 or
+newer. Chart 0.5.0 also raised the driver version most profiles model, and the
+driver library file names carry that version. The running device plugin still
+holds a CDI spec that names the old files, so GPU pods then fail to start with
+`failed to fulfil mount request` until it restarts and writes a new one. GFD
+and dcgm-exporter keep the old library loaded until they restart, so
+dcgm-exporter keeps reporting the old driver version. Restart every DaemonSet
+in the namespace:
+
+```bash
+kubectl -n gpu-operator rollout restart ds
+kubectl -n gpu-operator rollout status ds/nvidia-device-plugin-daemonset --timeout=5m
+```
+
+Then delete the GPU pod and create it again: the NRI plugin edits containers
+only when they are created.
+
 More symptoms in [Troubleshooting](../troubleshooting.md).
 
 ## Running it from a checkout
