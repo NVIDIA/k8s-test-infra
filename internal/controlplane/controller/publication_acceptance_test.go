@@ -242,6 +242,7 @@ func TestControllerPublishesTheCurrentPolicySetWhenAPausedLeaderResumes(t *testi
 				repaired = getAcceptanceRack(t.Context(), t, mokka, rackName).Status.Published
 				return repaired.Generation > current.Generation && slices.Equal(tt.after, policyUIDs(repaired))
 			}, 10*time.Second, 20*time.Millisecond, "a leader must publish the current policies %v again", tt.after)
+			publications.settle(t)
 			resumed, ok := publications.following(before.UID, current.Generation)
 			require.True(t, ok)
 			require.ElementsMatch(t, tt.before, policyUIDs(&resumed),
@@ -698,8 +699,10 @@ func requireAdvanced(t *testing.T, before, after *mokkav1alpha1.SGPURack, change
 }
 
 // publicationLog keeps every distinct published state the API stores for
-// each rack, in the order it stores them.
+// each rack, in the order it stores them. It follows a watch, so it can lag
+// what the test reads with Get: read it only after settle.
 type publicationLog struct {
+	client  *mokkafake.Clientset
 	mu      sync.Mutex
 	records map[types.UID][]mokkav1alpha1.SGPURackPublication
 }
@@ -710,7 +713,7 @@ func watchPublications(t *testing.T, client *mokkafake.Clientset) *publicationLo
 	require.NoError(t, err)
 	t.Cleanup(watcher.Stop)
 
-	log := &publicationLog{records: make(map[types.UID][]mokkav1alpha1.SGPURackPublication)}
+	log := &publicationLog{client: client, records: make(map[types.UID][]mokkav1alpha1.SGPURackPublication)}
 	go func() {
 		for event := range watcher.ResultChan() {
 			if rack, ok := event.Object.(*mokkav1alpha1.SGPURack); ok && rack.Status.Published != nil {
@@ -732,6 +735,28 @@ func (l *publicationLog) add(uid types.UID, record mokkav1alpha1.SGPURackPublica
 	l.records[uid] = append(records, record)
 }
 
+// settle waits until the log ends with the published state the API stores
+// for each rack.
+func (l *publicationLog) settle(t *testing.T) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		racks, err := l.client.MokkaV1alpha1().SGPURacks().List(t.Context(), metav1.ListOptions{})
+		if err != nil {
+			return false
+		}
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		for _, rack := range racks.Items {
+			records := l.records[rack.UID]
+			if rack.Status.Published != nil &&
+				(len(records) == 0 || !equality.Semantic.DeepEqual(records[len(records)-1], *rack.Status.Published)) {
+				return false
+			}
+		}
+		return true
+	}, 10*time.Second, 20*time.Millisecond, "the publication log must catch up with the API")
+}
+
 // following returns the published state a rack stored right after the one
 // with the generation.
 func (l *publicationLog) following(uid types.UID, generation int64) (mokkav1alpha1.SGPURackPublication, bool) {
@@ -751,6 +776,7 @@ func (l *publicationLog) following(uid types.UID, generation int64) (mokkav1alph
 // so no generation was stored with two different manifests.
 func (l *publicationLog) requireNeverReused(t *testing.T) {
 	t.Helper()
+	l.settle(t)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	require.NotEmpty(t, l.records)
@@ -766,6 +792,7 @@ func (l *publicationLog) requireNeverReused(t *testing.T) {
 // rack spec or inventory generation than the one stored before it.
 func (l *publicationLog) requireInputsNeverGoBack(t *testing.T) {
 	t.Helper()
+	l.settle(t)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for uid, records := range l.records {
