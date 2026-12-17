@@ -292,6 +292,22 @@ func TestRemovedBindingTakesItsHostLinks(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.FileExists(t, n.host.SysPath("devices/pci0000:00/0000:00:1c.3/0000:08:00.0/vendor"))
 
+	// The pass that drops the last binding, with the domain move failing
+	// open (a host it can't read), renders the slots' NICs in domain 0000,
+	// below the root complex the tree still links to the node's own until
+	// pcisysfs replaces the link. Retracting their entries first must not
+	// walk into the node's /sys.
+	hostDev := n.host.SysPath("devices/pci0000:00/0000:00:00.0/0000:01:00.0/0000:02:00.0/0000:03:00.0/infiniband/mlx5_9/node_guid")
+	require.NoError(t, os.MkdirAll(filepath.Dir(hostDev), 0o755))
+	require.NoError(t, os.WriteFile(hostDev, []byte("0000:0000:0000:0009\n"), 0o644))
+	hostTree := snapshot(t, n.host.SysPath())
+	n.chain[1] = pcidomain.NewEnricher(host.New(t.TempDir()), pcidomain.Options{NetworkSurfaces: true})
+	state = n.run("")
+	require.Empty(t, state.HostNICs)
+	require.Empty(t, state.PCIDomains.Remaps, "0000 renders as declared")
+	require.DirExists(t, n.host.RootPath(pcisysfs.SysDevicesRelPath, "pci0000:00/0000:00:00.0/0000:01:00.0/0000:02:00.0/0000:03:00.0/infiniband"),
+		"a simulated NIC now renders where the host link was")
+	require.Equal(t, hostTree, snapshot(t, n.host.SysPath()), "the node's /sys is unchanged")
 }
 
 // A GPU container, served the tree as the CRI spec mounts it (over
