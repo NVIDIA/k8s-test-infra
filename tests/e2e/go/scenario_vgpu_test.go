@@ -28,7 +28,14 @@ const (
 	vgpuHostDriver      = "550.163.01"
 	vgpuHostBranch      = "r550_00"
 	vgpuLicensedProduct = "NVIDIA Virtual Compute Server"
+
+	// GPU 0's two instances: the first entry declares guest load and turns
+	// accounting on, the second is left idle.
+	vgpuBusyInstance = "1001"
+	vgpuIdleInstance = "1002"
 )
+
+var mdevUUIDLine = regexp.MustCompile(`MDEV UUID\s+:\s+[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 
 const vgpuHostValues = `gpu:
   vgpu:
@@ -42,7 +49,9 @@ const vgpuHostValues = `gpu:
         license: "NVIDIA-Virtual-Compute-Server,9.0"
     instances:
       - type: "NVIDIA A100-4C"
-        count: 2
+        utilization: {sm: 40, memory: 25, encoder: 10, decoder: 5}
+        accounting_mode: enabled
+      - type: "NVIDIA A100-4C"
 `
 
 // vgpuHeterogeneousValues runs a 10C instance pinned at placement 4 in
@@ -116,6 +125,62 @@ var _ = Describe("nvml-mock vGPU", Label("vgpu"), Ordered, func() {
 			Expect(out).To(MatchRegexp(`Guest Driver Version\s+:\s+N/A`))
 		})
 
+		It("reports each instance's monitoring detail under nvidia-smi vgpu -q", func(ctx SpecContext) {
+			instances := vgpuQueryInstances(nvidiaSMIOnNode(ctx, h, node, "vgpu", "-q", "-i", "0"))
+			Expect(instances).To(HaveKey(vgpuBusyInstance))
+			Expect(instances).To(HaveKey(vgpuIdleInstance))
+			for id, block := range instances {
+				Expect(block).To(MatchRegexp(mdevUUIDLine.String()), "vGPU %s: mdev UUID under KVM", id)
+				Expect(block).To(MatchRegexp(`Bus Id\s+:\s+00000000:00:00\.0`), "vGPU %s: no guest driver", id)
+				Expect(block).To(MatchRegexp(`License Status\s+:\s+Licensed`), "vGPU %s", id)
+				Expect(regexp.MustCompile(`Active Sessions\s+:\s+0`).FindAllString(block, -1)).To(HaveLen(2),
+					"vGPU %s: no encoder or FBC session", id)
+			}
+
+			busy := instances[vgpuBusyInstance]
+			Expect(busy).To(MatchRegexp(`Accounting Mode\s+:\s+Enabled`))
+			Expect(busy).To(MatchRegexp(`GPU\s+:\s+40 %`))
+			Expect(busy).To(MatchRegexp(`Memory\s+:\s+25 %`))
+			Expect(busy).To(MatchRegexp(`Encoder\s+:\s+10 %`))
+			Expect(busy).To(MatchRegexp(`Decoder\s+:\s+5 %`))
+
+			idle := instances[vgpuIdleInstance]
+			Expect(idle).To(MatchRegexp(`Accounting Mode\s+:\s+Disabled`))
+			Expect(idle).To(MatchRegexp(`GPU\s+:\s+0 %`))
+		})
+
+		It("samples each instance under nvidia-smi vgpu -u", func(ctx SpecContext) {
+			rows := vgpuSampleRows(ctx, h, node, "-u")
+			Expect(rows).To(HaveKeyWithValue(vgpuBusyInstance, []string{"40", "25", "10", "5", "0", "0"}))
+			Expect(rows).To(HaveKeyWithValue(vgpuIdleInstance, []string{"0", "0", "0", "0", "0", "0"}))
+		})
+
+		It("lists no guest process or encoder session", func(ctx SpecContext) {
+			for _, flag := range []string{"-p", "-es"} {
+				rows := vgpuSampleRows(ctx, h, node, flag)
+				Expect(rows).NotTo(BeEmpty(), "nvidia-smi vgpu %s printed no rows", flag)
+				for id, cols := range rows {
+					Expect(cols).To(HaveEach("-"), "nvidia-smi vgpu %s: row %s", flag, id)
+				}
+			}
+		})
+
+		It("reports no mdev UUID once the hypervisor is not KVM", Label("runtime-control"), func(ctx SpecContext) {
+			nvmlMockCtlOnNode(ctx, h, node, "set", "--gpu", "0", "virtualization.vgpu.hypervisor=vmware")
+			DeferCleanup(func(ctx SpecContext) { resetRuntimeOverridesOnNode(ctx, h, node) })
+
+			target := nvmlPodOnNode(ctx, h, node)
+			// An exec that fails while the override propagates is retried, not
+			// taken as the spec failing.
+			Eventually(func(g Gomega) {
+				res, err := h.Kube.ExecQuiet(ctx, target, "nvidia-smi", "vgpu", "-q", "-i", "0")
+				g.Expect(err).NotTo(HaveOccurred(), "nvidia-smi vgpu -q in %s: %s", target.Pod, res.Combined())
+				g.Expect(res.Combined()).NotTo(ContainSubstring("MDEV UUID"), "only KVM has mediated devices")
+			}).WithContext(ctx).WithTimeout(runtimeTTLTimeout).WithPolling(runtimeTTLPoll).Should(Succeed())
+			Expect(nvidiaSMIOnNode(ctx, h, node, "vgpu", "-q", "-i", "0")).
+				To(MatchRegexp(`Accounting Mode\s+:\s+Enabled`), "the override leaves the instances alone")
+		})
+
 		It("lists the supported and creatable types", func(ctx SpecContext) {
 			Expect(nvidiaSMIOnNode(ctx, h, node, "vgpu", "-s", "-i", "0")).To(ContainSubstring(vgpuTypeName))
 			Expect(nvidiaSMIOnNode(ctx, h, node, "vgpu", "-c", "-i", "0")).To(ContainSubstring(vgpuTypeName),
@@ -168,3 +233,51 @@ var _ = Describe("nvml-mock vGPU", Label("vgpu"), Ordered, func() {
 		})
 	})
 })
+
+// vgpuQueryInstances keys each instance's block of `nvidia-smi vgpu -q` by
+// its vGPU ID, so an assertion cannot match another instance's values.
+func vgpuQueryInstances(out string) map[string]string {
+	header := regexp.MustCompile(`(?m)^\s*vGPU ID\s+:\s+(\d+)\s*$`)
+	starts := header.FindAllStringSubmatchIndex(out, -1)
+	blocks := make(map[string]string, len(starts))
+	for i, m := range starts {
+		end := len(out)
+		if i+1 < len(starts) {
+			end = starts[i+1][0]
+		}
+		blocks[out[m[2]:m[3]]] = out[m[1]:end]
+	}
+	return blocks
+}
+
+// vgpuSampleRows runs a looping `nvidia-smi vgpu <flag>` view on GPU 0 for one
+// sampling round. The view never exits on its own, so the round is cut off by
+// head, and timeout bounds a view that prints fewer rows than asked for.
+func vgpuSampleRows(ctx SpecContext, h *harness.Harness, node, flag string) map[string][]string {
+	GinkgoHelper()
+	pod := nvmlPodOnNode(ctx, h, node)
+	cmd := "timeout 10 nvidia-smi vgpu -i 0 " + flag + " | head -n " + strconv.Itoa(2+vgpuInstancesPerGPU)
+	By(cmd)
+	res, err := h.Kube.ExecSh(ctx, pod, cmd)
+	Expect(err).NotTo(HaveOccurred(), "%s: %s", cmd, res.Combined())
+	return parseVgpuSampleRows(res.Stdout)
+}
+
+// parseVgpuSampleRows returns the data columns of a `nvidia-smi vgpu` sample
+// table after the GPU index and vGPU ID, keyed by vGPU ID. A row whose vGPU ID
+// is "-" names no instance, so it is keyed by its line number instead.
+func parseVgpuSampleRows(out string) map[string][]string {
+	rows := map[string][]string{}
+	for i, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || strings.HasPrefix(fields[0], "#") {
+			continue
+		}
+		key := fields[1]
+		if key == "-" {
+			key = "line" + strconv.Itoa(i)
+		}
+		rows[key] = fields[2:]
+	}
+	return rows
+}

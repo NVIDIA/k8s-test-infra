@@ -27,6 +27,7 @@ package mockctl
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/engine"
@@ -723,4 +724,18 @@ func (d *Doc) FanControls(index int) (controls []engine.FanControlConfig, presen
 		return nil, false
 	}
 	return merged.Fan.Controls, true
+}
+
+// SetVgpuEncoderCapacity persists the encoder capacity of one vGPU instance on
+// device index. The capacity is keyed by instance ID, so writing one instance
+// leaves the others' recorded capacities alone.
+func SetVgpuEncoderCapacity(path string, index int, instanceID, percent uint32) error {
+	return mutateDevice(path, func(d *Doc) error {
+		d.SetFields(Target{Index: index}, map[string]any{
+			"virtualization": map[string]any{"vgpu": map[string]any{
+				"encoder_capacity": map[string]any{strconv.FormatUint(uint64(instanceID), 10): percent},
+			}},
+		})
+		return nil
+	})
 }

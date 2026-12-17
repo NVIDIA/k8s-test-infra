@@ -128,6 +128,10 @@ func TestVgpuHost_TypeResolvesDefaults(t *testing.T) {
 		FramebufferBytes: 4096 << 20, DeviceID: 0x20B010DE, SubsystemID: 0x134F10DE,
 		MaxInstances: 10, MaxInstancesPerVM: 1, NumDisplayHeads: 1,
 		ResolutionWidth: 4096, ResolutionHeight: 2160, GPUInstanceProfileID: 0xFFFFFFFF,
+		BAR1MiB: 256, Capabilities: [nvml.VGPU_CAP_COUNT]bool{
+			nvml.VGPU_CAP_EXCLUSIVE_TYPE: true,
+			nvml.VGPU_CAP_EXCLUSIVE_SIZE: true,
+		},
 	}, got)
 
 	quadro, ret := e.VgpuType(475)

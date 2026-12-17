@@ -196,6 +196,10 @@ type OverrideWriter interface {
 
 	// SetRusdPollMask records the read-only user shared data polling mask.
 	SetRusdPollMask(index int, mask uint64) error
+
+	// SetVgpuEncoderCapacity records the encoder capacity, in percent, of
+	// one vGPU instance on device index.
+	SetVgpuEncoderCapacity(index int, instanceID, percent uint32) error
 }
 
 // ErrCoCoGpusReady is what a Confidential Compute writer returns when

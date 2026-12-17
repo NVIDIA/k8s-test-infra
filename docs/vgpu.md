@@ -124,10 +124,25 @@ as `Host VGPU Mode`.
 | `placement_size` | none | How many of the GPU's placement slots one instance occupies. Required with `placements` |
 | `placements` | none | The slots an instance of the type may start at, in ascending order. See [Placements](#placements-and-heterogeneous-mode) |
 | `homogeneous_placements` | the densest packing of `placements` | The slots instances start at on a GPU running only this type, in ascending order and at least `placement_size` apart. See [Placements](#placements-and-heterogeneous-mode) |
+| `bar1_mib` | `256` | The BAR1 aperture the type gives its guest, in MiB |
+| `fb_reservation_bytes` | `0` | Framebuffer the host reserves per instance, in bytes |
+| `gsp_heap_bytes` | `0` | GPU System Processor (GSP) heap per instance, in bytes |
+| `capabilities` | see below | What `nvmlVgpuTypeGetCapabilities` reports |
 
 The two PCI IDs are what `nvmlVgpuTypeGetDeviceID` reports. NVML reports them
 per type rather than per board, so each can be set per type; one left unset
 takes the board's.
+
+`capabilities` takes five booleans, one per `nvmlVgpuCapability_t`; an omitted
+one keeps its default:
+
+| Field | Default | Capability |
+|---|---|---|
+| `nvlink_p2p` | `false` | `NVML_VGPU_CAP_NVLINK_P2P` |
+| `gpudirect` | `false` | `NVML_VGPU_CAP_GPUDIRECT` |
+| `multi_vgpu_exclusive` | `false` | `NVML_VGPU_CAP_MULTI_VGPU_EXCLUSIVE` |
+| `exclusive_type` | `true`; `false` in [heterogeneous mode](#placements-and-heterogeneous-mode) with `heterogeneous_timeslice_profiles` on | `NVML_VGPU_CAP_EXCLUSIVE_TYPE`: a GPU runs one type at a time |
+| `exclusive_size` | `true`; `false` in heterogeneous mode with `heterogeneous_timeslice_sizes` on | `NVML_VGPU_CAP_EXCLUSIVE_SIZE`: a GPU runs one framebuffer size at a time |
 
 ### Instances
 
@@ -147,6 +162,22 @@ the instances of one type always do.
 | `type` | required | The `name` of a declared type |
 | `count` | `1` | How many instances of it run |
 | `placements` | none | Heterogeneous mode only. The placements the entry's instances take, in order; an instance without one takes the first placement of its type still free |
+| `utilization` | idle: all `0` | What each of the entry's instances reports as busy: `sm`, `memory`, `encoder` and `decoder`, each a percentage from `0` to `100` |
+| `accounting_mode` | `disabled` | `enabled` or `disabled`: the instance's per-process accounting mode |
+
+Two more fields sit beside `types` and `instances` and apply to the whole host:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `hypervisor` | `kvm` | `kvm`, `vmware`, `citrix` or `hyperv`. Only KVM has mediated devices, so any other hypervisor answers `NVML_ERROR_NOT_SUPPORTED` for an instance's mdev UUID |
+| `encoder_capacity` | `100` for every instance | Encoder capacity in percent, keyed by instance ID as a string, e.g. `{"1001": 40}` |
+
+`nvmlVgpuInstanceSetEncoderCapacity` writes `encoder_capacity` to the
+[runtime override](#runtime-overrides), so the new capacity holds for every
+process on the node, not only the caller.
+
+The chart passes `types` and `instances` through and sets neither of these
+two; a profile, or `nvml-mock-ctl set`, does.
 
 ### Host identities
 
@@ -157,7 +188,8 @@ the node, not the enumeration index a container sees: in a container given only
 GPU 3, that GPU's first instance is still `4001`. The ID encodes its GPU, so it
 is the same in every process.
 
-Each instance's vGPU UUID and VM UUID are derived from its GPU's UUID and slot.
+Each instance's vGPU UUID, VM UUID and, under KVM, mdev UUID are derived from
+its GPU's UUID and slot.
 They are stable across restarts when the profile declares `devices[].uuid`,
 which every shipped profile does.
 
@@ -166,7 +198,8 @@ version is `Not Available`, which is what NVML reports until a driver loads in
 the VM, and no simulated VM loads one; `nvidia-smi` prints it as `N/A`. ECC
 mode follows the board's
 `ecc.mode_current`, and the GPU
-instance ID is not MIG-backed, which `nvidia-smi` prints as `N/A`.
+instance ID is not MIG-backed, which `nvidia-smi` prints as `N/A`. With no
+guest driver, the guest PCI bus ID is NVML's `00000000:00:00.0`.
 
 ### Host behaviour
 
@@ -176,15 +209,26 @@ type while no instance runs, then only the running type until the GPU holds
 `max_instances` of it, then nothing.
 
 **Idle instances.** No process runs in a simulated guest, so every instance
-reports no framebuffer used, no encoder or frame buffer capture (FBC) sessions,
-and accounting disabled. Each reports itself licensed, with a permanent
-license.
+reports no framebuffer used, no encoder or frame buffer capture (FBC) sessions
+and no guest processes. Each reports itself licensed, with a permanent license,
+in both `nvmlVgpuInstanceGetLicenseInfo` and `nvmlVgpuInstanceGetLicenseStatus`.
+
+**Utilization.** `nvmlDeviceGetVgpuUtilization` and
+`nvmlDeviceGetVgpuInstancesUtilizationInfo` return one sample per running
+instance, as unsigned ints, carrying the entry's `utilization` or zero. A
+`lastSeenTimeStamp` at or after the newest sample returns
+`NVML_ERROR_NOT_FOUND`, as `nvmlDeviceGetSamples` does; a host running no
+instance returns `NVML_SUCCESS` with no samples. The two
+process utilization calls return an empty list.
+
+**Accounting.** With `accounting_mode` disabled, the instance's accounting
+PIDs, stats and clear calls return `NVML_ERROR_NOT_SUPPORTED`. Enabled, the PID
+list is empty, stats for any PID return `NVML_ERROR_NOT_FOUND`, and clearing
+succeeds.
 
 **Not implemented, `N/A`.** These calls return `NVML_ERROR_NOT_SUPPORTED`, which
-`nvidia-smi` prints as `N/A`: an instance's mdev UUID, accounting PIDs,
-utilization and guest PCI bus ID; a type's BAR1 info, capabilities, placements
-on a GPU instance and maximum instances per GPU instance; and the device's vGPU
-driver capabilities.
+`nvidia-smi` prints as `N/A`: a type's placements on a GPU instance and
+maximum instances per GPU instance, and the device's vGPU driver capabilities.
 
 **Errors.** A host-side vGPU call on a GPU that is not in `host_vgpu` mode
 returns `NVML_ERROR_NOT_SUPPORTED`, as a bare-metal driver does, and
@@ -461,7 +505,15 @@ The block is checked when the config loads, and each failure names the field:
   way round, as does one with `homogeneous_placements`. Placements are in
   ascending order, homogeneous placements at least `placement_size` apart, and
   each placement plus `placement_size` is at most `65535`.
-- Every instance names a declared type, and its `count` is not negative.
+- Every instance names a declared type, and its `count` is not negative. Its
+  `utilization` values are at most 100, and `accounting_mode` is `enabled` or
+  `disabled`.
+- `hypervisor` is `kvm`, `vmware`, `citrix` or `hyperv`. Every
+  `encoder_capacity` key is an instance ID written without leading zeros,
+  naming a slot the declared instances fill, and every value is at most 100.
+  The GPU a key names is not checked, since the node agent sets the GPU count
+  at runtime. A runtime override is not checked at all: a value above 100 is
+  ignored with a warning. A key naming no running instance matches nothing.
 - Without `heterogeneous_mode`, all instances name the same type, their total
   count does not exceed that type's `max_instances`, nor the number of its
   homogeneous placements when it declares placements, and no instance has
@@ -479,7 +531,8 @@ The block is checked when the config loads, and each failure names the field:
 - `capabilities` names known capabilities, each flag `0` or `1`, and
   `mig_timeslicing_enabled` only with `mig_timeslicing_supported`.
 - `guest` is refused under `host_vgpu`; `types`, `instances`, `scheduler`,
-  `heterogeneous_mode` and `capabilities` are refused under `vgpu`.
+  `heterogeneous_mode`, `capabilities`, `hypervisor` and `encoder_capacity`
+  are refused under `vgpu`.
 - A `scheduler` names known policies, at most three of them in
   `capabilities.policies` and none twice, and its `policy` is one of them.
   Each capability range has a non-zero `min` no greater than its `max`.
@@ -516,7 +569,10 @@ back to its built-in defaults with a warning.
     - `nvmlGetVgpuVersion` and `nvmlSetVgpuVersion`.
     - vGPU metadata and migration compatibility.
     - Every `Set*` call except the [scheduler's](#scheduler),
-      [heterogeneous mode's](#placements-and-heterogeneous-mode) and the
-      [device vGPU capabilities'](#device-vgpu-capabilities).
+      [heterogeneous mode's](#placements-and-heterogeneous-mode), the
+      [device vGPU capabilities'](#device-vgpu-capabilities) and
+      `nvmlVgpuInstanceSetEncoderCapacity`.
+    - Guest processes, encoder and FBC sessions, and load that changes over
+      time: utilization is what the profile declares.
     - `nvmlDeviceGetGridLicensableFeatures` v1–v3.
     - KubeVirt or any other VM manager.

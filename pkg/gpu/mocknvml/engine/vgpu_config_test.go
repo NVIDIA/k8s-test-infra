@@ -71,6 +71,33 @@ func TestValidateVGPU_AcceptsHostAndGuest(t *testing.T) {
 	require.NoError(t, validateYAMLConfig(decodeVGPUConfig(t, vgpuGuestYAML, nil)))
 }
 
+// Every GPU runs the declared instances, so a key may name any of them.
+func TestValidateVGPU_AcceptsEncoderCapacityOnEveryGPU(t *testing.T) {
+	t.Parallel()
+	yc := decodeVGPUConfig(t, vgpuHostYAML, func(v *VirtualizationConfig) {
+		v.VGPU.EncoderCapacity = map[string]uint32{"1001": 40, "1002": 0, "2002": 60}
+	})
+	yc.System.NumDevices = 2
+	require.NoError(t, validateYAMLConfig(yc))
+}
+
+// The GPU count is not the profile's to fix: the engine creates eight GPUs
+// when it names none, and the node agent stamps num_devices from the GPUs it
+// runs. A key for a GPU the node does not run loads and matches nothing.
+func TestValidateVGPU_AcceptsEncoderCapacityWhateverTheGPUCount(t *testing.T) {
+	t.Parallel()
+	for name, numDevices := range map[string]int{"count omitted": 0, "fewer GPUs than keys": 1} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			yc := decodeVGPUConfig(t, vgpuHostYAML, func(v *VirtualizationConfig) {
+				v.VGPU.EncoderCapacity = map[string]uint32{"1001": 40, "8002": 60}
+			})
+			yc.System.NumDevices = numDevices
+			require.NoError(t, validateYAMLConfig(yc))
+		})
+	}
+}
+
 // A scheduler block in a profile loads as written.
 func TestValidateVGPU_AcceptsSchedulerFromYAML(t *testing.T) {
 	t.Parallel()
@@ -171,6 +198,36 @@ func TestValidateVGPU_RejectsInconsistentBlocks(t *testing.T) {
 		}, `device_defaults.virtualization.vgpu.instances[1].type: "NVIDIA A100-5C" differs from "NVIDIA A100-4C"; a GPU runs one vGPU type at a time`},
 		"framebuffer over board memory": {vgpuHostYAML, func(v *VirtualizationConfig) { v.VGPU.Types[0].FramebufferMiB = 40960 },
 			"device_defaults.virtualization.vgpu.types[0]: max_instances 10 of 40960 MiB exceed the board's 40960 MiB of framebuffer"},
+		"unknown hypervisor": {vgpuHostYAML, func(v *VirtualizationConfig) { v.VGPU.Hypervisor = "xen" },
+			`device_defaults.virtualization.vgpu.hypervisor: "xen" is not one of kvm, vmware, citrix, hyperv`},
+		"encoder capacity over 100": {vgpuHostYAML, func(v *VirtualizationConfig) {
+			v.VGPU.EncoderCapacity = map[string]uint32{"1001": 101}
+		}, "device_defaults.virtualization.vgpu.encoder_capacity[1001]: 101 is above 100"},
+		"encoder capacity keyed by a non-ID": {vgpuHostYAML, func(v *VirtualizationConfig) {
+			v.VGPU.EncoderCapacity = map[string]uint32{"first": 50}
+		}, `device_defaults.virtualization.vgpu.encoder_capacity: key "first" is not a vGPU instance ID`},
+		"encoder capacity keyed by a non-canonical ID": {vgpuHostYAML, func(v *VirtualizationConfig) {
+			v.VGPU.EncoderCapacity = map[string]uint32{"01001": 50}
+		}, `device_defaults.virtualization.vgpu.encoder_capacity: key "01001" is not a vGPU instance ID`},
+		"encoder capacity keyed by ID 0": {vgpuHostYAML, func(v *VirtualizationConfig) {
+			v.VGPU.EncoderCapacity = map[string]uint32{"0": 50}
+		}, `device_defaults.virtualization.vgpu.encoder_capacity: key "0" is not a vGPU instance ID`},
+		"encoder capacity keyed by slot 0": {vgpuHostYAML, func(v *VirtualizationConfig) {
+			v.VGPU.EncoderCapacity = map[string]uint32{"1000": 50}
+		}, `device_defaults.virtualization.vgpu.encoder_capacity: key "1000" is not a vGPU instance ID`},
+		"encoder capacity for a slot beyond the instances": {vgpuHostYAML, func(v *VirtualizationConfig) {
+			v.VGPU.EncoderCapacity = map[string]uint32{"1003": 50}
+		}, "device_defaults.virtualization.vgpu.encoder_capacity: key 1003 names no running instance; GPU 0 runs 2"},
+		"utilization over 100": {vgpuHostYAML, func(v *VirtualizationConfig) {
+			v.VGPU.Instances[0].Utilization = &VGPUUtilizationConfig{Decoder: 101}
+		}, "device_defaults.virtualization.vgpu.instances[0].utilization.decoder: 101 is above 100"},
+		"unknown accounting mode": {vgpuHostYAML, func(v *VirtualizationConfig) { v.VGPU.Instances[0].AccountingMode = "on" },
+			`device_defaults.virtualization.vgpu.instances[0].accounting_mode: "on" is not one of enabled, disabled`},
+		"hypervisor on a guest": {vgpuGuestYAML, func(v *VirtualizationConfig) { v.VGPU.Hypervisor = "kvm" },
+			"device_defaults.virtualization.vgpu.hypervisor: only valid under mode host_vgpu"},
+		"encoder capacity on a guest": {vgpuGuestYAML, func(v *VirtualizationConfig) {
+			v.VGPU.EncoderCapacity = map[string]uint32{"1001": 50}
+		}, "device_defaults.virtualization.vgpu.encoder_capacity: only valid under mode host_vgpu"},
 		"guest block on a host": {vgpuHostYAML, func(v *VirtualizationConfig) {
 			v.VGPU.Guest = &VGPUGuestConfig{HostDriverVersion: "550", HostDriverBranch: "r550"}
 		}, "device_defaults.virtualization.vgpu.guest: only valid under mode vgpu"},
@@ -399,6 +456,11 @@ func TestValidateVGPU_RejectsBadPlacements(t *testing.T) {
 			v.VGPU.Instances = []VGPUInstanceConfig{{Type: "NVIDIA A100-4C"}, {Type: "NVIDIA A100-4Q"}}
 			v.VGPU.Capabilities = map[string]uint32{"heterogeneous_timeslice_profiles": 0}
 		}, `vgpu.instances: "NVIDIA A100-4C" and "NVIDIA A100-4Q" are different types, which capabilities.heterogeneous_timeslice_profiles turns off`},
+		"utilization over 100": {func(v *VirtualizationConfig) {
+			v.VGPU.Instances[1].Utilization = &VGPUUtilizationConfig{SM: 101}
+		}, "vgpu.instances[1].utilization.sm: 101 is above 100"},
+		"unknown accounting mode": {func(v *VirtualizationConfig) { v.VGPU.Instances[1].AccountingMode = "on" },
+			`vgpu.instances[1].accounting_mode: "on" is not one of enabled, disabled`},
 		"more placements than instances": {func(v *VirtualizationConfig) { v.VGPU.Instances[1].Placements = []uint32{4, 6} },
 			"vgpu.instances[1].placements: 2 placements for 1 instances"},
 		"placement the type lacks": {func(v *VirtualizationConfig) { v.VGPU.Instances[1].Placements = []uint32{3} },

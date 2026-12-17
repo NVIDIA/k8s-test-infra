@@ -6,6 +6,8 @@ package engine
 import (
 	"crypto/sha256"
 	"fmt"
+	"strconv"
+	"time"
 
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
 )
@@ -35,6 +37,15 @@ const (
 	// vgpuNotMIGBacked is NVML's answer for the GPU instance profile and the
 	// GPU instance of a time-sliced vGPU, which no MIG instance backs.
 	vgpuNotMIGBacked = 0xFFFFFFFF
+
+	defaultVgpuBAR1MiB = 256
+	// defaultVgpuEncoderCapacity is the share of the encoder, in percent, an
+	// instance gets until nvmlVgpuInstanceSetEncoderCapacity lowers it.
+	defaultVgpuEncoderCapacity = 100
+
+	// VgpuHypervisorKVM is the hypervisor a host runs when the profile names
+	// none, and the only one that reports mdev UUIDs.
+	VgpuHypervisorKVM = "kvm"
 )
 
 // VgpuType is one vGPU type as NVML reports it, optional fields resolved.
@@ -53,6 +64,10 @@ type VgpuType struct {
 	ResolutionHeight     uint32
 	FrameRateLimit       uint32
 	GPUInstanceProfileID uint32
+	BAR1MiB              uint64
+	FBReservationBytes   uint64
+	GSPHeapBytes         uint64
+	Capabilities         [nvml.VGPU_CAP_COUNT]bool
 }
 
 // VgpuInstance is one running vGPU.
@@ -62,12 +77,24 @@ type VgpuInstance struct {
 	UUID string
 	// VMID is the UUID of the VM the instance is assigned to. Every instance
 	// gets a VM of its own, which is what max_instances_per_vm 1 implies.
-	VMID          string
+	VMID string
+	// MdevUUID is empty on a hypervisor other than KVM, which has no
+	// mediated devices.
+	MdevUUID      string
 	ECCMode       nvml.EnableState
 	GPUInstanceID uint32
 	// PlacementID is where the instance sits on its GPU in heterogeneous
 	// mode, and INVALID_VGPU_PLACEMENT_ID otherwise.
-	PlacementID uint32
+	PlacementID       uint32
+	Utilization       VGPUUtilizationConfig
+	EncoderCapacity   uint32
+	AccountingEnabled bool
+}
+
+// GuestPciID is the PCI address the guest gives the vGPU. NVML reports this
+// all-zero address while no NVIDIA driver runs in the VM.
+func (VgpuInstance) GuestPciID() string {
+	return "00000000:00:00.0"
 }
 
 // VMDriverVersion is the driver version the guest reports. NVML returns this
@@ -210,13 +237,13 @@ func (d *ConfigurableDevice) VgpuType(id uint32) (VgpuType, nvml.Return) {
 	}
 	for _, t := range v.VGPU.Types {
 		if t.ID == id {
-			return d.resolveVgpuType(t), nvml.SUCCESS
+			return d.resolveVgpuType(v.VGPU, t), nvml.SUCCESS
 		}
 	}
 	return VgpuType{}, nvml.ERROR_INVALID_ARGUMENT
 }
 
-func (d *ConfigurableDevice) resolveVgpuType(t VGPUTypeConfig) VgpuType {
+func (d *ConfigurableDevice) resolveVgpuType(v *VGPUConfig, t VGPUTypeConfig) VgpuType {
 	out := VgpuType{
 		ID:                   t.ID,
 		Name:                 t.Name,
@@ -230,6 +257,13 @@ func (d *ConfigurableDevice) resolveVgpuType(t VGPUTypeConfig) VgpuType {
 		ResolutionHeight:     defaultVgpuResolutionHeight,
 		FrameRateLimit:       t.FrameRateLimit,
 		GPUInstanceProfileID: vgpuNotMIGBacked,
+		BAR1MiB:              t.BAR1MiB,
+		FBReservationBytes:   t.FBReservationBytes,
+		GSPHeapBytes:         t.GSPHeapBytes,
+		Capabilities:         resolveVgpuCapabilities(v, t.Capabilities),
+	}
+	if out.BAR1MiB == 0 {
+		out.BAR1MiB = defaultVgpuBAR1MiB
 	}
 	if out.Class == "" {
 		out.Class = defaultVgpuClass
@@ -272,14 +306,14 @@ func (d *ConfigurableDevice) vgpuInstances(v *VGPUConfig) []VgpuInstance {
 			warnLog("GPU %d: vGPU instance names undeclared type %q; skipped\n", d.index, entry.Type)
 			continue
 		}
-		resolved := d.resolveVgpuType(t)
+		resolved := d.resolveVgpuType(v, t)
 		for range max(entry.Count, 1) {
 			slot := len(out)
 			if slot >= maxVgpuInstancesPerGPU {
 				warnLog("GPU %d: more than %d vGPU instances declared; the rest are skipped\n", d.index, maxVgpuInstancesPerGPU)
 				return out
 			}
-			out = append(out, d.newVgpuInstance(resolved, slot, ecc, placementAt(placements, slot)))
+			out = append(out, d.newVgpuInstance(v, entry, resolved, slot, ecc, placementAt(placements, slot)))
 		}
 	}
 	return out
@@ -303,7 +337,7 @@ func (d *ConfigurableDevice) vgpuInstance(v *VGPUConfig, slot int) (VgpuInstance
 		n := max(entry.Count, 1)
 		if slot-first < n {
 			placement := placementAt(d.vgpuPlacementIDs(v), slot)
-			return d.newVgpuInstance(d.resolveVgpuType(t), slot, d.vgpuECCMode(), placement), true
+			return d.newVgpuInstance(v, entry, d.resolveVgpuType(v, t), slot, d.vgpuECCMode(), placement), true
 		}
 		first += n
 	}
@@ -334,20 +368,46 @@ func placementAt(placements []uint32, slot int) uint32 {
 	return nvml.INVALID_VGPU_PLACEMENT_ID
 }
 
-func (d *ConfigurableDevice) newVgpuInstance(t VgpuType, slot int, ecc nvml.EnableState, placement uint32) VgpuInstance {
-	return VgpuInstance{
-		ID:            vgpuInstanceID(d.index, slot),
-		Type:          t,
-		UUID:          vgpuDerivedUUID(d.UUID, "vgpu", slot),
-		VMID:          vgpuDerivedUUID(d.UUID, "vm", slot),
-		ECCMode:       ecc,
-		GPUInstanceID: vgpuNotMIGBacked,
-		PlacementID:   placement,
+func (d *ConfigurableDevice) newVgpuInstance(
+	v *VGPUConfig, entry VGPUInstanceConfig, t VgpuType, slot int, ecc nvml.EnableState, placement uint32,
+) VgpuInstance {
+	id := vgpuInstanceID(d.index, slot)
+	inst := VgpuInstance{
+		ID:                id,
+		Type:              t,
+		UUID:              vgpuDerivedUUID(d.UUID, "vgpu", slot),
+		VMID:              vgpuDerivedUUID(d.UUID, "vm", slot),
+		ECCMode:           ecc,
+		GPUInstanceID:     vgpuNotMIGBacked,
+		PlacementID:       placement,
+		EncoderCapacity:   defaultVgpuEncoderCapacity,
+		AccountingEnabled: entry.AccountingMode == "enabled",
 	}
+	if v.Hypervisor == "" || v.Hypervisor == VgpuHypervisorKVM {
+		inst.MdevUUID = vgpuDerivedUUID(d.UUID, "mdev", slot)
+	}
+	if entry.Utilization != nil {
+		inst.Utilization = *entry.Utilization
+	}
+	if pct, ok := v.EncoderCapacity[strconv.FormatUint(uint64(id), 10)]; ok {
+		// A runtime override is not validated, so an out-of-range value is
+		// ignored rather than reported as a capacity no driver accepts.
+		if pct <= maxVgpuPercent {
+			inst.EncoderCapacity = pct
+		} else {
+			warnLog("GPU %d: vGPU %d encoder capacity %d is above 100; ignored\n", d.index, id, pct)
+		}
+	}
+	return inst
 }
 
 func vgpuInstanceID(physicalIndex, slot int) uint32 {
 	return uint32((physicalIndex+1)*vgpuInstanceIDStride + slot + 1)
+}
+
+// vgpuInstanceGPU recovers the physical index an instance ID encodes.
+func vgpuInstanceGPU(id uint32) int {
+	return int(id/vgpuInstanceIDStride) - 1
 }
 
 // vgpuInstanceSlot is the inverse of vgpuInstanceID for an ID already known to
@@ -364,4 +424,103 @@ func vgpuInstanceSlot(id uint32) int {
 func vgpuDerivedUUID(gpuUUID, salt string, slot int) string {
 	b := sha256.Sum256(fmt.Appendf(nil, "%s\x00%s\x00%d", salt, gpuUUID, slot))
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// defaultVgpuCapabilities are a type's nvmlVgpuCapability_t answers unless
+// the profile sets them. A type is exclusive by type and by size unless its
+// host runs in heterogeneous mode with the capability to mix that way on.
+func defaultVgpuCapabilities(v *VGPUConfig) [nvml.VGPU_CAP_COUNT]bool {
+	mixes := func(c nvml.DeviceVgpuCapability) bool {
+		return v.HeterogeneousMode && vgpuCapability(v, c) != 0
+	}
+	return [nvml.VGPU_CAP_COUNT]bool{
+		nvml.VGPU_CAP_EXCLUSIVE_TYPE: !mixes(nvml.DEVICE_VGPU_CAP_HETEROGENEOUS_TIMESLICE_PROFILES),
+		nvml.VGPU_CAP_EXCLUSIVE_SIZE: !mixes(nvml.DEVICE_VGPU_CAP_HETEROGENEOUS_TIMESLICE_SIZES),
+	}
+}
+
+func resolveVgpuCapabilities(v *VGPUConfig, c *VGPUTypeCapabilities) [nvml.VGPU_CAP_COUNT]bool {
+	caps := defaultVgpuCapabilities(v)
+	if c == nil {
+		return caps
+	}
+	for capability, set := range map[nvml.VgpuCapability]*bool{
+		nvml.VGPU_CAP_NVLINK_P2P:           c.NVLinkP2P,
+		nvml.VGPU_CAP_GPUDIRECT:            c.GPUDirect,
+		nvml.VGPU_CAP_MULTI_VGPU_EXCLUSIVE: c.MultiVGPUExclusive,
+		nvml.VGPU_CAP_EXCLUSIVE_TYPE:       c.ExclusiveType,
+		nvml.VGPU_CAP_EXCLUSIVE_SIZE:       c.ExclusiveSize,
+	} {
+		if set != nil {
+			caps[capability] = *set
+		}
+	}
+	return caps
+}
+
+// VgpuUtilization returns the running instances with a sample newer than
+// lastSeen, and the time of that sample. Each instance has one sample, taken
+// on the same grid as nvmlDeviceGetSamples, so a poller handing back the
+// timestamp it was given sees nothing new until the next grid point. Like
+// nvmlDeviceGetSamples, that answers NOT_FOUND; a host running no instance has
+// no samples to miss and succeeds empty, as the header documents.
+func (d *ConfigurableDevice) VgpuUtilization(lastSeen uint64) ([]VgpuInstance, uint64, nvml.Return) {
+	v, ret := d.vgpuHost()
+	if ret != nvml.SUCCESS {
+		return nil, 0, ret
+	}
+	instances := d.vgpuInstances(v.VGPU)
+	ts := latestSampleTime(time.Now())
+	if len(instances) > 0 && ts <= lastSeen {
+		debugLog("[NVML] nvmlDeviceGetVgpuUtilization(lastSeen=%d) -> no sample since\n", lastSeen)
+		return nil, ts, nvml.ERROR_NOT_FOUND
+	}
+	debugLog("[NVML] nvmlDeviceGetVgpuUtilization(lastSeen=%d) -> %d samples at %d\n", lastSeen, len(instances), ts)
+	return instances, ts, nvml.SUCCESS
+}
+
+// VgpuProcessUtilization lists the guest processes running on the host's
+// instances. A simulated guest runs none.
+func (d *ConfigurableDevice) VgpuProcessUtilization(lastSeen uint64) ([]nvml.VgpuProcessUtilizationSample, nvml.Return) {
+	if _, ret := d.vgpuHost(); ret != nvml.SUCCESS {
+		return nil, ret
+	}
+	debugLog("[NVML] nvmlDeviceGetVgpuProcessUtilization(lastSeen=%d) -> no guest processes\n", lastSeen)
+	return nil, nvml.SUCCESS
+}
+
+// AccountingMode reports the instance's per-process accounting mode.
+func (i VgpuInstance) AccountingMode() nvml.EnableState {
+	if i.AccountingEnabled {
+		return nvml.FEATURE_ENABLED
+	}
+	return nvml.FEATURE_DISABLED
+}
+
+// AccountingPids lists the guest processes accounting holds records for. No
+// process runs in a simulated guest, so an instance with accounting on has
+// none.
+func (i VgpuInstance) AccountingPids() ([]uint32, nvml.Return) {
+	if !i.AccountingEnabled {
+		return nil, nvml.ERROR_NOT_SUPPORTED
+	}
+	return []uint32{}, nvml.SUCCESS
+}
+
+// AccountingStats answers for one guest process. With no records, every PID
+// is not found.
+func (i VgpuInstance) AccountingStats(uint32) (nvml.AccountingStats, nvml.Return) {
+	if !i.AccountingEnabled {
+		return nvml.AccountingStats{}, nvml.ERROR_NOT_SUPPORTED
+	}
+	return nvml.AccountingStats{}, nvml.ERROR_NOT_FOUND
+}
+
+// ClearAccountingPids clears the records of exited guest processes, of which
+// there are none.
+func (i VgpuInstance) ClearAccountingPids() nvml.Return {
+	if !i.AccountingEnabled {
+		return nvml.ERROR_NOT_SUPPORTED
+	}
+	return nvml.SUCCESS
 }

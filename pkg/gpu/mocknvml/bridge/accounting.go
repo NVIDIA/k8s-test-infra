@@ -79,7 +79,12 @@ func nvmlDeviceGetAccountingStats(device C.nvmlDevice_t, pid C.uint, stats *C.nv
 	if ret != nvml.SUCCESS {
 		return toReturn(ret)
 	}
-	*stats = C.nvmlAccountingStats_t{
+	*stats = accountingStatsToC(s)
+	return C.NVML_SUCCESS
+}
+
+func accountingStatsToC(s nvml.AccountingStats) C.nvmlAccountingStats_t {
+	return C.nvmlAccountingStats_t{
 		gpuUtilization:    C.uint(s.GpuUtilization),
 		memoryUtilization: C.uint(s.MemoryUtilization),
 		maxMemoryUsage:    C.ulonglong(s.MaxMemoryUsage),
@@ -87,7 +92,6 @@ func nvmlDeviceGetAccountingStats(device C.nvmlDevice_t, pid C.uint, stats *C.nv
 		startTime:         C.ulonglong(s.StartTime),
 		isRunning:         C.uint(s.IsRunning),
 	}
-	return C.NVML_SUCCESS
 }
 
 // nvmlDeviceGetAccountingStats_v2 takes the pid inside the struct rather than
