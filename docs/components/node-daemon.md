@@ -320,8 +320,13 @@ other slot takes the device, and the device is a Mellanox network controller
   unchanged. A host NIC with a unique `V3` keeps it. One with no `vpd` file
   at all still fills its slot, but pairs with no GPU;
 - links the host NIC's functions and RDMA devices into the rendered tree
-  through the node's own root complex, so a GPU container sees them beside
-  the simulated GPUs. Nothing below such a link is ever written or removed.
+  through the node's own root complex. The tree replaces `/sys/devices` in a
+  GPU container, so that link points at `/run/nvml-mock/host-sys/devices`,
+  where every GPU container served the tree (through the CDI spec or the NRI
+  plugin) gets the node's own `/sys/devices`, read-only. Such a container
+  lists and reads the host NIC's functions, their VPD and their RDMA devices
+  beside the simulated GPUs. Nothing below such a link is ever written or
+  removed.
 - shows the slot's NUMA node, the `numaNode` the profile declares for the
   slot's network device, as each host function's `numa_node` in the merged
   `/sys` and the PCI discovery view.
@@ -332,8 +337,12 @@ other slot takes the device, and the device is a Mellanox network controller
   node's `/sys` shows it and the files to bind. The NRI plugin binds each
   file read-only over the function's own when the container is created, so a
   container that started earlier keeps the kernel's file until it restarts.
-  For a PCI discovery container, which reads a `/sys` of its own, the
-  plugin's own `/sys` must show the file too.
+  The plugin binds a file only while the node's `/sys` still has it; for a
+  PCI discovery container, which reads a `/sys` of its own, the plugin's own
+  `/sys` must show it. The agent writes each file before the record names
+  it, and a file it stops showing leaves the record at once but stays on
+  disk for 60 s, so a container the plugin is creating still finds its bind
+  source.
   A VM with one NUMA node reports `-1`, which DRA drivers such as dranet
   publish as no NUMA node at all; with the slot's node, a claim that aligns a
   GPU and a NIC with `matchAttribute: resource.kubernetes.io/numaNode` can

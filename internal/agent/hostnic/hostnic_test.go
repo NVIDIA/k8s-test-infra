@@ -231,3 +231,31 @@ func TestEnrichGivesSharedV3sTheSlots(t *testing.T) {
 	require.Contains(t, p.Components[Component].Reason,
 		"nic0: 0000:05:00 shares its VPD V3 with another host NIC, and the slot declares none, so pairing by V3 is ambiguous")
 }
+
+// A Mellanox function that isn't a network controller, such as gb300's Data
+// Direct function (class 0x0801), is not a NIC to bind.
+func TestNetworkRefusesAMellanoxNonNetworkFunction(t *testing.T) {
+	t.Parallel()
+	require.False(t, Device{Functions: []Function{{Vendor: "0x15b3", Class: "0x080100"}}}.Network())
+	require.True(t, Device{Functions: []Function{{Vendor: "0x15b3", Class: "0x020000"}}}.Network())
+}
+
+// With the NodeNetworkSurfaces gate off, bindings change nothing and the
+// component says why.
+func TestEnrichWithTheGateOffChangesNothing(t *testing.T) {
+	t.Parallel()
+	h := host.New(t.TempDir())
+	require.NoError(t, fakehost.Write(h.SysPath(), fakehost.FourNICs()))
+	board := health.NewBoard()
+	s := &agent.State{
+		NICs: twoSlots(), NICsDeclared: true,
+		HostNICBindings: []agent.HostNICBinding{{Slot: "nic0", Address: "0000:05:00"}},
+	}
+	want := *s
+	want.NICs = twoSlots()
+	require.NoError(t, NewEnricher(h, Options{NetworkSurfaces: false, Board: board}).Enrich(t.Context(), s))
+	require.Equal(t, &want, s)
+	p := health.Probe{Components: map[string]health.Probe{}}
+	board.Merge(&p)
+	require.Equal(t, "off: "+OffGate, p.Components[Component].Reason)
+}

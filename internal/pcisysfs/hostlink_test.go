@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/mountview"
 )
 
 const (
@@ -90,6 +92,69 @@ func TestRender_HostLinkLeavesTheHostIntact(t *testing.T) {
 	require.NoError(t, Clear(root))
 	require.Empty(t, LinkedRoots(root))
 	requireHostIntact(t, sys, files)
+}
+
+// A container served the tree, as the CRI spec mounts it over /sys/devices
+// and /sys/bus/pci/devices, reads a host function through the node's own
+// /sys/devices at HostSysMountPath, and a simulated one from the tree. Linked
+// to /sys instead, the host root points at itself there.
+func TestRender_HostLinkResolvesInAServedContainer(t *testing.T) {
+	t.Parallel()
+	sys, _ := fakeHostSys(t)
+	view := func(root string) mountview.View {
+		return mountview.View{
+			{Container: "/sys/devices", Host: filepath.Join(root, SysDevicesRelPath)},
+			{Container: "/sys/bus/pci/devices", Host: filepath.Join(root, PCIDevicesRelPath)},
+			{Container: HostSysMountPath + "/devices", Host: filepath.Join(sys, "devices")},
+		}
+	}
+	render := func(hostSys string) mountview.View {
+		root := t.TempDir()
+		require.NoError(t, Render(Options{
+			Topology: gpuTopology(), OverlayRoot: root, KernelFiles: true, HostSys: hostSys,
+			HostLinks: []HostLink{{Address: hostFn, Target: hostTarget}},
+		}))
+		return view(root)
+	}
+
+	v := render(HostSysMountPath)
+	vendor, err := v.ReadFile("/sys/bus/pci/devices/" + hostFn + "/vendor")
+	require.NoError(t, err)
+	require.Equal(t, "0x15b3\n", string(vendor))
+	guid, err := v.ReadFile("/sys/devices/pci0000:00/0000:00:1c.0/" + hostFn + "/infiniband/mlx5_0/node_guid")
+	require.NoError(t, err)
+	require.Equal(t, "0000:0000:0000:0001\n", string(guid))
+	vendor, err = v.ReadFile("/sys/bus/pci/devices/0008:06:00.0/vendor")
+	require.NoError(t, err)
+	require.Equal(t, "0x10de\n", string(vendor))
+
+	_, err = render("/sys").ReadFile("/sys/bus/pci/devices/" + hostFn + "/vendor")
+	require.ErrorIs(t, err, mountview.ErrLoop)
+}
+
+// A host function below a platform device, as on an arm64 VM, links the
+// tree's platform entry to the node's; a render without the link removes
+// it and leaves the node's alone.
+func TestRender_PlatformHostRootGoesWithItsLink(t *testing.T) {
+	t.Parallel()
+	sys := filepath.Join(t.TempDir(), "sys")
+	const target = "../../../devices/platform/40000000.pci/pci0000:00/0000:00:1c.0/" + hostFn
+	vendor := filepath.Join(sys, "devices/platform/40000000.pci/pci0000:00/0000:00:1c.0", hostFn, "vendor")
+	require.NoError(t, os.MkdirAll(filepath.Dir(vendor), 0o755))
+	require.NoError(t, os.WriteFile(vendor, []byte("0x15b3\n"), 0o644))
+	root := t.TempDir()
+	o := Options{
+		Topology: gpuTopology(), OverlayRoot: root, KernelFiles: true, HostSys: sys,
+		HostLinks: []HostLink{{Address: hostFn, Target: target}},
+	}
+	require.NoError(t, Render(o))
+	require.Equal(t, map[string]bool{"platform": true}, LinkedRoots(root))
+
+	o.HostLinks = nil
+	require.NoError(t, Render(o))
+	_, err := os.Lstat(filepath.Join(root, SysDevicesRelPath, "platform"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.FileExists(t, vendor)
 }
 
 // A host link whose root complex the topology renders itself is left out:

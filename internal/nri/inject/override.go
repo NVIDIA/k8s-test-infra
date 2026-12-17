@@ -25,12 +25,22 @@ import (
 // The binds go after the mounts they cover.
 //
 // The agent records where each function sits, as the node's /sys shows it
-// through a hostPath, and checked each file there: that is what a merged
-// /sys over a hostPath /sys shows. A container on PCI discovery reads a /sys
-// of its own instead, like the plugin's, so for it (ownSysfs) the file must
-// also be in the plugin's /sys. A file that fails either is skipped and
-// logged: a bind with no mount point fails the container.
+// through a hostPath, and checked each file there when it staged. The file
+// must still be there when the container is created: a merged /sys over a
+// hostPath /sys shows the node's, which the plugin sees at NodeSysfsPath,
+// and a container on PCI discovery reads a /sys of its own, like the
+// plugin's (ownSysfs). A file missing there, such as on a NIC removed since,
+// or in a record an earlier install left, is skipped and logged: a bind with
+// no mount point fails the container.
 func functionOverrideMounts(cfg Config, dest string, ownSysfs bool) []Mount {
+	sysfs := cfg.NodeSysfsPath
+	if ownSysfs {
+		sysfs = cfg.OwnSysfsPath
+	}
+	if sysfs == "" {
+		zap.L().Debug("no node /sys to check PCI function overrides against; serving the kernel's files")
+		return nil
+	}
 	dir := syslayer.FunctionOverridesDir(cfg.HostOverlayPath)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -50,8 +60,8 @@ func functionOverrideMounts(cfg Config, dest string, ownSysfs bool) []Mount {
 		for _, name := range files {
 			source := filepath.Join(dir, bdf, name)
 			_, err := os.Stat(source)
-			if err == nil && ownSysfs {
-				_, err = os.Stat(filepath.Join(cfg.OwnSysfsPath, rel, name))
+			if err == nil {
+				_, err = os.Stat(filepath.Join(sysfs, rel, name))
 			}
 			if err != nil {
 				zap.L().Warn("not overriding a PCI function's file", zap.String("function", bdf), zap.String("file", name), zap.Error(err))

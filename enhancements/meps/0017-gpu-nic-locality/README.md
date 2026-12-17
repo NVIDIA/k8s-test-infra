@@ -948,10 +948,14 @@ anything of it.
   `gb300` the host keeps `0000`.
 - The rendered PCI tree links the bound functions and their
   `class/infiniband` entries to the node's own root complex, so a GPU
-  container, whose `/sys/bus/pci` is the tree, finds them beside the GPUs. The
-  renderer never writes or removes anything below such a link, and the merged
-  `/sys` holds no copy of them
-  ([D14](#d14-merging-simulated-entries-into-a-hostpath-sys)).
+  container served the tree finds them beside the GPUs. The tree replaces
+  `/sys/devices` there, so the link points at
+  `/run/nvml-mock/host-sys/devices`, where such a container gets the node's
+  own `/sys/devices`, read-only. The renderer never writes or removes
+  anything below such a link. The merged `/sys` and the PCI discovery view
+  hold no copy of them: they show the node's own entries
+  ([D14](#d14-merging-simulated-entries-into-a-hostpath-sys)), with the
+  slot's NUMA node ([D33](#d33-a-bound-nics-numa-node)).
 
 | Option for slots no binding names | Pros | Cons |
 |---|---|---|
@@ -970,7 +974,7 @@ Mokka's GPUs carry the NUMA nodes their profile declares.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **Show the slot's declared `numaNode` as each bound function's `numa_node` in Mokka's `/sys` view: the agent stages one file per function beside the sysfs layer, and the NRI plugin binds it read-only over that file in the merged `/sys` and the PCI discovery view** | Reaches dranet, Topograph and the GPU DRA driver through the delivery they already use; the slot decides the value, no new setting; the kernel is untouched and the files go on uninstall | Only selected containers see it; it applies when a container is created, so a consumer restarts after a change; a slot on a NUMA node the host lacks shows a node with no CPUs |
+| **Show the slot's declared `numaNode` as each bound function's `numa_node` in Mokka's `/sys` view: the agent stages one file per function beside the sysfs layer, and the NRI plugin binds it read-only over that file in the merged `/sys` and the PCI discovery view** | Reaches dranet, Topograph and the GPU DRA driver through the delivery they already use; the slot decides the value, no new setting; the kernel is untouched; the files stay under the node's hostPath after an uninstall until the next install's staging prunes them, and nothing binds them while the plugin is gone | Only selected containers see it; it applies when a container is created, so a consumer restarts after a change; a slot on a NUMA node the host lacks shows a node with no CPUs |
 | Place the GPUs on the NIC's NUMA node (`-1`) or PCI root | No NIC-side change | A GPU without a NUMA node loses the attribute too; a shared root needs the domain move reversed, and no real tray has a GPU on its NIC's root |
 | Write the kernel's `numa_node` (root can, for an online node or `-1`) | Every reader sees it | Changes and taints the host kernel, outlives an uninstall, and can't name a node the host lacks |
 

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -40,7 +41,7 @@ type functionOverride struct {
 // containers then read the kernel's files, as on a node that binds no NIC.
 func (s *Simulator) stageFunctionOverrides(state *agent.State) {
 	overrides := s.functionOverrides(state)
-	if err := writeFunctionOverrides(syslayer.FunctionOverridesDir(s.host.Root), overrides); err != nil {
+	if err := writeFunctionOverrides(syslayer.FunctionOverridesDir(s.host.Root), overrides, time.Now()); err != nil {
 		zap.L().Warn("the merged /sys shows the kernel's files for host NICs", zap.Error(err))
 		return
 	}
@@ -119,13 +120,15 @@ func fileMode(name string) os.FileMode {
 // in place, so a running container's bind keeps its inode and reads the new
 // content. A node that has none and never had any gets no directory.
 //
-// What goes is removed in two waves. The first drops it from the record (a
-// whole override loses its record), so the NRI plugin binds it into no new
-// container, while a container the plugin is creating right now still finds
-// the file it was given as a bind source: containers selected only for the
-// host /sys view don't wait for staging. The next wave removes the file. A
-// container that bound it keeps the old content until it restarts.
-func writeFunctionOverrides(dir string, overrides map[string]functionOverride) error {
+// What goes is retired first: it leaves the record (a whole override loses
+// its record), so the NRI plugin binds it into no new container, and a
+// retired marker records when. A container the plugin is creating right now
+// still finds the file it was given as a bind source: containers selected
+// only for the host /sys view don't wait for staging, so nothing bounds the
+// time between the plugin's answer and the runtime's mount but this grace. A
+// wave at least retiredOverrideGrace after now removes the file. A container
+// that bound it keeps the old content until it restarts.
+func writeFunctionOverrides(dir string, overrides map[string]functionOverride, now time.Time) error {
 	if len(overrides) == 0 {
 		if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -136,48 +139,134 @@ func writeFunctionOverrides(dir string, overrides map[string]functionOverride) e
 	}
 	var errs []error
 	for bdf, o := range overrides {
-		errs = append(errs, writeFunctionOverride(filepath.Join(dir, bdf), o))
+		errs = append(errs, writeFunctionOverride(filepath.Join(dir, bdf), o, now))
 	}
 	errs = append(errs, fsutil.PruneDir(dir, func(bdf string) bool {
 		if _, keep := overrides[bdf]; keep {
 			return true
 		}
-		err := os.Remove(filepath.Join(dir, bdf, syslayer.OverrideRecordName))
-		if errors.Is(err, os.ErrNotExist) {
-			return false // retired in an earlier wave
-		}
+		keep, err := retire(filepath.Join(dir, bdf), syslayer.OverrideRecordName, retiredMarker, now)
 		errs = append(errs, err)
-		return true
+		return keep
 	}))
 	return errors.Join(errs...)
 }
 
-// writeFunctionOverride writes one function's files, then its record. A file
-// the previous record listed and o no longer has stays for this wave; one
-// neither lists goes.
-func writeFunctionOverride(fdir string, o functionOverride) error {
+// writeFunctionOverride writes one function's files, then its record, which
+// the plugin binds a file by. A file that wasn't written takes the record
+// away and is left out of the new one, so the plugin binds no stale or
+// missing content. A file the previous record listed and o no longer has is
+// retired; one neither lists nor retired goes. An override or a file back
+// before its retirement grace ran out is not retired any more.
+func writeFunctionOverride(fdir string, o functionOverride, now time.Time) error {
 	if err := os.MkdirAll(fdir, 0o755); err != nil {
 		return err
 	}
+	if err := removeIfExists(filepath.Join(fdir, retiredMarker)); err != nil {
+		return err
+	}
+	record := filepath.Join(fdir, syslayer.OverrideRecordName)
 	_, listed, _ := readOverrideRecord(fdir) // none yet on a new override
-	var errs []error
-	// The files first: the plugin binds a file only once the record names
-	// it.
-	for name, content := range o.Files {
-		errs = append(errs, fsutil.WriteInPlace(filepath.Join(fdir, name), content, fileMode(name)))
+	written, errs := writeOverrideFiles(fdir, o.Files)
+	if len(errs) > 0 || len(written) == 0 {
+		errs = append(errs, removeIfExists(record))
 	}
 	for _, name := range syslayer.OverrideFiles {
-		if _, want := o.Files[name]; want || slices.Contains(listed, name) {
-			continue
-		}
-		if err := os.Remove(filepath.Join(fdir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			errs = append(errs, err)
+		if _, want := o.Files[name]; !want {
+			errs = append(errs, retireFile(fdir, name, slices.Contains(listed, name), now))
 		}
 	}
-	record := append([]string{o.Dir}, slices.Sorted(maps.Keys(o.Files))...)
-	errs = append(errs, fsutil.WriteInPlace(filepath.Join(fdir, syslayer.OverrideRecordName),
-		[]byte(strings.Join(record, "\n")+"\n"), 0o644))
+	if len(written) > 0 {
+		errs = append(errs, fsutil.WriteInPlace(record,
+			[]byte(strings.Join(append([]string{o.Dir}, written...), "\n")+"\n"), 0o644))
+	}
 	return errors.Join(errs...)
+}
+
+// writeOverrideFiles writes files into fdir, each no longer retired, and
+// returns the names it wrote, sorted, and what failed.
+func writeOverrideFiles(fdir string, files map[string][]byte) ([]string, []error) {
+	var written []string
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		err := removeIfExists(filepath.Join(fdir, name+retiredSuffix))
+		if err == nil {
+			err = fsutil.WriteInPlace(filepath.Join(fdir, name), files[name], fileMode(name))
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		written = append(written, name)
+	}
+	return written, errs
+}
+
+// removeIfExists removes path; one that isn't there is no error.
+func removeIfExists(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// retiredOverrideGrace is how long a retired override or file keeps its
+// bind source: far longer than the runtime takes to mount what the plugin
+// answered with.
+const retiredOverrideGrace = 60 * time.Second
+
+// retiredMarker, in a retired override's directory, records when it was
+// retired by its modification time; <file>retiredSuffix does the same for
+// one file of an override that stays.
+const (
+	retiredMarker = "retired"
+	retiredSuffix = ".retired"
+)
+
+// retireFile retires the override file name in fdir that the function no
+// longer shows. A file the record listed is retired and kept until its grace
+// is over; one already retired goes then; one neither listed nor retired
+// was never bound and goes now.
+func retireFile(fdir, name string, listed bool, now time.Time) error {
+	file := filepath.Join(fdir, name)
+	if _, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
+		return removeIfExists(file + retiredSuffix)
+	}
+	if _, err := os.Stat(file + retiredSuffix); errors.Is(err, os.ErrNotExist) && !listed {
+		return os.Remove(file)
+	}
+	keep, err := retire(fdir, "", name+retiredSuffix, now)
+	if err != nil || keep {
+		return err
+	}
+	return errors.Join(os.Remove(file), os.Remove(file+retiredSuffix))
+}
+
+// retire retires what marker names in fdir, if it isn't yet, removing its
+// record (none for a file, which leaves the record when the record is
+// rewritten), and reports whether it stays: until retiredOverrideGrace after
+// it was retired.
+func retire(fdir, record, marker string, now time.Time) (bool, error) {
+	marker = filepath.Join(fdir, marker)
+	fi, err := os.Stat(marker)
+	if err == nil {
+		return now.Sub(fi.ModTime()) < retiredOverrideGrace, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return true, err
+	}
+	// Marker first: a record gone without one would be removed whole by
+	// the next wave.
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		return true, err
+	}
+	if err := os.Chtimes(marker, now, now); err != nil {
+		return true, err
+	}
+	if record == "" {
+		return true, nil
+	}
+	return true, removeIfExists(filepath.Join(fdir, record))
 }
 
 // readOverrideRecord reads a function override's record: its directory below

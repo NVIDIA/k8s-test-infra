@@ -58,3 +58,24 @@ func TestHostEntriesSurviveRenderAndClear(t *testing.T) {
 	require.NoDirExists(t, filepath.Join(root, ClassInfiniband))
 	require.FileExists(t, filepath.Join(hostDev, "node_guid"), "and leaves the host's device alone")
 }
+
+// A render that places a simulated function below a root complex the tree
+// still links to the node's own, as on the pass that drops a host link
+// before pcisysfs replaces it, leaves the node's entries there alone.
+func TestRetractLeavesALinkedRootAlone(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	sys := t.TempDir()
+	const fn = "devices/pci0000:00/0000:00:1c.0/0000:01:00.0"
+	hostDev := filepath.Join(sys, fn, "infiniband/mlx5_7")
+	require.NoError(t, os.MkdirAll(hostDev, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(hostDev, "node_guid"), []byte("0000:0000:0000:0007\n"), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "sys/devices"), 0o755))
+	require.NoError(t, os.Symlink(filepath.Join(sys, "devices/pci0000:00"), filepath.Join(root, "sys/devices/pci0000:00")))
+
+	nics := fixtureNICs("0000:0000:0000:0001")
+	plan, err := Plan(nics, map[string]string{"0000:01:00.0": "sys/" + fn})
+	require.NoError(t, err)
+	require.NoError(t, Retract(root, plan, map[string]string{"0000:01:00.0": "sys/" + fn}))
+	require.FileExists(t, filepath.Join(hostDev, "node_guid"))
+}

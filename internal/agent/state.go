@@ -694,6 +694,24 @@ func (s *State) HostNICNUMANodes() map[string]int {
 	return out
 }
 
+// LinksHostFunctions reports whether the rendered PCI tree shows functions
+// of the node's own through links to its root complexes, which a container
+// served the tree reads through the node's /sys/devices mounted at
+// pcisysfs.HostSysMountPath.
+func (s *State) LinksHostFunctions() bool {
+	if s.RDMASource != RDMASourceNICSlots {
+		return false
+	}
+	for _, hn := range s.HostNICs {
+		for _, f := range hn.Functions {
+			if f.Link != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // HostNIC is a host NIC that fills a NIC slot.
 type HostNIC struct {
 	Slot string

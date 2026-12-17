@@ -137,3 +137,23 @@ func TestHostNICValuesBindGB300Slots(t *testing.T) {
 	require.Equal(t, "nic2", slotOfFunction(bindings, "0000:07:00.1"))
 	require.Equal(t, "nic0=0000:05:00 (mlx5_0,mlx5_1) numa_node 0", hostNICComponentWants(host, bindings, slotNUMANodes(nics))[0])
 }
+
+// The fake NICs take root ports and buses the node doesn't use, and the
+// missing device is free too.
+func TestFreeHostNICs(t *testing.T) {
+	t.Parallel()
+	nics, missing, err := freeHostNICs(fakeHostNICs(), nil)
+	require.NoError(t, err)
+	require.Equal(t, fakeHostNICs(), nics, "a node with nothing in the way gets the default addresses")
+	require.Equal(t, "0000:09:00", missing)
+
+	used := []string{"0000:00:00.0", "0000:00:1c.0", "0000:00:1c.2", "0000:06:00.0", "0000:07:00.1"}
+	nics, missing, err = freeHostNICs(fakeHostNICs(), used)
+	require.NoError(t, err)
+	got := make([]string, 0, len(nics))
+	for _, n := range nics {
+		got = append(got, n.Address+"@"+n.RootPort)
+	}
+	require.Equal(t, []string{"0000:05:00@0000:00:1c.1", "0000:08:00@0000:00:1c.3", "0000:09:00@0000:00:1c.4", "0000:0a:00@0000:00:1c.5"}, got)
+	require.Equal(t, "0000:0b:00", missing)
+}
