@@ -110,10 +110,17 @@ func writeNUMAOverrides(dir string, overrides map[string]numaOverride) error {
 			continue
 		}
 		// numa_node first: the plugin binds an override only once its
-		// directory record is there.
-		errs = append(errs,
-			fsutil.WriteInPlace(filepath.Join(fdir, syslayer.NUMANodeName), []byte(strconv.Itoa(o.Node)+"\n"), 0o644),
-			fsutil.WriteInPlace(filepath.Join(fdir, syslayer.NUMAOverrideDirName), []byte(o.Dir+"\n"), 0o644))
+		// directory record is there. A value that wasn't written takes the
+		// record away, so the plugin binds no stale or missing value.
+		record := filepath.Join(fdir, syslayer.NUMAOverrideDirName)
+		if err := fsutil.WriteInPlace(filepath.Join(fdir, syslayer.NUMANodeName), []byte(strconv.Itoa(o.Node)+"\n"), 0o644); err != nil {
+			errs = append(errs, err)
+			if err := os.Remove(record); err != nil && !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		errs = append(errs, fsutil.WriteInPlace(record, []byte(o.Dir+"\n"), 0o644))
 	}
 	errs = append(errs, fsutil.PruneDir(dir, func(bdf string) bool {
 		if _, keep := overrides[bdf]; keep {

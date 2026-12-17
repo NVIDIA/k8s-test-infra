@@ -81,3 +81,19 @@ func TestNUMAOverridesAreWrittenInPlaceAndPruned(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, entries)
 }
+
+// A value that can't be written takes the function's directory record with
+// it, so the plugin binds neither a stale value nor a missing one.
+func TestANUMAOverrideWithoutItsValueHasNoRecord(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "sys-numa")
+	o := numaOverride{Node: 1, Dir: "devices/pci0000:00/0000:00:1c.0/0000:05:00.0"}
+	require.NoError(t, writeNUMAOverrides(dir, map[string]numaOverride{"0000:05:00.0": o}))
+	require.FileExists(t, filepath.Join(dir, "0000:05:00.0", "dir"))
+
+	value := filepath.Join(dir, "0000:05:00.0", "numa_node")
+	require.NoError(t, os.Remove(value))
+	require.NoError(t, os.Mkdir(value, 0o755)) // the rewrite fails
+	require.Error(t, writeNUMAOverrides(dir, map[string]numaOverride{"0000:05:00.0": o}))
+	require.NoFileExists(t, filepath.Join(dir, "0000:05:00.0", "dir"))
+}

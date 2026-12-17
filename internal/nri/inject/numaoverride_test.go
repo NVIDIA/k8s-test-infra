@@ -48,7 +48,8 @@ func writeNUMANode(t *testing.T, sysfs, dir string) {
 
 // Each staged function gets a read-only bind at the directory the agent
 // recorded. A record that leaves /sys/devices, or misses a file (as one the
-// agent retired keeps its numa_node but not its directory), gets none, and
+// agent retired keeps its numa_node but not its directory, and one whose
+// value failed to write has neither), gets none, and
 // so does a function the /sys the container reads lacks: the node's, for a
 // merged /sys, such as a NIC removed since the agent staged (0000:0b:00.0),
 // or the plugin's own, on the PCI discovery view.
@@ -63,8 +64,11 @@ func TestNUMAOverrideMounts(t *testing.T) {
 	retired := stageNUMA(t, cfg, "0000:0a:00.0", "1", "devices/pci0000:00/0000:00:1c.3/0000:0a:00.0")
 	require.NoError(t, os.Remove(filepath.Join(filepath.Dir(retired), syslayer.NUMAOverrideDirName)))
 	stageNUMA(t, cfg, "0000:0b:00.0", "1", "devices/pci0000:00/0000:00:1c.4/0000:0b:00.0")
+	// A record whose value the agent didn't write.
+	noValue := stageNUMA(t, cfg, "0000:0c:00.0", "1", "devices/pci0000:00/0000:00:1c.5/0000:0c:00.0")
+	require.NoError(t, os.Remove(noValue))
 	ownNUMANode(t, cfg, hostFunctionDir)
-	for _, dir := range []string{hostFunctionDir, "devices/pci0000:00/0000:00:1c.1/0000:06:00.0", "devices/pci0000:00/0000:00:1c.3/0000:0a:00.0"} {
+	for _, dir := range []string{hostFunctionDir, "devices/pci0000:00/0000:00:1c.1/0000:06:00.0", "devices/pci0000:00/0000:00:1c.3/0000:0a:00.0", "devices/pci0000:00/0000:00:1c.5/0000:0c:00.0"} {
 		nodeNUMANode(t, cfg, dir)
 	}
 
