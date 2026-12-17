@@ -310,8 +310,15 @@ other slot takes the device, and the device is a Mellanox network controller
   and RDMA devices stay as the host has them;
 - keeps the rest of the slot, such as `gb300`'s Data Direct functions in the
   GPUs' domains, and gives them the host NIC's VPD `V3`, so a consumer pairing
-  NICs with GPUs by `V3` pairs the host NIC with the slot's GPU. A host NIC
-  without a `V3` still fills its slot, but pairs with no GPU;
+  NICs with GPUs by `V3` pairs the host NIC with the slot's GPU;
+- when the host NIC has no `V3`, or shares it with another bound NIC (as
+  emulated ConnectX NICs whose VPD is one fixed image do), pairs the slot by
+  the `V3` a simulated NIC in the slot has instead: the Data Direct functions
+  keep it, and each host function's `vpd` shows it in the merged `/sys` and
+  the PCI discovery view. That `vpd` is the host's own bytes with only the
+  `V3` value replaced and the checksum recomputed; the host's file is
+  unchanged. A host NIC with a unique `V3` keeps it. One with no `vpd` file
+  at all still fills its slot, but pairs with no GPU;
 - links the host NIC's functions and RDMA devices into the rendered tree
   through the node's own root complex. The tree replaces `/sys/devices` in a
   GPU container, so that link points at `/run/nvml-mock/host-sys/devices`,
@@ -322,13 +329,20 @@ other slot takes the device, and the device is a Mellanox network controller
   removed.
 - shows the slot's NUMA node, the `numaNode` the profile declares for the
   slot's network device, as each host function's `numa_node` in the merged
-  `/sys` and the PCI discovery view. The agent stages the value under
-  `sys-numa/<bdf>/numa_node` beside the sysfs layer, with the function's
-  directory as the node's `/sys` shows it. The NRI plugin binds the value
-  read-only over that one file when the container is created, so a container
-  that started earlier keeps the kernel's value until it restarts. For a PCI
-  discovery container, which reads a `/sys` of its own, the plugin's own
-  `/sys` must show the function too.
+  `/sys` and the PCI discovery view.
+
+  Both per-function files, `numa_node` and `vpd`, reach containers the same
+  way. The agent stages them under `sys-overrides/<bdf>/` beside the sysfs
+  layer, with a `bind` record that holds the function's directory as the
+  node's `/sys` shows it and the files to bind. The NRI plugin binds each
+  file read-only over the function's own when the container is created, so a
+  container that started earlier keeps the kernel's file until it restarts.
+  The plugin binds a file only while the node's `/sys` still has it; for a
+  PCI discovery container, which reads a `/sys` of its own, the plugin's own
+  `/sys` must show it. The agent writes each file before the record names
+  it, and a file it stops showing leaves the record at once but stays on
+  disk for 60 s, so a container the plugin is creating still finds its bind
+  source.
   A VM with one NUMA node reports `-1`, which DRA drivers such as dranet
   publish as no NUMA node at all; with the slot's node, a claim that aligns a
   GPU and a NIC with `matchAttribute: resource.kubernetes.io/numaNode` can
@@ -339,13 +353,14 @@ other slot takes the device, and the device is a Mellanox network controller
 Slots no binding names render nothing on a node that binds any, and declared
 domains only the bound devices used no longer move. A binding the node can't
 honor leaves its slot empty and the others bound. The `host-nics` component
-of `/readyz` lists each bound slot with its RDMA devices and NUMA node, and each failure, and
-never fails the probe:
+of `/readyz` lists each bound slot with its RDMA devices and NUMA node, the
+slots that pair by Mokka's `V3` (`Mokka V3 on nic0, nic1 (host V3 shared)`),
+and each failure, and never fails the probe:
 
 | Event | Type | When |
 |---|---|---|
 | `HostNICBound` | Normal | The host NICs that fill slots change |
-| `HostNICBindingInvalid` | Warning | A binding can't be honored, once per slot and reason: no such slot or device, the device is taken or isn't a Mellanox network controller, it has no VPD `V3`, or the bindings don't parse |
+| `HostNICBindingInvalid` | Warning | A binding can't be honored, once per slot and reason: no such slot or device, the device is taken or isn't a Mellanox network controller, it has no `vpd` file to carry a `V3`, or the bindings don't parse |
 
 With NUMA simulation enabled, the NUMA topology enricher reads the node's real
 CPUs and RAM and resolves one layout in `State.NodeShape.NUMA`. The NUMA

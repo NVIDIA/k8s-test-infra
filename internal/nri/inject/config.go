@@ -93,8 +93,8 @@ type Config struct {
 	// hostPath volume of only its devices: its own /sys shows its pod's
 	// network namespace. The plugin checks there that a simulated port's
 	// interface exists before it mounts over the kernel's entry for it, and
-	// that a host NIC's numa_node does before it binds a NUMA override over
-	// it. Empty serves neither.
+	// that a host NIC function's numa_node or vpd does before it binds an
+	// override over it. Empty serves neither.
 	NodeSysfsPath string
 	// BootIDPath is the node's boot ID, which the kernel does not namespace.
 	// The plugin serves the merged /sys only from a layer the node agent

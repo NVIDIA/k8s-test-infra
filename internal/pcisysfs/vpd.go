@@ -82,22 +82,14 @@ func EncodeVPD(keywords map[string]string) ([]byte, error) {
 // Values lose the trailing NULs and spaces firmware pads them with. Data past
 // the end tag is ignored, as the kernel's file may run to the VPD size.
 func DecodeVPD(b []byte) (map[string]string, error) {
+	resources, err := vpdResources(b)
+	if err != nil {
+		return nil, err
+	}
 	out := map[string]string{}
-	for i := 0; i < len(b); {
-		tag := b[i]
-		if tag == vpdEnd {
-			return out, nil
-		}
-		if tag&0x80 == 0 || i+3 > len(b) {
-			return nil, fmt.Errorf("vpd: unexpected tag 0x%02x at byte %d", tag, i)
-		}
-		n := int(b[i+1]) | int(b[i+2])<<8
-		body := b[i+3:]
-		if n > len(body) {
-			return nil, fmt.Errorf("vpd: the resource at byte %d runs past the end", i)
-		}
-		body = body[:n]
-		switch tag {
+	for _, r := range resources {
+		body := b[r.body:r.end]
+		switch r.tag {
 		case vpdIDString:
 			out[VPDNameKeyword] = string(body)
 		case vpdReadOnly, vpdReadWrite:
@@ -105,9 +97,8 @@ func DecodeVPD(b []byte) (map[string]string, error) {
 				return nil, err
 			}
 		}
-		i += 3 + n
 	}
-	return nil, errors.New("vpd: no end tag")
+	return out, nil
 }
 
 // decodeKeywords adds the keywords of one read-only or read-write resource
@@ -137,4 +128,152 @@ func compareKeywords(a, b string) int {
 		return 1
 	}
 	return cmp.Compare(a, b)
+}
+
+// SetVPDKeyword returns a copy of b, a vpd file, in which keyword key holds
+// value: in the resource that already has it, or else added to the read-only
+// resource, before RV. The RV checksum is recomputed, so the image stays
+// valid; every other byte, data past the end tag included, is kept. A host's
+// vpd file is rewritten this way so it shows a value of Mokka's and keeps
+// everything else the firmware put there.
+func SetVPDKeyword(b []byte, key, value string) ([]byte, error) {
+	if len(key) != 2 || key == "RV" || key == "RW" {
+		return nil, fmt.Errorf("vpd: %q is not a keyword to set", key)
+	}
+	if len(value) > 0xff {
+		return nil, fmt.Errorf("vpd: %s is longer than 255 bytes", key)
+	}
+	resources, err := vpdResources(b)
+	if err != nil {
+		return nil, err
+	}
+	field := append([]byte{key[0], key[1], byte(len(value))}, value...)
+	target, from, to := keywordSpan(b, resources, key)
+	if target < 0 {
+		return nil, fmt.Errorf("vpd: no read-only resource to add %s to", key)
+	}
+	r := resources[target]
+	body := slices.Concat(b[r.body:r.body+from], field, b[r.body+to:r.end])
+	if len(body) > 0xffff {
+		return nil, fmt.Errorf("vpd: the resource with %s is too long", key)
+	}
+	out := slices.Concat(b[:r.start], []byte{r.tag, byte(len(body)), byte(len(body) >> 8)}, body, b[r.end:])
+	return out, fixVPDChecksum(out)
+}
+
+// keywordSpan is where key goes in b: the resource, and the body bytes its
+// field replaces. That is the field of the last resource that has key, or
+// else an empty span in the read-only resource (newKeywordSpan). The
+// resource is -1 when b has neither.
+func keywordSpan(b []byte, resources []vpdResource, key string) (target, from, to int) {
+	target = -1
+	for i, r := range resources {
+		if r.tag != vpdReadOnly && r.tag != vpdReadWrite {
+			continue
+		}
+		for _, kw := range vpdFields(b[r.body:r.end]) {
+			if kw.key == key {
+				target, from, to = i, kw.start, kw.end
+			}
+		}
+	}
+	if target >= 0 {
+		return target, from, to
+	}
+	return newKeywordSpan(b, resources)
+}
+
+// newKeywordSpan is where a new keyword goes in b: in the read-only
+// resource, before its RV, or at its end without one. The resource is -1
+// when b has none.
+func newKeywordSpan(b []byte, resources []vpdResource) (target, from, to int) {
+	i := slices.IndexFunc(resources, func(r vpdResource) bool { return r.tag == vpdReadOnly })
+	if i < 0 {
+		return -1, 0, 0
+	}
+	r := resources[i]
+	at := r.end - r.body
+	for _, kw := range vpdFields(b[r.body:r.end]) {
+		if kw.key == "RV" {
+			at = kw.start
+		}
+	}
+	return i, at, at
+}
+
+// fixVPDChecksum sets the checksum, the first byte of the read-only
+// resource's RV, so every byte from the start through it sums to 0. An image
+// without RV has no checksum to keep.
+func fixVPDChecksum(b []byte) error {
+	resources, err := vpdResources(b)
+	if err != nil {
+		return err
+	}
+	for _, r := range resources {
+		if r.tag != vpdReadOnly {
+			continue
+		}
+		for _, kw := range vpdFields(b[r.body:r.end]) {
+			if kw.key != "RV" || kw.end-kw.start < 4 {
+				continue
+			}
+			checksum := r.body + kw.start + 3
+			var sum byte
+			for _, c := range b[:checksum] {
+				sum += c
+			}
+			b[checksum] = -sum
+			return nil
+		}
+	}
+	return nil
+}
+
+// vpdResource is one large resource of a vpd file: its tag, where its header
+// starts, where its body starts and where it ends.
+type vpdResource struct {
+	tag              byte
+	start, body, end int
+}
+
+// vpdResources lists b's resources up to the end tag.
+func vpdResources(b []byte) ([]vpdResource, error) {
+	var out []vpdResource
+	for i := 0; i < len(b); {
+		tag := b[i]
+		if tag == vpdEnd {
+			return out, nil
+		}
+		if tag&0x80 == 0 || i+3 > len(b) {
+			return nil, fmt.Errorf("vpd: unexpected tag 0x%02x at byte %d", tag, i)
+		}
+		n := int(b[i+1]) | int(b[i+2])<<8
+		if i+3+n > len(b) {
+			return nil, fmt.Errorf("vpd: the resource at byte %d runs past the end", i)
+		}
+		out = append(out, vpdResource{tag: tag, start: i, body: i + 3, end: i + 3 + n})
+		i += 3 + n
+	}
+	return nil, errors.New("vpd: no end tag")
+}
+
+// vpdField is one keyword of a resource body, by its offsets in the body.
+type vpdField struct {
+	key        string
+	start, end int
+}
+
+// vpdFields lists the keywords of a read-only or read-write resource body,
+// up to the first one that runs past it.
+func vpdFields(body []byte) []vpdField {
+	var out []vpdField
+	for k := 0; k+3 <= len(body); {
+		end := k + 3 + int(body[k+2])
+		if end > len(body) {
+			break
+		}
+		out = append(out, vpdField{key: string(body[k : k+2]), start: k, end: end})
+		k = end
+	}
+	return out
 }

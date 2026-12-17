@@ -110,9 +110,9 @@ func TestNRIAloneDoesNotPreparePCIDiscovery(t *testing.T) {
 	require.NoFileExists(t, syslayer.PCIReadyPath(f.host.Root))
 }
 
-// A staging wave writes the NUMA overrides of the host NICs that fill NIC
-// slots, before the staging gate opens.
-func TestFinishStageWritesTheNUMAOverrides(t *testing.T) {
+// A staging wave writes the function overrides of the host NICs that fill
+// NIC slots, before the staging gate opens.
+func TestFinishStageWritesTheFunctionOverrides(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	const dir = "devices/pci0000:00/0000:00:1c.0/0000:05:00.0"
@@ -124,7 +124,7 @@ func TestFinishStageWritesTheNUMAOverrides(t *testing.T) {
 	}}}
 
 	f.simulator(true).FinishStage(state)
-	b, err := os.ReadFile(filepath.Join(syslayer.NUMAOverridesDir(f.host.Root), "0000:05:00.0", syslayer.NUMANodeName))
+	b, err := os.ReadFile(filepath.Join(syslayer.FunctionOverridesDir(f.host.Root), "0000:05:00.0", syslayer.NUMANodeName))
 	require.NoError(t, err)
 	require.Equal(t, "1\n", string(b))
 }

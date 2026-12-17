@@ -239,7 +239,7 @@ func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
 	plan := planSysMerge(cfg)
 	for _, dest := range dests {
 		adjustment.Mounts = append(adjustment.Mounts, plan.deviceMounts(dest)...)
-		adjustment.Mounts = append(adjustment.Mounts, numaOverrideMounts(cfg, dest, false)...)
+		adjustment.Mounts = append(adjustment.Mounts, functionOverrideMounts(cfg, dest, false)...)
 		stampPorts(cfg, plan.ports, adjustment)
 		adjustment.Mounts = append(adjustment.Mounts, plan.classMounts(dest)...)
 	}

@@ -235,6 +235,7 @@ node_exporter metrics are unchanged, and their GPUs keep their PCI addresses
 | D31 | How a node's own NICs fill NIC slots | An explicit list, `nics.hostNICs`: slot to PCI device; Mokka checks each binding and fails open per slot |
 | D32 | What a bound slot renders | Host-owned surfaces: the host NIC stays as the host shows it; the slot keeps only its GPU side, whose Data Direct functions take the host NIC's `V3`; unlisted slots render nothing on a node that binds any |
 | D33 | A bound NIC's NUMA node | The slot's declared `numaNode`, as `numa_node` in Mokka's `/sys` view only; `pcieRoot` stays the host's |
+| D34 | A bound NIC whose `V3` is missing or shared | The slot's simulated `V3`, in its Data Direct functions and, as the host's VPD with only `V3` replaced, in the NIC's `vpd` in Mokka's `/sys` view; unique host `V3`s stay |
 
 ### Rendering the NIC tree
 
@@ -926,8 +927,9 @@ checks each binding: the slot exists, no other slot takes the device, and the
 device is a Mellanox network controller (vendor `15b3`, class `02xx`). A
 binding that fails leaves its slot empty and the others bound, and is reported
 on the `host-nics` `/readyz` component, which never fails the probe, and as a
-`HostNICBindingInvalid` Warning Event per slot and reason. A host NIC without
-a VPD `V3` fills its slot but pairs with no GPU, and that is reported too.
+`HostNICBindingInvalid` Warning Event per slot and reason. A host NIC whose
+VPD `V3` is missing or shared pairs by its slot's
+([D34](#d34-a-bound-nic-whose-v3-is-missing-or-shared)).
 Detection stays with #1450, on top of this code.
 
 #### D32. What a bound slot renders
@@ -981,6 +983,32 @@ with a NIC's network function, so a claim on it stays pending, as on the
 hardware. A function the plugin can't find, or without a `numa_node` file (a
 kernel without `CONFIG_NUMA`), keeps the kernel's value, with a log line.
 
+#### D34. A bound NIC whose `V3` is missing or shared
+
+Consumers pair a NIC with its GPU by matching the NIC's VPD `V3` with a Data
+Direct function's ([D32](#d32-what-a-bound-slot-renders)). Some hosts give
+every NIC the same `V3`, for example emulated ConnectX NICs whose VPD is one
+fixed image, and offer no way to set it per NIC. Every Data Direct function
+then matches every bound NIC, and a consumer can't tell the pairs apart.
+
+| Option | Pros | Cons |
+|---|---|---|
+| **The slot's simulated `V3` (the slot-path value a simulated NIC there has), in the Data Direct functions and in the NIC's `vpd` in Mokka's `/sys` view, for each bound NIC whose `V3` is missing or shared with another bound NIC** | No input; deterministic per node and slot; NICs with unique `V3`s untouched; the host's file is untouched; reuses D33's per-function files | Only selected containers see it, from their next start; the NIC shows a `V3` its firmware doesn't hold |
+| An explicit `v3:` per binding in `nics.hostNICs` | The user picks the value | A chart value to keep compatible for a case Mokka can detect; the user must invent unique values and Mokka must still check them; still needs the `vpd` overlay to reach consumers |
+| Keep the host's `V3` and report the ambiguity | No change | Pairing by `V3` stays broken on these hosts |
+| Pair Data Direct functions by binding order only | No `vpd` change | Consumers pair by `V3`, not by Mokka's order |
+
+The overlay `vpd` is the host's own bytes with only the `V3` value replaced
+(or added before `RV` when the host has none), the resource lengths fixed and
+the `RV` checksum recomputed, so the part number, serial number and other
+keywords stay the host's. The node agent stages it per function beside
+`numa_node` (D33), and the NRI plugin binds it the same way: the two files
+are one mechanism with a record per function that lists the files to bind.
+It fails open: a NIC without a `vpd` file keeps no `V3` and pairs with no
+GPU, and a slot that declares no `V3` keeps the host's, both reported.
+`/readyz` `host-nics` and the `HostNICBound` Event name the slots that pair
+by Mokka's `V3`.
+
 ### Test plan
 
 - Unit tests per renderer package against rendered trees, including the
@@ -1015,8 +1043,10 @@ kernel without `CONFIG_NUMA`), keeps the kernel's value, with a log line.
   merged `/sys` each host port pairs with its slot's GPU by `V3`, the RDMA
   classes are the node's own, and each function shows its slot's NUMA node;
   dranet publishes it and a GPU + NIC claim on `numaNode` allocates; a binding
-  to a missing device is reported and the others stay bound
-  ([D31](#d31-how-a-nodes-own-nics-fill-nic-slots)–[D33](#d33-a-bound-nics-numa-node)).
+  to a missing device is reported and the others stay bound; with four NICs
+  that share one `V3`, each GPU pairs with exactly one NIC through its slot's
+  `V3`, and the node's own `vpd` files keep the shared one
+  ([D31](#d31-how-a-nodes-own-nics-fill-nic-slots)–[D34](#d34-a-bound-nic-whose-v3-is-missing-or-shared)).
 - Off `main` ([D25](#d25-topograph-on-main)): the Topograph e2e checks every
   health component, then runs unmodified Topograph on Kind and checks pairs,
   NIC addresses and switch names against the fixed tables, a port flap, and

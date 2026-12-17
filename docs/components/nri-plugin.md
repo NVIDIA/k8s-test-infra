@@ -479,8 +479,8 @@ it, so a link that took the port's name while the agent was down keeps its own
 kernel entry. That is why the chart mounts the node's `/sys/devices`
 read-only into the plugin's container on nodes that serve the merged `/sys`:
 the `NodeNetworkSurfaces` gate is on and the profile, or `nics.slots`,
-declares NIC slots. The plugin also checks there that a host NIC's
-`numa_node` is still on the node before it binds the slot's NUMA node over it.
+declares NIC slots. The plugin also checks there that a host NIC function's
+`numa_node` or `vpd` is still on the node before it binds the slot's over it.
 A GPU-only node gets neither that mount nor `--node-sysfs-path`.
 
 dranet ties an interface to its PCI device through the target of
