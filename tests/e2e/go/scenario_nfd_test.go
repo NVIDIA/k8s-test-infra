@@ -24,8 +24,10 @@ import (
 const (
 	nfdNamespace = "node-feature-discovery"
 	nfdRelease   = "nfd"
-	nfdChart     = "nfd/node-feature-discovery"
-	nfdRepoURL   = "https://kubernetes-sigs.github.io/node-feature-discovery/charts"
+	// The OCI chart on registry.k8s.io, not the github.io Helm repo: that
+	// repo's index points at GitHub release downloads, which failed every NFD
+	// e2e run during a GitHub outage.
+	nfdChart = "oci://registry.k8s.io/nfd/charts/node-feature-discovery"
 	// Keep NFD pinned so upstream changes are tested deliberately.
 	nfdVersion = "0.19.0"
 
@@ -134,7 +136,6 @@ var _ = Describe("nvml-mock NFD label provenance", Label("nfd"), Ordered, Contin
 // components required by a scenario.
 func installNFD(ctx context.Context, h *harness.Harness, valuesFiles ...string) {
 	GinkgoHelper()
-	Expect(h.Helm.RepoAdd(ctx, "nfd", nfdRepoURL)).To(Succeed(), "add NFD Helm repo")
 	Expect(h.Helm.UpgradeInstall(ctx, helm.Release{
 		ValuesFiles:     valuesFiles,
 		Name:            nfdRelease,

@@ -23,7 +23,7 @@ explains why.
 | NVIDIA Device Plugin (GPU Operator operand) | v0.20.2 | from the `gpu-operator` v26.7.3 chart | Pinned by the chart; runs in CI |
 | DRA Driver (GPU) | 0.5.0 | `nvidia/dra-driver-nvidia-gpu` (Helm) | **Pinned** + runs in CI (`e2e-dra`, `e2e-compute-domain`, `e2e-gpu-nic`) |
 | dranet | v1.5.0 | `oci://registry.k8s.io/networking/charts/dranet` (Helm), `registry.k8s.io/networking/dranet:v1.5.0`; chart unchanged, values in `tests/e2e/go/assets/dranet-values.yaml` | **Pinned** + runs in CI (`e2e-gpu-nic`, gb300 and vrnvl72) |
-| Node Feature Discovery | v0.19.0 | `nfd/node-feature-discovery` (Helm) | **Pinned** + runs in CI |
+| Node Feature Discovery | v0.19.0 | `oci://registry.k8s.io/nfd/charts/node-feature-discovery` (Helm) | **Pinned** + runs in CI |
 | GPU Operator | v26.7.3 | `nvidia/gpu-operator` (Helm) | **Pinned** + runs in CI |
 | NVIDIA Network Operator | 26.10.0 | `nvidia/network-operator` (Helm), chart defaults | **Pinned** + runs in CI (`e2e-network-operator`, gb300 and vrnvl72) |
 | Node Feature Discovery (Network Operator's) | `network-operator-v26.10.0` | `nvcr.io/nvidia/mellanox/node-feature-discovery`, from the `network-operator` 26.10.0 chart | Pinned by the chart; runs in CI |
