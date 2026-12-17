@@ -12,9 +12,11 @@ package engine
 // of that sequence and nothing else: there are no keys and no encryption.
 //
 // Every GPU of the domain gets an ALID, its index in the domain's remap table.
-// Nodes in a clique all carry the same number of GPUs, so a GPU's ALID is its
-// node's position in the clique times that count, plus its index on the node,
-// which lets every node agree on every ALID without talking to the others.
+// A node knows where the topology places it in its clique but not how many GPUs
+// the other nodes carry, so every node gets a block of MaxDevices ALIDs: a GPU's
+// ALID is its node's position times MaxDevices plus its index on the node. Every
+// node agrees on every ALID without talking to the others, whatever their GPU
+// counts, at the cost of unused entries on nodes with fewer GPUs.
 
 import (
 	"encoding/binary"
@@ -92,23 +94,24 @@ func (d *ConfigurableDevice) nvleGate(op string) nvml.Return {
 	return nvml.SUCCESS
 }
 
-// nvlinkDomainSize is the number of GPUs in the node's NVLink domain, which is
-// the number of entries in the remap table.
+// nvlinkDomainSize is the number of ALIDs the node's NVLink domain spans, one
+// block of MaxDevices per node, which is the number of entries in the remap
+// table.
 func (d *ConfigurableDevice) nvlinkDomainSize() int {
 	nodes := max(d.fabric.domain.Nodes, 1)
-	return min(nodes*d.fabric.NumDevices(), NvlinkMaxRemapTableEntries)
+	return min(nodes*MaxDevices, NvlinkMaxRemapTableEntries)
 }
 
 // nvlinkAlidOf is the ALID of GPU index on this node.
 func (d *ConfigurableDevice) nvlinkAlidOf(index int) uint32 {
-	return uint32(d.fabric.domain.Position*d.fabric.NumDevices() + index)
+	return uint32(d.fabric.domain.Position*MaxDevices + index)
 }
 
-// alidOnNode maps an ALID back to the index of the GPU on this node that
-// carries it, if one does.
+// alidOnNode maps an ALID in this node's block back to a GPU index on the
+// node. The index may have no GPU, when the node carries fewer than MaxDevices.
 func (d *ConfigurableDevice) alidOnNode(alid uint32) (int, bool) {
 	first := d.nvlinkAlidOf(0)
-	if alid < first || alid >= first+uint32(d.fabric.NumDevices()) {
+	if alid < first || alid >= first+MaxDevices {
 		return 0, false
 	}
 	return int(alid - first), true

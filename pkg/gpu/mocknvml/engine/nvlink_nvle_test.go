@@ -133,9 +133,9 @@ func TestNvle_RemapTableCoversTheDomain(t *testing.T) {
 	table, ret := local[1].GetMockNvlinkRemapTableInfo()
 	require.Equal(t, nvml.SUCCESS, ret)
 	require.Equal(t, uint32(1), table.Alid, "ALID of GPU 1 on a lone node")
-	require.Equal(t, uint32(2), table.Size, "one entry per GPU on the node")
-	require.Len(t, table.Fla, 2)
-	require.Len(t, table.Gpa, 2)
+	require.Equal(t, uint32(MaxDevices), table.Size, "one block of ALIDs for the node")
+	require.Len(t, table.Fla, MaxDevices)
+	require.Len(t, table.Gpa, MaxDevices)
 	require.NotEqual(t, table.Fla[0], table.Fla[1], "entries are distinct")
 }
 
@@ -145,8 +145,27 @@ func TestNvle_RemapTableSpansTheClique(t *testing.T) {
 	devs := nvleDevices(t, nvleProfile(), NVLinkDomainPlacement{Nodes: 4, Position: 2})
 	table, ret := devs[1].GetMockNvlinkRemapTableInfo()
 	require.Equal(t, nvml.SUCCESS, ret)
-	require.Equal(t, uint32(2*2+1), table.Alid, "node 2 of the clique, GPU 1")
-	require.Equal(t, uint32(4*2), table.Size, "every GPU of the clique")
+	require.Equal(t, uint32(2*MaxDevices+1), table.Alid, "node 2 of the clique, GPU 1")
+	require.Equal(t, uint32(4*MaxDevices), table.Size, "one block of ALIDs per node of the clique")
+}
+
+// Nodes of one clique can carry different GPU counts; their ALIDs must still
+// not collide, because each node only knows its own count.
+func TestNvle_AlidsDoNotOverlapAcrossGPUCounts(t *testing.T) {
+	persistSetterWrites(t)
+
+	eight := nvleProfile()
+	eight.System.NumDevices = 8
+	wide := nvleDevices(t, eight, NVLinkDomainPlacement{Nodes: 2, Position: 0})
+	last, ret := wide[7].GetMockNvlinkRemapTableInfo()
+	require.Equal(t, nvml.SUCCESS, ret)
+
+	narrow := nvleDevices(t, nvleProfile(), NVLinkDomainPlacement{Nodes: 2, Position: 1})
+	first, ret := narrow[0].GetMockNvlinkRemapTableInfo()
+	require.Equal(t, nvml.SUCCESS, ret)
+
+	require.Less(t, last.Alid, first.Alid, "the second node's ALIDs follow the first node's")
+	require.Equal(t, last.Size, first.Size, "both nodes report the same table")
 }
 
 func TestNvle_LockRemapTablePersists(t *testing.T) {
@@ -172,20 +191,27 @@ func TestNvle_EncryptionKeySetup(t *testing.T) {
 	local, _ := devs[0].GetMockNvlinkNvlePrivateInfo()
 	peer, _ := devs[1].GetMockNvlinkNvlePrivateInfo()
 
-	// GPU 0 of the second node: ALID 2, a blob this node cannot derive but
-	// whose ALID prefix it can check.
+	// GPU 0 of the second node: the first ALID of its block, a blob this node
+	// cannot derive but whose ALID prefix it can check.
+	const offNodeAlid = MaxDevices
 	offNode := make([]byte, len(local))
-	binary.BigEndian.PutUint32(offNode, 2)
+	binary.BigEndian.PutUint32(offNode, offNodeAlid)
+	// An ALID of this node's block that no GPU carries.
+	missing := make([]byte, len(local))
+	binary.BigEndian.PutUint32(missing, 2)
 
 	valid := NvlinkNvleKeySetup{LocalAlid: 0, RemoteAlid: 1, LocalPrivate: local, RemotePrivate: peer}
 	invalid := map[string]func(s *NvlinkNvleKeySetup){
 		"local ALID of another GPU":  func(s *NvlinkNvleKeySetup) { s.LocalAlid = 1 },
 		"local blob of another GPU":  func(s *NvlinkNvleKeySetup) { s.LocalPrivate = peer },
 		"remote is the local GPU":    func(s *NvlinkNvleKeySetup) { s.RemoteAlid, s.RemotePrivate = 0, local },
-		"remote outside the domain":  func(s *NvlinkNvleKeySetup) { s.RemoteAlid = 4 },
+		"remote outside the domain":  func(s *NvlinkNvleKeySetup) { s.RemoteAlid = 2 * MaxDevices },
 		"remote blob of another GPU": func(s *NvlinkNvleKeySetup) { s.RemotePrivate = local },
 		"off-node blob of another ALID": func(s *NvlinkNvleKeySetup) {
-			s.RemoteAlid, s.RemotePrivate = 3, offNode
+			s.RemoteAlid, s.RemotePrivate = offNodeAlid+1, offNode
+		},
+		"on-node ALID without a GPU": func(s *NvlinkNvleKeySetup) {
+			s.RemoteAlid, s.RemotePrivate = 2, missing
 		},
 		"empty remote blob": func(s *NvlinkNvleKeySetup) { s.RemotePrivate = nil },
 	}
@@ -198,11 +224,11 @@ func TestNvle_EncryptionKeySetup(t *testing.T) {
 
 	require.Equal(t, nvml.SUCCESS, devs[0].SetupMockNvlinkNvleEncryptionKey(valid), "on-node peer")
 	offNodeSetup := valid
-	offNodeSetup.RemoteAlid, offNodeSetup.RemotePrivate = 2, offNode
+	offNodeSetup.RemoteAlid, offNodeSetup.RemotePrivate = offNodeAlid, offNode
 	require.Equal(t, nvml.SUCCESS, devs[0].SetupMockNvlinkNvleEncryptionKey(offNodeSetup), "off-node peer")
 	require.Equal(t, nvml.SUCCESS, devs[0].SetupMockNvlinkNvleEncryptionKey(valid), "repeat setup")
 
-	require.Equal(t, []uint32{1, 2}, devs[0].cfg().NVLinkNvleKeyPeers, "recorded once per peer")
+	require.Equal(t, []uint32{1, offNodeAlid}, devs[0].cfg().NVLinkNvleKeyPeers, "recorded once per peer")
 	require.Empty(t, devs[1].cfg().NVLinkNvleKeyPeers, "per GPU")
 }
 
