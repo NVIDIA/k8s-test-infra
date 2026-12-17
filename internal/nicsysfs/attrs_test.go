@@ -4,6 +4,8 @@
 package nicsysfs
 
 import (
+	"math"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -105,5 +107,23 @@ func TestCounterLookupFollowsTheRenderedCounters(t *testing.T) {
 	for _, c := range []string{"", "operstate", "symbol_error", "statistics/rx_bytes"} {
 		_, ok := NetdevCounterRel(c)
 		require.Falsef(t, ok, "%q is not an interface counter", c)
+	}
+}
+
+// A port counter the kernel reads from the PMA at a fixed width stops at
+// that width's maximum; every other counter is 64 bits.
+func TestCounterMaxFollowsTheKernelWidths(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, uint64(255), CounterMax(RDMA, "link_downed"))
+	require.Equal(t, 8, CounterBits(RDMA, "link_downed"))
+	require.Equal(t, uint64(15), CounterMax(RDMA, "local_link_integrity_errors"))
+	require.Equal(t, uint64(65535), CounterMax(RDMA, "symbol_error"))
+	require.Equal(t, uint64(math.MaxUint32), CounterMax(RDMA, "port_xmit_wait"))
+	require.Equal(t, uint64(math.MaxUint64), CounterMax(RDMA, "port_xmit_data"), "extended counters are 64 bits")
+	require.Equal(t, uint64(math.MaxUint64), CounterMax(RDMA, "rnr_nak_retry_err"))
+	require.Equal(t, uint64(math.MaxUint64), CounterMax(Netdev, "rx_missed_errors"))
+	require.Equal(t, uint64(math.MaxUint64), CounterMax(Netdev, "link_downed"), "the widths are a port's")
+	for name := range portCounterBits {
+		require.Truef(t, slices.Contains(portCounters, name), "%s is a rendered port counter", name)
 	}
 }

@@ -146,7 +146,8 @@ func nicStatusCommand() *cli.Command {
 				if f.Growing() {
 					growth = fmt.Sprintf("growing %g/s", f.RatePerSecond)
 				}
-				fprintf(out, "%s: %d, %s, %s\n", f, f.At(now), growth, counterShown(root, f))
+				t, _ := counterOf(f)
+				fprintf(out, "%s: %d, %s, %s\n", f, f.At(now, t.max), growth, counterShown(root, f))
 			}
 			return nil
 		},

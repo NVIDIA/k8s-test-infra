@@ -103,9 +103,9 @@ type Options struct {
 	Now func() time.Time
 }
 
-// HeldRelPath, below the agent's host path, records the counters a counter
-// fault last held, so the Simulator resets a counter whose fault was
-// removed while the agent was down.
+// HeldRelPath is the record, below the agent's host path, of the counters a
+// counter fault last held, so the Simulator resets a counter whose fault
+// was removed while the agent was down.
 const HeldRelPath = "state/nic-counters-held.json"
 
 // counterFile is one counter's run-time file: of an RDMA device or of an
@@ -302,14 +302,7 @@ func (s *Simulator) apply() {
 func (s *Simulator) applyDoc(doc *faults.Doc) []string {
 	var problems []string
 	boot := nicsysfs.LoadBootValues(s.host.Root)
-	// A counter fault on an interface's carrier_changes counts its carrier
-	// changes itself.
-	counted := map[string]bool{}
-	for _, c := range doc.Counters {
-		if c.Netdev != "" && c.Name == carrierChanges {
-			counted[c.Netdev] = true
-		}
-	}
+	counted := carrierCounted(doc)
 	linkDown := map[string]bool{}
 	known := map[faults.PortFault]bool{}
 	for _, p := range s.ports {
@@ -344,6 +337,21 @@ func (s *Simulator) applyDoc(doc *faults.Doc) []string {
 
 const carrierChanges = "carrier_changes"
 
+// carrierCounted is the interfaces whose carrier_changes a counter fault
+// holds: the fault counts their carrier changes itself, so a link change
+// adds nothing. Without this, showLink would count the change and
+// showCounters take it back in the same pass, and a reader could see the
+// counter go up and then down.
+func carrierCounted(doc *faults.Doc) map[string]bool {
+	counted := map[string]bool{}
+	for _, c := range doc.Counters {
+		if c.Netdev != "" && c.Name == carrierChanges {
+			counted[c.Netdev] = true
+		}
+	}
+	return counted
+}
+
 // showCounters holds every counter a fault names at its value now, and
 // gives a counter whose fault was removed back its boot value.
 func (s *Simulator) showCounters(boot nicsysfs.BootValues, doc *faults.Doc) []string {
@@ -359,6 +367,22 @@ func (s *Simulator) showCounters(boot nicsysfs.BootValues, doc *faults.Doc) []st
 		s.held = held
 	}
 	before := maps.Clone(s.held)
+	holds, held := s.holdCounters(doc)
+	problems = append(problems, held...)
+	problems = append(problems, s.resetCounters(boot, holds)...)
+	if !maps.Equal(before, s.held) {
+		if err := saveHeld(s.host.RootPath(HeldRelPath), s.held); err != nil {
+			problems = append(problems, fmt.Sprintf("record the counters faults hold: %v", err))
+		}
+	}
+	return problems
+}
+
+// holdCounters shows every counter a fault names at its value now, up to
+// the largest value its file shows, and returns the files it holds and
+// what it couldn't apply.
+func (s *Simulator) holdCounters(doc *faults.Doc) (map[counterFile]bool, []string) {
+	var problems []string
 	now := s.opts.Now()
 	holds := map[counterFile]bool{}
 	for _, c := range doc.Counters {
@@ -368,7 +392,7 @@ func (s *Simulator) showCounters(boot nicsysfs.BootValues, doc *faults.Doc) []st
 			continue
 		}
 		k, entry := f.entry()
-		value := strconv.FormatUint(c.At(now), 10)
+		value := strconv.FormatUint(c.At(now, nicsysfs.CounterMax(k, c.Name)), 10)
 		changed, err := s.set(k, entry, f.Rel, value)
 		switch {
 		case errors.Is(err, nicsysfs.ErrNotRendered):
@@ -382,6 +406,13 @@ func (s *Simulator) showCounters(boot nicsysfs.BootValues, doc *faults.Doc) []st
 		holds[f] = true
 		s.held[f] = true
 	}
+	return holds, problems
+}
+
+// resetCounters gives every counter a fault held before, and no fault
+// holds now, its boot value, and returns what it couldn't reset.
+func (s *Simulator) resetCounters(boot nicsysfs.BootValues, holds map[counterFile]bool) []string {
+	var problems []string
 	for _, f := range slices.SortedFunc(maps.Keys(s.held), compareCounterFiles) {
 		if holds[f] {
 			continue
@@ -400,11 +431,6 @@ func (s *Simulator) showCounters(boot nicsysfs.BootValues, doc *faults.Doc) []st
 		delete(s.held, f)
 		zap.L().Info("NIC counter fault removed; counter reset to its boot value",
 			zap.String("entry", entry), zap.String("file", f.Rel), zap.String("value", value))
-	}
-	if !maps.Equal(before, s.held) {
-		if err := saveHeld(s.host.RootPath(HeldRelPath), s.held); err != nil {
-			problems = append(problems, fmt.Sprintf("record the counters faults hold: %v", err))
-		}
 	}
 	return problems
 }

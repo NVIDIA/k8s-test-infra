@@ -439,11 +439,12 @@ func TestSourceSignalsEachChange(t *testing.T) {
 // counterDoc is a version 2 document with counter faults, each a YAML flow
 // mapping.
 func counterDoc(counters ...string) string {
-	doc := "version: 2\ncounters:\n"
+	var doc strings.Builder
+	doc.WriteString("version: 2\ncounters:\n")
 	for _, c := range counters {
-		doc += "  - " + c + "\n"
+		doc.WriteString("  - " + c + "\n")
 	}
-	return doc
+	return doc.String()
 }
 
 const symbolErrorRel = "ports/1/counters/symbol_error"
@@ -488,6 +489,23 @@ func TestCounterSetGrowStopAndReset(t *testing.T) {
 	n.write("version: 1\n")
 	require.Equal(t, "0", n.symbolErrors(), "removing the fault resets the counter")
 	require.NoFileExists(t, filepath.Join(n.root, HeldRelPath), "no counter held, no record")
+	require.Empty(t, n.sim.Reason())
+}
+
+// A growing counter the kernel reads at a fixed width stops at its maximum,
+// as the hardware's does, rather than wrap.
+func TestAGrowingCounterStopsAtItsMaximum(t *testing.T) {
+	t.Parallel()
+	n := newNode(t)
+	n.reconcile(true)
+	const rel = "ports/1/counters/local_link_integrity_errors"
+	n.write(counterDoc("{device: mlx5_1, port: 1, name: local_link_integrity_errors, value: 10, ratePerSecond: 1, since: " + t0.Format(time.RFC3339) + "}"))
+	n.tick(4 * time.Second)
+	require.Equal(t, "14", n.read(nicsysfs.RDMA, "mlx5_1", rel))
+	n.tick(2 * time.Second)
+	require.Equal(t, "15", n.read(nicsysfs.RDMA, "mlx5_1", rel), "a 4-bit counter stops at 15")
+	n.tick(time.Hour)
+	require.Equal(t, "15", n.read(nicsysfs.RDMA, "mlx5_1", rel))
 	require.Empty(t, n.sim.Reason())
 }
 
@@ -602,4 +620,41 @@ func TestRunSignalsWhileACounterGrows(t *testing.T) {
 	}
 	require.True(t, growing(src.Snapshot().Doc))
 	require.False(t, growing(faults.New()))
+}
+
+// A held counter needs no signal after the one its document's change sends.
+func TestRunDoesNotSignalForAHeldCounter(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), faults.RelPath)
+	src := NewSource(path)
+	sim, err := New(host.New(t.TempDir()), Options{Source: src, Interval: 5 * time.Millisecond})
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(counterDoc("{device: mlx5_1, port: 1, name: symbol_error, value: 3}")), 0o644))
+	go func() { _ = sim.Run(t.Context()) }()
+	select {
+	case <-sim.NICFaultsChanged():
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "no change signalled for the new document")
+	}
+	select {
+	case <-sim.NICFaultsChanged():
+		require.FailNow(t, "a held counter signalled again")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// A document that changes only the time a counter grows from is a change:
+// the counter's value follows it.
+func TestSourceSignalsANewSince(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), faults.RelPath)
+	src := NewSource(path)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(counterDoc(
+		"{device: mlx5_1, port: 1, name: symbol_error, value: 0, ratePerSecond: 1, since: 2026-01-01T00:00:00Z}")), 0o644))
+	require.True(t, src.Refresh())
+	require.NoError(t, os.WriteFile(path, []byte(counterDoc(
+		"{device: mlx5_1, port: 1, name: symbol_error, value: 0, ratePerSecond: 1, since: 2026-01-01T00:00:01Z}")), 0o644))
+	require.True(t, src.Refresh(), "a new since is a change")
 }

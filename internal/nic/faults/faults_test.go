@@ -123,23 +123,33 @@ counters:
 }
 
 // A counter grows by whole counts from the time its fault was set, never
-// before it and never past the largest 64-bit counter.
+// before it and never past its maximum: it stops there, as the hardware's
+// does, rather than wrap.
 func TestCounterAt(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	c := CounterFault{Value: 10, RatePerSecond: 2.5, Since: since}
-	require.Equal(t, uint64(10), c.At(since))
-	require.Equal(t, uint64(10), c.At(since.Add(-time.Hour)), "a clock before since adds nothing")
-	require.Equal(t, uint64(12), c.At(since.Add(time.Second)))
-	require.Equal(t, uint64(35), c.At(since.Add(10*time.Second)))
+	require.Equal(t, uint64(10), c.At(since, math.MaxUint64))
+	require.Equal(t, uint64(10), c.At(since.Add(-time.Hour), math.MaxUint64), "a clock before since adds nothing")
+	require.Equal(t, uint64(12), c.At(since.Add(time.Second), math.MaxUint64))
+	require.Equal(t, uint64(35), c.At(since.Add(10*time.Second), math.MaxUint64))
 	require.True(t, c.Growing())
 
 	held := CounterFault{Value: 7, Since: since}
-	require.Equal(t, uint64(7), held.At(since.Add(time.Hour)))
+	require.Equal(t, uint64(7), held.At(since.Add(time.Hour), math.MaxUint64))
 	require.False(t, held.Growing())
 
 	big := CounterFault{Value: math.MaxUint64 - 5, RatePerSecond: 1e6, Since: since}
-	require.Equal(t, uint64(math.MaxUint64), big.At(since.Add(time.Hour)))
+	require.Equal(t, uint64(math.MaxUint64), big.At(since.Add(time.Hour), math.MaxUint64))
+
+	// A 4-bit counter growing 1/s from 10 stops at 15.
+	narrow := CounterFault{Value: 10, RatePerSecond: 1, Since: since}
+	require.Equal(t, uint64(14), narrow.At(since.Add(4*time.Second), 15))
+	require.Equal(t, uint64(15), narrow.At(since.Add(5*time.Second), 15))
+	require.Equal(t, uint64(15), narrow.At(since.Add(time.Hour), 15))
+	// A document written by hand above the maximum shows the maximum.
+	over := CounterFault{Value: 300, Since: since}
+	require.Equal(t, uint64(255), over.At(since, 255))
 }
 
 // A writer stamps the lowest version that holds the document, so an agent

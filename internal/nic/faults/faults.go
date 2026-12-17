@@ -129,16 +129,20 @@ type CounterFault struct {
 }
 
 // At is the counter's value at now: Value, and the whole counts the rate
-// has added since Since. It never exceeds the largest 64-bit counter, and
-// a now before Since adds nothing.
-func (c CounterFault) At(now time.Time) uint64 {
+// has added since Since, up to maxValue, the largest value the counter's
+// file shows. A counter stops at its maximum, as the hardware's do, rather
+// than wrap. A now before Since adds nothing.
+func (c CounterFault) At(now time.Time, maxValue uint64) uint64 {
+	if c.Value >= maxValue {
+		return maxValue
+	}
 	elapsed := now.Sub(c.Since).Seconds()
 	if c.RatePerSecond <= 0 || elapsed <= 0 {
 		return c.Value
 	}
 	grown := math.Floor(c.RatePerSecond * elapsed)
-	if grown >= float64(math.MaxUint64-c.Value) {
-		return math.MaxUint64
+	if grown >= float64(maxValue-c.Value) {
+		return maxValue
 	}
 	return c.Value + uint64(grown)
 }
@@ -259,11 +263,8 @@ func Remove(path string) error {
 // document's version doesn't hold, or a second entry for the same port,
 // interface or counter.
 func (d *Doc) Validate() error {
-	switch need := d.needVersion(); {
-	case d.Version < versionPortsNetdevs || d.Version > Version:
-		return fmt.Errorf("version %d: this Mokka writes versions %d to %d", d.Version, versionPortsNetdevs, Version)
-	case d.Version < need:
-		return fmt.Errorf("version %d: counter faults need version %d", d.Version, need)
+	if err := d.validateVersion(); err != nil {
+		return err
 	}
 	ports := map[PortFault]bool{}
 	for _, p := range d.Ports {
@@ -293,6 +294,24 @@ func (d *Doc) Validate() error {
 		}
 		netdevs[n.Name] = true
 	}
+	return d.validateCounters()
+}
+
+// validateVersion checks that the document's version is one this package
+// writes and holds every list the document has.
+func (d *Doc) validateVersion() error {
+	switch need := d.needVersion(); {
+	case d.Version < versionPortsNetdevs || d.Version > Version:
+		return fmt.Errorf("version %d: this Mokka writes versions %d to %d", d.Version, versionPortsNetdevs, Version)
+	case d.Version < need:
+		return fmt.Errorf("version %d: counter faults need version %d", d.Version, need)
+	}
+	return nil
+}
+
+// validateCounters reports the first counter fault that can't be applied,
+// or a counter listed twice.
+func (d *Doc) validateCounters() error {
 	counters := map[CounterFault]bool{}
 	for _, c := range d.Counters {
 		if err := c.validate(); err != nil {
@@ -307,17 +326,56 @@ func (d *Doc) Validate() error {
 }
 
 func (c CounterFault) validate() error {
-	switch {
-	case c.Netdev != "" && (c.Device != "" || c.Port != 0):
-		return fmt.Errorf("%s: names an interface and an RDMA port; a counter has one", c)
-	case c.Netdev != "" && !validName(c.Netdev, maxNetdevName):
-		return fmt.Errorf("%q is not an interface name", c.Netdev)
-	case c.Netdev == "" && !validName(c.Device, maxDeviceName):
-		return fmt.Errorf("device %q is not an RDMA device name", c.Device)
-	case c.Netdev == "" && c.Port < 1:
-		return fmt.Errorf("%s: port numbers start at 1", c)
-	case !validName(c.Name, maxCounterName):
+	if err := c.validateTarget(); err != nil {
+		return err
+	}
+	return c.validateGrowth()
+}
+
+// validateTarget checks the port or interface and the counter's name.
+func (c CounterFault) validateTarget() error {
+	var err error
+	if c.Netdev != "" {
+		err = c.validateNetdev()
+	} else {
+		err = c.validatePort()
+	}
+	if err != nil {
+		return err
+	}
+	if !validName(c.Name, maxCounterName) {
 		return fmt.Errorf("%q is not a counter name", c.Name)
+	}
+	return nil
+}
+
+// validateNetdev checks an interface's counter: an interface name, and no
+// RDMA port.
+func (c CounterFault) validateNetdev() error {
+	switch {
+	case c.Device != "" || c.Port != 0:
+		return fmt.Errorf("%s: names an interface and an RDMA port; a counter has one", c)
+	case !validName(c.Netdev, maxNetdevName):
+		return fmt.Errorf("%q is not an interface name", c.Netdev)
+	}
+	return nil
+}
+
+// validatePort checks an RDMA port's counter: a device name and a port
+// number.
+func (c CounterFault) validatePort() error {
+	switch {
+	case !validName(c.Device, maxDeviceName):
+		return fmt.Errorf("device %q is not an RDMA device name", c.Device)
+	case c.Port < 1:
+		return fmt.Errorf("%s: port numbers start at 1", c)
+	}
+	return nil
+}
+
+// validateGrowth checks the rate and the time it counts from.
+func (c CounterFault) validateGrowth() error {
+	switch {
 	case math.IsNaN(c.RatePerSecond) || math.IsInf(c.RatePerSecond, 0) || c.RatePerSecond < 0:
 		return fmt.Errorf("%s: ratePerSecond %v is not a number of counts per second from 0", c, c.RatePerSecond)
 	case c.Growing() && c.Since.IsZero():

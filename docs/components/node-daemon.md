@@ -412,7 +412,9 @@ it holds in `/var/lib/nvml-mock/state/nic-counters-held.json`, so a fault
 removed while the agent was down still resets its counter. While a counter
 fault holds an interface's `carrier_changes`, a link change adds nothing, so
 the count never goes down. The folder a counter's file is in comes from the
-renderer's own counter lists.
+renderer's own counter lists, and so does its maximum: a port counter the
+kernel reads at a fixed width (`link_downed` 8 bits, `symbol_error` 16) stops
+there, as the hardware's does.
 
 The document lives in the agent's state folder, and the files are run-time
 values, so a fault holds across an agent restart and an upgrade; GPU

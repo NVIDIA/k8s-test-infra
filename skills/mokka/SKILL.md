@@ -188,7 +188,8 @@ NVML. Point GFD at Mokka's machine-type file, as the GPU Operator guide does.
   --name symbol_error --rate 10` grows a port counter (`--value`, `--add`
   once; `--netdev <if> --name carrier_changes` for an interface); `--clear`
   stops the growth and keeps the value, and `--reset` or `nic clear` sets it
-  back to 0. Counters never go down otherwise.
+  back to 0. Counters never go down otherwise, and stop at the width the
+  kernel reads them at (`link_downed` 255, `symbol_error` 65535).
   Run `nvml-mock-ctl <command> --help` before using a flag you have not
   confirmed in the docs. `--gpu` takes an index, `all`, or a UUID; a UUID
   works only for devices whose profile declares a `uuid:`.

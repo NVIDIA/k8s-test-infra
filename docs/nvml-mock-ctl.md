@@ -647,7 +647,14 @@ left to its owner.
 
 A counter only goes up, as on real hardware: a `--value` below the current
 value is refused with exit code 2, and only `--reset` or `nic clear` take a
-counter back to 0. Tests usually need both ends of a fault: `--clear` models
+counter back to 0. A port counter the kernel reads at a fixed width stops at
+its maximum, as on hardware: `link_downed`, `link_error_recovery` and the two
+constraint-error counters are 8 bits wide (at most 255),
+`local_link_integrity_errors` and `excessive_buffer_overrun_errors` 4 bits
+(15), `port_xmit_wait` 32 bits, and the other error counters in `counters/`
+16 bits (65535). A growing counter stops there, and a `--value` or `--add`
+past it exits with code 2 and names the maximum. Every other counter is 64
+bits wide. Tests usually need both ends of a fault: `--clear` models
 errors that stopped while the count stays, and `--reset` ends the fault, for
 example so a NIC health monitor that latches a fatal counter reports
 recovery.
@@ -673,7 +680,9 @@ node shows, such as the carrier changes a port fault counted.
 
 The agent grows a counter every half second from the time the fault was set,
 so a counter shows its new value within a second and a restart of the agent
-neither restarts the count nor jumps it back. While a counter fault holds an
+neither restarts the count nor jumps it back. Counts follow the node's wall
+clock: if the clock steps back, a growing counter reads lower until it
+catches up. While a counter fault holds an
 interface's `carrier_changes`, a port or interface fault on it adds nothing,
 so the count never goes down.
 
