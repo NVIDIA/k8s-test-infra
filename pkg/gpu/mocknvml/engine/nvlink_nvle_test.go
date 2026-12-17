@@ -51,23 +51,51 @@ func nvleDevices(t *testing.T, profile *YAMLConfig, domain NVLinkDomainPlacement
 }
 
 func TestNvle_NotSupportedUnlessFullyOn(t *testing.T) {
-	cases := map[string]func(*YAMLConfig){
-		"no NVLink":            func(p *YAMLConfig) { p.NVLink = nil },
-		"nvle_enabled false":   func(p *YAMLConfig) { p.NVLink.NvleEnabled = false },
-		"CC off":               func(p *YAMLConfig) { p.ConfidentialCompute = nil },
-		"multi_gpu_mode none":  func(p *YAMLConfig) { p.ConfidentialCompute.MultiGPUMode = "none" },
-		"multi_gpu_mode unset": func(p *YAMLConfig) { p.ConfidentialCompute.MultiGPUMode = "" },
-		"multi_gpu_mode protected": func(p *YAMLConfig) {
-			p.DeviceDefaults.Architecture = "hopper"
-			p.ConfidentialCompute = &ConfidentialComputeConfig{Mode: "off", MultiGPUMode: "protected_pcie"}
+	cases := map[string]struct {
+		mutate func(*YAMLConfig)
+		domain NVLinkDomainPlacement
+		v3     nvml.Return
+	}{
+		"no NVLink": {
+			mutate: func(p *YAMLConfig) { p.NVLink = nil },
+			v3:     nvml.ERROR_NOT_SUPPORTED,
+		},
+		"nvle_enabled false": {
+			mutate: func(p *YAMLConfig) { p.NVLink.NvleEnabled = false },
+			v3:     nvml.SUCCESS,
+		},
+		"CC off": {
+			mutate: func(p *YAMLConfig) { p.ConfidentialCompute = nil },
+			v3:     nvml.SUCCESS,
+		},
+		"multi_gpu_mode none": {
+			mutate: func(p *YAMLConfig) { p.ConfidentialCompute.MultiGPUMode = "none" },
+			v3:     nvml.SUCCESS,
+		},
+		"multi_gpu_mode unset": {
+			mutate: func(p *YAMLConfig) { p.ConfidentialCompute.MultiGPUMode = "" },
+			v3:     nvml.SUCCESS,
+		},
+		"multi_gpu_mode protected": {
+			mutate: func(p *YAMLConfig) {
+				p.DeviceDefaults.Architecture = "hopper"
+				p.ConfidentialCompute = &ConfidentialComputeConfig{Mode: "off", MultiGPUMode: "protected_pcie"}
+			},
+			v3: nvml.SUCCESS,
+		},
+		// 513 nodes need 4104 ALIDs, more than the 4096-entry remap table.
+		"clique larger than the remap table": {
+			mutate: func(*YAMLConfig) {},
+			domain: NVLinkDomainPlacement{Nodes: 513, Position: 512},
+			v3:     nvml.SUCCESS,
 		},
 	}
-	for name, mutate := range cases {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			persistSetterWrites(t)
 			profile := nvleProfile()
-			mutate(profile)
-			dev := nvleDevices(t, profile, NVLinkDomainPlacement{})[0]
+			tc.mutate(profile)
+			dev := nvleDevices(t, profile, tc.domain)[0]
 
 			require.Equal(t, nvml.ERROR_NOT_SUPPORTED, dev.SetMockNvlinkNvleReady(true), "set ready")
 			_, ret := dev.GetMockNvlinkNvlePrivateInfo()
@@ -79,10 +107,10 @@ func TestNvle_NotSupportedUnlessFullyOn(t *testing.T) {
 			_, _, ret = dev.LockMockNvlinkRemapTable()
 			require.Equal(t, nvml.ERROR_NOT_SUPPORTED, ret, "lock remap table")
 
-			// v3 answers wherever v2 does, and is never ready with NVLE off.
-			_, wantRet := dev.GetMockNvLinkInfo()
+			// v3 answers wherever the GPU has NVLink, and is never ready with
+			// NVLE off.
 			_, ready, ret := dev.GetMockNvLinkInfoV3()
-			require.Equal(t, wantRet, ret, "v3 follows v2's gate")
+			require.Equal(t, tc.v3, ret, "v3")
 			require.False(t, ready, "NVLE off is never ready")
 		})
 	}

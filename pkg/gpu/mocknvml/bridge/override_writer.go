@@ -71,18 +71,14 @@ func (overrideWriter) SetNvlinkLowPowerThreshold(index int, threshold *uint32) e
 	return mockctl.SetNvlinkLowPowerThreshold(engine.ConfigOverridePath(), index, threshold)
 }
 
-// SetNvlinkNvleReady records the state nvmlDeviceSetNvlinkNvleReady_v1 set.
 func (overrideWriter) SetNvlinkNvleReady(index int, ready bool) error {
 	return mockctl.SetNvlinkNvleReady(engine.ConfigOverridePath(), index, ready)
 }
 
-// LockNvlinkRemapTable records the lock nvmlDeviceLockNvlinkRemapTable_v1 took.
 func (overrideWriter) LockNvlinkRemapTable(index int) error {
 	return mockctl.LockNvlinkRemapTable(engine.ConfigOverridePath(), index)
 }
 
-// AddNvlinkNvleKeyPeer records the peer nvmlDeviceSetupNvlinkNvleEncryptionKey_v1
-// set a key up with.
 func (overrideWriter) AddNvlinkNvleKeyPeer(index int, remoteAlid uint32) error {
 	return mockctl.AddNvlinkNvleKeyPeer(engine.ConfigOverridePath(), index, remoteAlid)
 }

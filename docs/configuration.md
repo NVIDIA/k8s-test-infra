@@ -1405,7 +1405,7 @@ state that sequence leaves behind. It holds no keys and encrypts nothing.
 | `nvmlDeviceSetNvlinkNvleReady_v1` | Records the GPU's ready flag |
 | `nvmlDeviceGetNvlinkNvlePrivateInfo_v1` | A 68-byte blob derived from the GPU's ALID and UUID, the same in every process |
 | `nvmlDeviceSetupNvlinkNvleEncryptionKey_v1` | Records that a key exists between this GPU and the remote ALID |
-| `nvmlDeviceGetNvlinkRemapTableInfo_v1` | The GPU's ALID and one placeholder FLA and GPA address per GPU of the domain |
+| `nvmlDeviceGetNvlinkRemapTableInfo_v1` | The GPU's ALID and one placeholder FLA and GPA address per ALID of the domain |
 | `nvmlDeviceLockNvlinkRemapTable_v1` | Locks the table and reports it locked; locking is never disabled |
 
 `nvmlDeviceGetNvLinkInfo_v3` answers wherever `nvmlDeviceGetNvLinkInfo` does,
@@ -1434,7 +1434,9 @@ the order the clique lists its nodes, and a GPU's ALID is its node's first ALID
 plus its GPU index. Every node derives the same ALIDs without asking the others,
 even when nodes carry different GPU counts; a node with fewer than 8 GPUs leaves
 the rest of its block unused. The remap table has one entry per ALID of the
-domain, 8 per node, up to 4096.
+domain, 8 per node. It holds at most 4096 entries, so on a clique of more than
+512 nodes the five NVLE calls answer `NVML_ERROR_NOT_SUPPORTED` and the engine
+logs a warning.
 
 The key setup refuses with `NVML_ERROR_INVALID_ARGUMENT` unless the local ALID
 and private info are this GPU's and the remote ALID is another GPU of the
