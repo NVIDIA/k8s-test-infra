@@ -66,7 +66,7 @@ fi
 
 if [[ $(cue_module) != "${WANT_MODULE}" ]]; then
 	mkdir -p "${BIN_DIR}"
-	GOBIN="${BIN_DIR}" go install "cuelang.org/go/cmd/cue@${CUE_VERSION}"
+	GOBIN="${BIN_DIR}" "${REPO_ROOT}/hack/retry-go-fetch.sh" go install "cuelang.org/go/cmd/cue@${CUE_VERSION}"
 	got_module=$(cue_module)
 	if [[ "${got_module}" != "${WANT_MODULE}" ]]; then
 		rm -f "${CUE_BIN}"

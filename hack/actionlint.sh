@@ -54,7 +54,9 @@ mkdir -p "${CACHE_DIR}"
 archive=$(mktemp "${CACHE_DIR}/${archive_name}.XXXXXX")
 trap 'rm -f "${archive}"' EXIT
 
-curl --fail --silent --show-error --location --output "${archive}" "${release_url}"
+# --retry reruns a timeout or a 408/429/5xx from GitHub's release CDN, waiting
+# 1s, 2s, 4s and 8s; a 404 or a checksum mismatch still fails at once.
+curl --fail --silent --show-error --location --retry 4 --output "${archive}" "${release_url}"
 
 if command -v sha256sum >/dev/null 2>&1; then
 	actual_digest=$(sha256sum "${archive}")

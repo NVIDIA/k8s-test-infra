@@ -71,6 +71,8 @@ PROJECT_DIR := $(shell dirname $(abspath $(lastword $(MAKEFILE_LIST))))
 
 BIN_DIR := $(PROJECT_DIR)/tmp/bin
 GOBIN := $(BIN_DIR)
+# Runs a module download again when the Go proxy answers 5xx; see the script.
+RETRY_GO_FETCH := $(PROJECT_DIR)/hack/retry-go-fetch.sh
 
 export GOBIN
 
@@ -112,8 +114,8 @@ tools: ## Install static checkers & other binaries
 	@mkdir -p $(GOBIN)
 	@ \
 	$(BIN_DIR)/golangci-lint version 2>/dev/null | grep -q " $(GOLANGCI_LINT_VERSION:v%=%) " || curl -sSfL https://golangci-lint.run/install.sh | sh -s -- -b $(BIN_DIR) $(GOLANGCI_LINT_VERSION) & \
-	test -x $(BIN_DIR)/govulncheck || go install golang.org/x/vuln/cmd/govulncheck@latest & \
-	test -x $(BIN_DIR)/controller-gen || go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION) & \
+	test -x $(BIN_DIR)/govulncheck || $(RETRY_GO_FETCH) go install golang.org/x/vuln/cmd/govulncheck@latest & \
+	test -x $(BIN_DIR)/controller-gen || $(RETRY_GO_FETCH) go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION) & \
 	wait
 
 .PHONY: lint
@@ -176,7 +178,7 @@ MOKKA_CODEGEN := ./hack/update-mokka-codegen.sh
 .PHONY: gen
 gen: tools ## Generate machine-controlled code
 	@echo "Generating NVML Bridge.."
-	@go mod download $(GO_NVML_MOD)
+	@$(RETRY_GO_FETCH) go mod download $(GO_NVML_MOD)
 	@GO_NVML_DIR=$$(go list -m -f '{{.Dir}}' $(GO_NVML_MOD)) go generate ./pkg/gpu/mocknvml/bridge/...
 	@echo "Generating deepcopy for $(API_PKG_PATH).."
 	@$(BIN_DIR)/controller-gen object:headerFile=hack/boilerplate.go.txt paths="$(API_PKG_PATH)"
@@ -605,7 +607,7 @@ addlicense: $(ADDLICENSE) ## Download addlicense locally if necessary.
 
 $(ADDLICENSE):
 	@mkdir -p "$(BIN_DIR)"
-	@GOBIN="$(abspath $(BIN_DIR))" $(GO_CMD) install github.com/google/addlicense@$(ADDLICENSE_VERSION)
+	@GOBIN="$(abspath $(BIN_DIR))" $(RETRY_GO_FETCH) $(GO_CMD) install github.com/google/addlicense@$(ADDLICENSE_VERSION)
 
 REPOSITORY_AUTOMATION_DIR := .github/actions/repo-automation
 
@@ -639,7 +641,7 @@ changie: $(CHANGIE) ## Install changie into tmp/bin if missing
 $(CHANGIE):
 	@mkdir -p $(BIN_DIR)
 	@echo "🚚 Downloading changie $(CHANGIE_VERSION).."
-	@GOBIN=$(BIN_DIR) $(GO_CMD) install github.com/miniscruff/changie@$(CHANGIE_VERSION)
+	@GOBIN=$(BIN_DIR) $(RETRY_GO_FETCH) $(GO_CMD) install github.com/miniscruff/changie@$(CHANGIE_VERSION)
 
 # `changie new --interactive=false` demands a value for every declared custom
 # key, including optional ones, so the scriptable path writes the fragment

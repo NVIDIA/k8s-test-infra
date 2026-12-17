@@ -21,7 +21,8 @@ def install(nvmlmock_image):
         secrets.append('id=goauth,src=' + goauth)
     build_control_plane_image(build_args=build_args, secrets=secrets)
     docker_build(_IMAGE, '.', dockerfile='deployments/mokka-kwok/Dockerfile',
-                 only=['go.mod', 'go.sum', 'api', 'pkg', 'internal', 'cmd/mokka-kwok', 'deployments/mokka-kwok'],
+                 only=['go.mod', 'go.sum', 'api', 'pkg', 'internal', 'cmd/mokka-kwok', 'deployments/mokka-kwok',
+                       'hack/retry-go-fetch.sh'],
                  build_args=build_args, secret=secrets)
     install_control_plane_crds()
 
