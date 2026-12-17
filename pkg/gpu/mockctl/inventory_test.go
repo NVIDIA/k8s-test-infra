@@ -83,6 +83,37 @@ devices:
 		}, Inventory(cfg))
 		requireNamesResolveBack(t, cfg)
 	})
+
+	// The engine also reads a short BB:DD.F bus ID, as domain 0, and the
+	// inventory lists it as the profile spells it, so bdf: takes that form
+	// too.
+	t.Run("a short pci.bus_id", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(t, os.WriteFile(path, []byte(`version: "1.0"
+system:
+  driver_version: "550.163.01"
+devices:
+  - index: 0
+    uuid: "GPU-00000000-0000-0000-0000-000000000000"
+    serial: "1000"
+    pci:
+      bus_id: "1A:00.0"
+  - index: 1
+    uuid: "GPU-00000000-0000-0000-0000-000000000001"
+    serial: "1001"
+    pci:
+      bus_id: "0000:1B:00.0"
+`), 0o600))
+		cfg, err := LoadConfig(path)
+		require.NoError(t, err)
+
+		require.Equal(t, []GPU{
+			{Index: 0, UUID: "GPU-00000000-0000-0000-0000-000000000000", Serial: "1000", BDF: "1A:00.0"},
+			{Index: 1, UUID: "GPU-00000000-0000-0000-0000-000000000001", Serial: "1001", BDF: "0000:1B:00.0"},
+		}, Inventory(cfg))
+		requireNamesResolveBack(t, cfg)
+	})
 }
 
 // requireNamesResolveBack checks that each name Inventory lists for a GPU of
