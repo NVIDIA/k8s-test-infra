@@ -189,10 +189,16 @@ func removeIfEmpty(dir string) {
 }
 
 // retractOrphans removes the entry directories in dirs' functions that have
-// no class link.
+// no class link. A function below a linked root is the node's own, even
+// where dirs still place a simulated one there: a render retracts before
+// pcisysfs replaces a stale host link, and removing below one would remove
+// from the node's sysfs.
 func retractOrphans(root string, dirs map[string]string, byDir map[string]bool) error {
 	var errs []error
 	for _, fn := range dirs {
+		if pcisysfs.InLinkedRoot(root, fn) {
+			continue
+		}
 		for _, k := range kinds {
 			sub := filepath.Join(fn, k.subdir())
 			entries, err := os.ReadDir(filepath.Join(root, sub))
