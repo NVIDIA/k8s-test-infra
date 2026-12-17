@@ -46,41 +46,44 @@ func freeHostNICs(nics []fakehost.NIC, used []string) (out []fakehost.NIC, missi
 			taken[addr[:len("0000:00")]] = true // its bus
 		}
 	}
-	var ports []string
-	for dev := 0x1c; dev <= 0x1f; dev++ {
-		for fn := range 8 {
-			if p := fmt.Sprintf("0000:00:%02x.%d", dev, fn); !taken[p] {
-				ports = append(ports, p)
-			}
-		}
-	}
-	bus := 0x05
-	nextBus := func() (string, error) {
-		for ; bus <= 0xff; bus++ {
-			if b := fmt.Sprintf("0000:%02x", bus); !taken[b] {
-				bus++
-				return b, nil
-			}
-		}
-		return "", fmt.Errorf("no free bus in domain 0000 for %d fake NICs", len(nics))
-	}
+	ports := freeRootPorts(taken)
 	if len(ports) < len(nics) {
 		return nil, "", fmt.Errorf("%d free root ports for %d fake NICs", len(ports), len(nics))
 	}
+	buses := freeBuses(taken, len(nics)+1)
+	if len(buses) <= len(nics) {
+		return nil, "", fmt.Errorf("%d free buses in domain 0000 for %d fake NICs and a missing one", len(buses), len(nics))
+	}
 	out = make([]fakehost.NIC, 0, len(nics))
 	for i, nic := range nics {
-		b, err := nextBus()
-		if err != nil {
-			return nil, "", err
-		}
-		nic.Address, nic.RootPort = b+":00", ports[i]
+		nic.Address, nic.RootPort = buses[i]+":00", ports[i]
 		out = append(out, nic)
 	}
-	b, err := nextBus()
-	if err != nil {
-		return nil, "", err
+	return out, buses[len(nics)] + ":00", nil
+}
+
+// freeRootPorts are the root ports 0000:00:1c.0 to 0000:00:1f.7 not taken.
+func freeRootPorts(taken map[string]bool) []string {
+	var out []string
+	for dev := 0x1c; dev <= 0x1f; dev++ {
+		for fn := range 8 {
+			if p := fmt.Sprintf("0000:00:%02x.%d", dev, fn); !taken[p] {
+				out = append(out, p)
+			}
+		}
 	}
-	return out, b + ":00", nil
+	return out
+}
+
+// freeBuses are up to n buses of domain 0000, from 05 on, not taken.
+func freeBuses(taken map[string]bool, n int) []string {
+	out := make([]string, 0, n)
+	for bus := 0x05; bus <= 0xff && len(out) < n; bus++ {
+		if b := fmt.Sprintf("0000:%02x", bus); !taken[b] {
+			out = append(out, b)
+		}
+	}
+	return out
 }
 
 // hostNICBindings binds the fake host NICs to gb300's slots in order.

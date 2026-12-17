@@ -122,7 +122,7 @@ func TestFreeHostNICs(t *testing.T) {
 	used := []string{"0000:00:00.0", "0000:00:1c.0", "0000:00:1c.2", "0000:06:00.0", "0000:07:00.1"}
 	nics, missing, err = freeHostNICs(fakeHostNICs(), used)
 	require.NoError(t, err)
-	var got []string
+	got := make([]string, 0, len(nics))
 	for _, n := range nics {
 		got = append(got, n.Address+"@"+n.RootPort)
 	}
