@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -35,13 +34,15 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
+	"github.com/NVIDIA/k8s-test-infra/internal/fsutil"
+	"github.com/NVIDIA/k8s-test-infra/internal/installid"
 	"github.com/NVIDIA/k8s-test-infra/internal/nic/faults"
 	"github.com/NVIDIA/k8s-test-infra/internal/nicsysfs"
 )
 
 // IDRelPath is the marker below the agent's host path that names the
 // install the node's state belongs to.
-const IDRelPath = "state/install-id"
+const IDRelPath = installid.RelPath
 
 // Owned is the install-owned state below the agent's host path: what an
 // install leaves on the node that the next install must not inherit. A new
@@ -61,8 +62,12 @@ var Owned = []string{
 // removed. State another install left is removed first. State that names no
 // install, as one an agent from before install IDs left, is kept: an upgrade
 // to this agent must not clear a fault. An empty id, an install the agent
-// couldn't learn, changes nothing. When a file can't be removed, the marker
-// keeps the earlier install, so the next start tries again.
+// couldn't learn, changes nothing.
+//
+// The marker names id before any file goes, so an agent of the earlier
+// install still shutting down sees it and writes none of them back
+// (installid.Foreign). When a file can't be removed, the marker names the
+// earlier install again, so the next start tries again.
 func Claim(h *host.Host, id string) ([]string, error) {
 	if id == "" {
 		return nil, nil
@@ -76,24 +81,29 @@ func Claim(h *host.Host, id string) ([]string, error) {
 	if prev == id {
 		return nil, nil
 	}
+	if err := fsutil.Write(marker, []byte(id+"\n"), 0o644); err != nil {
+		return nil, err
+	}
+	if prev == "" {
+		return nil, nil
+	}
 	var dropped []string
-	if prev != "" {
-		for _, rel := range Owned {
-			p := h.RootPath(rel)
-			err := os.Remove(p)
-			switch {
-			case errors.Is(err, fs.ErrNotExist):
-			case err != nil:
-				return dropped, fmt.Errorf("remove %s, left by install %s: %w", p, prev, err)
-			default:
-				dropped = append(dropped, p)
+	for _, rel := range Owned {
+		p := h.RootPath(rel)
+		err := os.Remove(p)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			err = fmt.Errorf("remove %s, left by install %s: %w", p, prev, err)
+			if rerr := fsutil.Write(marker, []byte(prev+"\n"), 0o644); rerr != nil {
+				err = errors.Join(err, rerr)
 			}
+			return dropped, err
+		default:
+			dropped = append(dropped, p)
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
-		return dropped, err
-	}
-	return dropped, os.WriteFile(marker, []byte(id+"\n"), 0o644)
+	return dropped, nil
 }
 
 // errNoController is a pod no controller owns, as a pod made by hand.

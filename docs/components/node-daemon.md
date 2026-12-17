@@ -434,6 +434,10 @@ Reading the pod needs `get pods` in the release namespace, which the chart's
 Role grants. Without it, or without a reachable API, the agent logs why,
 starts at once, or after 15 seconds of an unreachable API, and keeps the
 state. Re-creating the DaemonSet by hand counts as a new install.
+The new agent writes the marker before it removes the files, and an agent
+writes kept run-time values only while the marker names its own install, so
+an old pod still stopping after `helm uninstall` can't bring them back under
+an install that started at once; it logs that it skipped them.
 
 Not covered: the mock verbs server still reports every port active, so
 libibverbs consumers such as `ibv_devinfo` don't see a port fault, and a tap

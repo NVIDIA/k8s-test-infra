@@ -45,6 +45,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/cri/containerd"
 	"github.com/NVIDIA/k8s-test-infra/internal/features"
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
+	"github.com/NVIDIA/k8s-test-infra/internal/installid"
 	"github.com/NVIDIA/k8s-test-infra/internal/logging"
 	"github.com/NVIDIA/k8s-test-infra/internal/nic/faults"
 	"github.com/NVIDIA/k8s-test-infra/internal/rdmadev"
@@ -663,6 +664,9 @@ func claimInstall(ctx context.Context, h *host.Host, log *zap.Logger) {
 		log.Warn("run-time state of an earlier install not dropped", zap.Strings("dropped", dropped), zap.Error(err))
 		return
 	}
+	// From here on, this agent writes install-owned state only while the
+	// node is still this install's.
+	installid.SetOwn(id)
 	if len(dropped) > 0 {
 		log.Info("dropped the run-time state of an earlier install", zap.String("install", id), zap.Strings("dropped", dropped))
 		return
