@@ -18,8 +18,8 @@ What you need:
 - A profile with NIC slots, such as `gb300`, and the `NodeNetworkSurfaces`
   [feature gate](../feature-gates.md) on (the default).
 - One host NIC per slot you bind: a Mellanox network controller (vendor
-  `15b3`, class `02xx`). For GPU pairing on `gb300`, its VPD must carry a `V3`
-  keyword, as ConnectX cards and their emulations do.
+  `15b3`, class `02xx`). For GPU pairing on `gb300` it needs a readable `vpd`
+  file, as ConnectX cards and their emulations have.
 - The NRI plugin, for consumers that read the merged `/sys`
   ([NRI injection](nri-injection.md)).
 
@@ -72,8 +72,19 @@ For each bound slot:
 | The host NIC | Its PCI functions, driver, netdevs, RDMA devices (`mlx5_*`), verbs devices (`uverbs*`) and LLDP, as the host has them. Mokka renders no NIC of its own beside them |
 | PCI domains | A domain only the bound NICs used isn't moved, so on `gb300` the host keeps `0000` |
 | Data Direct functions (`gb300`) | Rendered in the GPUs' domains with the host NIC's VPD `V3`, so a consumer that pairs by `V3` pairs the host NIC with the slot's GPU, crosswise as on the real tray |
+| VPD `V3` | The host's, when each bound NIC has its own. A NIC with no `V3`, or one it shares with another bound NIC, pairs by its slot's `V3` instead (see below) |
 | NUMA node | Each host function's `numa_node` in the merged `/sys` and the PCI discovery view is the slot's declared NUMA node. The host's own file is unchanged |
 | PCI root (`pcieRoot`) | The host's |
+
+Pairing by `V3` needs a different value on each NIC. Some hosts give every
+NIC the same one, for example emulated ConnectX NICs whose VPD is one fixed
+image; every GPU would then match every NIC. For such a NIC Mokka uses the
+`V3` a simulated NIC in its slot would have: the slot's Data Direct functions
+keep it, and each function's `vpd` in the merged `/sys` and the PCI discovery
+view shows it. That file is the host's own VPD with only the `V3` value
+replaced, so the part number, serial number and other keywords stay the
+host's. The host's own file is unchanged. A consumer reads the `vpd` when its
+container starts, so restart it after you change the bindings.
 
 The NUMA node matters on a VM with one NUMA node, whose NICs read
 `numa_node = -1`. DRA drivers publish no `resource.kubernetes.io/numaNode` for
@@ -94,6 +105,11 @@ $ kubectl get --raw "/api/v1/namespaces/mokka/pods/<nvml-mock pod>:<health port>
 bound nic0=0000:05:00 (mlx5_0,mlx5_1) numa_node 0; nic1=0000:06:00 (mlx5_2,mlx5_3) numa_node 0; nic2=0000:07:00 (mlx5_4,mlx5_5) numa_node 1; nic3=0000:08:00 (mlx5_6,mlx5_7) numa_node 1
 ```
 
+Slots that pair by Mokka's `V3` are named after the bindings, for example
+`...; Mokka V3 on nic0, nic1, nic2, nic3 (host V3 shared)`, and so is a NIC
+without a `V3` (`(no host V3)`). The `HostNICBound` Event carries the same
+text.
+
 A binding that fails leaves its slot empty and the other slots bound. It never
 fails the probe or blocks the GPUs. It shows on the component and as a Warning
 Event on the node agent's pod:
@@ -109,7 +125,8 @@ $ kubectl get events -n mokka --field-selector reason=HostNICBindingInvalid
 | `the host has no PCI device <address>` | Check the address with `ls /sys/bus/pci/devices` |
 | `<address> already fills <slot>` | Bind each device once |
 | `... not a Mellanox network controller` | Bind a ConnectX network device, not another vendor's or a bridge |
-| `... has no VPD V3, so its GPUs pair with no NIC` | The slot is bound, but no GPU pairs with it. Expected on NICs without VPD |
+| `... has no VPD V3 and no vpd file to show Mokka's in, so its GPUs pair with no NIC` | The slot is bound, but no GPU pairs with it. Expected on NICs without VPD |
+| `... and the slot declares none, so ...` | The NIC's `V3` is missing or shared, and the profile gives the slot no `V3` to use instead. Pairing by `V3` doesn't work for it |
 
 The node agent reads the host's PCI devices when it starts. After you add or
 remove NICs on the node, restart the `nvml-mock` pod on it.
@@ -120,8 +137,11 @@ remove NICs on the node, restart the `nvml-mock` pod on it.
   with some slots simulated and some bound, and detecting the bindings
   automatically are tracked in
   [#1450](https://github.com/NVIDIA/k8s-test-infra/issues/1450).
-- GPU containers that Mokka injects without the merged `/sys` don't see the
-  bound NICs.
+- The slot's NUMA node shows only in the two views the NRI plugin stacks on a
+  container's `/sys`: the merged `/sys` and the PCI discovery view. A GPU
+  container served the rendered PCI tree lists and reads the bound NICs
+  through a read-only mount of the node's `/sys/devices`, with the kernel's
+  `numa_node`.
 - A slot on a NUMA node the host doesn't have shows that node number for its
   NIC, with no CPUs or memory behind it.
 

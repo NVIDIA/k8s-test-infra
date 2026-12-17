@@ -694,15 +694,41 @@ func (s *State) HostNICNUMANodes() map[string]int {
 	return out
 }
 
+// LinksHostFunctions reports whether the rendered PCI tree shows functions
+// of the node's own through links to its root complexes, which a container
+// served the tree reads through the node's /sys/devices mounted at
+// pcisysfs.HostSysMountPath.
+func (s *State) LinksHostFunctions() bool {
+	if s.RDMASource != RDMASourceNICSlots {
+		return false
+	}
+	for _, hn := range s.HostNICs {
+		for _, f := range hn.Functions {
+			if f.Link != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // HostNIC is a host NIC that fills a NIC slot.
 type HostNIC struct {
 	Slot string
 	// Address is the PCI device, DDDD:BB:DD.
 	Address string
-	// V3 is the ASIC UUID the device's VPD holds, which the slot's other
-	// functions, such as Data Direct ones, take so consumers pair them; empty
-	// when the device has none, and the slot pairs with nothing.
+	// V3 is the ASIC UUID the slot pairs by, which the slot's other
+	// functions, such as Data Direct ones, take so consumers pair them: the
+	// device's own, or Mokka's when MokkaV3 is set. Empty when neither has
+	// one, and the slot pairs with nothing.
 	V3 string
+	// HostV3 is the V3 the device's own VPD holds; empty without one.
+	HostV3 string
+	// MokkaV3 is set when the host's V3 is missing or shared with another
+	// host NIC that fills a slot, so pairing by it would be ambiguous: V3 is
+	// then the one a simulated NIC in the slot has, and Mokka's /sys view
+	// shows it in the device's vpd (HostFunction.VPD).
+	MokkaV3 bool
 	// NUMANode is the NUMA node the slot declares for the device the host
 	// NIC takes the place of, which Mokka's /sys view shows as each of its
 	// functions' numa_node; -1 leaves the kernel's.
@@ -719,4 +745,8 @@ type HostFunction struct {
 	Link string
 	// RDMA are the RDMA devices on the function, such as mlx5_0.
 	RDMA []string
+	// VPD is the vpd file Mokka's /sys view shows in place of the host's:
+	// the host's own bytes with Mokka's V3 (HostNIC.MokkaV3). Nil leaves the
+	// host's.
+	VPD []byte
 }

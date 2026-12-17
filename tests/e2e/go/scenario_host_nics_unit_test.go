@@ -52,6 +52,19 @@ func TestHostNICsPairLikeTopograph(t *testing.T) {
 		{RDMA: "mlx5_1", Function: "0000:06:00.0", V3: "bb"},
 	}, pairNICs(d))
 
+	shared := strings.ReplaceAll(dump, "0009:03:00.0 0x15b3 0x2100 0x080100 "+sw+"/0009:02:00.0/0009:03:00.0 "+vpdBase64(t, "aa"),
+		"0009:03:00.0 0x15b3 0x2100 0x080100 "+sw+"/0009:02:00.0/0009:03:00.0 "+vpdBase64(t, "aa")+"\n"+
+			"0008:03:00.0 0x15b3 0x2100 0x080100 /sys/devices/pci0008:00/0008:00:00.0/0008:03:00.0 "+vpdBase64(t, "aa"))
+	d, err = parsePCIDump(shared)
+	require.NoError(t, err)
+	require.Equal(t, nicPair{RDMA: "mlx5_0", Function: "0000:05:00.0", V3: "aa", DataDirect: "ambiguous(2)"}, pairNICs(d)[0],
+		"two Data Direct functions with one V3 pair with no GPU")
+	require.Equal(t, map[string][]string{"0009:06:00.0": {"0000:05:00"}}, gpuNICs([]nicPair{
+		{RDMA: "mlx5_0", Function: "0000:05:00.0", GPU: "0009:06:00.0"},
+		{RDMA: "mlx5_1", Function: "0000:05:00.1", GPU: "0009:06:00.0"},
+		{RDMA: "mlx5_2", Function: "0000:06:00.0"},
+	}))
+
 	_, err = parsePCIDump("0000:05:00.0 0x15b3\n--\n")
 	require.Error(t, err, "a short line")
 	_, err = parsePCIDump("no separator")
@@ -106,6 +119,41 @@ func TestHostNICValuesBindGB300Slots(t *testing.T) {
 	for slot, want := range map[string]int32{"nic0": 0, "nic1": 0, "nic2": 1, "nic3": 1} {
 		require.Equal(t, want, numa[slot], slot)
 	}
+	require.Empty(t, mokkaV3Want(host, bindings), "unique V3s keep the host's")
+
+	// Host NICs that share a V3 pair by their slots' declared V3s, still
+	// one GPU each.
+	shared := sharedV3HostNICs()
+	pairs, err = wantNICPairs(nics, shared, bindings)
+	require.NoError(t, err)
+	v3s := map[string]bool{}
+	for _, p := range pairs {
+		require.NotEqual(t, shared[0].V3, p.V3, p.String())
+		v3s[p.V3] = true
+	}
+	require.Len(t, v3s, 4)
+	require.Len(t, gpuNICs(pairs), 4)
+	require.Equal(t, "Mokka V3 on nic0, nic1, nic2, nic3 (host V3 shared)", mokkaV3Want(shared, bindings))
 	require.Equal(t, "nic2", slotOfFunction(bindings, "0000:07:00.1"))
 	require.Equal(t, "nic0=0000:05:00 (mlx5_0,mlx5_1) numa_node 0", hostNICComponentWants(host, bindings, slotNUMANodes(nics))[0])
+}
+
+// The fake NICs take root ports and buses the node doesn't use, and the
+// missing device is free too.
+func TestFreeHostNICs(t *testing.T) {
+	t.Parallel()
+	nics, missing, err := freeHostNICs(fakeHostNICs(), nil)
+	require.NoError(t, err)
+	require.Equal(t, fakeHostNICs(), nics, "a node with nothing in the way gets the default addresses")
+	require.Equal(t, "0000:09:00", missing)
+
+	used := []string{"0000:00:00.0", "0000:00:1c.0", "0000:00:1c.2", "0000:06:00.0", "0000:07:00.1"}
+	nics, missing, err = freeHostNICs(fakeHostNICs(), used)
+	require.NoError(t, err)
+	got := make([]string, 0, len(nics))
+	for _, n := range nics {
+		got = append(got, n.Address+"@"+n.RootPort)
+	}
+	require.Equal(t, []string{"0000:05:00@0000:00:1c.1", "0000:08:00@0000:00:1c.3", "0000:09:00@0000:00:1c.4", "0000:0a:00@0000:00:1c.5"}, got)
+	require.Equal(t, "0000:0b:00", missing)
 }

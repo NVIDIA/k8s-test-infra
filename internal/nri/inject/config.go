@@ -90,10 +90,11 @@ type Config struct {
 	// PCIDiscoveryPodSelectors select the container's own sysfs independently of NICs.
 	PCIDiscoveryPodSelectors []labels.Selector
 	// NodeSysfsPath is the node's /sys as this plugin sees it, through a
-	// hostPath volume of only its devices/virtual/net: its own /sys shows its
-	// pod's network namespace. The plugin checks there that a simulated
-	// port's interface exists before it mounts over the kernel's entry for
-	// it. Empty serves no port.
+	// hostPath volume of only its devices: its own /sys shows its pod's
+	// network namespace. The plugin checks there that a simulated port's
+	// interface exists before it mounts over the kernel's entry for it, and
+	// that a host NIC function's numa_node or vpd does before it binds an
+	// override over it. Empty serves neither.
 	NodeSysfsPath string
 	// BootIDPath is the node's boot ID, which the kernel does not namespace.
 	// The plugin serves the merged /sys only from a layer the node agent

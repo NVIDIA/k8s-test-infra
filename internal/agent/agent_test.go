@@ -942,6 +942,19 @@ func TestRDMASourceMessageNamesHostNICs(t *testing.T) {
 	}
 }
 
+// A node whose every host NIC binding failed shows no RDMA device because
+// of the bindings, not its declaration; ignored bindings leave the slots
+// as declared.
+func TestRDMASourceMessageWhenNoBindingIsHonored(t *testing.T) {
+	t.Parallel()
+	s := &State{
+		RDMASource: RDMASourceNICSlots, HostNICBindings: []HostNICBinding{{Slot: "nic0", Address: "0000:05:00"}},
+	}
+	require.Equal(t, "the node shows no RDMA devices: no host NIC binding was honored (see host-nics)", rdmaSourceMessage(s))
+	s.HostNICBindingError = "nic_host_bindings[1]: slot nic0 is bound twice"
+	require.Equal(t, "the node shows no RDMA devices: its NIC slots declare none", rdmaSourceMessage(s))
+}
+
 // A node with no RDMA source, as with the NodeNetworkSurfaces gate off, where
 // no enricher decides one, reports no rdma-source component and no Event.
 func TestReadinessWithoutRDMASource(t *testing.T) {

@@ -50,5 +50,5 @@ func pciDiscoveryMounts(cfg Config) []Mount {
 	}
 	layer := syslayer.Dir(cfg.HostOverlayPath)
 	plan := sysMerge{layer: layer, hostEntries: nodeDevices(cfg, layer)}
-	return append(plan.pciMounts(nodeSysfs), numaOverrideMounts(cfg, nodeSysfs, true)...)
+	return append(plan.pciMounts(nodeSysfs), functionOverrideMounts(cfg, nodeSysfs, true)...)
 }

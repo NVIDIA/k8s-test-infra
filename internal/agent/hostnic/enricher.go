@@ -7,7 +7,9 @@
 // RDMA devices, and simulates only the GPU side of its slot: on a profile
 // that declares them, the slot's Data Direct functions, which take the host
 // NIC's VPD V3 so a consumer pairs the host NIC with the GPU below the same
-// PCIe switch.
+// PCIe switch. A host NIC whose V3 is missing or shared with another bound
+// NIC pairs by its slot's V3 instead, which Mokka's /sys view shows in its
+// vpd.
 //
 // The enricher runs first, before pcidomain: it drops the bound slots'
 // network devices from the State, so their domains no longer count as
@@ -107,15 +109,17 @@ func (e *Enricher) Enrich(ctx context.Context, state *agent.State) error {
 
 // assign checks each binding against the host and the node's slots: the
 // slot exists, no other slot takes the device, and the device exists and is
-// a Mellanox network controller. A device without a VPD V3 binds, but its
-// slot pairs with no GPU. Problems name the slot and say why.
+// a Mellanox network controller. A device whose VPD V3 is missing or not
+// unique binds with its slot's V3 (assignV3s). Problems name the slot and
+// say why.
 func (e *Enricher) assign(state *agent.State) ([]agent.HostNIC, []string) {
 	slots := map[string]bool{}
 	for _, in := range state.NICs.Instances {
 		slots[in.Slot] = true
 	}
-	numa := SlotNUMANodes(&state.NICs)
+	numa, slotV3 := SlotNUMANodes(&state.NICs), SlotV3s(&state.NICs)
 	var bound []agent.HostNIC
+	var devices []Device
 	var problems []string
 	used := map[string]string{} // device address to slot
 	for _, b := range state.HostNICBindings {
@@ -133,19 +137,17 @@ func (e *Enricher) assign(state *agent.State) ([]agent.HostNIC, []string) {
 			continue
 		}
 		used[b.Address] = b.Slot
-		hn := agent.HostNIC{Slot: b.Slot, Address: b.Address, V3: d.V3(), NUMANode: -1}
+		hn := agent.HostNIC{Slot: b.Slot, Address: b.Address, V3: d.V3(), HostV3: d.V3(), NUMANode: -1}
 		if node, ok := numa[b.Slot]; ok {
 			hn.NUMANode = node
-		}
-		if hn.V3 == "" {
-			problems = append(problems, fmt.Sprintf("%s: %s has no VPD V3, so its GPUs pair with no NIC", b.Slot, b.Address))
 		}
 		for _, f := range d.Functions {
 			hn.Functions = append(hn.Functions, agent.HostFunction{Address: f.Address, Link: f.Link, RDMA: f.RDMA})
 		}
 		bound = append(bound, hn)
+		devices = append(devices, d)
 	}
-	return bound, problems
+	return bound, append(problems, assignV3s(bound, devices, slotV3)...)
 }
 
 // readNIC reads the device b binds, or says why it can't fill b's slot.
@@ -186,7 +188,7 @@ func (e *Enricher) report(bound []agent.HostNIC, problems []string) {
 		}
 		parts = append(parts, part)
 	}
-	summary := "bound " + strings.Join(parts, "; ")
+	summary := "bound " + strings.Join(append(parts, mokkaV3Summary(bound)...), "; ")
 	if len(bound) == 0 {
 		summary = "bound none"
 	}

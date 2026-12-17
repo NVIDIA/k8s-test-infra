@@ -17,8 +17,9 @@ import (
 //   - A bound slot loses the PCI device the host NIC fills: its devices
 //     whose functions carry an RDMA device or a netdev, with those RDMA
 //     devices and netdevs. Its other devices, such as Data Direct functions
-//     in a GPU's domain, stay, and take the host NIC's V3 when it has one, so
-//     a consumer pairs the host NIC with the GPU below the same switch.
+//     in a GPU's domain, stay, and take the V3 the slot pairs by
+//     (agent.HostNIC.V3) when it has one, so a consumer pairs the host NIC
+//     with the GPU below the same switch.
 //   - A slot no binding names loses every function: on a node that binds
 //     any, the host decides which NICs exist.
 //   - Switch ports and root ports stay only while a kept function or a GPU
@@ -93,6 +94,21 @@ func SlotNUMANodes(n *nicstate.NICs) map[string]int32 {
 			continue
 		}
 		out[f.Slot] = f.NUMANode
+	}
+	return out
+}
+
+// SlotV3s is, by slot, the VPD V3 a simulated NIC in the slot has: that of
+// the device a host NIC takes the place of (filledDevices). A slot whose
+// filled device has none is missing. Call it before Bind, which drops those
+// devices.
+func SlotV3s(n *nicstate.NICs) map[string]string {
+	filled := filledDevices(n)
+	out := map[string]string{}
+	for _, f := range n.Functions {
+		if v := f.VPD["V3"]; v != "" && filled[deviceOf(f.Address)] && out[f.Slot] == "" {
+			out[f.Slot] = v
+		}
 	}
 	return out
 }
