@@ -48,12 +48,14 @@ func TestNICCounterActions(t *testing.T) {
 	require.Equal(t, uint64(8), f.Value)
 	require.InDelta(t, 1000, f.RatePerSecond, 0)
 	require.False(t, f.Since.Before(before.Truncate(time.Second)))
+	rateSince := f.Since
 
 	out := counter("--add", "1")
 	require.Contains(t, out, ", growing 1000/s", "--add keeps the growth")
 	f, _ = counterFault(t, root, symbolError)
 	require.Greater(t, f.Value, uint64(8), "--add adds to the grown value")
 	require.InDelta(t, 1000, f.RatePerSecond, 0)
+	require.True(t, f.Since.After(rateSince), "--add restarts the growth from the new value")
 
 	counter("--clear")
 	f, _ = counterFault(t, root, symbolError)
@@ -87,6 +89,36 @@ func TestNICCounterNeverGoesDown(t *testing.T) {
 	out, errOut, code := runNIC(t, root, "counter", "--netdev", "enp1s0f0np0", "--name", "carrier_changes", "--add", "2")
 	require.Equalf(t, 0, code, "stderr: %s", errOut)
 	require.Equal(t, "ok: interface enp1s0f0np0 counter carrier_changes at 6 (+2)\n", out)
+}
+
+// A counter the kernel reads at a fixed width can't be set or added to
+// past its maximum, as on hardware.
+func TestNICCounterStopsAtItsMaximum(t *testing.T) {
+	t.Parallel()
+	root := nicRootDir(t)
+	linkDowned := func(args ...string) (string, string, int) {
+		return runNIC(t, root, append([]string{"counter", "--device", "mlx5_0", "--name", "link_downed"}, args...)...)
+	}
+	_, errOut, code := linkDowned("--value", "256")
+	require.Equal(t, exitUsage, code)
+	require.Contains(t, errOut, "link_downed is an 8-bit counter: at most 255")
+	require.NoFileExists(t, filepath.Join(root, faults.RelPath), "a refused value writes nothing")
+
+	out, errOut, code := linkDowned("--value", "255")
+	require.Equalf(t, 0, code, "stderr: %s", errOut)
+	require.Equal(t, "ok: mlx5_0 port 1 counter link_downed set to 255\n", out)
+	_, errOut, code = linkDowned("--add", "1")
+	require.Equal(t, exitUsage, code)
+	require.Contains(t, errOut, "at most 255")
+	f, _ := counterFault(t, root, faults.CounterFault{Device: "mlx5_0", Port: 1, Name: "link_downed"})
+	require.Equal(t, uint64(255), f.Value)
+
+	// A 64-bit counter takes up to the largest 64-bit value.
+	_, _, code = runNIC(t, root, "counter", "--device", "mlx5_0", "--name", "rnr_nak_retry_err", "--value", "18446744073709551615")
+	require.Equal(t, 0, code)
+	_, errOut, code = runNIC(t, root, "counter", "--device", "mlx5_0", "--name", "rnr_nak_retry_err", "--add", "1")
+	require.Equal(t, exitUsage, code)
+	require.Contains(t, errOut, "rnr_nak_retry_err is a 64-bit counter")
 }
 
 // --clear and --reset of a counter without a fault change nothing.

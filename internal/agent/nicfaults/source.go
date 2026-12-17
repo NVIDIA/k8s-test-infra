@@ -80,19 +80,7 @@ func (s *Source) Refresh() bool {
 		return false
 	}
 	prev := s.snap
-	next := Snapshot{Doc: prev.Doc}
-	switch {
-	case err != nil:
-		next.Err = fmt.Errorf("read the NIC fault document: %w; the faults last read stay in force", err)
-	default:
-		doc, perr := faults.Parse(data)
-		if perr != nil {
-			next.Err = fmt.Errorf("NIC fault document %s: %w; the faults last read stay in force", s.path, perr)
-			break
-		}
-		next.Doc = doc
-		s.raw, s.read = data, true
-	}
+	next := s.next(prev, data, err)
 	if sameSnapshot(prev, next) {
 		return false
 	}
@@ -118,6 +106,21 @@ func (s Snapshot) MissingCharDevices() []string {
 		return nil
 	}
 	return s.Doc.MissingCharDeviceNames()
+}
+
+// next is the snapshot after a read of the document that returned data and
+// err: the faults it holds, or prev's faults and why the read didn't replace
+// them. It records a document it parsed as the last one read. s.mu is held.
+func (s *Source) next(prev Snapshot, data []byte, err error) Snapshot {
+	if err != nil {
+		return Snapshot{Doc: prev.Doc, Err: fmt.Errorf("read the NIC fault document: %w; the faults last read stay in force", err)}
+	}
+	doc, err := faults.Parse(data)
+	if err != nil {
+		return Snapshot{Doc: prev.Doc, Err: fmt.Errorf("NIC fault document %s: %w; the faults last read stay in force", s.path, err)}
+	}
+	s.raw, s.read = data, true
+	return Snapshot{Doc: doc}
 }
 
 func sameSnapshot(a, b Snapshot) bool {

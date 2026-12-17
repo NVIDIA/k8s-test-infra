@@ -296,7 +296,10 @@ func planSysMerge(cfg Config) sysMerge {
 		switch {
 		case servesClass(cfg, class):
 			plan.rdmaClasses = append(plan.rdmaClasses, class)
-		case !layerHasDir(cfg, class):
+		case !layerHasDir(cfg, class), nodeHas(cfg, class):
+			// A class the node has, with no simulated entry in it, is the
+			// node's own: it is bound back as it is, never covered by the
+			// layer's empty copy.
 		default:
 			// Bound even while a fault leaves it empty, so its entries
 			// show once the fault clears.
@@ -695,10 +698,7 @@ func nodeDevices(cfg Config, layer string) []string {
 // node's: the node has it, by the plugin's own /sys, and the layer has
 // entries in it.
 func servesClass(cfg Config, rel string) bool {
-	if _, err := os.Stat(filepath.Join(cfg.OwnSysfsPath, rel)); err != nil {
-		return false
-	}
-	return layerHas(cfg, rel)
+	return nodeHas(cfg, rel) && layerHas(cfg, rel)
 }
 
 // servesClassNet says whether to stack the layer's class/net: the layer has
@@ -720,6 +720,13 @@ func servesClassNet(cfg Config, layer string) bool {
 		}
 	}
 	return true
+}
+
+// nodeHas says whether the node has the class directory rel. The plugin's
+// own /sys lists the node's classes, as for nodeClasses.
+func nodeHas(cfg Config, rel string) bool {
+	_, err := os.Stat(filepath.Join(cfg.OwnSysfsPath, rel))
+	return err == nil
 }
 
 // layerHasDir says whether the layer has the directory rel, empty or not.

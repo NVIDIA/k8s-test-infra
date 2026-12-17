@@ -92,7 +92,7 @@ func nicPortCommand() *cli.Command {
 func nicNetdevCommand() *cli.Command {
 	return &cli.Command{
 		Name:  "netdev",
-		Usage: "take an interface's link down, leaving its RDMA port up, or bring it back up",
+		Usage: "take an interface's link down, and an Ethernet port's RDMA state with it, or bring it back up",
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "name", Usage: "interface, such as enp3s0f0np0", Required: true},
 			stateFlag("operstate"),
@@ -147,7 +147,8 @@ func nicStatusCommand() *cli.Command {
 				if f.Growing() {
 					growth = fmt.Sprintf("growing %g/s", f.RatePerSecond)
 				}
-				fprintf(out, "%s: %d, %s, %s\n", f, f.At(now), growth, counterShown(root, f))
+				t, _ := counterOf(f)
+				fprintf(out, "%s: %d, %s, %s\n", f, f.At(now, t.max), growth, counterShown(root, f))
 			}
 			for _, f := range doc.MissingCharDevices {
 				fprintf(out, "%s: missing, %s\n", f, charDevicesShown(root, f))

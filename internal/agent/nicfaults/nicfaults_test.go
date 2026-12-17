@@ -4,6 +4,7 @@
 package nicfaults
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -240,37 +241,45 @@ func TestPortDownAndBack(t *testing.T) {
 	require.Empty(t, n.sim.Reason())
 }
 
-// An interface fault changes the link and its tap, and leaves the RDMA port
-// as it is. An InfiniBand port's IPoIB interface has no tap.
+// An interface fault on an Ethernet port also takes the RDMA port down, as
+// mlx5 shows a RoCE port whose interface is down; clearing it brings the
+// port back. On an InfiniBand port it changes only the IPoIB link, which has
+// no tap.
 func TestInterfaceDown(t *testing.T) {
 	t.Parallel()
 	n := newNode(t)
 	n.reconcile(true)
 
 	n.write("version: 1\nnetdevs:\n  - name: " + eth + "\n    operstate: down\n")
-	require.Equal(t, active, n.portState("mlx5_0"))
+	require.Equal(t, disabled, n.portState("mlx5_0"), "a RoCE port follows its interface")
 	require.Equal(t, link{"down", "0", "1"}, n.link(eth))
 	require.Equal(t, []string{eth + " up=false"}, n.links.calls)
 
-	n.write("version: 1\nports:\n  - device: mlx5_1\n    port: 1\n    state: down\n")
+	n.write("version: 1\nnetdevs:\n  - name: " + ipoib + "\n    operstate: down\n")
+	require.Equal(t, active, n.portState("mlx5_0"), "clearing the interface fault brings the port back")
 	require.Equal(t, link{"up", "1", "2"}, n.link(eth))
-	require.Equal(t, disabled, n.portState("mlx5_1"))
+	require.Equal(t, active, n.portState("mlx5_1"), "an InfiniBand port doesn't follow its IPoIB interface")
 	require.Equal(t, link{"down", "0", "1"}, n.link(ipoib))
 	require.Equal(t, []string{eth + " up=false", eth + " up=true"}, n.links.calls, "IPoIB has no tap")
 }
 
-// A port fault and an interface fault on the same link hold it down until
-// both clear.
+// A port fault and an interface fault on the same Ethernet link hold the
+// port and the link down until both clear.
 func TestALinkStaysDownWhileAnyFaultHoldsIt(t *testing.T) {
 	t.Parallel()
 	n := newNode(t)
 	n.reconcile(true)
 	n.write(portDown + "netdevs:\n  - name: " + eth + "\n    operstate: down\n")
+	require.Equal(t, disabled, n.portState("mlx5_0"))
 	require.Equal(t, link{"down", "0", "1"}, n.link(eth))
 
 	n.write("version: 1\nnetdevs:\n  - name: " + eth + "\n    operstate: down\n")
-	require.Equal(t, active, n.portState("mlx5_0"))
+	require.Equal(t, disabled, n.portState("mlx5_0"))
 	require.Equal(t, link{"down", "0", "1"}, n.link(eth))
+
+	n.write("version: 1\n")
+	require.Equal(t, active, n.portState("mlx5_0"))
+	require.Equal(t, link{"up", "1", "2"}, n.link(eth))
 }
 
 // Clearing restores the value the renderer seeded, whatever it is, not a
@@ -336,10 +345,23 @@ func TestATapThatCantBeSetIsAReason(t *testing.T) {
 	t.Parallel()
 	n := newNode(t)
 	n.reconcile(true)
-	n.links.err = fmt.Errorf("a link with this name exists and is not Mokka's")
+	n.links.err = errors.New("a link with this name exists and is not Mokka's")
 	n.write(portDown)
 	require.Equal(t, link{"down", "0", "1"}, n.link(eth))
 	require.Contains(t, n.sim.Reason(), "interface "+eth+": take the tap down")
+}
+
+// After a fault clears, the applier leaves the tap to its other owners.
+func TestAClearedTapIsLeftAlone(t *testing.T) {
+	t.Parallel()
+	n := newNode(t)
+	n.reconcile(true)
+	n.write(portDown)
+	n.write("version: 1\n")
+	n.links.calls = nil
+	n.links.down[eth] = true // another owner takes the tap down
+	n.sim.FollowNICFaults(t.Context())
+	require.Empty(t, n.links.calls)
 }
 
 // A document this agent can't read, such as one a newer Mokka wrote, leaves
@@ -439,11 +461,12 @@ func TestSourceSignalsEachChange(t *testing.T) {
 // counterDoc is a version 2 document with counter faults, each a YAML flow
 // mapping.
 func counterDoc(counters ...string) string {
-	doc := "version: 2\ncounters:\n"
+	var doc strings.Builder
+	doc.WriteString("version: 2\ncounters:\n")
 	for _, c := range counters {
-		doc += "  - " + c + "\n"
+		doc.WriteString("  - " + c + "\n")
 	}
-	return doc
+	return doc.String()
 }
 
 const symbolErrorRel = "ports/1/counters/symbol_error"
@@ -488,6 +511,23 @@ func TestCounterSetGrowStopAndReset(t *testing.T) {
 	n.write("version: 1\n")
 	require.Equal(t, "0", n.symbolErrors(), "removing the fault resets the counter")
 	require.NoFileExists(t, filepath.Join(n.root, HeldRelPath), "no counter held, no record")
+	require.Empty(t, n.sim.Reason())
+}
+
+// A growing counter the kernel reads at a fixed width stops at its maximum,
+// as the hardware's does, rather than wrap.
+func TestAGrowingCounterStopsAtItsMaximum(t *testing.T) {
+	t.Parallel()
+	n := newNode(t)
+	n.reconcile(true)
+	const rel = "ports/1/counters/local_link_integrity_errors"
+	n.write(counterDoc("{device: mlx5_1, port: 1, name: local_link_integrity_errors, value: 10, ratePerSecond: 1, since: " + t0.Format(time.RFC3339) + "}"))
+	n.tick(4 * time.Second)
+	require.Equal(t, "14", n.read(nicsysfs.RDMA, "mlx5_1", rel))
+	n.tick(2 * time.Second)
+	require.Equal(t, "15", n.read(nicsysfs.RDMA, "mlx5_1", rel), "a 4-bit counter stops at 15")
+	n.tick(time.Hour)
+	require.Equal(t, "15", n.read(nicsysfs.RDMA, "mlx5_1", rel))
 	require.Empty(t, n.sim.Reason())
 }
 
@@ -602,4 +642,41 @@ func TestRunSignalsWhileACounterGrows(t *testing.T) {
 	}
 	require.True(t, growing(src.Snapshot().Doc))
 	require.False(t, growing(faults.New()))
+}
+
+// A held counter needs no signal after the one its document's change sends.
+func TestRunDoesNotSignalForAHeldCounter(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), faults.RelPath)
+	src := NewSource(path)
+	sim, err := New(host.New(t.TempDir()), Options{Source: src, Interval: 5 * time.Millisecond})
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(counterDoc("{device: mlx5_1, port: 1, name: symbol_error, value: 3}")), 0o644))
+	go func() { _ = sim.Run(t.Context()) }()
+	select {
+	case <-sim.NICFaultsChanged():
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "no change signalled for the new document")
+	}
+	select {
+	case <-sim.NICFaultsChanged():
+		require.FailNow(t, "a held counter signalled again")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// A document that changes only the time a counter grows from is a change:
+// the counter's value follows it.
+func TestSourceSignalsANewSince(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), faults.RelPath)
+	src := NewSource(path)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(counterDoc(
+		"{device: mlx5_1, port: 1, name: symbol_error, value: 0, ratePerSecond: 1, since: 2026-01-01T00:00:00Z}")), 0o644))
+	require.True(t, src.Refresh())
+	require.NoError(t, os.WriteFile(path, []byte(counterDoc(
+		"{device: mlx5_1, port: 1, name: symbol_error, value: 0, ratePerSecond: 1, since: 2026-01-01T00:00:01Z}")), 0o644))
+	require.True(t, src.Refresh(), "a new since is a change")
 }

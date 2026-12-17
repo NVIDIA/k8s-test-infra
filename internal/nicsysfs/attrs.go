@@ -6,6 +6,7 @@ package nicsysfs
 import (
 	"fmt"
 	"maps"
+	"math"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -88,6 +89,48 @@ func NetdevCounterRel(name string) (rel string, ok bool) {
 		return filepath.Join("statistics", name), true
 	}
 	return "", false
+}
+
+// portCounterBits are the widths the kernel reads the port counters at
+// from the PMA's PortCounters attribute (drivers/infiniband/core/sysfs.c,
+// PORT_PMA_ATTR(name, counter, width, offset)): link_downed is
+// PORT_PMA_ATTR(link_downed, 2, 8, 56), so it never shows more than 255.
+// The data and packet counters aren't here: on a port whose PMA has
+// extended counters, as mlx5's has, the kernel reads them at 64 bits
+// (PORT_PMA_ATTR_EXT). IBA counters stop at their maximum rather than wrap.
+var portCounterBits = map[string]int{
+	"symbol_error":                    16,
+	"link_error_recovery":             8,
+	"link_downed":                     8,
+	"port_rcv_errors":                 16,
+	"port_rcv_remote_physical_errors": 16,
+	"port_rcv_switch_relay_errors":    16,
+	"port_xmit_discards":              16,
+	"port_xmit_constraint_errors":     8,
+	"port_rcv_constraint_errors":      8,
+	"local_link_integrity_errors":     4,
+	"excessive_buffer_overrun_errors": 4,
+	"VL15_dropped":                    16,
+	"port_xmit_wait":                  32,
+}
+
+// CounterBits is the width the node's file shows counter name of kind at:
+// a port counter's from the kernel's PMA table, 64 for every other
+// counter.
+func CounterBits(kind Kind, name string) int {
+	if b, ok := portCounterBits[name]; ok && kind == RDMA {
+		return b
+	}
+	return 64
+}
+
+// CounterMax is the largest value counter name of kind shows; a counter
+// stops there, as the hardware's does.
+func CounterMax(kind Kind, name string) uint64 {
+	if b := CounterBits(kind, name); b < 64 {
+		return 1<<b - 1
+	}
+	return math.MaxUint64
 }
 
 // RDMACounters are the counters the renderer renders for each RDMA port.

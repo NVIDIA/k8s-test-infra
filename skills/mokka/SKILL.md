@@ -96,7 +96,9 @@ repository docs are the source of truth, and this skill points into them.
 - **Before a `helm upgrade`, confirm with the user if overrides are active.**
   An upgrade that rolls the DaemonSet wipes every GPU override `nvml-mock-ctl`
   set on the node, and so does a pod restart. NIC faults (`nvml-mock-ctl nic`)
-  stay in force across both; `nvml-mock-ctl nic clear` removes them.
+  stay in force across both and name ports by device name, so after a profile
+  change they apply to the new profile's port of that name; run
+  `nvml-mock-ctl nic clear` first.
 
 ## Workflow
 
@@ -188,11 +190,12 @@ NVML. Point GFD at Mokka's machine-type file, as the GPU Operator guide does.
   --name symbol_error --rate 10` grows a port counter (`--value`, `--add`
   once; `--netdev <if> --name carrier_changes` for an interface); `--clear`
   stops the growth and keeps the value, and `--reset` or `nic clear` sets it
-  back to 0. Counters never go down otherwise. `nvml-mock-ctl nic chardev
-  --device mlx5_0` removes the device's `umad`, `issm` and `uverbs` entries
-  from `/sys/class/infiniband_mad` and `infiniband_verbs` in the merged `/sys`
-  (`--clear` brings them back), on nodes whose kernel lacks those classes,
-  such as Kind on Docker Desktop.
+  back to 0. Counters never go down otherwise, and stop at the width the
+  kernel reads them at (`link_downed` 255, `symbol_error` 65535).
+  `nvml-mock-ctl nic chardev --device mlx5_0` removes the device's `umad`,
+  `issm` and `uverbs` entries from `/sys/class/infiniband_mad` and
+  `infiniband_verbs` in the merged `/sys` (`--clear` brings them back), on
+  nodes whose kernel lacks those classes, such as Kind on Docker Desktop.
   Run `nvml-mock-ctl <command> --help` before using a flag you have not
   confirmed in the docs. `--gpu` takes an index, `all`, or a UUID; a UUID
   works only for devices whose profile declares a `uuid:`.
