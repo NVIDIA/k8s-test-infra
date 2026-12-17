@@ -70,22 +70,24 @@ func (e *Evaluation) Runtime(
 	defaults *mokkav1alpha1.RuntimeState,
 	at Coordinate,
 ) (mokkav1alpha1.RuntimeState, error) {
-	return Runtime(defaults, e.Applied(at), at)
+	return override(defaults, e.Applied(at))
 }
 
-// Runtime returns the effective runtime state of the GPU at a coordinate from
-// policies an evaluation already accepted, such as the ones a rack's published
-// state lists: the defaults overridden, field by field, by each of them that
-// selects the GPU, from the broadest scope to the narrowest. It never decides
-// acceptance, so a reader applies exactly the policies the leader published.
-// The caller owns the result.
+// Runtime returns the effective runtime state of a rack's GPU at a coordinate
+// from policies an evaluation already accepted, such as the ones the rack's
+// published state lists: the defaults of the rack's profile overridden, field
+// by field, by each of them that selects the GPU, from the broadest scope to
+// the narrowest. As in Evaluate, a listed Node or GPU index selects only within
+// the profile's shape. It never decides acceptance, so a reader applies exactly
+// the policies the leader published. The caller owns the result.
 func Runtime(
-	defaults *mokkav1alpha1.RuntimeState,
+	profile *mokkav1alpha1.SGPURackProfile,
 	accepted []*mokkav1alpha1.SGPURuntimePolicy,
 	at Coordinate,
 ) (mokkav1alpha1.RuntimeState, error) {
+	nodes, gpus := profile.Spec.Rack.NodesPerRack, profile.Spec.Node.GPUs.Count
 	selecting := slices.DeleteFunc(slices.Clone(accepted), func(policy *mokkav1alpha1.SGPURuntimePolicy) bool {
-		return !selects(&policy.Spec.TargetRef, at)
+		return !selects(&policy.Spec.TargetRef, at, nodes, gpus)
 	})
 	// Accepted policies of one scope that select the same GPU set disjoint
 	// fields, so their order within a scope does not change the result.
@@ -96,8 +98,21 @@ func Runtime(
 		return comparePrecedence(a, b)
 	})
 
-	overrides := make([]*mokkav1alpha1.RuntimeState, 0, len(selecting))
-	for _, policy := range selecting {
+	var defaults *mokkav1alpha1.RuntimeState
+	if profile.Spec.Defaults != nil {
+		defaults = profile.Spec.Defaults.Runtime
+	}
+
+	return override(defaults, selecting)
+}
+
+// override applies each policy's runtime over the defaults, in the given order.
+func override(
+	defaults *mokkav1alpha1.RuntimeState,
+	ordered []*mokkav1alpha1.SGPURuntimePolicy,
+) (mokkav1alpha1.RuntimeState, error) {
+	overrides := make([]*mokkav1alpha1.RuntimeState, 0, len(ordered))
+	for _, policy := range ordered {
 		overrides = append(overrides, policy.Spec.Runtime)
 	}
 
@@ -109,17 +124,24 @@ func Runtime(
 	return *runtime, nil
 }
 
-// selects reports whether a target selects the GPU at a coordinate that exists
-// in the inventory: every axis the target lists contains the coordinate's
-// index, and an axis it doesn't list selects every index. Evaluate also bounds
-// listed indexes by each rack group's shape, which decides acceptance but
-// can't change the answer for an accepted policy at an existing coordinate.
-func selects(target *mokkav1alpha1.PolicyTargetRef, at Coordinate) bool {
+// selects reports whether a target selects the GPU at a coordinate of a rack
+// whose profile has the given Node and GPU counts: every axis the target lists
+// contains the coordinate's index, and an axis it doesn't list selects every
+// index. Like within in Evaluate, a listed Node or GPU index selects only below
+// those counts: a shrink keeps a slot, with its GPUs, past them until its
+// release finishes, and that slot gets only the policies that don't list the
+// axis. Rack indexes need no bound, because a rack's published state lists only
+// the policies that select one of its GPUs, which all share its rack index.
+func selects(target *mokkav1alpha1.PolicyTargetRef, at Coordinate, nodes, gpus int32) bool {
 	lists := func(indexes []int32, index int32) bool {
 		return len(indexes) == 0 || slices.Contains(indexes, index)
 	}
+	listsBelow := func(indexes []int32, index, count int32) bool {
+		return len(indexes) == 0 || index < count && slices.Contains(indexes, index)
+	}
 
 	return (len(target.RackGroups) == 0 || slices.Contains(target.RackGroups, at.RackGroup)) &&
-		lists(target.RackIndexes, at.RackIndex) && lists(target.NodeIndexes, at.NodeIndex) &&
-		lists(target.GPUIndexes, at.GPUIndex)
+		lists(target.RackIndexes, at.RackIndex) &&
+		listsBelow(target.NodeIndexes, at.NodeIndex, nodes) &&
+		listsBelow(target.GPUIndexes, at.GPUIndex, gpus)
 }

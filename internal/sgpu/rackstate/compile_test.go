@@ -184,6 +184,35 @@ func TestCompileAppliesOnlyThePoliciesThePublishedStateLists(t *testing.T) {
 	}
 }
 
+func TestCompileAppliesAListedSlotOnlyWithinTheProfilesShape(t *testing.T) {
+	t.Parallel()
+
+	// The profile has shrunk to one slot per rack, and the rack keeps slot 1
+	// and its Node until the release finishes.
+	in := published(t, "a100-pcie", 2)
+	in.Profile.Spec.Rack.NodesPerRack = 1
+	failed := runtimePolicy("inventory-failed", 1, mokkav1alpha1.PolicyTargetRef{},
+		&mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateFailed})
+	hot := runtimePolicy("slots-0-1-hot", 2, mokkav1alpha1.PolicyTargetRef{NodeIndexes: []int32{0, 1}}, celsius(80))
+	publish(in.Rack, failed, hot)
+	in.Policies = []*mokkav1alpha1.SGPURuntimePolicy{failed, hot}
+
+	state, err := rackstate.Compile(in)
+	require.NoError(t, err)
+
+	require.Len(t, state.Nodes, 2)
+	require.Len(t, state.Nodes[0].GPUs, 2)
+	for _, gpu := range state.Nodes[0].GPUs {
+		require.Equal(t, mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateFailed, Telemetry: celsius(80).Telemetry},
+			gpu.Runtime)
+	}
+	require.Len(t, state.Nodes[1].GPUs, 2, "the kept slot lists its GPUs")
+	for _, gpu := range state.Nodes[1].GPUs {
+		require.Equal(t, mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateFailed}, gpu.Runtime,
+			"like the leader, a policy that lists slots doesn't reach a slot past the profile's shape")
+	}
+}
+
 func TestCompileListsAReleasingSlotWithOnlyItsNode(t *testing.T) {
 	t.Parallel()
 

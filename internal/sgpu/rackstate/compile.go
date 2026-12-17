@@ -57,7 +57,7 @@ func Compile(in Input) (RackState, error) {
 	if err != nil {
 		return RackState{}, err
 	}
-	nodes, err := compileNodes(in.Rack, defaultRuntime(in.Profile), policies, in.Assignments)
+	nodes, err := compileNodes(in.Rack, in.Profile, policies, in.Assignments)
 	if err != nil {
 		return RackState{}, err
 	}
@@ -119,13 +119,6 @@ func publishedPolicies(
 	return policies, nil
 }
 
-func defaultRuntime(profile *mokkav1alpha1.SGPURackProfile) *mokkav1alpha1.RuntimeState {
-	if profile.Spec.Defaults == nil {
-		return nil
-	}
-	return profile.Spec.Defaults.Runtime
-}
-
 // compileNodes lists the rack's slots and their GPUs in index order, so that
 // the state does not depend on the order the rack stores them in: both are
 // lists keyed by index, which nothing keeps sorted. A slot whose binding is
@@ -133,7 +126,7 @@ func defaultRuntime(profile *mokkav1alpha1.SGPURackProfile) *mokkav1alpha1.Runti
 // tombstone; every other slot lists its GPUs, each with its effective runtime.
 func compileNodes(
 	rack *mokkav1alpha1.SGPURack,
-	defaults *mokkav1alpha1.RuntimeState,
+	profile *mokkav1alpha1.SGPURackProfile,
 	policies []*mokkav1alpha1.SGPURuntimePolicy,
 	assignments map[types.UID]sgpuassignment.Assignment,
 ) ([]Slot, error) {
@@ -150,7 +143,7 @@ func compileNodes(
 			slots = append(slots, slot)
 			continue
 		}
-		gpus, err := compileGPUs(rack, node, defaults, policies)
+		gpus, err := compileGPUs(rack, node, profile, policies)
 		if err != nil {
 			return nil, err
 		}
@@ -165,7 +158,7 @@ func compileNodes(
 func compileGPUs(
 	rack *mokkav1alpha1.SGPURack,
 	node *mokkav1alpha1.SGPURackNode,
-	defaults *mokkav1alpha1.RuntimeState,
+	profile *mokkav1alpha1.SGPURackProfile,
 	policies []*mokkav1alpha1.SGPURuntimePolicy,
 ) ([]GPU, error) {
 	gpus := make([]GPU, 0, len(node.GPUs))
@@ -176,7 +169,7 @@ func compileGPUs(
 			NodeIndex: node.Index,
 			GPUIndex:  gpu.Index,
 		}
-		runtime, err := sgpupolicy.Runtime(defaults, policies, at)
+		runtime, err := sgpupolicy.Runtime(profile, policies, at)
 		if err != nil {
 			return nil, fmt.Errorf("runtime of GPU %d on slot %d of rack %q: %w", gpu.Index, node.Index, rack.Name, err)
 		}
