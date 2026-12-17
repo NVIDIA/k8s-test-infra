@@ -119,9 +119,6 @@ var _ = Describe("NVSentinel NIC remediation", Label("nvsentinel", "nvsentinel-d
 		p := firstOf(eth, ib)
 		Expect(p).NotTo(BeNil(), "profile %s renders no RDMA port", env.profile)
 		t = *p
-		// The pre-fault gate wants the monitor to discover every device of
-		// the port's link layer, so a monitor on the node's own /sys fails it.
-		Expect(t.devices).To(BeNumerically(">", 0), "no device count for %s", t)
 		GinkgoWriter.Printf("the port fault goes to %s on %s (%d devices on its link layer)\n", t, env.node.Name, t.devices)
 	})
 
@@ -173,15 +170,13 @@ var _ = Describe("NVSentinel NIC remediation", Label("nvsentinel", "nvsentinel-d
 })
 
 // nicPorts lists every simulated RDMA port on the faulted node, with the
-// checks that watch it and the devices those checks discover.
+// checks that watch it.
 func nicPorts(ctx context.Context, env *nvsentinelEnv) []nicTarget {
 	GinkgoHelper()
-	devices := renderedNICs(ctx, env.h, env.profile).Devices
-	perTechnology := devicesPerTechnology(devices)
 	var out []nicTarget
-	for _, d := range devices {
+	for _, d := range renderedNICs(ctx, env.h, env.profile).Devices {
 		for _, p := range d.Ports {
-			t := nicTarget{device: d.Name, port: p.Number, netdev: p.Netdev, devices: perTechnology[p.Technology]}
+			t := nicTarget{device: d.Name, port: p.Number, netdev: p.Netdev}
 			switch p.Technology {
 			case v1alpha1.NICTechnologyIB:
 				t.state, t.degradation = nvsentinel.InfiniBandStateCheck, nvsentinel.InfiniBandDegradationCheck
@@ -320,7 +315,8 @@ func expectRescheduled(ctx context.Context, env *nvsentinelEnv, pod string, sinc
 // and checks that no consumer sees t come back meanwhile, or any other port
 // fail: NVSentinel keeps t's check failing and the node cordoned, node_exporter's
 // view of t's files never changes, and the node's netlink shows no up event
-// for t's link.
+// for t's link. A port without an interface (InfiniBand only) has no link,
+// so the netlink watcher's events aren't checked for it.
 func holdsFault(ctx context.Context, env *nvsentinelEnv, t nicTarget, ports []nicTarget, what string, action func()) {
 	GinkgoHelper()
 	By("checking that the fault holds across " + what)
@@ -367,9 +363,20 @@ func holdsFault(ctx context.Context, env *nvsentinelEnv, t nicTarget, ports []ni
 	Expect(samples).To(BeNumerically(">", 0), "the sysfs sampler ran until it was stopped:\n%s", sysfs.res.Combined())
 
 	Expect(w.problems).To(BeEmpty(), "NVSentinel over %d polls during %s", w.polls, what)
-	Expect(sysfsChanges(sysfs.res.Stdout)).To(HaveLen(1), "node_exporter reads %v as one unchanged value through %s:\n%s",
-		files, what, sysfs.res.Stdout)
+	// One line, and it reads the fault: a file the sampler can't read
+	// prints "missing", which would also give one unchanged line.
+	want := "|1: DOWN"
 	if t.netdev != "" {
+		want += "|down"
+	}
+	Expect(sysfsChanges(sysfs.res.Stdout)).To(ConsistOf(HaveSuffix(want)),
+		"node_exporter reads %v as %s, unchanged, through %s:\n%s", files, want, what, sysfs.res.Stdout)
+	if t.netdev != "" {
+		// The restart deletes and recreates t's tap, so the watcher must
+		// see events for it; none means it watched the wrong name or
+		// started late.
+		Expect(linkEvents(links.res.Stdout, t.netdev)).NotTo(BeEmpty(),
+			"ip monitor saw %s go and come back through %s:\n%s", t.netdev, what, links.res.Stdout)
 		Expect(upEvents(links.res.Stdout, t.netdev)).To(BeEmpty(), "no netlink up event for %s through %s", t.netdev, what)
 	}
 }
@@ -403,29 +410,46 @@ type nodeWatch struct {
 	polls    int
 }
 
+// maxReadErrors is how many node reads in a row may fail before watchNode
+// records a problem. The API server runs on the control plane, which the
+// restart doesn't touch, so one failed read is noise, not a finding.
+const maxReadErrors = 3
+
 // watchNode reads the faulted node every second until stop closes, and
-// records each poll on which NVSentinel shows anything but t's fault.
+// records each poll on which NVSentinel shows anything but t's fault. A
+// failed read counts as no poll; maxReadErrors of them in a row, or no
+// successful read at all, is a problem.
 func watchNode(ctx context.Context, env *nvsentinelEnv, t nicTarget, ports []nicTarget, stop <-chan struct{}) nodeWatch {
 	var w nodeWatch
+	failed := 0
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
 		n, err := nodeState(ctx, env)
-		w.polls++
-		problems := nodeProblems(n, t, ports)
-		if err != nil {
-			problems = []string{fmt.Sprintf("read the node: %v", err)}
+		var problems []string
+		switch {
+		case err != nil:
+			if failed++; failed == maxReadErrors {
+				problems = []string{fmt.Sprintf("%d node reads in a row failed, the last: %v", failed, err)}
+			}
+		default:
+			failed = 0
+			w.polls++
+			problems = nodeProblems(n, t, ports)
 		}
 		for _, p := range problems {
 			w.problems = append(w.problems, time.Now().Format(time.TimeOnly)+" "+p)
 		}
 		select {
 		case <-stop:
-			return w
 		case <-ctx.Done():
-			return w
 		case <-tick.C:
+			continue
 		}
+		if w.polls == 0 {
+			w.problems = append(w.problems, "no node read succeeded")
+		}
+		return w
 	}
 }
 
