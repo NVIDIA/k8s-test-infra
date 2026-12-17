@@ -233,7 +233,7 @@ openssl req -x509 -newkey rsa:3072 -nodes -days 365 \
   -addext "subjectAltName=DNS:$(hostname),DNS:localhost,IP:127.0.0.1" \
   -keyout /etc/mokka/tls/tls.key -out /etc/mokka/tls/tls.crt
 (umask 077; openssl rand -hex 32 > /etc/mokka/api-token)
-chmod 0600 /etc/mokka/tls/tls.key
+chmod 0600 /etc/mokka/api-token /etc/mokka/tls/tls.key
 ```
 
 Then turn on the four `MOKKA_AGENT_API_*` lines in `/etc/mokka/agent.env` and
