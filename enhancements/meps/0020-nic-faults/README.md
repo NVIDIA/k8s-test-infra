@@ -217,7 +217,9 @@ counters:
   - device: mlx5_1
     port: 1
     name: port_rcv_errors
+    value: 0
     ratePerSecond: 20
+    since: "2026-12-01T10:00:00Z"
 netdevs:
   - name: enP1p3s0np0
     operstate: down
@@ -234,7 +236,7 @@ second, the same way on both profiles, and holds until it is cleared.
 |---|---|---|
 | Port down | `nic port --device <dev> --port <n> --state down` | RDMA `state` (`1: DOWN`) and `phys_state` (`3: Disabled`); the interface's `operstate`, `carrier`, `carrier_changes`; the Ethernet port's link |
 | Interface down | `nic netdev --name <if> --operstate down` | `operstate`, `carrier`, `carrier_changes` and the link; on a port whose link layer is Ethernet, also RDMA `state` (`1: DOWN`) and `phys_state` (`3: Disabled`) |
-| Counter | `nic counter --device <dev> --port <n> --name <c> (--value v \| --add n \| --rate r \| --clear \| --reset)` | One file in `counters/` or `hw_counters/`, or the interface's `carrier_changes` |
+| Counter | `nic counter (--device <dev> --port <n> \| --netdev <if>) --name <c> (--value v \| --add n \| --rate r \| --clear \| --reset)` | One file in the port's `counters/` or `hw_counters/`, or the interface's `carrier_changes` or a file in its `statistics/` |
 | Character devices missing | `nic chardev --device <dev> [--clear]` | The device's `umad` entries and any `issm` entries in `class/infiniband_mad`, and its `uverbs` entry in `class/infiniband_verbs` |
 
 On mlx5 RoCE ports the kernel derives the RDMA port state from the
@@ -243,7 +245,13 @@ too. Interface down does the same on Ethernet ports, and NVSentinel's
 Ethernet state check, which reads only `state`, sees it.
 
 `--rate` and the document's `ratePerSecond` take a fraction, so a rule per
-minute or per hour can be crossed: `0.1` is 6 a minute.
+minute or per hour can be crossed: `0.1` is 6 a minute. A growing counter
+counts from `since`, the time `nvml-mock-ctl` set its value, so an agent
+restart never adds the growth twice.
+
+A counter never shows a value its kernel file can't hold. Port counters the
+kernel reads at a fixed width (`link_downed` is 8 bits, `symbol_error` 16)
+stop at their maximum, as the hardware's do, and `--value` above it exits 2.
 
 The counter's folder comes from the renderer's own list, so a counter added
 to a profile later needs no change here
