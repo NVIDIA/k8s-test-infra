@@ -112,7 +112,11 @@ an empty value counts as set and replaces the default, as the cases below show.
 - A blank `MOCK_NVML_KMSG=` stops the `NVRM: Xid` lines on the host kernel
   log: the agent then announces injected Xids nowhere. Set it where the
   kernel log feeds alerting, such as journald forwarding or
-  node-problem-detector.
+  node-problem-detector. Setting it back and restarting the agent prints an
+  Xid line, stamped with the current time, for each Xid injected while it
+  was blank and still in place: `announced.json` holds no record of it.
+  Injecting a GPU again with the Xid that file still holds for it prints
+  nothing.
 - A blank `MOKKA_AGENT_CONFIG=` fails startup with `--config is required`.
 - The unit's command line sets `--host-root`, `--payload-root` and `--mode`, and
   a flag wins over its variable, so those three variables change nothing under
@@ -133,6 +137,12 @@ curl -fsS http://127.0.0.1:9090/readyz
 is ready; its JSON names the components that are not. `nvidia-smi -L` lists
 the profile's GPUs: eight for `h100`. `journalctl -u mokka-agent` shows the
 agent's log.
+
+If `systemctl is-active mokka-agent` prints `activating` and
+`systemctl status mokka-agent` shows `activating (auto-restart)`, the agent
+keeps exiting at startup, for example over a bad `/etc/mokka/agent.env`. The
+unit restarts it every 5 s without end and never shows `failed`.
+`journalctl -u mokka-agent` shows the error on each attempt.
 
 ## Inject a fault
 
@@ -321,6 +331,11 @@ or under a path it removes. A refusal over a mount comes after purge has
 released the agent's own bind mount of the driver tree, so that mount is gone
 when it refuses. [purge](../tools/node-agent.md#purge) lists every refusal and
 its message.
+
+A clean stop leaves `/run/mokka` and `/run/nvidia/driver` empty, and purge
+removes them. Purge keeps `/run/cdi`, because other CDI producers share it;
+the agent removes its own specs on a clean stop. On a host that had no
+`/run/cdi`, an empty one stays.
 
 ## Limits
 
