@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,6 +38,10 @@ const (
 	fatalCounter   = "link_downed"
 	warningCounter = "port_rcv_errors"
 	warningRate    = "20"
+	// NVSentinel warns when carrier_changes grows by more than 2 between
+	// two polls; a port going down and up again adds 2.
+	carrierCounter = "carrier_changes"
+	carrierChanges = "3"
 
 	// The values node_exporter gives a port whose state reads "1: DOWN"
 	// and "4: ACTIVE".
@@ -55,6 +60,9 @@ type nicTarget struct {
 }
 
 func (t nicTarget) String() string { return fmt.Sprintf("%s port %d", t.device, t.port) }
+
+// portArg is the port number as nvml-mock-ctl and node_exporter spell it.
+func (t nicTarget) portArg() string { return strconv.Itoa(t.port) }
 
 func (t nicTarget) entity() *regexp.Regexp { return nvsentinel.Port(t.device, t.port) }
 
@@ -75,6 +83,9 @@ var _ = Describe("NVSentinel NIC health monitor", Label("nvsentinel", "nvsentine
 
 	BeforeAll(func(ctx SpecContext) {
 		env = setupNVSentinel(ctx, "nvsentinel-nic")
+		// A run that died mid-spec leaves its fault on the node, as faults
+		// outlive agent restarts; start from none.
+		nicCtl(ctx, env, "clear")
 		ib, eth = nicTargets(ctx, env)
 		Expect(ib != nil || eth != nil).To(BeTrue(), "profile %s renders no RDMA port", env.profile)
 		// Counters go to the first port the monitor computes on: an
@@ -103,29 +114,27 @@ var _ = Describe("NVSentinel NIC health monitor", Label("nvsentinel", "nvsentine
 		Label("nvsentinel-counter"), func(ctx SpecContext) {
 			t := *counters
 			waitMonitorSaw(ctx, env, t)
-			since := nicFault(ctx, env, "counter", "--device", t.device, "--port", fmt.Sprint(t.port), "--name", fatalCounter, "--add", "1")
+			since := nicFault(ctx, env, "counter", "--device", t.device, "--port", t.portArg(), "--name", fatalCounter, "--add", "1")
 			expectFatal(ctx, env, t.degradation, t.entity(), t.String(), since)
-			nicFault(ctx, env, "counter", "--device", t.device, "--port", fmt.Sprint(t.port), "--name", fatalCounter, "--reset")
+			nicFault(ctx, env, "counter", "--device", t.device, "--port", t.portArg(), "--name", fatalCounter, "--reset")
 			expectCleared(ctx, env, t.degradation, t.entity())
 		})
 
-	It("warns about a port_rcv_errors rate without cordoning the node, and stops on --reset",
+	It("warns about a port_rcv_errors rate without cordoning the node, and warns no more after --reset",
 		Label("nvsentinel-counter"), func(ctx SpecContext) {
 			t := *counters
-			waitMonitorSaw(ctx, env, t)
-			since := nicFault(ctx, env, "counter", "--device", t.device, "--port", fmt.Sprint(t.port), "--name", warningCounter, "--rate", warningRate)
-			Eventually(func() ([]nvsentinel.Event, error) {
-				events, err := nodeEvents(ctx, env)
-				return nvsentinel.NonFatal(events, env.node.Name, t.degradation, t.entity(), since, warningCounter), err
-			}).WithContext(ctx).WithTimeout(nicSignalTimeout).WithPolling(config.PollInterval()).
-				ShouldNot(BeEmpty(), "a %s Event for %s on %s", t.degradation, warningCounter, t)
-			Consistently(func() (nvsentinel.Node, error) { return nodeState(ctx, env) }).
-				WithContext(ctx).WithTimeout(noCordonWindow).WithPolling(config.PollInterval()).
-				Should(And(
-					WithTransform(func(n nvsentinel.Node) bool { return n.Spec.Unschedulable }, BeFalse()),
-					WithTransform(func(n nvsentinel.Node) bool { return n.Failing(t.degradation, t.entity()) }, BeFalse()),
-				), "%s at %s/s on %s is a warning: no fatal %s, no cordon", warningCounter, warningRate, t, t.degradation)
-			nicFault(ctx, env, "counter", "--device", t.device, "--port", fmt.Sprint(t.port), "--name", warningCounter, "--reset")
+			expectWarning(ctx, env, t, warningCounter,
+				[]string{"--device", t.device, "--port", t.portArg()}, "--rate", warningRate)
+		})
+
+	It("warns about carrier_changes on an Ethernet interface without cordoning the node, and warns no more after --reset",
+		Label("nvsentinel-counter"), func(ctx SpecContext) {
+			// NVSentinel reads carrier_changes on Ethernet interfaces only.
+			if eth == nil || eth.netdev == "" {
+				Skip("profile " + env.profile + " has no Ethernet port with an interface")
+			}
+			t := *eth
+			expectWarning(ctx, env, t, carrierCounter, []string{"--netdev", t.netdev}, "--add", carrierChanges)
 		})
 
 	It("raises InfiniBandCharDeviceCheck and cordons the node when a device's character devices go, and clears both on --clear",
@@ -167,6 +176,8 @@ func nicTargets(ctx context.Context, env *nvsentinelEnv) (ib, eth *nicTarget) {
 				if eth == nil {
 					eth = t
 				}
+			case v1alpha1.NICTechnologyEFA:
+				// NVSentinel's NIC monitor has no check for EFA ports.
 			}
 		}
 	}
@@ -195,7 +206,7 @@ func firstOf[T any](a, b *T) *T {
 func expectPortFault(ctx context.Context, env *nvsentinelEnv, t nicTarget) {
 	GinkgoHelper()
 	waitMonitorSaw(ctx, env, t)
-	since := nicFault(ctx, env, "port", "--device", t.device, "--port", fmt.Sprint(t.port), "--state", "down")
+	since := nicFault(ctx, env, "port", "--device", t.device, "--port", t.portArg(), "--state", "down")
 	expectFatal(ctx, env, t.state, t.entity(), t.String(), since)
 	expectPortMetrics(ctx, env, t, false)
 
@@ -203,6 +214,36 @@ func expectPortFault(ctx context.Context, env *nvsentinelEnv, t nicTarget) {
 	nicCtl(ctx, env, "clear")
 	expectCleared(ctx, env, t.state, t.entity())
 	expectPortMetrics(ctx, env, t, true)
+}
+
+// expectWarning changes counter on t, at what (its port or its interface)
+// with action, and checks that NVSentinel warns with an Event and neither
+// fails t's degradation check nor cordons the node. It then resets the
+// counter and checks that no further warning comes: a reset ends the
+// monitor's latch on the counter, so growth that went on would warn again.
+func expectWarning(ctx context.Context, env *nvsentinelEnv, t nicTarget, counter string, what []string, action ...string) {
+	GinkgoHelper()
+	waitMonitorSaw(ctx, env, t)
+	at := append(append([]string{"counter"}, what...), "--name", counter)
+	since := nicFault(ctx, env, append(slices.Clone(at), action...)...)
+	warnings := func(since time.Time) func() ([]nvsentinel.Event, error) {
+		return func() ([]nvsentinel.Event, error) {
+			events, err := nodeEvents(ctx, env)
+			return nvsentinel.NonFatal(events, env.node.Name, t.degradation, t.entity(), since, counter), err
+		}
+	}
+	Eventually(warnings(since)).WithContext(ctx).WithTimeout(nicSignalTimeout).WithPolling(config.PollInterval()).
+		ShouldNot(BeEmpty(), "a %s Event for %s on %s", t.degradation, counter, t)
+	Consistently(func() (nvsentinel.Node, error) { return nodeState(ctx, env) }).
+		WithContext(ctx).WithTimeout(noCordonWindow).WithPolling(config.PollInterval()).
+		Should(And(
+			WithTransform(func(n nvsentinel.Node) bool { return n.Spec.Unschedulable }, BeFalse()),
+			WithTransform(func(n nvsentinel.Node) bool { return n.Failing(t.degradation, t.entity()) }, BeFalse()),
+		), "%s on %s is a warning: no fatal %s, no cordon", counter, t, t.degradation)
+
+	reset := nicFault(ctx, env, append(at, "--reset")...)
+	Consistently(warnings(reset)).WithContext(ctx).WithTimeout(noCordonWindow).WithPolling(config.PollInterval()).
+		Should(BeEmpty(), "no %s Event for %s on %s after --reset", t.degradation, counter, t)
 }
 
 // waitMonitorSaw waits until NVSentinel's NIC monitor has reported t's state
@@ -238,7 +279,7 @@ func nicFault(ctx context.Context, env *nvsentinelEnv, args ...string) time.Time
 	By("nvml-mock-ctl nic " + strings.Join(args, " "))
 	nicCtl(ctx, env, args...)
 	// A spec that fails leaves no fault behind for the next one.
-	DeferCleanup(func(ctx SpecContext) { nicCtl(ctx, env, "clear") })
+	DeferCleanup(func(ctx SpecContext) { nicCtl(ctx, env, "clear") }) //nolint:contextcheck // Ginkgo cleanup ctx is intentionally distinct from the outer spec ctx
 	return since
 }
 
@@ -289,7 +330,7 @@ func expectPortMetrics(ctx context.Context, env *nvsentinelEnv, t nicTarget, up 
 		labels map[string]string
 		want   float64
 	}
-	metrics := []metric{{"node_infiniband_state_id", map[string]string{"device": t.device, "port": fmt.Sprint(t.port)}, wantState}}
+	metrics := []metric{{"node_infiniband_state_id", map[string]string{"device": t.device, "port": t.portArg()}, wantState}}
 	// An IPoIB interface exists in sysfs only, so node_exporter's netclass
 	// collector lists Ethernet interfaces alone.
 	if t.state == nvsentinel.EthernetStateCheck && t.netdev != "" {

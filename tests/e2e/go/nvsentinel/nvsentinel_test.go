@@ -81,6 +81,24 @@ func TestNodeFailing(t *testing.T) {
 	require.True(t, seen)
 }
 
+func TestPortMatchesWholePortNumber(t *testing.T) {
+	t.Parallel()
+	n, err := ParseNode([]byte(`{"status": {"conditions": [
+	  {"type": "InfiniBandStateCheck", "status": "True", "message": "ErrorCode:PORT_DOWN NIC:mlx5_10 Port mlx5_10 port 12: state DOWN;"}]}}`))
+	require.NoError(t, err)
+	require.True(t, n.Failing(InfiniBandStateCheck, Port("mlx5_10", 12)))
+	require.False(t, n.Failing(InfiniBandStateCheck, Port("mlx5_10", 1)), "port 1 is not port 12")
+}
+
+func TestFailingNeedsATrueCondition(t *testing.T) {
+	t.Parallel()
+	// A condition that went False can keep a message naming the port.
+	n, err := ParseNode([]byte(`{"status": {"conditions": [
+	  {"type": "InfiniBandStateCheck", "status": "False", "message": "Port mlx5_0 port 1: state ACTIVE"}]}}`))
+	require.NoError(t, err)
+	require.False(t, n.Failing(InfiniBandStateCheck, Port("mlx5_0", 1)))
+}
+
 func TestNonFatal(t *testing.T) {
 	t.Parallel()
 	events, err := ParseEvents([]byte(`{"items": [

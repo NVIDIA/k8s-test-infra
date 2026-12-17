@@ -72,15 +72,28 @@ func (c Chart) validate() error {
 	case !digestRE.MatchString(c.Digest):
 		return fmt.Errorf("digest %q is not a sha256 digest", c.Digest)
 	}
-	u, err := url.Parse(c.Chart)
-	if err != nil || u.Scheme != "oci" || u.Host == "" || strings.Trim(u.Path, "/") == "" ||
-		strings.ContainsAny(u.Path, ":@") {
+	if !validChartRef(c.Chart) {
 		return fmt.Errorf("chart %q is not an oci:// reference without a tag", c.Chart)
 	}
-	if u, err := url.Parse(c.Repo); err != nil || u.Scheme != "https" || u.Host == "" {
+	if !validRepo(c.Repo) {
 		return fmt.Errorf("repo %q is not an https URL", c.Repo)
 	}
 	return nil
+}
+
+// validChartRef reports whether chart is an oci:// reference with a path
+// and no tag or digest, which Ref adds.
+func validChartRef(chart string) bool {
+	u, err := url.Parse(chart)
+	return err == nil && u.Scheme == "oci" && u.Host != "" && strings.Trim(u.Path, "/") != "" &&
+		!strings.ContainsAny(u.Path, ":@")
+}
+
+// validRepo reports whether repo, the project's source repository, is an
+// https URL.
+func validRepo(repo string) bool {
+	u, err := url.Parse(repo)
+	return err == nil && u.Scheme == "https" && u.Host != ""
 }
 
 // Ref is the chart reference Helm pulls: the version's tag pinned by its

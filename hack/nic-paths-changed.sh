@@ -20,21 +20,28 @@ base="${1:?usage: $0 BASE}"
 
 # Patterns are extended regular expressions on paths from the repository
 # root. Keep them to code a NIC fault passes through, from nvml-mock-ctl to
-# what a node daemon reads in the merged /sys, and to the e2e itself.
+# what a node daemon reads in the merged /sys, to the node agent and NRI
+# plugin wiring and the chart templates that set it up, and to the e2e
+# itself with the shared helpers it calls.
 readonly NIC_PATHS=(
-  '^cmd/nvml-mock-ctl/nic'
+  '^cmd/nvml-mock-ctl/'
+  '^cmd/node-agent/'
+  '^cmd/nri-plugin/'
   '^internal/nic/'
   '^internal/nicsysfs/'
-  '^internal/agent/(nicfaults|netdev|sysoverlay)/'
+  '^internal/agent/[^/]+\.go$'
+  '^internal/agent/(cri|nicfaults|netdev|sysoverlay)/'
   '^internal/syslayer/'
   '^internal/nri/'
+  '^deployments/nvml-mock/helm/nvml-mock/templates/'
   '^deployments/nvml-mock/helm/nvml-mock/profiles/(gb300|vrnvl72)\.yaml$'
   '^deployments/nvml-mock/helm/nvml-mock/profiles/nics/'
   '^docs/guides/nv-sentinel/'
   '^tests/e2e/nvsentinel\.lock\.json$'
   '^tests/e2e/go/nvsentinel/'
   '^tests/e2e/go/scenario_nvsentinel'
-  '^\.github/workflows/nvsentinel-e2e\.yaml$'
+  '^tests/e2e/go/(suite_cluster|suite_paths|scenario_nic_state|scenario_network_operator|scenario_network_operator_test|scenario_container_runtime_test)\.go$'
+  '^\.github/workflows/(nvsentinel-e2e|nvml-mock-e2e-go)\.yaml$'
   '^hack/nic-paths-changed\.sh$'
 )
 
