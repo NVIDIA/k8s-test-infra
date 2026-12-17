@@ -26,7 +26,8 @@
 // catches as ErrPartial, and the reader reads again. A read caught between
 // two lines returns a prefix of the new list instead; that is safe, since the
 // writer truncates the file first, so a prefix lists fewer ports, never one
-// that doesn't exist.
+// that doesn't exist. Read takes the file in with a single read for that: two
+// reads around a write would join the old file's start to the new one's end.
 package liveports
 
 import (
@@ -34,6 +35,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -113,7 +115,7 @@ var ErrPartial = errors.New("live-ports file caught mid-write; read it again")
 
 // Read reads the file at path. A missing file lists no ports.
 func Read(path string) ([]Port, error) {
-	data, err := os.ReadFile(path)
+	data, err := readOnce(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -124,6 +126,33 @@ func Read(path string) ([]Port, error) {
 		return nil, ErrPartial
 	}
 	return Parse(data)
+}
+
+// readOnce reads the whole file in a single read, so the content is one
+// version of the file, or a prefix of one. os.ReadFile reads again until EOF:
+// when a write truncates and refills the file between two of its reads, it
+// joins the old file's start to the new one's end, which can cut a line in
+// two or list a port that isn't there. A file that grew past the buffer
+// meanwhile reads as ErrPartial.
+func readOnce(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 2*max(info.Size(), 4096))
+	n, err := f.Read(buf)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	if n == len(buf) {
+		return nil, ErrPartial
+	}
+	return buf[:n], nil
 }
 
 // Write replaces the file at path with ports, creating it and its directory

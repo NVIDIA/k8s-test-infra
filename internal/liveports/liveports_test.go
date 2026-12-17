@@ -4,9 +4,13 @@
 package liveports_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -106,4 +110,54 @@ func TestReadReportsAFileCaughtMidWrite(t *testing.T) {
 	got, err := liveports.Read(path)
 	require.NoError(t, err, "a header alone lists no ports")
 	require.Empty(t, got)
+}
+
+// A reader without the staging lock that races the writer gets the file
+// before or after a write, ErrPartial, or a prefix of what was written: never
+// the old file's start joined to the new one's end, which reads as a line cut
+// in two or a port that isn't there.
+func TestReadDuringWritesNeverJoinsTwoVersions(t *testing.T) {
+	t.Parallel()
+
+	path := liveports.Path(t.TempDir())
+	short, long := ports[1:], []liveports.Port{ports[0], ports[1]}
+	require.NoError(t, liveports.Write(path, short))
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if err := liveports.Write(path, [][]liveports.Port{short, long}[i%2]); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	stopWriter := sync.OnceFunc(func() { close(stop); wg.Wait() })
+	defer stopWriter()
+
+	isPrefix := func(got []liveports.Port) bool {
+		return len(got) <= len(short) && slices.Equal(got, short[:len(got)]) ||
+			len(got) <= len(long) && slices.Equal(got, long[:len(got)])
+	}
+	for deadline := time.Now().Add(200 * time.Millisecond); time.Now().Before(deadline); {
+		got, err := liveports.Read(path)
+		if errors.Is(err, liveports.ErrPartial) {
+			continue
+		}
+		require.NoError(t, err)
+		require.True(t, isPrefix(got), "%v", got)
+	}
+
+	// Once the writes stop, Read returns the whole list the last write left.
+	stopWriter()
+	require.NoError(t, liveports.Write(path, long))
+	got, err := liveports.Read(path)
+	require.NoError(t, err)
+	require.Equal(t, long, got)
 }

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -471,23 +472,30 @@ func TestAPortThatJoinsTheFileLaterTellsTheAgent(t *testing.T) {
 	fake.setForeign("enp3s0f0np0", true)
 	require.NoError(t, s.Stage(t.Context(), ethernetState()))
 	runSim(t, s)
-	changed := func() bool {
-		select {
-		case <-s.LivePortsChanged():
-			return true
-		default:
-			return false
+	// One goroutine takes the changes and counts them: a condition that
+	// took them itself could take one after require.Never returned, as
+	// Never doesn't wait for the last check it started.
+	var changes atomic.Int32
+	go func() {
+		for {
+			select {
+			case <-t.Context().Done():
+				return
+			case <-s.LivePortsChanged():
+				changes.Add(1)
+			}
 		}
-	}
-	require.Never(t, changed, 50*time.Millisecond, time.Millisecond, "Stage's own file isn't a change")
+	}()
+	changed := func(n int32) func() bool { return func() bool { return changes.Load() > n } }
+	require.Never(t, changed(0), 50*time.Millisecond, time.Millisecond, "Stage's own file isn't a change")
 
 	fake.setForeign("enp3s0f0np0", false)
-	require.Eventually(t, changed, time.Second, time.Millisecond)
+	require.Eventually(t, changed(0), time.Second, time.Millisecond)
 	require.Len(t, readPorts(t, s), 2)
 
 	fake.set("enP22p1s0f0np0", nil)
 	require.Eventually(t, func() bool { return fake.creates("enP22p1s0f0np0") == 2 }, time.Second, time.Millisecond)
-	require.Never(t, changed, 50*time.Millisecond, time.Millisecond, "the file still lists it")
+	require.Never(t, changed(1), 50*time.Millisecond, time.Millisecond, "the file still lists it")
 
 	// A leftover link beside a deleted port takes a reconcile to remove,
 	// which lists the same ports.
@@ -495,7 +503,7 @@ func TestAPortThatJoinsTheFileLaterTellsTheAgent(t *testing.T) {
 	fake.set("enP22p1s0f0np0", nil)
 	require.Eventually(t, func() bool { return !slices.Contains(fake.names(), "enpstray") }, time.Second, time.Millisecond)
 	require.Equal(t, 3, fake.creates("enP22p1s0f0np0"))
-	require.Never(t, changed, 50*time.Millisecond, time.Millisecond, "a reconcile that leaves the file as it was")
+	require.Never(t, changed(1), 50*time.Millisecond, time.Millisecond, "a reconcile that leaves the file as it was")
 }
 
 // Without the agent's board, the netdev component would never reach /readyz.
