@@ -29,8 +29,7 @@ func TestReplicasServeAReleasingNodeThatLostTheEligibleLabel(t *testing.T) {
 
 	// The rack update that clears the binding fails, so the release stops
 	// after its first write.
-	stopping := failRackUpdates(plane.mokka, "")
-	stopping.Store(true)
+	plane.rackSpecUpdatesFail.Store(true)
 	plane.nodes.update("node", func(node *corev1.Node) { delete(node.Labels, allocate.EligibleNodeLabel) })
 	waitForRelease(t, plane.nodes, "node", 2)
 	waitForRackState(t, replica, request, func(state rackstate.RackState) bool {
@@ -38,7 +37,7 @@ func TestReplicasServeAReleasingNodeThatLostTheEligibleLabel(t *testing.T) {
 		return slot.Releasing && slot.NodeRef.UID == "node-uid" && slot.NodeRef.AssignmentGeneration == 2
 	}, "the replica serves the slot as releasing, though the eligible Node watch dropped the Node")
 
-	stopping.Store(false)
+	plane.rackSpecUpdatesFail.Store(false)
 	waitForPublishedRack(t, plane.mokka, plane.compute, acceptanceInventory().Generation, "")
 	waitForRackState(t, replica, request, func(state rackstate.RackState) bool { return state.Nodes[0].NodeRef == nil },
 		"the release ends, and the replica serves the free slot")
@@ -111,13 +110,12 @@ func TestReplicasRefuseARackWhosePublishedPolicyTheyLack(t *testing.T) {
 	waitForRackState(t, replica, request, runsAtCelsius(80), "the replica applies the published policy")
 
 	// The leader can't publish the rack without the deleted policy yet.
-	stopping := failRackUpdates(plane.mokka, "status")
-	stopping.Store(true)
+	plane.rackStatusUpdatesFail.Store(true)
 	require.NoError(t, plane.mokka.MokkaV1alpha1().SGPURuntimePolicies().Delete(t.Context(), policy.Name, metav1.DeleteOptions{}))
 	waitForRackStateError(t, replica, request, rackstate.ErrNotPublished,
 		"the replica no longer caches a policy the published state lists")
 
-	stopping.Store(false)
+	plane.rackStatusUpdatesFail.Store(false)
 	waitForPublishedPolicies(t, plane.mokka, plane.compute, acceptanceInventory().Generation, []types.UID{"node-uid"})
 	waitForRackState(t, replica, request, func(state rackstate.RackState) bool { return !runsAtCelsius(80)(state) },
 		"the replica serves the rack once the leader publishes it without the policy")
