@@ -21,6 +21,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcidomain"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/rdmasource"
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
+	"github.com/NVIDIA/k8s-test-infra/internal/mountview"
 	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
 )
 
@@ -148,7 +149,10 @@ func TestHostNICsFillSlots(t *testing.T) {
 
 	target, err := os.Readlink(n.host.RootPath(pcisysfs.SysDevicesRelPath, "pci0000:00"))
 	require.NoError(t, err)
-	require.Equal(t, "/sys/devices/pci0000:00", target)
+	require.Equal(t, pcisysfs.HostSysMountPath+"/devices/pci0000:00", target, "the node's root complex where a served container has it")
+	target, err = os.Readlink(n.host.RootPath("driver", pcisysfs.SysDevicesRelPath, "pci0000:00"))
+	require.NoError(t, err)
+	require.Equal(t, "/sys/devices/pci0000:00", target, "the DRA driver reads the driver root's copy and keeps the node's /sys")
 	target, err = os.Readlink(filepath.Join(devices, "0000:05:00.1"))
 	require.NoError(t, err)
 	require.Equal(t, "../../../devices/pci0000:00/0000:00:1c.0/0000:05:00.1", target)
@@ -293,6 +297,55 @@ func TestRemovedBindingTakesItsHostLinks(t *testing.T) {
 	_, err := os.Lstat(n.host.RootPath(pcisysfs.PCIDevicesRelPath, "0000:08:00.0"))
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.FileExists(t, n.host.SysPath("devices/pci0000:00/0000:00:1c.3/0000:08:00.0/vendor"))
+
+	// The pass that drops the last binding, with the domain move failing
+	// open (a host it can't read), renders the slots' NICs in domain 0000,
+	// below the root complex the tree still links to the node's own until
+	// pcisysfs replaces the link. Retracting their entries first must not
+	// walk into the node's /sys.
+	hostDev := n.host.SysPath("devices/pci0000:00/0000:00:00.0/0000:01:00.0/0000:02:00.0/0000:03:00.0/infiniband/mlx5_9/node_guid")
+	require.NoError(t, os.MkdirAll(filepath.Dir(hostDev), 0o755))
+	require.NoError(t, os.WriteFile(hostDev, []byte("0000:0000:0000:0009\n"), 0o644))
+	hostTree := snapshot(t, n.host.SysPath())
+	n.chain[1] = pcidomain.NewEnricher(host.New(t.TempDir()), pcidomain.Options{NetworkSurfaces: true})
+	state = n.run("")
+	require.Empty(t, state.HostNICs)
+	require.Empty(t, state.PCIDomains.Remaps, "0000 renders as declared")
+	require.DirExists(t, n.host.RootPath(pcisysfs.SysDevicesRelPath, "pci0000:00/0000:00:00.0/0000:01:00.0/0000:02:00.0/0000:03:00.0/infiniband"),
+		"a simulated NIC now renders where the host link was")
+	require.Equal(t, hostTree, snapshot(t, n.host.SysPath()), "the node's /sys is unchanged")
+}
+
+// A GPU container, served the tree as the CRI spec mounts it (over
+// /sys/devices and /sys/bus/pci/devices, the node's /sys/devices at
+// pcisysfs.HostSysMountPath), reads a bound host NIC's function, its VPD and
+// its RDMA device from the node, and the slot's simulated Data Direct
+// function from the tree.
+func TestHostNICsReadInAServedContainer(t *testing.T) {
+	n := newHostNICNode(t, fakehost.FourNICs())
+	state := n.run(fourBindings)
+	view := mountview.View{
+		{Container: "/sys/devices", Host: n.host.RootPath(pcisysfs.SysDevicesRelPath)},
+		{Container: "/sys/bus/pci/devices", Host: n.host.RootPath(pcisysfs.PCIDevicesRelPath)},
+		{Container: pcisysfs.HostSysMountPath + "/devices", Host: n.host.SysPath("devices")},
+	}
+	fn := "/sys/bus/pci/devices/0000:05:00.0"
+	vendor, err := view.ReadFile(fn + "/vendor")
+	require.NoError(t, err)
+	require.Equal(t, "0x15b3\n", string(vendor))
+	b, err := view.ReadFile(fn + "/vpd")
+	require.NoError(t, err)
+	vpd, err := pcisysfs.DecodeVPD(b)
+	require.NoError(t, err)
+	require.Equal(t, state.HostNICs[0].V3, vpd["V3"])
+	guid, err := view.ReadFile(fn + "/infiniband/mlx5_0/node_guid")
+	require.NoError(t, err)
+	require.Equal(t, "0000:0000:0000:0001\n", string(guid))
+
+	dd := state.NICs.Functions[0].Address
+	vendor, err = view.ReadFile("/sys/bus/pci/devices/" + dd + "/vendor")
+	require.NoError(t, err)
+	require.Equal(t, "0x15b3\n", string(vendor), dd)
 }
 
 // The bindings nics.hostNICs sets reach the node agent as it reads them.

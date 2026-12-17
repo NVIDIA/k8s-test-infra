@@ -110,15 +110,23 @@ func stageSysfs(h *host.Host, state *agent.State, kernel bool, log *nicLog) erro
 		return fmt.Errorf("clear NIC entries: %w", err)
 	}
 
-	for _, root := range []string{h.Root, h.RootPath(driverRootRelPath)} {
+	// The CRI spec serves the tree under h.Root over /sys/devices, so its
+	// host links point at the node's /sys/devices where the spec mounts it
+	// beside. The DRA driver reads the driver root's copy from a mount of its
+	// own and keeps the node's /sys, so that copy's links point there.
+	for _, r := range []struct{ root, hostSys string }{
+		{h.Root, pcisysfs.HostSysMountPath},
+		{h.RootPath(driverRootRelPath), ""},
+	} {
 		if err := pcisysfs.Render(pcisysfs.Options{
 			Topology:    topo,
 			Identities:  ids,
-			OverlayRoot: root,
+			OverlayRoot: r.root,
 			KernelFiles: kernel,
 			HostLinks:   hostLinks(state),
+			HostSys:     r.hostSys,
 		}); err != nil {
-			return fmt.Errorf("render under %s: %w", root, err)
+			return fmt.Errorf("render under %s: %w", r.root, err)
 		}
 	}
 

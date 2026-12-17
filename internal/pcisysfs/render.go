@@ -82,9 +82,17 @@ type Options struct {
 	HostLinks []HostLink
 
 	// HostSys is the node's own /sys as a reader of the tree sees it, where
-	// a host link's root complex points; /sys when empty.
+	// a host link's root complex points; /sys when empty. A tree served over
+	// /sys/devices replaces that /sys/devices in its readers, so a link
+	// there would point at itself: such a tree sets HostSysMountPath, where
+	// those readers get the node's own.
 	HostSys string
 }
+
+// HostSysMountPath is where a container served the tree over /sys/devices
+// finds the node's own /sys/devices, read-only, at HostSysMountPath/devices.
+// A host link's root complex in that tree points there (Options.HostSys).
+const HostSysMountPath = "/run/nvml-mock/host-sys"
 
 // Render writes the entire tree. It is idempotent and converging: existing
 // directories are reused, existing files are truncated and rewritten, existing
