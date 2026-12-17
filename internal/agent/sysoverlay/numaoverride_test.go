@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -50,33 +51,42 @@ func TestNUMAOverridesComeFromTheNodesSys(t *testing.T) {
 // The directory holds the overrides. A changed node is written through the
 // same inode, so a container that bound the file reads it. An override that
 // goes first loses its directory record, so the plugin binds it no more but
-// a bind it already handed out still has its source, then goes entirely.
+// a bind it already handed out still has its source, then goes entirely once
+// its grace is over, however many waves come before.
 func TestNUMAOverridesAreWrittenInPlaceAndPruned(t *testing.T) {
 	t.Parallel()
+	t0 := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	dir := filepath.Join(t.TempDir(), "sys-numa")
-	require.NoError(t, writeNUMAOverrides(dir, nil))
+	require.NoError(t, writeNUMAOverrides(dir, nil, t0))
 	require.NoDirExists(t, dir, "a node that binds no NIC gets nothing")
 
 	a := numaOverride{Node: 0, Dir: "devices/pci0000:00/0000:00:1c.0/0000:05:00.0"}
 	b := numaOverride{Node: 1, Dir: "devices/pci0000:00/0000:00:1c.2/0000:07:00.0"}
-	require.NoError(t, writeNUMAOverrides(dir, map[string]numaOverride{"0000:05:00.0": a, "0000:07:00.0": b}))
+	require.NoError(t, writeNUMAOverrides(dir, map[string]numaOverride{"0000:05:00.0": a, "0000:07:00.0": b}, t0))
 	require.Equal(t, "0\n", readStaged(t, dir, "0000:05:00.0", "numa_node"))
 	require.Equal(t, a.Dir+"\n", readStaged(t, dir, "0000:05:00.0", "dir"))
 	require.Equal(t, "1\n", readStaged(t, dir, "0000:07:00.0", "numa_node"))
 	before := inode(t, filepath.Join(dir, "0000:07:00.0", "numa_node"))
 
 	b.Node = 0
-	require.NoError(t, writeNUMAOverrides(dir, map[string]numaOverride{"0000:07:00.0": b}))
+	require.NoError(t, writeNUMAOverrides(dir, map[string]numaOverride{"0000:07:00.0": b}, t0))
 	require.Equal(t, "0\n", readStaged(t, dir, "0000:07:00.0", "numa_node"))
 	require.Equal(t, before, inode(t, filepath.Join(dir, "0000:07:00.0", "numa_node")), "rewritten in place")
 	require.NoFileExists(t, filepath.Join(dir, "0000:05:00.0", "dir"), "an unbound NIC's override is retired")
 	require.Equal(t, "0\n", readStaged(t, dir, "0000:05:00.0", "numa_node"), "a retired override keeps its bind source for one wave")
 
-	require.NoError(t, writeNUMAOverrides(dir, map[string]numaOverride{"0000:07:00.0": b}))
-	require.NoDirExists(t, filepath.Join(dir, "0000:05:00.0"), "a retired override goes on the next wave")
+	require.NoError(t, writeNUMAOverrides(dir, map[string]numaOverride{"0000:07:00.0": b}, t0.Add(retiredNUMAOverrideGrace-time.Second)))
+	require.Equal(t, "0\n", readStaged(t, dir, "0000:05:00.0", "numa_node"), "a wave within the grace keeps the bind source")
+	require.NoError(t, writeNUMAOverrides(dir, map[string]numaOverride{"0000:07:00.0": b}, t0.Add(retiredNUMAOverrideGrace)))
+	require.NoDirExists(t, filepath.Join(dir, "0000:05:00.0"), "a retired override goes once its grace is over")
 
-	require.NoError(t, writeNUMAOverrides(dir, nil))
-	require.NoError(t, writeNUMAOverrides(dir, nil))
+	later := t0.Add(2 * retiredNUMAOverrideGrace)
+	require.NoError(t, writeNUMAOverrides(dir, nil, later))
+	require.FileExists(t, filepath.Join(dir, "0000:07:00.0", "numa_node"))
+	require.NoError(t, writeNUMAOverrides(dir, map[string]numaOverride{"0000:07:00.0": b}, later), "back within its grace")
+	require.NoFileExists(t, filepath.Join(dir, "0000:07:00.0", "retired"))
+	require.NoError(t, writeNUMAOverrides(dir, nil, later))
+	require.NoError(t, writeNUMAOverrides(dir, nil, later.Add(retiredNUMAOverrideGrace)))
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	require.Empty(t, entries)
@@ -88,12 +98,12 @@ func TestANUMAOverrideWithoutItsValueHasNoRecord(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "sys-numa")
 	o := numaOverride{Node: 1, Dir: "devices/pci0000:00/0000:00:1c.0/0000:05:00.0"}
-	require.NoError(t, writeNUMAOverrides(dir, map[string]numaOverride{"0000:05:00.0": o}))
+	require.NoError(t, writeNUMAOverrides(dir, map[string]numaOverride{"0000:05:00.0": o}, time.Now()))
 	require.FileExists(t, filepath.Join(dir, "0000:05:00.0", "dir"))
 
 	value := filepath.Join(dir, "0000:05:00.0", "numa_node")
 	require.NoError(t, os.Remove(value))
 	require.NoError(t, os.Mkdir(value, 0o755)) // the rewrite fails
-	require.Error(t, writeNUMAOverrides(dir, map[string]numaOverride{"0000:05:00.0": o}))
+	require.Error(t, writeNUMAOverrides(dir, map[string]numaOverride{"0000:05:00.0": o}, time.Now()))
 	require.NoFileExists(t, filepath.Join(dir, "0000:05:00.0", "dir"))
 }
