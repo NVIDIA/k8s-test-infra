@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  nvml-mock: built against go-nvml v0.13.5-0 (NVML 13.5). The library exports the eight functions NVML 13.5 adds, such as `nvmlDeviceGetGpuUptime_v1` and `nvmlDeviceGetNvLinkInfo_v3`; each answers `NVML_ERROR_NOT_SUPPORTED` instead of being missing.
-time: 2026-12-15T02:05:46Z
-custom:
-  Issue: "1612"

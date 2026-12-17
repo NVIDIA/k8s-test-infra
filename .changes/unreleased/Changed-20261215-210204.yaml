@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  control-plane: a rollback to v0.9.0 or earlier is not supported. Those releases do not accept the `mokka.nvidia.com/sgpu-assignment` annotation that this release writes, so each `SGPUInventory` with assigned Nodes reports `Programmed=False` with reason `NodeMetadataConflict`.
-time: 2026-12-15T20:02:04Z
-custom:
-  Issue: "1258"

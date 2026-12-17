@@ -5,6 +5,48 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-12-17
+
+### Added
+
+- control-plane: each `SGPURack` records in `status.published` a generation, with the inventory, profile and runtime policy revisions its state is built from. It advances when the rack spec changes, such as when a Node is bound, moved or released, and when an inventory, profile or runtime policy change alters those inputs ([#1257](https://github.com/NVIDIA/k8s-test-infra/issues/1257)). ([#1256](https://github.com/NVIDIA/k8s-test-infra/issues/1256))
+- helm: `identity.derive: node` gives every node its own GPU UUIDs, board serials and, for rack-scale profiles, chassis serial, slot and tray, so one release covers all nodes of a profile. See [Per-node identities](https://nvidia.github.io/k8s-test-infra/configuration/#per-node-identities).
+- releases: each GitHub release carries an SPDX SBOM for every published image (one per platform for the control plane), a `checksums.txt` over them, and signed build provenance in `provenance.intoto.jsonl` that `gh attestation verify` checks.
+- nvml-mock: `nvidia-smi -c`, `--gom`, `-acp` and `-gtt` now take effect, as do the virtualization-mode, CPU-affinity and RUSD setters; `-gtt` needs the new `thermal.target_temperature_min_c`/`_max_c` range keys, which no shipped profile sets. See [the device-state setters](docs/configuration.md#static--held-until-the-config-changes). ([#1039](https://github.com/NVIDIA/k8s-test-infra/issues/1039))
+- profiles: `vrnvl72`'s ConnectX-9 NICs can run on InfiniBand: select `ib-xdr-4plane` in `nics.configurations`, with `nics.rdma: {umad: true, ipoib: true}` for the umad files and the IPoIB sysfs entries. See the NIC slots section of docs/helm-chart.md. ([#1564](https://github.com/NVIDIA/k8s-test-infra/issues/1564))
+- nvml-mock: in a node daemon's merged `/sys`, each simulated port's `/sys/class/net/<port>` links into its NIC's PCI function, so dranet publishes it there. See [The merged `/sys`](docs/components/nri-plugin.md#the-merged-sys). ([#1569](https://github.com/NVIDIA/k8s-test-infra/issues/1569))
+- node-agent: stage /proc/driver/nvidia-nvswitch/devices/*/information for PCIe switches and redirect it in libmockfs.
+- nvml-mock: on a node whose kernel has no RDMA classes, such as Docker Desktop, selected node daemons now find the simulated RDMA devices under `/sys/class/infiniband` and `/sys/class/infiniband_verbs`, as dranet and libibverbs need. ([#1578](https://github.com/NVIDIA/k8s-test-infra/issues/1578))
+- node-agent: on NIC-slot profiles, selected node daemons such as dranet find `uverbsN`, `umadN`, `issmN` (InfiniBand ports without planes only) and `rdma_cm` character devices at their `/dev/infiniband` and hand them to pods that request an RDMA device; see [RDMA device files](docs/components/node-daemon.md#rdma-device-files). ([#1436](https://github.com/NVIDIA/k8s-test-infra/issues/1436))
+- nvml-mock: a selected node daemon's merged `/sys` now also lists the simulated `umadN` (and `issmN` on InfiniBand ports without planes) under `/sys/class/infiniband_mad`, where dranet and libibumad find a device's MAD files; see [The merged `/sys`](docs/components/nri-plugin.md#the-merged-sys). ([#1436](https://github.com/NVIDIA/k8s-test-infra/issues/1436))
+- nvml-mock: vGPU hosts now report a scheduler (policy, ARR parameters, capabilities and log) that nvmlDeviceSetVgpuSchedulerState can change while no instance runs; set it under virtualization.vgpu.scheduler, see docs/vgpu.md. ([#1600](https://github.com/NVIDIA/k8s-test-infra/issues/1600))
+- nvml-mock: a vGPU host now answers utilization, encoder capacity, session, guest PCI ID, mdev UUID, accounting, BAR1 and capability calls, so DCGM's vGPU fields and `nvidia-smi vgpu -q` report values; see docs/vgpu.md. ([#1599](https://github.com/NVIDIA/k8s-test-infra/issues/1599))
+- helm: Select pods with `nri.hostSys.pciDiscovery.podSelectors` to discover simulated PCI devices alongside host devices without network simulation. With NRI enabled, a nonempty list can change conflicting GPU PCI addresses across the node. ([#1522](https://github.com/NVIDIA/k8s-test-infra/issues/1522))
+- nvml-mock: a vGPU host can declare placements, including separate homogeneous ones, and run instances of different types side by side in heterogeneous mode, and reports and sets its device vGPU capabilities; see docs/vgpu.md. ([#1601](https://github.com/NVIDIA/k8s-test-infra/issues/1601))
+
+### Changed
+
+- control-plane: profile and runtime policy changes no longer write Nodes, and a released Node keeps an unassigned tombstone in `mokka.nvidia.com/sgpu-assignment`; the drain check before an uninstall is in [Disable or uninstall safely](docs/control-plane.md#disable-or-uninstall-safely). ([#1258](https://github.com/NVIDIA/k8s-test-infra/issues/1258))
+- node-agent: simulated RDMA device files' `dev` read major 120, which Linux reserves for local use, instead of 231, and the agent also loads `ib_umad` where a profile renders the MAD class and the node lacks it. ([#1436](https://github.com/NVIDIA/k8s-test-infra/issues/1436))
+- node-agent: each simulated Ethernet port is now a tap instead of a veth, with operstate `up`, so dranet's default filter keeps it; leftover veths with Mokka's alias are replaced. ([#1568](https://github.com/NVIDIA/k8s-test-infra/issues/1568))
+- nvml-mock: a node daemon's merged `/sys` now covers `/sys/class/net` too, so there it is read-only (writes such as to `bonding_masters` fail with `EROFS`), a simulated port a DRA driver moved away stays listed, and a node link deleted and re-created while the daemon runs reads `stale file handle` there until it restarts. ([#1569](https://github.com/NVIDIA/k8s-test-infra/issues/1569))
+- nvml-mock: built against go-nvml v0.13.5-0 (NVML 13.5). The library exports the eight functions NVML 13.5 adds, such as `nvmlDeviceGetGpuUptime_v1` and `nvmlDeviceGetNvLinkInfo_v3`; each answers `NVML_ERROR_NOT_SUPPORTED` instead of being missing. ([#1612](https://github.com/NVIDIA/k8s-test-infra/issues/1612))
+- control-plane: a rollback to v0.9.0 or earlier is not supported. Those releases do not accept the `mokka.nvidia.com/sgpu-assignment` annotation that this release writes, so each `SGPUInventory` with assigned Nodes reports `Programmed=False` with reason `NodeMetadataConflict`. ([#1258](https://github.com/NVIDIA/k8s-test-infra/issues/1258))
+
+### Fixed
+
+- nvml-mock: a node daemon given the merged `/sys` no longer reads `stale file handle` under `/sys/devices` for host devices the kernel removes and re-creates, such as network interfaces under a PCI root complex or hot-plugged CPUs. ([#1532](https://github.com/NVIDIA/k8s-test-infra/issues/1532))
+- nvml-mock: when a scale-out port leaves the node, for example into a pod through a DRA driver, or comes back, the node agent changes the running lldpd's interfaces instead of restarting it, so the other ports keep their LLDP neighbors. ([#1526](https://github.com/NVIDIA/k8s-test-infra/issues/1526))
+- node-agent: multi-plane InfiniBand ports, such as `gb300`'s, no longer get `issmN` files, as real ones have none, and an InfiniBand port without planes now numbers its `issmN` with its `umadN`'s N, as the kernel does. ([#1585](https://github.com/NVIDIA/k8s-test-infra/issues/1585))
+- nvml-mock: a program built against an older NVML header no longer has its buffer overrun when it calls an unversioned entry point such as nvmlDeviceGetPciInfo or nvmlEventSetWait; each answers with that header's struct, so unversioned process lists return 16-byte entries, as a real driver does. ([#1048](https://github.com/NVIDIA/k8s-test-infra/issues/1048))
+- nvml-mock: evaluate nvmlDeviceGetP2PStatus per capability and return NOT_SUPPORTED for PCI on the h100 profile, matching hardware. ([#1499](https://github.com/NVIDIA/k8s-test-infra/issues/1499))
+- NRI plugin: a pod whose DRA claim takes a GPU and an Ethernet NIC through dranet now gets the node's GPUs; it used to get the mock library's default GPUs. ([#1449](https://github.com/NVIDIA/k8s-test-infra/issues/1449))
+- profiles: `gb200`, `gb300` and `vrnvl72` declare their NVSwitches at `0000:c1` to `0000:c4`, not `0000:01` to `0000:04`, so a profile whose GPUs are moved to low PCI buses, as on a VM, is no longer rejected for a duplicate PCI address.
+
+### Security
+
+- build: images and binaries are now built with Go 1.27.5 and golang.org/x/net v0.64.0, which fix CPU and memory exhaustion in net/http, HTTP/2, mime/multipart and encoding/json.
+
 ## [0.9.0] - 2026-12-09
 
 ### Added
@@ -1342,6 +1384,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Rebranded from gpu-mock to nvml-mock (PRs #273, #274, #275, #281, #282)
 
+[0.10.0]: https://github.com/NVIDIA/k8s-test-infra/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/NVIDIA/k8s-test-infra/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/NVIDIA/k8s-test-infra/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/NVIDIA/k8s-test-infra/compare/v0.6.0...v0.7.0

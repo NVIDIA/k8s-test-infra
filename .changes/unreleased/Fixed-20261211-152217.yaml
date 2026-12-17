@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  nvml-mock: evaluate nvmlDeviceGetP2PStatus per capability and return NOT_SUPPORTED for PCI on the h100 profile, matching hardware.
-time: 2026-12-11T15:22:17Z
-custom:
-  Issue: "1499"

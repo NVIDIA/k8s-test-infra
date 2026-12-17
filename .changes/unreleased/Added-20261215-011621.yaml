@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  helm: Select pods with `nri.hostSys.pciDiscovery.podSelectors` to discover simulated PCI devices alongside host devices without network simulation. With NRI enabled, a nonempty list can change conflicting GPU PCI addresses across the node.
-time: 2026-12-15T01:16:21Z
-custom:
-  Issue: "1522"

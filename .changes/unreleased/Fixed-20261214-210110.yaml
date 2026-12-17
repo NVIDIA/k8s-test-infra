@@ -1,4 +1,0 @@
-kind: Fixed
-body: |-
-  profiles: `gb200`, `gb300` and `vrnvl72` declare their NVSwitches at `0000:c1` to `0000:c4`, not `0000:01` to `0000:04`, so a profile whose GPUs are moved to low PCI buses, as on a VM, is no longer rejected for a duplicate PCI address.
-time: 2026-12-14T21:01:10Z
