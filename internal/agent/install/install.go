@@ -87,6 +87,12 @@ func Claim(h *host.Host, id string) ([]string, error) {
 	if prev == "" {
 		return nil, nil
 	}
+	return dropOwned(h, marker, prev)
+}
+
+// dropOwned removes the files install prev left. When one can't be removed,
+// marker names prev again, so the next start tries again.
+func dropOwned(h *host.Host, marker, prev string) ([]string, error) {
 	var dropped []string
 	for _, rel := range Owned {
 		p := h.RootPath(rel)
