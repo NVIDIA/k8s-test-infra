@@ -126,3 +126,12 @@ func TestReadDevice(t *testing.T) {
 	_, err = ReadDevice(t.TempDir(), "0000:05:00")
 	require.ErrorIs(t, err, fs.ErrNotExist, "a host without a PCI bus")
 }
+
+// A Mellanox function that isn't a network controller, such as gb300's Data
+// Direct function (class 0x0801), is not a NIC to bind.
+func TestNetworkRefusesAMellanoxNonNetworkFunction(t *testing.T) {
+	t.Parallel()
+	require.False(t, Device{Functions: []Function{{Vendor: "0x15b3", Class: "0x080100"}}}.Network())
+	require.True(t, Device{Functions: []Function{{Vendor: "0x15b3", Class: "0x020000"}}}.Network())
+}
+
