@@ -825,7 +825,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `labels` _object (keys:string, values:string)_ | Labels are put on each Node, next to the labels that the group's<br />placement selects and the labels Mokka sets. |  | MaxProperties: 64 <br />Optional: \{\} <br /> |
-| `taints` _[Taint](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#taint-v1-core) array_ | Taints are put on each Node. Left out, they default to KWOK's<br />kwok.x-k8s.io/node=fake:NoSchedule, so only Pods that tolerate it run on<br />the Nodes. An empty list leaves the Nodes untainted. | [map[effect:NoSchedule key:kwok.x-k8s.io/node value:fake]] | Optional: \{\} <br /> |
+| `taints` _[Taint](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#taint-v1-core) array_ | Taints are put on each Node. Left out, they default to KWOK's<br />kwok.x-k8s.io/node=fake:NoSchedule, so only Pods that tolerate it run on<br />the Nodes. An empty list leaves the Nodes untainted. | [map[effect:NoSchedule key:kwok.x-k8s.io/node value:fake]] | MaxItems: 64 <br />Optional: \{\} <br /> |
 | `capacity` _object (keys:[ResourceName](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#resourcename-v1-core), values:[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#quantity-resource-api))_ | Capacity is each Node's capacity and allocatable for resources that the<br />rack profile doesn't define, such as pods and ephemeral-storage. It must<br />set pods, and left out, it is the kubelet's default of 110 pods. CPU and<br />memory come from the profile's node.host, and nvidia.com/ resources from<br />the KWOK data plane. | \{ pods:110 \} | MaxProperties: 64 <br />Optional: \{\} <br /> |
 
 
@@ -1085,7 +1085,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `type` _[NodeType](#nodetype)_ | Type is fixed for the lifetime of the rack group. | CPU | Enum: [CPU KWOK] <br />Optional: \{\} <br /> |
 | `source` _[NodeSource](#nodesource)_ | Source says who creates the group's Nodes: External, for Nodes created<br />outside Mokka, such as by kwokctl or a CI harness, or Mokka, for KWOK<br />Nodes that the KWOK provisioner creates, as many as the group has slots.<br />Mokka requires type KWOK. Source is fixed for the lifetime of the rack<br />group. | External | Enum: [External Mokka] <br />Optional: \{\} <br /> |
-| `template` _[NodeTemplate](#nodetemplate)_ | Template shapes the Nodes that the KWOK provisioner creates. It is<br />allowed only with source Mokka. Left out, the Nodes get the defaults of<br />an empty template: KWOK's taint and 110 pods. |  | Optional: \{\} <br /> |
+| `template` _[NodeTemplate](#nodetemplate)_ | Template shapes the Nodes that the KWOK provisioner creates. It is<br />allowed only with source Mokka. Left out, the Nodes get the defaults of<br />an empty template: KWOK's taint and 110 pods. The inventory is not<br />accepted while Kubernetes would refuse the template's labels, taints or<br />capacity on a Node. |  | Optional: \{\} <br /> |
 
 
 #### RackGroupStatus
