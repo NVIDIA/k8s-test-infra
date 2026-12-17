@@ -148,3 +148,18 @@ node_network_up{device="eth0"} 1
 	require.NoError(t, err)
 	require.False(t, ok)
 }
+
+func TestSamples(t *testing.T) {
+	t.Parallel()
+	const exposition = `# TYPE nic_health_monitor_poll_cycle_last_completed_timestamp_seconds gauge
+nic_health_monitor_poll_cycle_last_completed_timestamp_seconds{category="state",node="worker-0"} 100
+nic_health_monitor_poll_cycle_last_completed_timestamp_seconds{category="counter",node="worker-0"} 90
+nic_health_monitor_poll_cycle_last_completed_timestamp_seconds{category="state",node="worker-1"} 80
+`
+	got, err := Samples(exposition, "nic_health_monitor_poll_cycle_last_completed_timestamp_seconds", map[string]string{"node": "worker-0"})
+	require.NoError(t, err)
+	require.Equal(t, []float64{100, 90}, got)
+	got, err = Samples(exposition, "nic_health_monitor_devices_discovered", nil)
+	require.NoError(t, err)
+	require.Empty(t, got)
+}

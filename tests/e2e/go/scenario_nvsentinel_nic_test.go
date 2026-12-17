@@ -57,6 +57,9 @@ type nicTarget struct {
 	// state and degradation are the NIC monitor's checks for the port's
 	// link layer.
 	state, degradation string
+	// devices is how many RDMA devices the node renders with a port of
+	// this link layer, all of which the state check discovers.
+	devices int
 }
 
 func (t nicTarget) String() string { return fmt.Sprintf("%s port %d", t.device, t.port) }
@@ -83,9 +86,6 @@ var _ = Describe("NVSentinel NIC health monitor", Label("nvsentinel", "nvsentine
 
 	BeforeAll(func(ctx SpecContext) {
 		env = setupNVSentinel(ctx, "nvsentinel-nic")
-		// A run that died mid-spec leaves its fault on the node, as faults
-		// outlive agent restarts; start from none.
-		nicCtl(ctx, env, "clear")
 		ib, eth = nicTargets(ctx, env)
 		Expect(ib != nil || eth != nil).To(BeTrue(), "profile %s renders no RDMA port", env.profile)
 		// Counters go to the first port the monitor computes on: an
@@ -162,9 +162,10 @@ func nicTargets(ctx context.Context, env *nvsentinelEnv) (ib, eth *nicTarget) {
 	nics := renderedNICs(ctx, env.h, env.profile)
 	devices := slices.Clone(nics.Devices)
 	slices.SortFunc(devices, func(a, b nicstate.RDMADevice) int { return naturalCompare(a.Name, b.Name) })
+	perTechnology := devicesPerTechnology(devices)
 	for _, d := range devices {
 		for _, p := range d.Ports {
-			t := &nicTarget{device: d.Name, port: p.Number, netdev: p.Netdev}
+			t := &nicTarget{device: d.Name, port: p.Number, netdev: p.Netdev, devices: perTechnology[p.Technology]}
 			switch p.Technology {
 			case v1alpha1.NICTechnologyIB:
 				t.state, t.degradation = nvsentinel.InfiniBandStateCheck, nvsentinel.InfiniBandDegradationCheck
@@ -182,6 +183,21 @@ func nicTargets(ctx context.Context, env *nvsentinelEnv) (ib, eth *nicTarget) {
 		}
 	}
 	return ib, eth
+}
+
+// devicesPerTechnology counts the devices with a port of each link layer.
+func devicesPerTechnology(devices []nicstate.RDMADevice) map[v1alpha1.NICTechnology]int {
+	n := map[v1alpha1.NICTechnology]int{}
+	for _, d := range devices {
+		seen := map[v1alpha1.NICTechnology]bool{}
+		for _, p := range d.Ports {
+			if !seen[p.Technology] {
+				seen[p.Technology] = true
+				n[p.Technology]++
+			}
+		}
+	}
+	return n
 }
 
 // naturalCompare orders mlx5_2 before mlx5_10.
@@ -246,13 +262,21 @@ func expectWarning(ctx context.Context, env *nvsentinelEnv, t nicTarget, counter
 		Should(BeEmpty(), "no %s Event for %s on %s after --reset", t.degradation, counter, t)
 }
 
-// waitMonitorSaw waits until NVSentinel's NIC monitor has reported t's state
-// check on the node, healthy for t, and the node is schedulable. The monitor
-// raises a fault only on a port it has seen healthy, and reports nothing
-// before NVSentinel's platform connector is up.
+// waitMonitorSaw waits until NVSentinel's NIC monitor reads the node's
+// simulated NICs now and has reported t's state check healthy for t on a
+// schedulable node. The monitor raises a fault only on a port it has seen
+// healthy, and reports nothing before NVSentinel's platform connector is
+// up. A node condition can be older than the monitor reading it, as after a
+// node restart where the monitor started before Mokka's merged /sys, so the
+// monitor must also have finished a poll since the wait began that
+// discovered every device the node renders on t's link layer.
 func waitMonitorSaw(ctx context.Context, env *nvsentinelEnv, t nicTarget) {
 	GinkgoHelper()
+	began := time.Now()
 	Eventually(func() (string, error) {
+		if why, err := monitorReads(ctx, env, t, began); why != "" || err != nil {
+			return why, err
+		}
 		n, err := nodeState(ctx, env)
 		if err != nil {
 			return "", err
@@ -267,8 +291,37 @@ func waitMonitorSaw(ctx context.Context, env *nvsentinelEnv, t nicTarget) {
 		}
 		return "", nil
 	}).WithContext(ctx).WithTimeout(nvsentinelSetupTimeout).WithPolling(config.PollInterval()).
-		Should(BeEmpty(), "NVSentinel's NIC monitor reports %s healthy on a schedulable %s before the fault",
+		Should(BeEmpty(), "NVSentinel's NIC monitor reads the simulated NICs and reports %s healthy on a schedulable %s before the fault",
 			t, env.node.Name)
+}
+
+// monitorReads says why the NIC monitor on the faulted node doesn't yet show
+// that it reads the simulated NICs: a poll completed after since, whose
+// t.state check discovered at least t.devices devices. It returns "" once
+// it does.
+func monitorReads(ctx context.Context, env *nvsentinelEnv, t nicTarget, since time.Time) (string, error) {
+	text, err := nicMonitorMetrics(ctx, env)
+	if err != nil {
+		return "", err
+	}
+	node := map[string]string{"node": env.node.Name}
+	polls, err := nvsentinel.Samples(text, "nic_health_monitor_poll_cycle_last_completed_timestamp_seconds", node)
+	if err != nil {
+		return "", err
+	}
+	if len(polls) == 0 || time.Unix(int64(slices.Max(polls)), 0).Before(since.Truncate(time.Second)) {
+		return "the NIC monitor has completed no poll since " + since.Format(time.TimeOnly), nil
+	}
+	found, ok, err := nvsentinel.Gauge(text, "nic_health_monitor_devices_discovered",
+		map[string]string{"node": env.node.Name, "check": t.state})
+	switch {
+	case err != nil:
+		return "", err
+	case !ok || int(found) < t.devices:
+		return fmt.Sprintf("the NIC monitor's %s discovers %v devices, the node renders %d: it doesn't read the merged /sys",
+			t.state, found, t.devices), nil
+	}
+	return "", nil
 }
 
 // nicFault runs nvml-mock-ctl nic with args on the faulted node and returns
@@ -367,6 +420,21 @@ func nodeEvents(ctx context.Context, env *nvsentinelEnv) ([]nvsentinel.Event, er
 	err := env.h.Kube.GetJSON(ctx, &list, "events", "-n", nvsentinel.EventNamespace,
 		"--field-selector", "involvedObject.kind=Node,involvedObject.name="+env.node.Name)
 	return list.Items, err
+}
+
+// nicMonitorMetrics reads NVSentinel's NIC monitor's metrics on the faulted
+// node through the API server's pod proxy.
+func nicMonitorMetrics(ctx context.Context, env *nvsentinelEnv) (string, error) {
+	pod, err := env.h.Kube.RunningPodOnNode(ctx, nvsentinelNamespace, "app.kubernetes.io/name="+nicMonitorName, env.node.Name)
+	if err != nil {
+		return "", err
+	}
+	out, err := env.h.Kube.GetRawQuiet(ctx, fmt.Sprintf("/api/v1/namespaces/%s/pods/%s:%d/proxy/metrics",
+		nvsentinelNamespace, pod, nicMonitorMetricsPort))
+	if err != nil {
+		return "", fmt.Errorf("read the NIC monitor's metrics on %s: %w: %s", env.node.Name, err, out)
+	}
+	return out, nil
 }
 
 // nodeExporterMetrics reads node_exporter's metrics on the faulted node

@@ -49,8 +49,11 @@ const (
 	metadataCollectorName = "nvidia-metadata-collector"
 	nodeExporterName      = "prometheus-node-exporter"
 
-	// nodeExporterPort is where node_exporter serves its metrics.
-	nodeExporterPort = 9100
+	// nodeExporterPort is where node_exporter serves its metrics, and
+	// nicMonitorMetricsPort NVSentinel's NIC monitor (the chart's
+	// global.metricsPort).
+	nodeExporterPort      = 9100
+	nicMonitorMetricsPort = 2112
 
 	// nvsentinelProfileAnnotation, on NVSentinel's namespace, is the Mokka
 	// profile its node daemons last started on.
@@ -119,14 +122,23 @@ func setupNVSentinel(ctx context.Context, diagSub string) *nvsentinelEnv {
 		"E2E_PROFILES names %s, but the nvml-mock release runs another profile", profileName)
 
 	reinstalledMokka := selectSysReaders(ctx, h)
+	// A run that died mid-spec leaves its fault on the node, as faults
+	// outlive agent restarts and profile changes; start from none.
+	clearNICFaults(ctx, h)
+	if releaseExists(ctx, h, nvsentinelRelease, nvsentinelNamespace) {
+		if reinstalledMokka || startedOnProfile(ctx, h) != profileName {
+			rebootSysReaders(ctx, h)
+		}
+		// Before anything waits on a scheduled pod: a stale fault, or a
+		// NIC monitor that still knows the NICs another profile had, has
+		// cordoned the nodes and drained what runs there, cert-manager
+		// included.
+		waitUncordoned(ctx, h)
+	}
 	installNVSentinelPrerequisites(ctx, h, lock)
-	installedBefore := releaseExists(ctx, h, nvsentinelRelease, nvsentinelNamespace)
 	installNVSentinel(ctx, h, lock)
 	installNodeExporter(ctx, h, lock)
 	waitNVSentinel(ctx, h)
-	if installedBefore && (reinstalledMokka || startedOnProfile(ctx, h) != profileName) {
-		restartSysReaders(ctx, h)
-	}
 	recordProfile(ctx, h, profileName)
 
 	nodes := sgpuNodes(ctx, h)
@@ -290,25 +302,102 @@ func recordProfile(ctx context.Context, h *harness.Harness, profileName string) 
 	Expect(err).NotTo(HaveOccurred(), "annotate namespace %s: %s", nvsentinelNamespace, out)
 }
 
-// restartSysReaders restarts the node daemons that read the node's /sys, as
-// a reboot does after a NIC change on a real node: a daemon that started on
-// another profile's NICs, or before the merged /sys, reads a stale tree.
-// The metadata collector goes first, since the NIC monitor reads the NIC
+// nicMonitorStateFile is where NVSentinel's NIC monitor keeps, on the node,
+// the ports and devices it has seen. With the file gone the monitor starts
+// as after a reboot: its first poll clears every condition it raised before
+// and reports the ports it finds.
+const nicMonitorStateFile = "/var/run/nic_health_monitor/state.json"
+
+// holdLabel is a node label no node has: as a daemon set's node selector it
+// stops the daemon set's pods while the scenario changes their node state.
+const holdLabel = "mokka.nvidia.com/e2e-hold"
+
+// rebootSysReaders makes the node daemons that read the node's /sys start
+// as a reboot does after a NIC change on a real node: a daemon that started
+// on another profile's NICs, or before the merged /sys, reads a stale tree.
+// The NIC monitor also forgets what it saw, as on a new boot ID;
+// restarted alone it would keep failing the NICs the new profile lacks. The
+// metadata collector goes first, since the NIC monitor reads the NIC
 // topology it writes when it starts.
-func restartSysReaders(ctx context.Context, h *harness.Harness) {
+func rebootSysReaders(ctx context.Context, h *harness.Harness) {
 	GinkgoHelper()
-	By("restarting the node daemons that read /sys, which started on another NIC tree")
-	for _, step := range []struct{ ns, name string }{
-		{nvsentinelNamespace, metadataCollectorName},
-		{nvsentinelNamespace, nicMonitorName},
-		{nodeExporterNamespace, nodeExporterName},
-	} {
-		selector := "app.kubernetes.io/name=" + step.name
-		out, err := h.Kube.KubectlCombined(ctx, "rollout", "restart", "daemonset", "-n", step.ns, "-l", selector)
-		Expect(err).NotTo(HaveOccurred(), "restart %s: %s", step.name, out)
-		out, err = h.Kube.KubectlCombined(ctx, "rollout", "status", "daemonset", "-n", step.ns, "-l", selector,
-			fmt.Sprintf("--timeout=%s", config.ReadyTimeout()))
-		Expect(err).NotTo(HaveOccurred(), "wait for %s: %s", step.name, out)
+	By("rebooting the node daemons that read /sys, which started on another NIC tree")
+	nodes := sgpuNodes(ctx, h)
+	restartDaemonSet(ctx, h, nvsentinelNamespace, metadataCollectorName)
+
+	holdDaemonSet(ctx, h, nvsentinelNamespace, nicMonitorName, true)
+	for _, n := range nodes {
+		res, err := runner.RunQuiet(ctx, "docker", "exec", n.Container, "rm", "-f", nicMonitorStateFile)
+		Expect(err).NotTo(HaveOccurred(), "remove the NIC monitor's state on %s: %s", n.Name, res.Combined())
+	}
+	holdDaemonSet(ctx, h, nvsentinelNamespace, nicMonitorName, false)
+
+	restartDaemonSet(ctx, h, nodeExporterNamespace, nodeExporterName)
+}
+
+// clearNICFaults runs nvml-mock-ctl nic clear on every simulated node.
+func clearNICFaults(ctx context.Context, h *harness.Harness) {
+	GinkgoHelper()
+	By("nvml-mock-ctl nic clear on every simulated node")
+	for _, n := range sgpuNodes(ctx, h) {
+		res, err := h.Kube.ExecQuiet(ctx, nvmlPodOnNode(ctx, h, n.Name), "nvml-mock-ctl", "nic", "clear")
+		Expect(err).NotTo(HaveOccurred(), "nvml-mock-ctl nic clear on %s: %s", n.Name, res.Combined())
+	}
+}
+
+// restartDaemonSet restarts the daemon set labelled name in ns and waits for
+// it.
+func restartDaemonSet(ctx context.Context, h *harness.Harness, ns, name string) {
+	GinkgoHelper()
+	selector := "app.kubernetes.io/name=" + name
+	out, err := h.Kube.KubectlCombined(ctx, "rollout", "restart", "daemonset", "-n", ns, "-l", selector)
+	Expect(err).NotTo(HaveOccurred(), "restart %s: %s", name, out)
+	waitDaemonSetRollout(ctx, h, ns, name)
+}
+
+func waitDaemonSetRollout(ctx context.Context, h *harness.Harness, ns, name string) {
+	GinkgoHelper()
+	out, err := h.Kube.KubectlCombined(ctx, "rollout", "status", "daemonset", "-n", ns,
+		"-l", "app.kubernetes.io/name="+name, fmt.Sprintf("--timeout=%s", config.ReadyTimeout()))
+	Expect(err).NotTo(HaveOccurred(), "wait for %s: %s", name, out)
+}
+
+// holdDaemonSet stops the pods of the daemon set labelled name in ns, and
+// waits until none is left, or lets them run again and waits for them.
+func holdDaemonSet(ctx context.Context, h *harness.Harness, ns, name string, hold bool) {
+	GinkgoHelper()
+	value := "null"
+	if hold {
+		value = `"true"`
+	}
+	selector := "app.kubernetes.io/name=" + name
+	patch := fmt.Sprintf(`{"spec":{"template":{"spec":{"nodeSelector":{%q:%s}}}}}`, holdLabel, value)
+	// kubectl patch takes names, not a label selector.
+	out, err := h.Kube.KubectlCombined(ctx, "get", "daemonset", "-n", ns, "-l", selector, "-o", "name")
+	Expect(err).NotTo(HaveOccurred(), "find %s's daemon set: %s", name, out)
+	Expect(strings.Fields(out)).To(HaveLen(1), "one daemon set labelled %s in %s", selector, ns)
+	out, err = h.Kube.KubectlCombined(ctx, "patch", "-n", ns, strings.TrimSpace(out), "--type=strategic", "-p", patch)
+	Expect(err).NotTo(HaveOccurred(), "set %s's node selector %s=%s: %s", name, holdLabel, value, out)
+	if !hold {
+		waitDaemonSetRollout(ctx, h, ns, name)
+		return
+	}
+	Eventually(func() (string, error) {
+		return h.Kube.KubectlCombined(ctx, "get", "pods", "-n", ns, "-l", selector, "-o", "name")
+	}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
+		Should(BeEmpty(), "%s's pods stop", name)
+}
+
+// waitUncordoned waits until no simulated node is cordoned: NVSentinel
+// uncordons a node once the checks that cordoned it clear, and a node a
+// stale fault cordoned clears once its readers reboot.
+func waitUncordoned(ctx context.Context, h *harness.Harness) {
+	GinkgoHelper()
+	for _, n := range sgpuNodes(ctx, h) {
+		Eventually(func() (string, error) {
+			return h.Kube.KubectlCombined(ctx, "get", "node", n.Name, "-o", "jsonpath={.spec.unschedulable}")
+		}).WithContext(ctx).WithTimeout(nvsentinelSetupTimeout).WithPolling(config.PollInterval()).
+			ShouldNot(Equal("true"), "NVSentinel uncordons %s", n.Name)
 	}
 }
 

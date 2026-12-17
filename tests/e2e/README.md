@@ -213,9 +213,16 @@ the `nvidia.com/gpu.present` label on the simulated nodes, which GFD would
 set. It adds NVSentinel's NIC monitor and metadata collector, and
 node_exporter, to the nvml-mock release's `nri.hostSys.podSelectors`,
 keeping the selectors the release has. The stack stays installed, so a
-re-run starts in seconds; when the release's profile changed since the last
-run, the scenario restarts those three node daemons, as a reboot would after
-a NIC change.
+re-run starts in seconds. Each run first clears every NIC fault on the
+simulated nodes, so a fault a dead run left doesn't keep a node cordoned.
+When the release's profile changed since the last run, the scenario
+restarts those three node daemons as a reboot after a NIC change would: the
+NIC monitor also starts without its state file, which would otherwise keep
+failing the NICs the new profile lacks. It then waits for NVSentinel to
+uncordon the nodes before it installs anything. Before each fault, the NIC
+monitor's metrics must show a poll since the spec began that found the
+node's simulated NICs, so a monitor that reads the node's own `/sys` fails
+there instead of on a stale healthy condition.
 
 ```bash
 tilt ci -- --gpu-profile=gb300 --nvmlmock-image=nvml-mock:e2e
