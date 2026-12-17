@@ -9,9 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/util/retry"
 
 	mokkav1alpha1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	sgpuinventory "github.com/NVIDIA/k8s-test-infra/internal/sgpu/inventory"
@@ -103,6 +105,11 @@ func TestLeaderAndStandbyObserveDurableAssignmentUpdates(t *testing.T) {
 	original := mokkav1alpha1.SGPUNodeReference{Name: "node", UID: "node-uid"}
 	rack := assignmentRack("rack", "rack-uid", original, 0)
 	mokka := mokkafake.NewSimpleClientset(rack)
+	// The plain fake tracker applies a status update to the whole object, so a
+	// leader status write from a cached rack that predates the replacement
+	// would revert the replacement. Use the API server's status and
+	// resourceVersion semantics instead.
+	installAcceptanceRackUpdateReactors(t, mokka)
 	first, err := newForNodes(newAcceptanceNodeClient(), mokka, Options{Workers: 1})
 	require.NoError(t, err)
 	second, err := newForNodes(newAcceptanceNodeClient(), mokka, Options{Workers: 1})
@@ -127,24 +134,32 @@ func TestLeaderAndStandbyObserveDurableAssignmentUpdates(t *testing.T) {
 		require.NoError(t, <-leaderDone)
 	})
 
-	stored, err := mokka.MokkaV1alpha1().SGPURacks().Get(t.Context(), rack.Name, metav1.GetOptions{})
-	require.NoError(t, err)
 	replacement := mokkav1alpha1.SGPUNodeReference{Name: "replacement", UID: "replacement-uid"}
-	stored.Spec.Nodes[0].NodeRef = &replacement
-	_, err = mokka.MokkaV1alpha1().SGPURacks().Update(t.Context(), stored, metav1.UpdateOptions{})
+	// The leader may write the rack status between the read and the update.
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		stored, getErr := mokka.MokkaV1alpha1().SGPURacks().Get(t.Context(), rack.Name, metav1.GetOptions{})
+		if getErr != nil {
+			return getErr
+		}
+		stored.Spec.Nodes[0].NodeRef = &replacement
+		_, updateErr := mokka.MokkaV1alpha1().SGPURacks().Update(t.Context(), stored, metav1.UpdateOptions{
+			FieldManager: sgpuinventory.RackFieldManager,
+		})
+		return updateErr
+	})
 	require.NoError(t, err)
 
-	for _, controller := range []*Controller{first, second} {
-		require.Eventually(t, func() bool {
-			assignments, lookupErr := controller.AssignmentsForNode(replacement)
-			return lookupErr == nil && len(assignments) == 1 && assignments[0].Rack.Name == rack.Name
-		}, 5*time.Second, 10*time.Millisecond)
-	}
-	firstAssignments, err = first.AssignmentsForNode(replacement)
-	require.NoError(t, err)
-	secondAssignments, err = second.AssignmentsForNode(replacement)
-	require.NoError(t, err)
-	require.Equal(t, firstAssignments, secondAssignments)
+	// The leader reacts to the replacement with a rack status write, which
+	// each cache observes at its own time. Compare the two caches once both
+	// hold the same rack, not at one instant.
+	require.Eventually(t, func() bool {
+		leader, leaderErr := first.AssignmentsForNode(replacement)
+		if leaderErr != nil || len(leader) != 1 || leader[0].Rack.Name != rack.Name {
+			return false
+		}
+		standby, standbyErr := second.AssignmentsForNode(replacement)
+		return standbyErr == nil && assert.ObjectsAreEqual(leader, standby)
+	}, 5*time.Second, 10*time.Millisecond, "leader and standby caches must converge on the replacement")
 	require.Zero(t, second.queues.inventories.Len())
 	require.Zero(t, second.queues.groups.Len())
 	require.Zero(t, second.queues.projections.Len())
