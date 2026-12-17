@@ -215,7 +215,7 @@ func component(s *Simulator, n string) health.Probe {
 }
 
 // readPorts reads the live-ports file as a reader without the staging lock
-// does: again when it catches a write in progress.
+// does: again when the file isn't one Write left.
 func readPorts(t *testing.T, s *Simulator) []liveports.Port {
 	t.Helper()
 	for {

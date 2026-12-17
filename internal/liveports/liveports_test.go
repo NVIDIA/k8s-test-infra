@@ -4,7 +4,7 @@
 package liveports_test
 
 import (
-	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,28 +70,40 @@ func TestReadOfAMissingFileListsNoPorts(t *testing.T) {
 	require.Empty(t, got)
 }
 
-// A consumer may hold the file open, or bind-mount it, while the agent
-// rewrites it; a rename would leave it on the old content.
-func TestWriteChangesTheFileInPlace(t *testing.T) {
+// Write publishes a new file by rename: a reader that opened the old one
+// keeps the old list whole, and the next open of the path gets the new one.
+// No temporary file is left beside it.
+func TestWriteReplacesTheFileWhole(t *testing.T) {
 	t.Parallel()
 
 	path := liveports.Path(t.TempDir())
 	require.NoError(t, liveports.Write(path, ports))
-	before, err := os.Stat(path)
+	old, err := os.Open(path)
 	require.NoError(t, err)
+	defer func() { _ = old.Close() }()
 
 	require.NoError(t, liveports.Write(path, ports[:1]))
-	after, err := os.Stat(path)
+
+	oldData, err := io.ReadAll(old)
 	require.NoError(t, err)
-	require.True(t, os.SameFile(before, after), "the file was replaced, not rewritten")
+	oldPorts, err := liveports.Parse(oldData)
+	require.NoError(t, err)
+	require.Equal(t, ports, oldPorts, "the open file changed under its reader")
 
 	got, err := liveports.Read(path)
 	require.NoError(t, err)
 	require.Equal(t, ports[:1], got)
+
+	entries, err := os.ReadDir(filepath.Dir(path))
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "a temporary file was left beside the live-ports file")
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o644), info.Mode().Perm())
 }
 
-// A reader without the staging lock can catch the in-place write emptied or
-// cut short, and reads again.
+// A file written some other way, such as by hand, can lack the header or the
+// last newline; Read reports it as ErrPartial.
 func TestReadReportsAFileCaughtMidWrite(t *testing.T) {
 	t.Parallel()
 
@@ -112,10 +124,9 @@ func TestReadReportsAFileCaughtMidWrite(t *testing.T) {
 	require.Empty(t, got)
 }
 
-// A reader without the staging lock that races the writer gets the file
-// before or after a write, ErrPartial, or a prefix of what was written: never
-// the old file's start joined to the new one's end, which reads as a line cut
-// in two or a port that isn't there.
+// A reader without the staging lock that races the writer gets one complete
+// list or the other: never a prefix of one, and never the old file's start
+// joined to the new one's end.
 func TestReadDuringWritesNeverJoinsTwoVersions(t *testing.T) {
 	t.Parallel()
 
@@ -141,17 +152,10 @@ func TestReadDuringWritesNeverJoinsTwoVersions(t *testing.T) {
 	stopWriter := sync.OnceFunc(func() { close(stop); wg.Wait() })
 	defer stopWriter()
 
-	isPrefix := func(got []liveports.Port) bool {
-		return len(got) <= len(short) && slices.Equal(got, short[:len(got)]) ||
-			len(got) <= len(long) && slices.Equal(got, long[:len(got)])
-	}
 	for deadline := time.Now().Add(200 * time.Millisecond); time.Now().Before(deadline); {
 		got, err := liveports.Read(path)
-		if errors.Is(err, liveports.ErrPartial) {
-			continue
-		}
 		require.NoError(t, err)
-		require.True(t, isPrefix(got), "%v", got)
+		require.True(t, slices.Equal(got, short) || slices.Equal(got, long), "%v", got)
 	}
 
 	// Once the writes stop, Read returns the whole list the last write left.
