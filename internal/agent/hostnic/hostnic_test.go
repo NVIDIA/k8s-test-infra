@@ -13,6 +13,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/hostnic/fakehost"
+	"github.com/NVIDIA/k8s-test-infra/internal/health"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 )
 
@@ -135,3 +136,22 @@ func TestNetworkRefusesAMellanoxNonNetworkFunction(t *testing.T) {
 	require.True(t, Device{Functions: []Function{{Vendor: "0x15b3", Class: "0x020000"}}}.Network())
 }
 
+// With the NodeNetworkSurfaces gate off, bindings change nothing and the
+// component says why.
+func TestEnrichWithTheGateOffChangesNothing(t *testing.T) {
+	t.Parallel()
+	h := host.New(t.TempDir())
+	require.NoError(t, fakehost.Write(h.SysPath(), fakehost.FourNICs()))
+	board := health.NewBoard()
+	s := &agent.State{
+		NICs: twoSlots(), NICsDeclared: true,
+		HostNICBindings: []agent.HostNICBinding{{Slot: "nic0", Address: "0000:05:00"}},
+	}
+	want := *s
+	want.NICs = twoSlots()
+	require.NoError(t, NewEnricher(h, Options{NetworkSurfaces: false, Board: board}).Enrich(t.Context(), s))
+	require.Equal(t, &want, s)
+	p := health.Probe{Components: map[string]health.Probe{}}
+	board.Merge(&p)
+	require.Equal(t, "off: "+OffGate, p.Components[Component].Reason)
+}
