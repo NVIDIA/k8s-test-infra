@@ -81,6 +81,24 @@ func TestNodeFailing(t *testing.T) {
 	require.True(t, seen)
 }
 
+func TestPortMatchesWholePortNumber(t *testing.T) {
+	t.Parallel()
+	n, err := ParseNode([]byte(`{"status": {"conditions": [
+	  {"type": "InfiniBandStateCheck", "status": "True", "message": "ErrorCode:PORT_DOWN NIC:mlx5_10 Port mlx5_10 port 12: state DOWN;"}]}}`))
+	require.NoError(t, err)
+	require.True(t, n.Failing(InfiniBandStateCheck, Port("mlx5_10", 12)))
+	require.False(t, n.Failing(InfiniBandStateCheck, Port("mlx5_10", 1)), "port 1 is not port 12")
+}
+
+func TestFailingNeedsATrueCondition(t *testing.T) {
+	t.Parallel()
+	// A condition that went False can keep a message naming the port.
+	n, err := ParseNode([]byte(`{"status": {"conditions": [
+	  {"type": "InfiniBandStateCheck", "status": "False", "message": "Port mlx5_0 port 1: state ACTIVE"}]}}`))
+	require.NoError(t, err)
+	require.False(t, n.Failing(InfiniBandStateCheck, Port("mlx5_0", 1)))
+}
+
 func TestNonFatal(t *testing.T) {
 	t.Parallel()
 	events, err := ParseEvents([]byte(`{"items": [
@@ -129,4 +147,19 @@ node_network_up{device="eth0"} 1
 	_, ok, err = Gauge(exposition, "node_network_carrier", nil)
 	require.NoError(t, err)
 	require.False(t, ok)
+}
+
+func TestSamples(t *testing.T) {
+	t.Parallel()
+	const exposition = `# TYPE nic_health_monitor_poll_cycle_last_completed_timestamp_seconds gauge
+nic_health_monitor_poll_cycle_last_completed_timestamp_seconds{category="state",node="worker-0"} 100
+nic_health_monitor_poll_cycle_last_completed_timestamp_seconds{category="counter",node="worker-0"} 90
+nic_health_monitor_poll_cycle_last_completed_timestamp_seconds{category="state",node="worker-1"} 80
+`
+	got, err := Samples(exposition, "nic_health_monitor_poll_cycle_last_completed_timestamp_seconds", map[string]string{"node": "worker-0"})
+	require.NoError(t, err)
+	require.Equal(t, []float64{100, 90}, got)
+	got, err = Samples(exposition, "nic_health_monitor_devices_discovered", nil)
+	require.NoError(t, err)
+	require.Empty(t, got)
 }

@@ -24,9 +24,10 @@ func nicCharDevCommand() *cli.Command {
 	return &cli.Command{
 		Name:  "chardev",
 		Usage: "remove an RDMA device's character devices (its umad, issm and uverbs class entries), or bring them back",
-		Description: "The device and its ports stay up, as on a node where udev or ib_umad failed. Selected containers\n" +
-			"stop seeing the entries in /sys/class/infiniband_mad and /sys/class/infiniband_verbs, by listing and by\n" +
-			"name. A class the node's kernel has keeps its entries; 'nic status' and /readyz nic-faults say so.",
+		Description: "The device and its ports stay up, as on a node where ib_umad or ib_uverbs didn't register the\n" +
+			"device. Selected containers stop seeing the entries in /sys/class/infiniband_mad and\n" +
+			"/sys/class/infiniband_verbs, by listing and by name. A class the node's kernel has keeps its entries;\n" +
+			"/readyz nic-faults says so.",
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "device", Usage: "RDMA device, such as mlx5_0", Required: true},
 			&cli.BoolFlag{Name: "clear", Usage: "bring the character devices back"},
@@ -67,8 +68,9 @@ func charDevicesRendered(root, device string) error {
 }
 
 // charDevicesShown says whether the merged /sys lacks every character
-// device entry of device: the node agent applies the document within a
-// second.
+// device entry of device. Where it doesn't, the cause may last, as on a
+// class the node's kernel has, so it names no time and points at the
+// agent's /readyz, which says why.
 func charDevicesShown(root string, f faults.CharDeviceFault) string {
 	entries, err := nicsysfs.RenderedCharDevices(root, f.Device)
 	if err != nil || len(entries) == 0 {
@@ -77,7 +79,7 @@ func charDevicesShown(root string, f faults.CharDeviceFault) string {
 	for _, class := range slices.Sorted(maps.Keys(entries)) {
 		for _, entry := range entries[class] {
 			if _, err := os.Lstat(filepath.Join(syslayer.Dir(root), class, entry)); !errors.Is(err, fs.ErrNotExist) {
-				return "not applied yet (the node agent applies it within a second; /readyz nic-faults says why it doesn't)"
+				return "not applied (the node agent's /readyz nic-faults says why)"
 			}
 		}
 	}

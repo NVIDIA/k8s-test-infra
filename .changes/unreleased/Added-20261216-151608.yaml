@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  nvml-mock: `nvml-mock-ctl nic counter` sets, adds to or grows a simulated NIC port or interface counter within a second, `--clear` stops the growth and `--reset` sets it back to 0; see [Counter faults](docs/nvml-mock-ctl.md#counter-faults).
+  nvml-mock: `nvml-mock-ctl nic counter` sets, adds to or grows a simulated NIC port or interface counter within a second, `--clear` stops the growth and `--reset` sets it back to 0; a port counter stops at the width the kernel reads it at, as on hardware; see [Counter faults](docs/nvml-mock-ctl.md#counter-faults).
 time: 2026-12-16T22:16:08Z
 custom:
   Issue: "1635"

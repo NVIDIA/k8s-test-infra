@@ -59,7 +59,7 @@ func TestNICStatusShowsMissingCharDevices(t *testing.T) {
 
 	out, _, code := runNIC(t, root, "status")
 	require.Equal(t, 0, code)
-	require.Contains(t, out, "mlx5_0 character devices: missing, not applied yet")
+	require.Contains(t, out, "mlx5_0 character devices: missing, not applied (")
 
 	require.NoError(t, os.Remove(uverbs))
 	out, _, _ = runNIC(t, root, "status")

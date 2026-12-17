@@ -221,16 +221,7 @@ func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
 			zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Error(err))
 		return
 	}
-	var dests []string
-	for _, m := range hostSysMounts(cfg, container) {
-		dest := filepath.Clean(m.Destination)
-		if sharedWithNode(m) {
-			zap.L().Warn("not merging /sys into a mount shared with the node; the container reads the node's own",
-				zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.String("destination", dest))
-			continue
-		}
-		dests = append(dests, dest)
-	}
+	dests := mergeDests(cfg, container)
 	if len(dests) == 0 {
 		return
 	}
@@ -267,6 +258,23 @@ func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
 		zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Int("ports", len(plan.ports)))
 }
 
+// mergeDests are the destinations of the container's hostPath /sys mounts
+// that mergeHostSys can merge into: a mount shared with the node is left as
+// the node's, since a mount under it would show on the node too.
+func mergeDests(cfg Config, container Container) []string {
+	var dests []string
+	for _, m := range hostSysMounts(cfg, container) {
+		dest := filepath.Clean(m.Destination)
+		if sharedWithNode(m) {
+			zap.L().Warn("not merging /sys into a mount shared with the node; the container reads the node's own",
+				zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.String("destination", dest))
+			continue
+		}
+		dests = append(dests, dest)
+	}
+	return dests
+}
+
 // sysMerge is what mergeHostSys stacks over each hostPath /sys of a
 // container, read once from the node and the layer.
 type sysMerge struct {
@@ -296,7 +304,10 @@ func planSysMerge(cfg Config) sysMerge {
 		switch {
 		case servesClass(cfg, class):
 			plan.rdmaClasses = append(plan.rdmaClasses, class)
-		case !layerHasDir(cfg, class):
+		case !layerHasDir(cfg, class), nodeHas(cfg, class):
+			// A class the node has, with no simulated entry in it, is the
+			// node's own: it is bound back as it is, never covered by the
+			// layer's empty copy.
 		default:
 			// Bound even while a fault leaves it empty, so its entries
 			// show once the fault clears.
@@ -695,10 +706,7 @@ func nodeDevices(cfg Config, layer string) []string {
 // node's: the node has it, by the plugin's own /sys, and the layer has
 // entries in it.
 func servesClass(cfg Config, rel string) bool {
-	if _, err := os.Stat(filepath.Join(cfg.OwnSysfsPath, rel)); err != nil {
-		return false
-	}
-	return layerHas(cfg, rel)
+	return nodeHas(cfg, rel) && layerHas(cfg, rel)
 }
 
 // servesClassNet says whether to stack the layer's class/net: the layer has
@@ -720,6 +728,13 @@ func servesClassNet(cfg Config, layer string) bool {
 		}
 	}
 	return true
+}
+
+// nodeHas says whether the node has the class directory rel. The plugin's
+// own /sys lists the node's classes, as for nodeClasses.
+func nodeHas(cfg Config, rel string) bool {
+	_, err := os.Stat(filepath.Join(cfg.OwnSysfsPath, rel))
+	return err == nil
 }
 
 // layerHasDir says whether the layer has the directory rel, empty or not.

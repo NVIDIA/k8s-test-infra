@@ -141,28 +141,36 @@ func NonFatal(events []Event, node, check string, entity *regexp.Regexp, since t
 // labels, from a Prometheus text exposition such as node_exporter serves. It
 // reports false when no sample matches.
 func Gauge(exposition, metric string, labels map[string]string) (float64, bool, error) {
+	values, err := Samples(exposition, metric, labels)
+	if err != nil || len(values) == 0 {
+		return 0, false, err
+	}
+	return values[0], true, nil
+}
+
+// Samples reads the values of every sample of metric whose labels include
+// labels, in the exposition's order.
+func Samples(exposition, metric string, labels map[string]string) ([]float64, error) {
 	p := expfmt.NewTextParser(model.UTF8Validation)
 	families, err := p.TextToMetricFamilies(strings.NewReader(exposition))
 	if err != nil {
-		return 0, false, fmt.Errorf("parse metrics: %w", err)
+		return nil, fmt.Errorf("parse metrics: %w", err)
 	}
-	f, ok := families[metric]
-	if !ok {
-		return 0, false, nil
-	}
-	for _, m := range f.GetMetric() {
-		if hasLabels(m, labels) {
-			switch {
-			case m.GetGauge() != nil:
-				return m.GetGauge().GetValue(), true, nil
-			case m.GetUntyped() != nil:
-				return m.GetUntyped().GetValue(), true, nil
-			case m.GetCounter() != nil:
-				return m.GetCounter().GetValue(), true, nil
-			}
+	var values []float64
+	for _, m := range families[metric].GetMetric() {
+		if !hasLabels(m, labels) {
+			continue
+		}
+		switch {
+		case m.GetGauge() != nil:
+			values = append(values, m.GetGauge().GetValue())
+		case m.GetUntyped() != nil:
+			values = append(values, m.GetUntyped().GetValue())
+		case m.GetCounter() != nil:
+			values = append(values, m.GetCounter().GetValue())
 		}
 	}
-	return 0, false, nil
+	return values, nil
 }
 
 func hasLabels(m *dto.Metric, want map[string]string) bool {

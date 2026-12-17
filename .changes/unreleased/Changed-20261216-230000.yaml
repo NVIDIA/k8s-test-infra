@@ -1,4 +1,4 @@
 kind: Changed
 body: |-
-  nvml-mock: simulated RDMA port counters and interface statistics are now 32-byte files, the value and its newline padded with spaces, so a reader never sees half of a changing value. Readers that parse the number, such as node_exporter and rdma-core, are unaffected; `cat` shows trailing spaces.
+  nvml-mock: simulated RDMA port counters and interface statistics are now 32-byte files, the value and its newline padded with spaces, so a reader never sees half of a changing value. Readers that read the whole file and trim it, such as node_exporter and rdma-core, see the same number; a reader that goes line by line sees a second line of spaces and should take the first line, and `cat` shows trailing spaces.
 time: 2026-12-16T23:00:00Z

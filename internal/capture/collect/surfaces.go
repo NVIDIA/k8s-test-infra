@@ -314,7 +314,7 @@ func (c *collector) captureHost(node string) {
 		{"host-dev-nvidia.txt", `ls -l /dev/nvidia* /dev/nvidia-caps* /dev/nvidia-caps-imex-channels 2>&1; stat -c "%n %t:%T %a %U:%G" /dev/nvidia* 2>&1; true`},
 		{"host-proc-devices.txt", `grep -i nvidia /proc/devices`},
 		{"host-proc-modules.txt", `grep -E "^(nvidia|nvidia_uvm|nvidia_modeset|nvidia_peermem|mlx5_core|ib_core)" /proc/modules`},
-		{"host-ib-sysfs.txt", `for h in /sys/class/infiniband/*; do echo "== $h"; for f in node_guid node_type fw_ver hca_type board_id; do echo "$f=$(cat $h/$f 2>&1)"; done; for p in $h/ports/*; do echo "port $(basename $p) state=$(cat $p/state) phys=$(cat $p/phys_state) rate=$(cat $p/rate) layer=$(cat $p/link_layer)"; done; done`},
+		{"host-ib-sysfs.txt", `for h in /sys/class/infiniband/*; do echo "== $h"; for f in node_guid node_type fw_ver hca_type board_id; do echo "$f=$(cat $h/$f 2>&1)"; done; for p in $h/ports/*; do echo "port $(basename $p) state=$(cat $p/state | head -n1) phys=$(cat $p/phys_state | head -n1) rate=$(cat $p/rate | head -n1) layer=$(cat $p/link_layer | head -n1)"; done; done`},
 	} {
 		c.capture(f.file, nil, c.host(sh(f.script)...)...)
 	}

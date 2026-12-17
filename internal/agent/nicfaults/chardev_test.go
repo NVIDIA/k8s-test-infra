@@ -6,6 +6,7 @@ package nicfaults
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -15,11 +16,12 @@ import (
 )
 
 func chardevDoc(devices ...string) string {
-	doc := "version: 3\nmissingCharDevices:\n"
+	var doc strings.Builder
+	doc.WriteString("version: 3\nmissingCharDevices:\n")
 	for _, d := range devices {
-		doc += "  - device: " + d + "\n"
+		doc.WriteString("  - device: " + d + "\n")
 	}
-	return doc
+	return doc.String()
 }
 
 // The sysfs layer applies a missing character device fault in the classes
