@@ -20,6 +20,7 @@ package engine
 
 import (
 	"encoding/binary"
+	"fmt"
 	"slices"
 
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
@@ -78,6 +79,7 @@ type NvlinkNvleKeySetup struct {
 func (d *ConfigurableDevice) supportsNvle() bool {
 	return d.supportsNvlinkInfo() &&
 		d.fabric.NvleEnabled() &&
+		d.fabric.nvleDomainFits() &&
 		d.coco.On &&
 		d.coco.MultiGPUMode == nvml.CC_SYSTEM_MULTIGPU_NVLE
 }
@@ -98,8 +100,31 @@ func (d *ConfigurableDevice) nvleGate(op string) nvml.Return {
 // block of MaxDevices per node, which is the number of entries in the remap
 // table.
 func (d *ConfigurableDevice) nvlinkDomainSize() int {
-	nodes := max(d.fabric.domain.Nodes, 1)
-	return min(nodes*MaxDevices, NvlinkMaxRemapTableEntries)
+	return d.fabric.domain.alids()
+}
+
+// alids is how many ALIDs the domain spans: a block of MaxDevices per node.
+func (p NVLinkDomainPlacement) alids() int {
+	return max(p.Nodes, 1) * MaxDevices
+}
+
+// nvleDomainFits reports whether every ALID of the node's NVLink domain fits in
+// the remap table. A larger clique runs without NVLE on every node, because
+// capping the table would leave GPUs with ALIDs their peers cannot set a key
+// up with.
+func (f *NodeFabric) nvleDomainFits() bool {
+	return f.domain.alids() <= NvlinkMaxRemapTableEntries
+}
+
+// nvleDomainWarnings explains why NVLE stays off on a node whose clique is too
+// large, which nothing else would tell an operator who enabled it.
+func (f *NodeFabric) nvleDomainWarnings() []string {
+	if !f.nvleEnabled || f.nvleDomainFits() {
+		return nil
+	}
+	return []string{fmt.Sprintf(
+		"NVLink clique of %d nodes needs %d ALIDs, more than the %d-entry remap table holds; NVLE calls answer NOT_SUPPORTED",
+		f.domain.Nodes, f.domain.alids(), NvlinkMaxRemapTableEntries)}
 }
 
 // nvlinkAlidOf is the ALID of GPU index on this node.

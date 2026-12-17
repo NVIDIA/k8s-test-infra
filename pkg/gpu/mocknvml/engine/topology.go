@@ -400,6 +400,7 @@ func BuildNodeFabric(cfg *Config) *NodeFabric {
 	if cfg != nil {
 		f.domain = cfg.NVLinkDomain
 	}
+	f.warnings = append(f.warnings, f.nvleDomainWarnings()...)
 	var bwWarnings []string
 	f.nvlinkBw, bwWarnings = resolveNvlinkBwMode(cfg)
 	f.warnings = append(f.warnings, bwWarnings...)
