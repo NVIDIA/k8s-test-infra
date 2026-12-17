@@ -119,7 +119,10 @@ var _ = Describe("NVSentinel NIC remediation", Label("nvsentinel", "nvsentinel-d
 		p := firstOf(eth, ib)
 		Expect(p).NotTo(BeNil(), "profile %s renders no RDMA port", env.profile)
 		t = *p
-		GinkgoWriter.Printf("the port fault goes to %s on %s\n", t, env.node.Name)
+		// The pre-fault gate wants the monitor to discover every device of
+		// the port's link layer, so a monitor on the node's own /sys fails it.
+		Expect(t.devices).To(BeNumerically(">", 0), "no device count for %s", t)
+		GinkgoWriter.Printf("the port fault goes to %s on %s (%d devices on its link layer)\n", t, env.node.Name, t.devices)
 	})
 
 	It("cordons and drains the node on a port down, keeps it across a Mokka restart and upgrade, and uncordons on nic clear",
@@ -170,13 +173,15 @@ var _ = Describe("NVSentinel NIC remediation", Label("nvsentinel", "nvsentinel-d
 })
 
 // nicPorts lists every simulated RDMA port on the faulted node, with the
-// checks that watch it.
+// checks that watch it and the devices those checks discover.
 func nicPorts(ctx context.Context, env *nvsentinelEnv) []nicTarget {
 	GinkgoHelper()
+	devices := renderedNICs(ctx, env.h, env.profile).Devices
+	perTechnology := devicesPerTechnology(devices)
 	var out []nicTarget
-	for _, d := range renderedNICs(ctx, env.h, env.profile).Devices {
+	for _, d := range devices {
 		for _, p := range d.Ports {
-			t := nicTarget{device: d.Name, port: p.Number, netdev: p.Netdev}
+			t := nicTarget{device: d.Name, port: p.Number, netdev: p.Netdev, devices: perTechnology[p.Technology]}
 			switch p.Technology {
 			case v1alpha1.NICTechnologyIB:
 				t.state, t.degradation = nvsentinel.InfiniBandStateCheck, nvsentinel.InfiniBandDegradationCheck
@@ -243,7 +248,7 @@ spec:
 	}).WithContext(ctx).WithTimeout(nvsentinelSetupTimeout).WithPolling(config.PollInterval()).
 		Should(BeEmpty(), "namespace %s from an earlier run is gone", drainNamespace)
 	Expect(env.h.Kube.Apply(ctx, []byte(manifest))).To(Succeed(), "create the workload")
-	DeferCleanup(func(ctx SpecContext) {
+	DeferCleanup(func(ctx SpecContext) { //nolint:contextcheck // Ginkgo cleanup ctx is intentionally distinct from the outer spec ctx
 		out, err := env.h.Kube.KubectlCombined(ctx, "delete", "namespace", drainNamespace, "--ignore-not-found", "--wait=false")
 		Expect(err).NotTo(HaveOccurred(), "delete namespace %s: %s", drainNamespace, out)
 	})
@@ -326,7 +331,8 @@ func holdsFault(ctx context.Context, env *nvsentinelEnv, t nicTarget, ports []ni
 
 	res, err := onNode(ctx, env, `rm -f "$1"`, samplerStop)
 	Expect(err).NotTo(HaveOccurred(), "clear %s: %s", samplerStop, res.Combined())
-	DeferCleanup(func(ctx SpecContext) { _, _ = onNode(ctx, env, `touch "$1"`, samplerStop) }) // best effort: stops a sampler a failure left running
+	// Best effort: stops a sampler a failure left running.
+	DeferCleanup(func(ctx SpecContext) { _, _ = onNode(ctx, env, `touch "$1"`, samplerStop) }) //nolint:contextcheck // Ginkgo cleanup ctx is intentionally distinct from the outer spec ctx
 
 	sysfsDone := startOnNode(ctx, env, inContainerScript,
 		append([]string{nodeExporterContainer, sysfsSamplerScript, nodeExporterRoot + samplerStop}, files...)...)
@@ -564,7 +570,7 @@ func reinstallMokka(ctx context.Context, env *nvsentinelEnv) {
 	}
 	// A failure between the uninstall and the install leaves the cluster
 	// without Mokka; put it back for the scenarios after this one.
-	DeferCleanup(func(ctx SpecContext) {
+	DeferCleanup(func(ctx SpecContext) { //nolint:contextcheck // Ginkgo cleanup ctx is intentionally distinct from the outer spec ctx
 		if !releaseExists(ctx, env.h, "nvml-mock", nvmlMockNamespace) {
 			Expect(install(ctx)).To(Succeed(), "install nvml-mock again")
 		}
