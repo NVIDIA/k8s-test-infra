@@ -62,9 +62,11 @@ func purgeCommand() *cli.Command {
 // the fault API's directory, the driver mount point and then /run/nvidia, if
 // that left it empty. It prints "removed <path>" to out for each of the first
 // three that existed. It touches nothing while an agent answers on apiSocket,
-// while a VM attachment exists unless force, or while a mount sits at or under
-// a path it removes, since os.RemoveAll would descend into it. /run/cdi stays:
-// the agent removes its CDI specs when it stops.
+// or, unless force, while a VM attachment exists. Past those checks it
+// releases the agent's own bind mount of the driver tree, then removes
+// nothing while a mount sits at or under a path it removes, since
+// os.RemoveAll would descend into it. /run/cdi stays: the agent removes its
+// CDI specs when it stops.
 func purge(h *host.Host, apiSocket string, force bool, out io.Writer) error {
 	// A set but empty MOKKA_AGENT_HOST_ROOT would make every path below
 	// relative to the working directory.
