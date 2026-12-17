@@ -237,11 +237,7 @@ func (a *Agent) reconcileLoop(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-requeues:
-			// Before the first State there is nothing to restage; reconciling
-			// that State picks up whatever the requeue was for.
-			if latest != nil {
-				a.reconcileLogged(ctx, latest)
-			}
+			a.requeue(ctx, latest)
 		case <-livePortsChanged:
 			a.followLivePorts(ctx)
 		case <-nicFaultsChanged:
@@ -262,6 +258,15 @@ func (a *Agent) reconcileLoop(ctx context.Context) error {
 			pending = pendingState{state: u.State}
 			latest = a.enrichOrRetry(ctx, &pending, latest)
 		}
+	}
+}
+
+// requeue reconciles latest again for a simulator that asked for it. Before
+// the first State there is nothing to restage; reconciling that State picks
+// up whatever the requeue was for.
+func (a *Agent) requeue(ctx context.Context, latest *State) {
+	if latest != nil {
+		a.reconcileLogged(ctx, latest)
 	}
 }
 

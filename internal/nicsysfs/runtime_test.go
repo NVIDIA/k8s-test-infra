@@ -235,7 +235,7 @@ func TestRetractKeepsValuesWithoutClear(t *testing.T) {
 	require.NoFileExists(t, filepath.Join(root, KeptRelPath), "the kept value went back to its device")
 }
 
-// A state or counter file keeps one size from boot, so each change is a
+// A counter file keeps one size from boot, so each change is a
 // single write of the same length: a reader never sees the tail of a longer
 // value after a shorter one. The value itself reads back exact.
 func TestFixedSizeRuntimeFiles(t *testing.T) {
@@ -246,7 +246,7 @@ func TestFixedSizeRuntimeFiles(t *testing.T) {
 
 	b, err := os.ReadFile(counter)
 	require.NoError(t, err)
-	require.Len(t, b, FixedSize, "the boot value is seeded at the fixed size")
+	require.Len(t, b, 32, "the boot value is seeded at the documented 32 bytes")
 	require.Equal(t, "0\n", string(b[:2]), "the first line is the kernel's value")
 	before, err := os.Stat(counter)
 	require.NoError(t, err)
@@ -271,6 +271,14 @@ func TestFixedSizeRuntimeFiles(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, b, FixedSize)
 
+	// A value fits up to 31 bytes, with its newline the whole file; a longer
+	// one would grow the file and is refused.
+	require.NoError(t, WriteRuntime(root, RDMA, "mlx5_0", "ports/1/counters/symbol_error", strings.Repeat("9", 31)))
+	require.ErrorContains(t, WriteRuntime(root, RDMA, "mlx5_0", "ports/1/counters/symbol_error", strings.Repeat("9", 32)), "don't fit")
+	b, err = os.ReadFile(counter)
+	require.NoError(t, err)
+	require.Equal(t, strings.Repeat("9", 31)+"\n", string(b), "a refused value leaves the file as it was")
+
 	// A value that names something stays exact: rdma-core strips only its
 	// newline.
 	require.NoError(t, WriteRuntime(root, RDMA, "mlx5_0", "ports/1/lid", "0x1"))
@@ -280,12 +288,16 @@ func TestFixedSizeRuntimeFiles(t *testing.T) {
 }
 
 // A counter an older agent wrote unpadded is padded on the next render, with
-// its value kept.
+// its value kept, whether the file stayed in place or came back from the
+// values a restart kept. A value that names something, such as the LID,
+// stays exact.
 func TestRenderPadsAnUnpaddedRuntimeFile(t *testing.T) {
 	t.Parallel()
 	root := fixture(t)
 	counter := filepath.Join(root, ClassInfiniband, "mlx5_0", "ports/1/counters/symbol_error")
+	lid := filepath.Join(root, ClassInfiniband, "mlx5_0", "ports/1/lid")
 	require.NoError(t, os.WriteFile(counter, []byte("42\n"), 0o644))
+	require.NoError(t, WriteRuntime(root, RDMA, "mlx5_0", "ports/1/lid", "0x12"))
 
 	renderFixture(t, root, fixtureNICs("0000:0000:0000:0001"))
 
@@ -293,23 +305,34 @@ func TestRenderPadsAnUnpaddedRuntimeFile(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, b, FixedSize)
 	require.Equal(t, "42", runtimeValue(string(b)))
+	b, err = os.ReadFile(lid)
+	require.NoError(t, err)
+	require.Equal(t, "0x12\n", string(b))
+
+	// The older agent's restart kept its unpadded value.
+	require.NoError(t, os.WriteFile(counter, []byte("43\n"), 0o644))
+	require.NoError(t, Clear(root))
+	require.FileExists(t, filepath.Join(root, KeptRelPath))
+	renderFixture(t, root, fixtureNICs("0000:0000:0000:0001"))
+
+	b, err = os.ReadFile(counter)
+	require.NoError(t, err)
+	require.Len(t, b, FixedSize)
+	require.Equal(t, "43", runtimeValue(string(b)))
+	b, err = os.ReadFile(lid)
+	require.NoError(t, err)
+	require.Equal(t, "0x12\n", string(b))
 }
 
-// A file written before sizes were fixed, longer than the fixed size or not,
+// A file longer than its new contents, such as one an older agent wrote,
 // ends up holding exactly the new contents.
-func TestWriteInPlaceShortensOnlyALongerFile(t *testing.T) {
+func TestWriteInPlaceShortensALongerFile(t *testing.T) {
 	t.Parallel()
-	full := filepath.Join(t.TempDir(), "state")
-	require.NoError(t, os.WriteFile(full, []byte(strings.Repeat("x", 2*FixedSize)), 0o644))
+	full := filepath.Join(t.TempDir(), "symbol_error")
+	require.NoError(t, os.WriteFile(full, []byte(strings.Repeat("9", 2*FixedSize)+"\n"), 0o644))
 	contents := runtimeContents(RDMA, "ports/1/counters/symbol_error", "1")
 	require.NoError(t, writeInPlace(full, contents))
 	b, err := os.ReadFile(full)
-	require.NoError(t, err)
-	require.Equal(t, contents, string(b))
-
-	require.NoError(t, os.WriteFile(full, []byte("4: ACTIVE\n"), 0o644))
-	require.NoError(t, writeInPlace(full, contents))
-	b, err = os.ReadFile(full)
 	require.NoError(t, err)
 	require.Equal(t, contents, string(b))
 }
@@ -420,28 +443,8 @@ func TestStateReadsAreNeverMixed(t *testing.T) {
 	}
 
 	stop := make(chan struct{})
-	bad := make(chan string, 1)
-	reads := 0
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			b, err := os.ReadFile(full)
-			if err != nil || !valid[string(b)] {
-				select {
-				case bad <- fmt.Sprintf("%q (%v)", b, err):
-				default:
-				}
-				return
-			}
-			reads++
-		}
-	}()
+	result := make(chan readResult, 1)
+	go func() { result <- pollUntil(stop, full, valid) }()
 	for i := range 1000 {
 		v := "1: DOWN"
 		if i%2 == 1 {
@@ -450,11 +453,33 @@ func TestStateReadsAreNeverMixed(t *testing.T) {
 		require.NoError(t, WriteServed(root, RDMA, "mlx5_0", rel, v))
 	}
 	close(stop)
-	<-done
-	select {
-	case got := <-bad:
-		t.Fatalf("a reader saw %s", got)
-	default:
+	got := <-result
+	require.Empty(t, got.bad, "a reader saw a mixed value")
+	require.Positive(t, got.reads)
+}
+
+// readResult is what pollUntil saw: how many whole values it read, and the
+// first read that wasn't one, if any.
+type readResult struct {
+	reads int
+	bad   string
+}
+
+// pollUntil reads full until stop closes or a read returns contents valid
+// doesn't hold.
+func pollUntil(stop <-chan struct{}, full string, valid map[string]bool) readResult {
+	var r readResult
+	for {
+		select {
+		case <-stop:
+			return r
+		default:
+		}
+		b, err := os.ReadFile(full)
+		if err != nil || !valid[string(b)] {
+			r.bad = fmt.Sprintf("%q (%v)", b, err)
+			return r
+		}
+		r.reads++
 	}
-	require.Positive(t, reads)
 }
