@@ -294,6 +294,10 @@ overlay ([D14](#d14-merging-simulated-entries-into-a-hostpath-sys)), and a
 rename would leave them on the old file. The record lives outside `sys/`, so a
 restart keeps values.
 
+> **Amended by [MEP-0020](../0020-nic-faults/README.md).** Port state and the
+> interface's `operstate` and `carrier` become run-time files, and NIC faults
+> write port state and counters, in M3 rather than M4 and M6.
+
 #### D4. Front-end NICs
 
 Front-end NICs, e.g. `gb300`'s BlueField-3 and `vrnvl72`'s BlueField-4, are
@@ -611,6 +615,11 @@ is the only mount point:
 
 `sys-overlay` reads `ok: true` with a note that names the missing classes
 and why.
+
+> **Amended by [MEP-0020](../0020-nic-faults/README.md).** Each RDMA class the
+> node lacks is also bound from Mokka's layer over the `/sys/class` overlay,
+> so an entry removed by a character-device fault and recreated on clear reads
+> again.
 
 #### D16. Loading the RDMA core modules
 

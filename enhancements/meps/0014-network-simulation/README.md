@@ -495,6 +495,8 @@ restart and uninstall behaviour will be decided for all of Mokka in
 > **Superseded for NIC faults by [MEP-0020](../0020-nic-faults/README.md).**
 > NIC faults live in their own node-local document, not the runtime override
 > document, and survive agent restarts and upgrades; an uninstall drops them.
+> Library responses (the mock verbs server) are not part of M3; see MEP-0020's
+> open questions.
 
 #### 4.3.5 Alternatives and trade-offs
 
