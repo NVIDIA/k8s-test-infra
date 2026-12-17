@@ -250,11 +250,19 @@ var _ = Describe("Host NICs in NIC slots", Label("host-nics"), Ordered, Continue
 			Expect(c.Reason).To(ContainSubstring(w))
 		}
 		AddReportEntry("host-nics", c.Reason)
+		// Only the scenario node's agent, since the restart: the chart binds
+		// every node, so the other worker, which has no fake NICs, reports
+		// the same message, and an earlier run's Events outlive their pods.
 		Eventually(func() (string, error) {
+			pod, err := h.Kube.RunningPodOnNode(ctx, nvmlMockNamespace, nvmlMockSelector, node.Name)
+			if err != nil {
+				return "", err
+			}
 			return h.Kube.KubectlCombined(ctx, "get", "events", "-n", nvmlMockNamespace,
-				"--field-selector", "reason="+hostnic.ReasonInvalid, "-o", `jsonpath={range .items[*]}{.message}{"\n"}{end}`)
+				"--field-selector", "reason="+hostnic.ReasonInvalid+",involvedObject.name="+pod,
+				"-o", `jsonpath={range .items[*]}{.message}{"\n"}{end}`)
 		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
-			Should(ContainSubstring(want), "a %s Event", hostnic.ReasonInvalid)
+			Should(ContainSubstring(want), "a %s Event from the agent on %s", hostnic.ReasonInvalid, node.Name)
 	})
 })
 
