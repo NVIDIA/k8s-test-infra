@@ -64,7 +64,7 @@ CI uses scenario labels to split the suite into parallel jobs.
 entirely as exclusions:
 
 ```make
-E2E_DEFAULT_LABEL_FILTER ?= !dra && !gpu-operator && !multi-node && !nri && !nfd && !network-operator && !gpu-nic && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok
+E2E_DEFAULT_LABEL_FILTER ?= !dra && !gpu-operator && !multi-node && !nri && !nfd && !network-operator && !gpu-nic && !numa && !mig && !dra-compute-domain && !vgpu && !cc && !kwok && !topograph && !nvsentinel
 ```
 
 The filter is phrased that way because the standalone scenario has no scenario
@@ -183,6 +183,7 @@ tests that must not be scoped by `E2E_PROFILES`.
 | vGPU host and guest | `make e2e-vgpu` | `vgpu`, `vgpu-host`, `vgpu-guest` | Pinned to `a100`, and needs the GPU Operator rolled out (`tilt up -- --gpu-operator`). A vGPU host lists its configured instances under `nvidia-smi vgpu`; a guest reports a licensed vGPU in `nvidia-smi -q`, and the operator's GFD labels the node `nvidia.com/vgpu.*` from the PCI capability the node agent writes |
 | `rdma_topo` topology | `make e2e` (gb300, vrnvl72), `make e2e-rdma-topo` | `rdma-topo` | rdma-core's `rdma_topo topology`, pinned in the e2e tools image, runs in a pod on each node that mounts the node's `/sys` and carries the `nvml-mock.nvidia.com/host-sys` label, as a node daemon would, so it reads the simulated PCI tree merged into that `/sys`. The node's own PCI functions, which the merged `/sys` keeps, are left out of the comparison. On gb300 it lists one pair per scale-out NIC with its Data Direct function and GPU, and none for any other NIC; it runs in either NIC configuration. On vrnvl72, which has no Data Direct function and whose GPUs sit directly on root ports, it reads the tree as NUMA-based and lists one complex per NUMA node with that node's GPUs and ConnectX-9 functions. It groups only ConnectX NIC functions, and v66.0 doesn't classify the BlueField-4 (`15b3:a2df`), so no complex holds a BlueField-4 function; a release that counts it as a ConnectX NIC fails the spec. Its output is joined by PCI address, after the domain moves the node agent records, to tables taken from each tray's capture (`tests/e2e/go/gb300`, `tests/e2e/go/vrnvl72`), not to Mokka's NIC declaration, so a NIC declared at another slot's address or on another NUMA node fails it. It waits on the `pcibus`, `pci-domains` and `rdma-source` components of `/readyz`, and skips on other profiles and with `NodeNetworkSurfaces` off. Needs the e2e tools image on the nodes: `make e2e-tools-image` |
 | Topograph GPU-to-NIC mapping | `make e2e-topograph` | `topograph` | The Topograph release pinned in `tests/e2e/topograph.lock.json`, installed unmodified, publishes a correct GPU-to-NIC mapping for gb300 with its ConnectX-8 NICs on Ethernet. The scenario first checks that every NIC surface is up in the node agent's `/readyz`, and that the node agent's `lldpd -v` is the release in the lock, the one Topograph's `lldpcli` speaks (against another, `lldpcli` reports no neighbors and exits 0). Once Topograph is installed, it checks that the broker finds every scale-out NIC function in the node's `/sys` it mounts, so a broker the NRI plugin didn't select for the merged `/sys` fails there. It then joins what Topograph publishes, by PCI address after the domain moves the node agent records, to tables taken from a GB300 tray: each scale-out NIC function's address, slot and switch (`leaf-plane<K>` for function K), and the GPU each slot pairs with. Mokka's NIC declaration isn't consulted, so a NIC declared at another slot's address fails it. It also checks each NIC's interface against the node's live ports, that every scale-out function is a live port, that nothing else is published, and that a port taken down leaves at the next refresh. Needs the setup below |
+| NVSentinel NIC health monitor | `make e2e-nvsentinel` (gb300, vrnvl72) | `nvsentinel`, `nvsentinel-nic`, `nvsentinel-port`, `nvsentinel-counter`, `nvsentinel-chardev` | The NVSentinel release pinned in `tests/e2e/nvsentinel.lock.json`, installed from its chart with the [NVSentinel guide](../../docs/guides/nv-sentinel/README.md)'s values and its NIC health monitor at its shipped configuration, raises and clears each NIC fault `nvml-mock-ctl nic` injects on one simulated node. A port down, on the first InfiniBand port and the first Ethernet port the node renders, fails `InfiniBandStateCheck` or `EthernetStateCheck` and cordons the node, and node_exporter shows `node_infiniband_state_id` 1 and, on Ethernet, `node_network_up` 0; `nic clear` clears the condition, uncordons the node and brings both metrics back. `link_downed` `--add 1` fails the port's degradation check and cordons the node until `--reset`; `port_rcv_errors` at 20 a second records a node Event of that check and leaves the node schedulable for 20 s. Removing an InfiniBand device's character devices fails `InfiniBandCharDeviceCheck` and cordons the node until `--clear`; it skips on vrnvl72, whose ports are all Ethernet. Before each fault it waits for the monitor to report the port healthy, since the monitor ignores a fault on a port it never saw healthy. Needs the setup below |
 | `nvidia-smi topo -m` NIC cells | `make e2e` (gb300, vrnvl72) | `topo-nics` | `nvidia-smi topo -m` in the node agent pod matches the committed `smi-topo-m.txt` of `gb300-ib` and `vr-nvl72`: every GPU and NIC cell, the NIC legend, the legend and NUMA Affinity, with NICs matched by RDMA name. Skips on other profiles and with `NodeNetworkSurfaces` off |
 
 ### Topograph setup
@@ -201,6 +202,29 @@ make e2e-topograph
 
 To move to a newer Topograph, change the tag, image digest, chart version and
 checksum, and any renamed API names in the lock together.
+
+### NVSentinel setup
+
+The NVSentinel scenario installs what it needs on a cluster running nvml-mock
+on gb300 or vrnvl72: cert-manager, NVSentinel and node_exporter from the
+charts the lock pins, each by version and digest; the `nvidia` RuntimeClass
+NVSentinel's metadata collector asks for, unless the cluster has one; and
+the `nvidia.com/gpu.present` label on the simulated nodes, which GFD would
+set. It adds NVSentinel's NIC monitor and metadata collector, and
+node_exporter, to the nvml-mock release's `nri.hostSys.podSelectors`,
+keeping the selectors the release has. The stack stays installed, so a
+re-run starts in seconds; when the release's profile changed since the last
+run, the scenario restarts those three node daemons, as a reboot would after
+a NIC change.
+
+```bash
+tilt ci -- --gpu-profile=gb300 --nvmlmock-image=nvml-mock:e2e
+make e2e-nvsentinel                       # or E2E_PROFILES=vrnvl72
+```
+
+To move to a newer NVSentinel, change its version and digest in the lock
+together; `helm pull oci://ghcr.io/nvidia/nvsentinel --version <v>` prints
+the digest. The guide's `run.sh` pins the same version.
 
 ### DRA and multi-node setup
 
@@ -352,13 +376,22 @@ for the `rdma_topo` specs.
 The scenario jobs run in parallel: `e2e`, `e2e-kwok`, `e2e-dra`,
 `e2e-compute-domain`, `e2e-gpu-operator`, `e2e-multi-node`, `e2e-nri`,
 `e2e-nfd`, `e2e-network-operator`, `e2e-gpu-nic`, `e2e-numa`, `e2e-mig`, `e2e-vgpu`,
-`e2e-cc` and `e2e-topograph`. Each runs one GPU profile per
+`e2e-cc`, `e2e-topograph` and, on NIC changes, `e2e-nvsentinel`. Each runs one GPU profile per
 matrix entry, with `fail-fast: false` so one profile's failure does not cancel
 the others. `e2e-nfd` and `e2e-vgpu` are pinned to `a100`,
 `e2e-network-operator` and `e2e-gpu-nic` run `gb300` and `vrnvl72`, and `e2e-mig` runs `h100` and `b200`; `e2e-multi-node` has
 no matrix and uses its own fixed A100/T4 topology; `e2e-compute-domain` runs
 `gb200` on the two-rack cluster; `e2e-topograph` has no matrix and runs `gb300`
 with its NICs on Ethernet.
+
+`e2e-nvsentinel` runs only when the change touches a NIC path: the
+`nic-paths` job asks [`hack/nic-paths-changed.sh`](../../hack/nic-paths-changed.sh),
+which lists them, against `main`. The job calls
+[`nvsentinel-e2e.yaml`](../../.github/workflows/nvsentinel-e2e.yaml), one leg
+each for `gb300` and `vrnvl72`; a skipped job counts as passed, so
+`ci-pipeline-gate` needs nothing else. The same workflow runs nightly on
+`main`, building its own image, so a change elsewhere that breaks a NIC fault
+shows the next morning.
 
 No job downloads IMEX from NVIDIA inside its cluster: `E2E_IMEX_DOWNLOAD=false`
 turns the `IMEXDownload` gate off in every install. The `prepare-imex` job

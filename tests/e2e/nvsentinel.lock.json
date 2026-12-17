@@ -1,0 +1,20 @@
+{
+  "nvsentinel": {
+    "repo": "https://github.com/NVIDIA/NVSentinel",
+    "chart": "oci://ghcr.io/nvidia/nvsentinel",
+    "version": "v1.36.0",
+    "digest": "sha256:3acf7ef2a383173f19c8cf742510a5a7acfe328f32779f65b047be03b4c2d8d3"
+  },
+  "nodeExporter": {
+    "repo": "https://github.com/prometheus-community/helm-charts",
+    "chart": "oci://ghcr.io/prometheus-community/charts/prometheus-node-exporter",
+    "version": "4.60.0",
+    "digest": "sha256:905b661ece8e93cbd7d70008b69d4912100053a22b82e320baf21e906e44f04a"
+  },
+  "certManager": {
+    "repo": "https://github.com/cert-manager/cert-manager",
+    "chart": "oci://quay.io/jetstack/charts/cert-manager",
+    "version": "v1.19.1",
+    "digest": "sha256:9578566b26b2258bcb9a0be27feeaa7c0adaed635cc0f85b6293e42a80c58cc9"
+  }
+}

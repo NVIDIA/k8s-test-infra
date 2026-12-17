@@ -1,0 +1,22 @@
+# Copyright 2026 NVIDIA CORPORATION
+# SPDX-License-Identifier: Apache-2.0
+#
+# nvml-mock values for the NVSentinel demo, on top of what run.sh sets.
+#
+# The node daemons that read the node's /sys see Mokka's simulated NICs
+# only when Mokka's NRI plugin gives them the merged /sys, which it does for
+# the pods these selectors match: NVSentinel's NIC health monitor and its
+# metadata collector, which records the NIC topology the monitor reads, and
+# node_exporter, if you install it. Mokka matches the label, not the
+# container name: the metadata collector's container is named
+# metadata-collector. A daemon that was running before Mokka selected it
+# keeps the node's own /sys until it restarts.
+nri:
+  hostSys:
+    podSelectors:
+      - matchLabels:
+          app.kubernetes.io/name: nic-health-monitor
+      - matchLabels:
+          app.kubernetes.io/name: nvidia-metadata-collector
+      - matchLabels:
+          app.kubernetes.io/name: prometheus-node-exporter

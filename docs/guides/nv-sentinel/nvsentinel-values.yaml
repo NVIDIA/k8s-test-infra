@@ -65,8 +65,14 @@ global:
     enabled: false
   kubernetesObjectMonitor:
     enabled: false
+  # The NIC health monitor reads each NIC's ports, counters and character
+  # devices in the node's /sys. It is off by default. Mokka shows its
+  # simulated NICs in that /sys to the pods its pod selector names
+  # (nri.hostSys.podSelectors in mokka-values.yaml), and nvml-mock-ctl nic
+  # faults them. It exits on a node without NICs, so run.sh turns it off
+  # for a profile without NIC slots, such as the default h100.
   nicHealthMonitor:
-    enabled: false
+    enabled: true
 
   # Remediation pipeline, backed by the chart's own MongoDB store.
   mongodbStore:

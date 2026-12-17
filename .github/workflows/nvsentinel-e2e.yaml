@@ -1,0 +1,135 @@
+# Copyright 2026 NVIDIA CORPORATION
+# SPDX-License-Identifier: Apache-2.0
+#
+# NVSentinel's NIC health monitor, from the release pinned in
+# tests/e2e/nvsentinel.lock.json, against Mokka's simulated NIC faults: one
+# job per profile with NICs. It runs nightly on main, and from the CI
+# pipeline (nvml-mock-e2e-go.yaml) on a change to a NIC path, which
+# hack/nic-paths-changed.sh lists; the pipeline skips it otherwise, and a
+# skipped job leaves the pipeline green.
+name: NVSentinel NIC e2e
+
+on:
+  workflow_call:
+    inputs:
+      # The pipeline hands over the nvml-mock image it built; the nightly
+      # and manual runs build their own.
+      use_image_artifact:
+        type: boolean
+        default: false
+      golang_version:
+        type: string
+        default: ""
+  schedule:
+    - cron: "40 2 * * *" # daily 02:40 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # Mints the short-lived Artifactory token for the Go proxy.
+  id-token: write
+
+env:
+  E2E_IMAGE: nvml-mock:e2e
+  E2E_ARTIFACTS: ${{ github.workspace }}/artifacts/e2e/go
+  # As in every e2e job: no node agent downloads IMEX inside the cluster.
+  E2E_IMEX_DOWNLOAD: "false"
+
+jobs:
+  e2e-nvsentinel:
+    name: NVSentinel NIC monitor (${{ matrix.gpu-profile }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # The profiles with simulated NICs: gb300 has InfiniBand and
+        # Ethernet ports, vrnvl72 Ethernet only.
+        gpu-profile: [gb300, vrnvl72]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+
+      - name: Read the repository Go version
+        id: toolchain
+        env:
+          GOLANG_VERSION: ${{ inputs.golang_version }}
+        run: echo "version=${GOLANG_VERSION:-$(./hack/golang-version.sh)}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6
+        with:
+          go-version: ${{ steps.toolchain.outputs.version }}
+
+      - name: Download pre-built nvml-mock image
+        if: inputs.use_image_artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: nvml-mock-image
+          path: ${{ runner.temp }}
+
+      - name: Load pre-built nvml-mock image
+        if: inputs.use_image_artifact
+        run: make image-load TARBALL="${RUNNER_TEMP}/nvml-mock.tar" IMAGE="$E2E_IMAGE"
+
+      - name: Configure the DGXC Go proxy for the image build
+        if: ${{ !inputs.use_image_artifact }}
+        uses: ./.github/actions/setup-dgxc-goproxy
+        with:
+          mode: routed
+          repo-key: dgxc-go-virtual-curated
+
+      - name: Build the nvml-mock image
+        if: ${{ !inputs.use_image_artifact }}
+        run: make mokka-image MOKKA_IMAGE="$E2E_IMAGE" MOKKA_IMAGE_GOAUTH_FILE="${GOAUTH:-}"
+
+      - name: Install binaries and create Kind cluster
+        run: ./hack/e2e-ci-cluster.sh
+
+      - name: Load nvml-mock image into Kind
+        run: kind load docker-image "$E2E_IMAGE" --name mokka
+
+      - name: Stage CI Helm values for Tilt
+        run: cp tests/e2e/ci/nvml-mock.values.yaml local/nvml-mock.values.local.yaml
+
+      - name: Roll out nvml-mock via Tilt (${{ matrix.gpu-profile }})
+        # No consumer flag: the scenario selects NVSentinel's node daemons
+        # for the merged /sys and installs NVSentinel itself.
+        run: tilt ci -- --gpu-profile="${{ matrix.gpu-profile }}" --nvmlmock-image="$E2E_IMAGE"
+
+      # After Tilt, as in the other e2e jobs: the minted token lasts about
+      # 15 minutes.
+      - name: Configure the DGXC Go proxy
+        uses: ./.github/actions/setup-dgxc-goproxy
+        with:
+          mode: routed
+          repo-key: dgxc-go-virtual-curated
+
+      - name: Assert the proxy is actually in front
+        run: ./hack/check-goproxy.sh
+
+      - name: Run NVSentinel NIC E2E (${{ matrix.gpu-profile }})
+        env:
+          E2E_PROFILES: ${{ matrix.gpu-profile }}
+          E2E_KUBE_CONTEXT: kind-mokka
+          E2E_CLUSTER_NAME: mokka
+        run: make e2e-nvsentinel
+
+      - name: Print diagnostics on failure
+        if: failure()
+        run: |
+          echo "=== e2e-nvsentinel diagnostics (${{ matrix.gpu-profile }}) ==="
+          kubectl --context kind-mokka get nodes -o wide || true
+          kubectl --context kind-mokka -n nvsentinel get pods -o wide || true
+          kubectl --context kind-mokka -n nvsentinel logs -l app.kubernetes.io/name=nic-health-monitor --all-containers --tail=200 --prefix || true
+          if [ -d "$E2E_ARTIFACTS" ]; then
+            find "$E2E_ARTIFACTS" -type f | while read -r f; do
+              echo "----- $f -----"; cat "$f"; echo;
+            done
+          else
+            echo "no diagnostics written"
+          fi
+
+      - name: Remove the proxy credential
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/dgxc-goauth"
