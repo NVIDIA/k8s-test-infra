@@ -591,7 +591,7 @@ go down.
 | Command | What changes |
 |---|---|
 | `nic port --device <dev> [--port N] --state down` | `/sys/class/infiniband/<dev>/ports/<N>/state` reads `1: DOWN` and `phys_state` `3: Disabled`; the port's interface reads `operstate` `down` and `carrier` `0`, and `carrier_changes` counts one more; an Ethernet port's tap goes down |
-| `nic netdev --name <if> --operstate down` | The interface's `operstate`, `carrier` and `carrier_changes`, and its tap; the RDMA port stays up |
+| `nic netdev --name <if> --operstate down` | The interface's `operstate`, `carrier` and `carrier_changes`, and its tap; on an Ethernet (RoCE) port the RDMA port's `state` and `phys_state` go down too, as on mlx5, while an InfiniBand port stays up when its IPoIB interface goes down |
 | `nic port ... --state up`, `nic netdev ... --operstate up` | Clears that fault: each file gets back the value the node booted with, and the tap comes back up, counting another carrier change |
 | `nic status` | Prints each fault in force and whether the node's files show it |
 | `nic clear` | Clears every NIC fault |
@@ -618,8 +618,12 @@ the trailing spaces, and parsers such as rdma-core, node_exporter and
 NVSentinel trim them.
 
 A fault holds across node agent restarts and Helm upgrades, unlike a GPU
-override: the port never comes back for a moment. When a fault doesn't show,
-the `nic-faults` component of the agent's `/readyz` says why, for example a
+override: the port's files stay down throughout. An Ethernet port's tap is
+the exception: the agent makes it again when it restarts, so `ip link` shows
+it up briefly until the agent's next pass takes it down. A fault names a port
+by its device name, so after a profile change it applies to whatever port the
+new profile gives that name; run `nvml-mock-ctl nic clear` before changing
+profiles. When a fault doesn't show, the `nic-faults` component of the agent's `/readyz` says why, for example a
 document written by a newer Mokka after a rollback, a fault the node can't
 apply, or a node without network surfaces; the node stays ready. `nic clear`
 removes the document without reading it, so it also clears a document a
@@ -639,7 +643,7 @@ left to its owner.
 | Consumer pod restart | none — the config override lives on the node, not in the consumer | consumer re-reads and picks up the *current* config override (does **not** reset it) |
 | `helm upgrade` (profile/values change) | rolls the DaemonSet pod (config checksum + `RollingUpdate`), so the node daemon wipes `overrides.yaml` on the new pod | **all** overrides reset to the new pristine config; only an upgrade that does not recreate the nvml-mock pod leaves an config override in place |
 | `nvml-mock-ctl nic clear`, or `--state up` / `--operstate up` | removes every NIC fault, or the one named, from `nic-faults.yaml` | the ports and interfaces show the values they booted with within a second |
-| DaemonSet pod restart, `helm upgrade` or `helm rollback`, with NIC faults in force | none: `nic-faults.yaml` is not an override and stays | every NIC fault stays in force; the faulted ports never show up |
+| DaemonSet pod restart, `helm upgrade` or `helm rollback`, with NIC faults in force | none: `nic-faults.yaml` is not an override and stays | every NIC fault stays in force: the faulted ports' files stay down, an Ethernet port's tap comes up briefly after the restart and goes down again within a second, and after a profile change each fault applies to the port the new profile gives its name |
 | `helm uninstall`, then an install on the same node | the new install's agent removes `nic-faults.yaml` and the kept run-time values before it renders | every port and interface starts healthy; see [install-owned state](components/node-daemon.md#install-owned-state) |
 
 ## Worked examples

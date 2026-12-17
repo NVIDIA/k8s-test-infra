@@ -393,7 +393,7 @@ kernel would:
 | Fault | What changes |
 |---|---|
 | Port down | The RDMA port's `state` (`1: DOWN`) and `phys_state` (`3: Disabled`); its interface's `operstate` (`down`), `carrier` (`0`) and `carrier_changes` (one more); an Ethernet port's tap goes down, so `ip link` and netlink consumers see the link go |
-| Interface down | The interface's `operstate`, `carrier` and `carrier_changes`, and its tap; the RDMA port stays as it is |
+| Interface down | The interface's `operstate`, `carrier` and `carrier_changes`, and its tap. On an Ethernet (RoCE) port the RDMA port's `state` and `phys_state` go down too, as mlx5 shows them while the interface is down; an InfiniBand port stays as it is while its IPoIB interface is down |
 
 The simulator owns these files: every port and interface no fault holds shows
 the value the renderer seeded, so clearing a fault restores it. It writes the
@@ -441,9 +441,10 @@ an install that started at once; it logs that it skipped them.
 
 Not covered: the mock verbs server still reports every port active, so
 libibverbs consumers such as `ibv_devinfo` don't see a port fault, and a tap
-moved into a pod, as dranet moves one, is left to its owner. A tap the agent
-makes again while a fault holds, such as after a restart, comes up and goes
-down at the next pass.
+moved into a pod, as dranet moves one, is left to its owner. The agent makes
+an Ethernet port's tap again when it restarts, and while a fault holds, the
+new tap comes up and goes down at the next pass; the port's files stay down
+throughout.
 
 ### RDMA device files
 

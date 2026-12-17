@@ -4,6 +4,7 @@
 package nicfaults
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -227,37 +228,45 @@ func TestPortDownAndBack(t *testing.T) {
 	require.Empty(t, n.sim.Reason())
 }
 
-// An interface fault changes the link and its tap, and leaves the RDMA port
-// as it is. An InfiniBand port's IPoIB interface has no tap.
+// An interface fault on an Ethernet port also takes the RDMA port down, as
+// mlx5 shows a RoCE port whose interface is down; clearing it brings the
+// port back. On an InfiniBand port it changes only the IPoIB link, which has
+// no tap.
 func TestInterfaceDown(t *testing.T) {
 	t.Parallel()
 	n := newNode(t)
 	n.reconcile(true)
 
 	n.write("version: 1\nnetdevs:\n  - name: " + eth + "\n    operstate: down\n")
-	require.Equal(t, active, n.portState("mlx5_0"))
+	require.Equal(t, disabled, n.portState("mlx5_0"), "a RoCE port follows its interface")
 	require.Equal(t, link{"down", "0", "1"}, n.link(eth))
 	require.Equal(t, []string{eth + " up=false"}, n.links.calls)
 
-	n.write("version: 1\nports:\n  - device: mlx5_1\n    port: 1\n    state: down\n")
+	n.write("version: 1\nnetdevs:\n  - name: " + ipoib + "\n    operstate: down\n")
+	require.Equal(t, active, n.portState("mlx5_0"), "clearing the interface fault brings the port back")
 	require.Equal(t, link{"up", "1", "2"}, n.link(eth))
-	require.Equal(t, disabled, n.portState("mlx5_1"))
+	require.Equal(t, active, n.portState("mlx5_1"), "an InfiniBand port doesn't follow its IPoIB interface")
 	require.Equal(t, link{"down", "0", "1"}, n.link(ipoib))
 	require.Equal(t, []string{eth + " up=false", eth + " up=true"}, n.links.calls, "IPoIB has no tap")
 }
 
-// A port fault and an interface fault on the same link hold it down until
-// both clear.
+// A port fault and an interface fault on the same Ethernet link hold the
+// port and the link down until both clear.
 func TestALinkStaysDownWhileAnyFaultHoldsIt(t *testing.T) {
 	t.Parallel()
 	n := newNode(t)
 	n.reconcile(true)
 	n.write(portDown + "netdevs:\n  - name: " + eth + "\n    operstate: down\n")
+	require.Equal(t, disabled, n.portState("mlx5_0"))
 	require.Equal(t, link{"down", "0", "1"}, n.link(eth))
 
 	n.write("version: 1\nnetdevs:\n  - name: " + eth + "\n    operstate: down\n")
-	require.Equal(t, active, n.portState("mlx5_0"))
+	require.Equal(t, disabled, n.portState("mlx5_0"))
 	require.Equal(t, link{"down", "0", "1"}, n.link(eth))
+
+	n.write("version: 1\n")
+	require.Equal(t, active, n.portState("mlx5_0"))
+	require.Equal(t, link{"up", "1", "2"}, n.link(eth))
 }
 
 // Clearing restores the value the renderer seeded, whatever it is, not a
@@ -326,10 +335,23 @@ func TestATapThatCantBeSetIsAReason(t *testing.T) {
 	t.Parallel()
 	n := newNode(t)
 	n.reconcile(true)
-	n.links.err = fmt.Errorf("a link with this name exists and is not Mokka's")
+	n.links.err = errors.New("a link with this name exists and is not Mokka's")
 	n.write(portDown)
 	require.Equal(t, link{"down", "0", "1"}, n.link(eth))
 	require.Contains(t, n.sim.Reason(), "interface "+eth+": take the tap down")
+}
+
+// After a fault clears, the applier leaves the tap to its other owners.
+func TestAClearedTapIsLeftAlone(t *testing.T) {
+	t.Parallel()
+	n := newNode(t)
+	n.reconcile(true)
+	n.write(portDown)
+	n.write("version: 1\n")
+	n.links.calls = nil
+	n.links.down[eth] = true // another owner takes the tap down
+	n.sim.FollowNICFaults(t.Context())
+	require.Empty(t, n.links.calls)
 }
 
 // A document this agent can't read, such as one a newer Mokka wrote, leaves
