@@ -53,7 +53,7 @@ func assignV3s(bound []agent.HostNIC, devices []Device, slotV3 map[string]string
 	var problems []string
 	for i := range bound {
 		hn := &bound[i]
-		if !v3Slots[hn.Slot] || hn.HostV3 != "" && len(owners[hn.HostV3]) == 1 {
+		if !needsSlotV3(*hn, v3Slots, owners) {
 			continue
 		}
 		if p := giveSlotV3(hn, devices[i], slotV3[hn.Slot]); p != "" {
@@ -61,6 +61,12 @@ func assignV3s(bound []agent.HostNIC, devices []Device, slotV3 map[string]string
 		}
 	}
 	return problems
+}
+
+// needsSlotV3 reports whether hn's slot pairs by V3 (v3Slots) while hn's
+// own V3 is missing or held by another host device (owners, by V3).
+func needsSlotV3(hn agent.HostNIC, v3Slots map[string]bool, owners map[string]map[string]bool) bool {
+	return v3Slots[hn.Slot] && (hn.HostV3 == "" || len(owners[hn.HostV3]) > 1)
 }
 
 // giveSlotV3 makes hn, whose V3 is missing or shared, pair by v3, its
