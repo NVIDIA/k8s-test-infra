@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -34,7 +35,7 @@ type numaOverride struct {
 // read the kernel's numa_node, as on a node that binds no NIC.
 func (s *Simulator) stageNUMAOverrides(state *agent.State) {
 	overrides := s.numaOverrides(state)
-	if err := writeNUMAOverrides(syslayer.NUMAOverridesDir(s.host.Root), overrides); err != nil {
+	if err := writeNUMAOverrides(syslayer.NUMAOverridesDir(s.host.Root), overrides, time.Now()); err != nil {
 		zap.L().Warn("the merged /sys shows the kernel's NUMA node for host NICs", zap.Error(err))
 		return
 	}
@@ -81,14 +82,21 @@ func functionDir(link string) (string, error) {
 	return dir, nil
 }
 
-// writeNUMAOverrides makes dir hold exactly overrides, one <bdf> directory
-// each with the NUMA node (numa_node) and the function's directory below
-// /sys (syslayer.NUMAOverrideDirName). A file is rewritten in place, so a
-// running container's bind keeps its inode and reads the new value; an
-// override that goes is removed, and a container that bound it keeps the
-// old value until it restarts. A node that has none and never had any gets
-// no directory.
-func writeNUMAOverrides(dir string, overrides map[string]numaOverride) error {
+// writeNUMAOverrides makes dir hold overrides, one <bdf> directory each with
+// the NUMA node (numa_node) and the function's directory below /sys
+// (syslayer.NUMAOverrideDirName). A file is rewritten in place, so a running
+// container's bind keeps its inode and reads the new value. A node that has
+// none and never had any gets no directory.
+//
+// An override that goes is retired first: its directory record goes, so the
+// NRI plugin binds it into no new container, and a retired marker records
+// when. A container the plugin is creating right now still finds the
+// numa_node it was given as a bind source: containers selected only for the
+// host /sys view don't wait for staging, so nothing bounds the time between
+// the plugin's answer and the runtime's mount but this grace. A wave at
+// least retiredNUMAOverrideGrace after now removes the rest. A container that
+// bound the file keeps the old value until it restarts.
+func writeNUMAOverrides(dir string, overrides map[string]numaOverride, now time.Time) error {
 	if len(overrides) == 0 {
 		if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -99,18 +107,71 @@ func writeNUMAOverrides(dir string, overrides map[string]numaOverride) error {
 	}
 	var errs []error
 	for bdf, o := range overrides {
-		fdir := filepath.Join(dir, bdf)
-		if err := os.MkdirAll(fdir, 0o755); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		errs = append(errs,
-			fsutil.WriteInPlace(filepath.Join(fdir, syslayer.NUMANodeName), []byte(strconv.Itoa(o.Node)+"\n"), 0o644),
-			fsutil.WriteInPlace(filepath.Join(fdir, syslayer.NUMAOverrideDirName), []byte(o.Dir+"\n"), 0o644))
+		errs = append(errs, writeNUMAOverride(filepath.Join(dir, bdf), o))
 	}
-	errs = append(errs, fsutil.PruneDir(dir, func(name string) bool {
-		_, keep := overrides[name]
+	errs = append(errs, fsutil.PruneDir(dir, func(bdf string) bool {
+		if _, keep := overrides[bdf]; keep {
+			return true
+		}
+		keep, err := retire(filepath.Join(dir, bdf), now)
+		errs = append(errs, err)
 		return keep
 	}))
 	return errors.Join(errs...)
+}
+
+// writeNUMAOverride writes one override into fdir: its numa_node, then its
+// directory record, which the plugin binds an override by. A value that
+// wasn't written takes the record away, so the plugin binds no stale or
+// missing value. An override back before its retirement grace ran out is
+// not retired any more.
+func writeNUMAOverride(fdir string, o numaOverride) error {
+	if err := os.MkdirAll(fdir, 0o755); err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(fdir, retiredMarker)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	record := filepath.Join(fdir, syslayer.NUMAOverrideDirName)
+	if err := fsutil.WriteInPlace(filepath.Join(fdir, syslayer.NUMANodeName), []byte(strconv.Itoa(o.Node)+"\n"), 0o644); err != nil {
+		if rmErr := os.Remove(record); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return errors.Join(err, rmErr)
+		}
+		return err
+	}
+	return fsutil.WriteInPlace(record, []byte(o.Dir+"\n"), 0o644)
+}
+
+// retiredNUMAOverrideGrace is how long a retired override keeps its
+// numa_node: far longer than the runtime takes to mount what the plugin
+// answered with.
+const retiredNUMAOverrideGrace = 60 * time.Second
+
+// retiredMarker, in a retired override's directory, records when it was
+// retired by its modification time.
+const retiredMarker = "retired"
+
+// retire retires the override in fdir, if it isn't yet, and reports whether
+// it stays: until retiredNUMAOverrideGrace after it was retired.
+func retire(fdir string, now time.Time) (bool, error) {
+	marker := filepath.Join(fdir, retiredMarker)
+	fi, err := os.Stat(marker)
+	if err == nil {
+		return now.Sub(fi.ModTime()) < retiredNUMAOverrideGrace, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return true, err
+	}
+	// Marker first: a record gone without one would be removed whole by
+	// the next wave.
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		return true, err
+	}
+	if err := os.Chtimes(marker, now, now); err != nil {
+		return true, err
+	}
+	if err := os.Remove(filepath.Join(fdir, syslayer.NUMAOverrideDirName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return true, err
+	}
+	return true, nil
 }

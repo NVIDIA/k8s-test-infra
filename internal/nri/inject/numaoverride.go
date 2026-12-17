@@ -23,12 +23,22 @@ import (
 // cover.
 //
 // The agent records where each function sits, as the node's /sys shows it
-// through a hostPath, and checked its numa_node there: that is what a merged
-// /sys over a hostPath /sys shows. A container on PCI discovery reads a /sys
-// of its own instead, like the plugin's, so for it (ownSysfs) the function's
-// numa_node must also be in the plugin's /sys. A function that fails either
-// is skipped and logged: a bind with no mount point fails the container.
+// through a hostPath, and checked its numa_node there when it staged. The
+// function must still be there when the container is created: a merged /sys
+// over a hostPath /sys shows the node's, which the plugin sees at
+// NodeSysfsPath, and a container on PCI discovery reads a /sys of its own,
+// like the plugin's (ownSysfs). A function missing there, such as a NIC
+// removed since, or a record an earlier install left, is skipped and logged:
+// a bind with no mount point fails the container.
 func numaOverrideMounts(cfg Config, dest string, ownSysfs bool) []Mount {
+	sysfs := cfg.NodeSysfsPath
+	if ownSysfs {
+		sysfs = cfg.OwnSysfsPath
+	}
+	if sysfs == "" {
+		zap.L().Debug("no node /sys to check NUMA overrides against; serving the kernel's numa_node")
+		return nil
+	}
 	dir := syslayer.NUMAOverridesDir(cfg.HostOverlayPath)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -41,8 +51,8 @@ func numaOverrideMounts(cfg Config, dest string, ownSysfs bool) []Mount {
 	for _, e := range entries {
 		bdf := e.Name()
 		rel, err := overrideDir(filepath.Join(dir, bdf))
-		if err == nil && ownSysfs {
-			_, err = os.Stat(filepath.Join(cfg.OwnSysfsPath, rel, syslayer.NUMANodeName))
+		if err == nil {
+			_, err = os.Stat(filepath.Join(sysfs, rel, syslayer.NUMANodeName))
 		}
 		if err != nil {
 			zap.L().Warn("not overriding a PCI function's NUMA node", zap.String("function", bdf), zap.Error(err))
