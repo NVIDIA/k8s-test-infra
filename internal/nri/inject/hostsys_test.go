@@ -546,8 +546,9 @@ func TestAnRDMAClassTheNodeLacksStaysBoundWhileEmpty(t *testing.T) {
 	simulatedClass(t, cfg, syslayer.ClassInfinibandRelPath, "mlx5_0", "../../devices/pci0003:00/0003:03:00.0/infiniband/mlx5_0")
 	require.NoError(t, os.MkdirAll(filepath.Join(layer, syslayer.ClassInfinibandVerbsRelPath), 0o755))
 
-	var dests []string
-	for _, m := range classMounts(t, cfg) {
+	mounts := classMounts(t, cfg)
+	dests := make([]string, 0, len(mounts))
+	for _, m := range mounts {
 		dests = append(dests, m.Destination)
 		if m.Destination == "/host/sys/class/infiniband_verbs" {
 			require.Equal(t, filepath.Join(layer, syslayer.ClassInfinibandVerbsRelPath), m.Source)
@@ -558,6 +559,29 @@ func TestAnRDMAClassTheNodeLacksStaysBoundWhileEmpty(t *testing.T) {
 
 	require.NoError(t, os.Remove(filepath.Join(layer, syslayer.ClassInfinibandRelPath, "mlx5_0")))
 	require.Empty(t, classMounts(t, cfg), "with no simulated entry in any class the node lacks, nothing is mounted")
+}
+
+// A class the node has keeps the node's own bind when the layer's copy of it
+// is empty, as infiniband_mad is on a node with ib_umad but not ib_uverbs and
+// a profile with umad off: the layer's empty directory is never bound on top,
+// which would hide the node's own entries.
+func TestAnRDMAClassTheNodeHasIsNeverBoundFromAnEmptyLayer(t *testing.T) {
+	t.Parallel()
+	cfg := mergedSysConfig(t)
+	layer := syslayer.Dir(cfg.HostOverlayPath)
+	nodeClass(t, cfg, syslayer.ClassInfinibandRelPath, syslayer.ClassInfinibandMADRelPath)
+	simulatedClass(t, cfg, syslayer.ClassInfinibandRelPath, "mlx5_0", "../../devices/pci0003:00/0003:03:00.0/infiniband/mlx5_0")
+	simulatedClass(t, cfg, syslayer.ClassInfinibandVerbsRelPath, "uverbs0", "../../devices/pci0003:00/0003:03:00.0/infiniband_verbs/uverbs0")
+	require.NoError(t, os.MkdirAll(filepath.Join(layer, syslayer.ClassInfinibandMADRelPath), 0o755))
+
+	var mad []Mount
+	for _, m := range classMounts(t, cfg) {
+		if m.Destination == "/host/sys/class/infiniband_mad" {
+			mad = append(mad, m)
+		}
+	}
+	require.Equal(t, []Mount{{Source: "/sys/class/infiniband_mad", Destination: "/host/sys/class/infiniband_mad", Type: "bind",
+		Options: []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"}}}, mad)
 }
 
 // classMounts are the mounts a selected container gets under its /sys/class.

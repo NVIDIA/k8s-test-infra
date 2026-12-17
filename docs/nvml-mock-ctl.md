@@ -687,8 +687,8 @@ applying port and interface faults, and refuses by its version, on its
 
 ### Missing character devices
 
-`nic chardev --device <dev>` models a node where udev or `ib_umad` failed: the
-device and its ports stay up, but selected containers no longer find the
+`nic chardev --device <dev>` models a node where `ib_umad` or `ib_uverbs`
+didn't register the device: the device and its ports stay up, but selected containers no longer find the
 device's character devices. Its `umadN` and `issmN` entries leave
 `/sys/class/infiniband_mad`, and its `uverbsN` entry leaves
 `/sys/class/infiniband_verbs`, both from the listing and by name, so a
@@ -716,7 +716,7 @@ plugin serves to selected containers through a bind of Mokka's layer (see
 kernel has a class, such as one where the agent loaded `ib_umad`, that class
 is merged with the node's own entries through an overlay, which would keep a
 removed entry readable; there the entries stay, `nic status` shows the fault
-`not applied yet`, and the `nic-faults` component of `/readyz` names the
+`not applied`, and the `nic-faults` component of `/readyz` names the
 class.
 
 A document with a missing character device fault is version 3 of

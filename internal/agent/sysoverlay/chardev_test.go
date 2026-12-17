@@ -4,6 +4,8 @@
 package sysoverlay
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -39,6 +41,21 @@ func (f *fixture) madEntry(entry, device string) {
 		require.NoError(f.t, os.WriteFile(filepath.Join(dir, name), []byte(value), 0o644))
 	}
 	require.NoError(f.t, os.WriteFile(filepath.Join(filepath.Dir(dir), "abi_version"), []byte("5\n"), 0o644))
+}
+
+// staged lists the staging directory, which a retry may have cleared.
+func (f *fixture) staged() []string {
+	f.t.Helper()
+	entries, err := os.ReadDir(f.host.RootPath(syslayer.StagingRelPath))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	require.NoError(f.t, err)
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
 }
 
 func (f *fixture) layerHas(rel string) bool {
@@ -96,9 +113,7 @@ func TestAMissingCharDeviceFaultTakesTheDevicesEntriesOutOfTheLayer(t *testing.T
 	info, err := os.Stat(f.layer(umad0))
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o755), info.Mode().Perm(), "the entry comes back with the rendered mode")
-	staged, err := os.ReadDir(f.host.RootPath(syslayer.StagingRelPath))
-	require.NoError(t, err)
-	require.Empty(t, staged, "nothing is left in staging")
+	require.Empty(t, f.staged(), "nothing is left in staging")
 }
 
 // A fault in force when the agent starts keeps the entries out of the layer
@@ -116,6 +131,41 @@ func TestAMissingCharDeviceFaultHoldsAcrossARestart(t *testing.T) {
 	require.False(t, f.layerHas(umad1))
 	require.False(t, f.layerHas(uverbs1))
 	require.True(t, f.layerHas(umad0))
+}
+
+// An agent that stopped while it built an entry in staging leaves it there;
+// the next agent clears staging before its first pass writes the layer.
+func TestStagingLeftOverFromACrashIsCleared(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.charDevices()
+	leftover := filepath.Join(f.host.RootPath(syslayer.StagingRelPath), "umad0123")
+	require.NoError(t, os.MkdirAll(leftover, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(leftover, "ibdev"), []byte("mlx5_0\n"), 0o644))
+
+	require.NoError(t, f.simulator(true).Apply(t.Context(), nicNode()))
+	require.NoDirExists(t, leftover)
+}
+
+// An entry that fails to build in staging leaves nothing there and never
+// reaches the layer.
+func TestAnEntryThatFailsToBuildLeavesNothingInStaging(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file whatever its mode")
+	}
+	f := newFixture(t)
+	f.charDevices()
+	sim := f.newSimulator(true)
+	src := filepath.Join(f.host.Root, "sys", umad0)
+	unreadable := filepath.Join(src, "port")
+	require.NoError(t, os.Chmod(unreadable, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(unreadable, 0o644) })
+
+	dst := filepath.Join(t.TempDir(), "umad0")
+	require.ErrorIs(t, sim.addEntry(src, dst), fs.ErrPermission)
+	require.NoDirExists(t, dst)
+	require.Empty(t, f.staged(), "the failed build is removed from staging")
 }
 
 // A class the node's kernel has is overlaid, not bound, so the layer keeps

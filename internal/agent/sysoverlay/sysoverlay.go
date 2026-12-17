@@ -332,6 +332,19 @@ func (s *Simulator) missingCharDevices() []string {
 	return devices
 }
 
+// prepare creates the layer's top directories and clears the staging
+// directory. Every pass holds work and leaves staging empty, so whatever is
+// there was left by an agent that stopped in the middle of a pass.
+func (s *Simulator) prepare(layer string) error {
+	if err := makeTopDirs(layer); err != nil {
+		return fmt.Errorf("create the layer: %w", err)
+	}
+	if err := os.RemoveAll(s.host.RootPath(syslayer.StagingRelPath)); err != nil {
+		return fmt.Errorf("clear the staging directory: %w", err)
+	}
+	return nil
+}
+
 // serve keeps the layer and its marker. A node that cannot serve it loses
 // the marker, so the plugin emits no overlay over a half-written layer, and
 // tries again later. A node without a PCI bus in its /sys, such as some
@@ -351,8 +364,8 @@ func (s *Simulator) serve() {
 	}
 	s.setOff("")
 	layer := syslayer.Dir(s.host.Root)
-	if err := makeTopDirs(layer); err != nil {
-		s.unserved(fmt.Errorf("create the layer: %w", err))
+	if err := s.prepare(layer); err != nil {
+		s.unserved(err)
 		return
 	}
 	if err := s.probe(layer); err != nil {
@@ -784,17 +797,8 @@ func (s *Simulator) linkRDMAClass(layer, class string, lacking bool, hidden []st
 	var errs []error
 	for _, e := range entries {
 		entry := e.Name()
-		if device, ok := s.charDevice(class, filepath.Join(src, entry), lacking, hidden); ok {
-			_, err := os.Lstat(filepath.Join(dst, entry))
-			if slices.Contains(hidden, device) {
-				if err == nil {
-					zap.L().Info("NIC fault: character device removed", zap.String("entry", filepath.Join(class, entry)), zap.String("device", device))
-				}
-				continue // pruned below
-			}
-			if errors.Is(err, fs.ErrNotExist) {
-				zap.L().Info("NIC fault cleared: character device back", zap.String("entry", filepath.Join(class, entry)), zap.String("device", device))
-			}
+		if s.hideCharDevice(class, entry, filepath.Join(src, entry), filepath.Join(dst, entry), lacking, hidden) {
+			continue // pruned below
 		}
 		kept, err := s.syncRDMAClassEntry(layer, class, e, filepath.Join(src, entry), filepath.Join(dst, entry), lacking)
 		if err != nil {
@@ -811,6 +815,27 @@ func (s *Simulator) linkRDMAClass(layer, class string, lacking bool, hidden []st
 	}
 	errs = append(errs, fsutil.PruneDir(dst, func(name string) bool { return keep[name] }))
 	return clashes, errors.Join(errs...)
+}
+
+// hideCharDevice says whether the rendered entry src of class is a character
+// device entry a fault takes out of the layer, and logs when an entry leaves
+// the layer at dst or comes back to it.
+func (s *Simulator) hideCharDevice(class, entry, src, dst string, lacking bool, hidden []string) bool {
+	device, ok := s.charDevice(class, src, lacking, hidden)
+	if !ok {
+		return false
+	}
+	_, err := os.Lstat(dst)
+	if slices.Contains(hidden, device) {
+		if err == nil {
+			zap.L().Info("NIC fault: character device removed", zap.String("entry", filepath.Join(class, entry)), zap.String("device", device))
+		}
+		return true
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		zap.L().Info("NIC fault cleared: character device back", zap.String("entry", filepath.Join(class, entry)), zap.String("device", device))
+	}
+	return false
 }
 
 // charDevice is the device a character device entry of a class the node

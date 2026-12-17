@@ -76,8 +76,9 @@ type Doc struct {
 	// interface, and grows it at a rate. Version 2.
 	Counters []CounterFault `json:"counters,omitempty"`
 	// MissingCharDevices are RDMA devices whose character devices are gone:
-	// their umad, issm and uverbs class entries, as when udev or ib_umad
-	// failed while the device and its ports stay up. Version 3.
+	// their umad, issm and uverbs class entries, as on a node where ib_umad
+	// or ib_uverbs didn't register the device, while the device and its
+	// ports stay up. Version 3.
 	MissingCharDevices []CharDeviceFault `json:"missingCharDevices,omitempty"`
 }
 
@@ -330,6 +331,12 @@ func (d *Doc) Validate() error {
 		}
 		counters[c.key()] = true
 	}
+	return d.validateCharDevices()
+}
+
+// validateCharDevices reports the first missing character device entry with
+// an impossible device name or a device listed twice.
+func (d *Doc) validateCharDevices() error {
 	chardevs := map[string]bool{}
 	for _, c := range d.MissingCharDevices {
 		switch {
