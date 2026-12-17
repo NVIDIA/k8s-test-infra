@@ -268,6 +268,7 @@ Each NIC check NVSentinel ships has a fault that raises it:
 | Port down | `nic port --device mlx5_0 --port 1 --state down` | `InfiniBandStateCheck`, or `EthernetStateCheck` on an Ethernet port such as `gb300`'s `mlx5_4`; fatal, cordons |
 | Fatal counter | `nic counter --device mlx5_0 --port 1 --name link_downed --add 1` | The port's degradation check; fatal, cordons until `--reset` |
 | Counter rate | `nic counter --device mlx5_0 --port 1 --name port_rcv_errors --rate 20` | A node Event of the degradation check, above its 10 a second; no cordon |
+| Carrier changes | `nic counter --netdev <interface> --name carrier_changes --add 3`, with the interface `kubectl exec $MOCK -- ls /var/lib/nvml-mock/sys/class/infiniband/mlx5_4/device/net` prints | A node Event of `EthernetDegradationCheck`, above its 2 changes between two polls; Ethernet ports only; no cordon |
 | Missing character devices | `nic chardev --device mlx5_0` | `InfiniBandCharDeviceCheck`, on InfiniBand ports only; fatal, cordons until `--clear` |
 
 `nic clear` clears every fault, and `--reset` returns a counter to 0, as a
