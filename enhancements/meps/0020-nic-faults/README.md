@@ -398,7 +398,8 @@ devices, but the fault removes and restores the entries the same way.
 
 **The released chart, pinned in a lock file** next to
 `tests/e2e/topograph.lock.json`, with the guide's values; a new release needs
-a bump. NVSentinel's main branch would catch changes earlier but breaks on their unreleased work.
+a bump. NVSentinel's main branch would catch changes earlier but breaks on
+their unreleased work.
 
 #### D14. Who creates the `nvidia` RuntimeClass and `nvidia.com/gpu.present`
 
