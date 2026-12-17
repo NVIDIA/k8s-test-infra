@@ -47,8 +47,8 @@ func compileNetworking(data []byte, cfg *engine.YAMLConfig, state *agent.State, 
 
 // hostNICBindings reads the config document's nic_host_bindings, the host
 // NICs that fill NIC slots (nics.hostNICs): each names a slot once and a
-// DDDD:BB:DD device. The chart's schema checks the same; this keeps a
-// hand-written document from binding a slot twice.
+// DDDD:BB:DD device. The chart refuses the same; this keeps a hand-written
+// document from binding a slot twice.
 func hostNICBindings(data []byte) ([]agent.HostNICBinding, error) {
 	var doc struct {
 		Bindings []agent.HostNICBinding `json:"nic_host_bindings"`

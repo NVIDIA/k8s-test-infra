@@ -658,10 +658,15 @@ fails the render with the ones it does.
 {{- range $s := $slots -}}
 {{- $slotNames = append $slotNames $s.slot -}}
 {{- end -}}
+{{- $bound := dict -}}
 {{- range $i, $b := $nics.hostNICs -}}
 {{- if not (has $b.slot $slotNames) -}}
 {{- fail (printf "nics.hostNICs[%d]: the node has no NIC slot %q. Slots: %s" $i $b.slot (join ", " ($slotNames | uniq | sortAlpha))) -}}
 {{- end -}}
+{{- if hasKey $bound $b.slot -}}
+{{- fail (printf "nics.hostNICs[%d] binds NIC slot %s, which nics.hostNICs[%d] already binds" $i $b.slot (get $bound $b.slot)) -}}
+{{- end -}}
+{{- $_ := set $bound $b.slot $i -}}
 {{- end -}}
 {{- $_ := set $doc "nic_host_bindings" $nics.hostNICs -}}
 {{- end -}}
