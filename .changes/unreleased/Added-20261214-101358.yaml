@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  nvml-mock: vGPU hosts now report a scheduler (policy, ARR parameters, capabilities and log) that nvmlDeviceSetVgpuSchedulerState can change while no instance runs; set it under virtualization.vgpu.scheduler, see docs/vgpu.md.
-time: 2026-12-14T09:13:58Z
-custom:
-  Issue: "1600"

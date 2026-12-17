@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  nvml-mock: a vGPU host now answers utilization, encoder capacity, session, guest PCI ID, mdev UUID, accounting, BAR1 and capability calls, so DCGM's vGPU fields and `nvidia-smi vgpu -q` report values; see docs/vgpu.md.
-time: 2026-12-14T09:49:49Z
-custom:
-  Issue: "1599"

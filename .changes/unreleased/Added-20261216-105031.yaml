@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  nvml-mock: a vGPU host can declare placements, including separate homogeneous ones, and run instances of different types side by side in heterogeneous mode, and reports and sets its device vGPU capabilities; see docs/vgpu.md.
-time: 2026-12-16T09:50:31Z
-custom:
-  Issue: "1601"
