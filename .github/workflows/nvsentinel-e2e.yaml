@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # NVSentinel's NIC health monitor, from the release pinned in
-# tests/e2e/nvsentinel.lock.json, against Mokka's simulated NIC faults: one
-# job per profile with NICs. It runs nightly on main, and from the CI
+# tests/e2e/nvsentinel.lock.json, against Mokka's simulated NIC faults, and
+# its node drainer moving a workload off a node whose port failed: one job
+# per profile with NICs. It runs nightly on main, and from the CI
 # pipeline (nvml-mock-e2e-go.yaml) on a change to a NIC path, which
 # hack/nic-paths-changed.sh lists; the pipeline skips it otherwise, and a
 # skipped job leaves the pipeline green.
@@ -122,6 +123,8 @@ jobs:
           kubectl --context kind-mokka get nodes -o wide || true
           kubectl --context kind-mokka -n nvsentinel get pods -o wide || true
           kubectl --context kind-mokka -n nvsentinel logs -l app.kubernetes.io/name=nic-health-monitor --all-containers --tail=200 --prefix || true
+          kubectl --context kind-mokka -n nvsentinel logs -l app.kubernetes.io/name=node-drainer --all-containers --tail=200 --prefix || true
+          kubectl --context kind-mokka -n nvsentinel-drain-e2e get pods -o wide || true
           if [ -d "$E2E_ARTIFACTS" ]; then
             find "$E2E_ARTIFACTS" -type f | while read -r f; do
               echo "----- $f -----"; cat "$f"; echo;

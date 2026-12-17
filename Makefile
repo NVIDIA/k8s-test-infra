@@ -778,7 +778,7 @@ image-load:
 #   make e2e-rdma-topo             # rdma_topo lists the GB300 NIC-GPU pairs (gb300)
 #   make e2e-rdma-topo E2E_PROFILES=vrnvl72  # ... or the vrnvl72 NUMA groups
 #   make e2e-topograph             # the pinned Topograph release maps GB300 NICs to GPUs
-#   make e2e-nvsentinel            # the pinned NVSentinel's NIC monitor raises and clears each NIC fault (gb300 or vrnvl72)
+#   make e2e-nvsentinel            # the pinned NVSentinel's NIC monitor raises and clears each NIC fault, and drains a node on a port down (gb300 or vrnvl72)
 # E2E_GINKGO_FLAGS replaces the default filter. Shared check labels span
 # scenarios; keep the exclusions above for a standalone subset.
 # CI builds the image once per run. Every leg loads it into Kind and sets
