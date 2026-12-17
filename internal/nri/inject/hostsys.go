@@ -234,6 +234,13 @@ func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
 	if len(dests) == 0 {
 		return
 	}
+	gpus, ok := "", true
+	if overlapsGPUSpecSys(dests) {
+		gpus, ok = retargetRuntimeGPUs(cfg, container)
+	}
+	if !ok {
+		return
+	}
 	binds, err := rdmaDeviceFiles(cfg, container)
 	if err != nil {
 		if simulatesRDMA(cfg) {
@@ -253,6 +260,9 @@ func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
 		adjustment.Mounts = append(adjustment.Mounts, plan.classMounts(dest)...)
 	}
 	adjustment.Mounts = append(adjustment.Mounts, binds...)
+	if gpus != "" {
+		adjustment.Env = append(adjustment.Env, gpus)
+	}
 	zap.L().Debug("serving the merged /sys to a node daemon",
 		zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Int("ports", len(plan.ports)))
 }
