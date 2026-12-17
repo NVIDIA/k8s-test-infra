@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  nvml-mock: NVLink encryption (NVLE) bring-up and the NVLink remap table answer on a driver of 620 or newer with NVLE on, reporting per-GPU ALIDs, the ready flag, key setup and the table lock; see [NVLE bring-up](docs/configuration.md#nvle-bring-up-and-the-remap-table).
+time: 2026-12-17T14:09:07Z
+custom:
+  Issue: "1703"

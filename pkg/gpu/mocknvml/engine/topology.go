@@ -73,6 +73,10 @@ type NodeFabric struct {
 	// nvmlDeviceGetNvLinkInfo answers for.
 	nvlinkDeclaredLinks int
 
+	// domain is where the node sits among the nodes of its NVLink clique,
+	// which numbers the GPUs' ALIDs and sizes the NVLE remap table.
+	domain NVLinkDomainPlacement
+
 	// epoch anchors the deterministic NVLink counter accrual. It is
 	// process-independent so counters grow across separate nvidia-smi
 	// invocations. now is injectable for tests.
@@ -392,6 +396,9 @@ func BuildNodeFabric(cfg *Config) *NodeFabric {
 
 		nvlinkDeclaredLinks: resolveNvlinkLinksPerGPU(cfg),
 		linkBound:           resolveNVLinkLinkBound(cfg),
+	}
+	if cfg != nil {
+		f.domain = cfg.NVLinkDomain
 	}
 	var bwWarnings []string
 	f.nvlinkBw, bwWarnings = resolveNvlinkBwMode(cfg)

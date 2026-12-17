@@ -123,6 +123,20 @@ RUN cat /tmp/h100.yaml /tmp/cc-tail.yaml > /app/cc-test-config.yaml \
 COPY pkg/gpu/mocknvml/configs/mock-nvml-config-vrnvl72.yaml /app/vrnvl72-test-config.yaml
 COPY pkg/gpu/mocknvml/configs/mock-nvml-config-vrnvl72.mig.yaml /app/vrnvl72-test-config.mig.yaml
 
+# The NVLE bring-up calls need a driver newer than the profile's 615 and NVLE
+# on: the VR NVL72 profile moved to a 620 driver, with NVLE enabled and CC in
+# the NVLE multi-GPU mode; run as `mocknvml-test nvlink_nvle`. grep fails the
+# build if the profile's driver line moves and sed stops matching.
+COPY tests/mocknvml/nvle-test-config.tail.yaml /tmp/nvle-tail.yaml
+RUN sed -e 's/driver_version: "615\.71\.09"/driver_version: "620.10"/' \
+        -e 's/^nvlink:$/nvlink:\n  nvle_enabled: true/' \
+        /app/vrnvl72-test-config.yaml > /app/nvle-test-config.yaml \
+    && cat /tmp/nvle-tail.yaml >> /app/nvle-test-config.yaml \
+    && grep -q 'driver_version: "620.10"' /app/nvle-test-config.yaml \
+    && grep -q '^  nvle_enabled: true' /app/nvle-test-config.yaml \
+    && cp /app/vrnvl72-test-config.mig.yaml /app/nvle-test-config.mig.yaml \
+    && rm /tmp/nvle-tail.yaml
+
 # The real file only: a wildcard also drags in the cgo header (ldconfig rejects
 # it) and flattens the sonames into three 12 MiB copies.
 ARG LIB_VERSION

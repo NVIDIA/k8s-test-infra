@@ -283,6 +283,21 @@ type DeviceConfig struct {
 	// also what the reset sentinel restores.
 	NVLinkLowPowerThreshold *uint32 `json:"nvlink_low_power_threshold,omitempty"`
 
+	// NVLinkNvleReady records the NVLE ready state
+	// nvmlDeviceSetNvlinkNvleReady_v1 applied. Nil is not ready, the state a
+	// GPU comes up in until its bring-up service signals otherwise.
+	NVLinkNvleReady *bool `json:"nvlink_nvle_ready,omitempty"`
+
+	// NVLinkRemapTableLocked records that nvmlDeviceLockNvlinkRemapTable_v1
+	// locked the GPU's NVLink remap table. There is no unlock call; a GPU
+	// reset clears it.
+	NVLinkRemapTableLocked bool `json:"nvlink_remap_table_locked,omitzero"`
+
+	// NVLinkNvleKeyPeers lists, sorted, the ALIDs of the remote GPUs
+	// nvmlDeviceSetupNvlinkNvleEncryptionKey_v1 set an NVLE key up with. The
+	// key itself is not kept: the mock encrypts nothing.
+	NVLinkNvleKeyPeers []uint32 `json:"nvlink_nvle_key_peers,omitempty"`
+
 	// CoCoGpusReady and CoCoAttackerAdvantage record the
 	// node-wide Confidential Compute writes. Only the `all:` bucket carries
 	// them, because the NVML setters take no device. Pointers so a recorded

@@ -92,6 +92,10 @@ type ConfigurableDevice struct {
 	// parent. See migIdentity for why MIG devices reuse this type.
 	mig *migIdentity
 
+	// nodeUUIDs holds the UUID of every GPU on the node, by index, so the
+	// NVLE key setup can check a peer's private info. See linkNodeUUIDs.
+	nodeUUIDs []string
+
 	// hostname holds the value nvmlDeviceSetHostname_v1 recorded, nil until
 	// something sets one. Atomic because the bridge's exports run on whichever
 	// thread the consumer calls from.
