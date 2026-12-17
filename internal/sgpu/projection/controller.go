@@ -349,10 +349,10 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 		return c.completeCleanup(needed, outcome, ReasonCleaned, exactBindingPresent), nil
 	}
 
-	incompatible := make([]string, 0, 2)
-	if value, exists := node.Labels[sgpumetadata.AssignedLabel]; exists {
-		if value != "true" {
-			incompatible = append(incompatible, sgpumetadata.AssignedLabel)
+	incompatible := make([]string, 0, 3)
+	for _, key := range []string{sgpumetadata.AssignedLabel, sgpumetadata.AssignmentRecordedLabel} {
+		if value, exists := node.Labels[key]; exists && value != "true" {
+			incompatible = append(incompatible, key)
 		}
 	}
 	if value, exists := node.Labels[sgpumetadata.CliqueLabel]; exists {
@@ -368,10 +368,12 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 	// later leader that the release is done, so while another manager owns one
 	// of these fields or a label has another value, the write drops only the
 	// labels Mokka alone owns and keeps the assignment until the other manager
-	// lets go.
+	// lets go. A held recorded label stays out of that write: an apply that
+	// conflicts on one field writes none.
 	annotations := map[string]any{sgpumetadata.AssignmentAnnotation: tombstone}
 	held := sortedUnique(slices.Concat(incompatible, foreignOwnedFields(node, []managedMetadataField{
 		{section: "labels", key: sgpumetadata.AssignedLabel},
+		{section: "labels", key: sgpumetadata.AssignmentRecordedLabel},
 		{section: "labels", key: sgpumetadata.CliqueLabel},
 		{section: "annotations", key: sgpumetadata.AssignmentAnnotation},
 	})))
@@ -391,7 +393,13 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 			return outcome, conflict
 		}
 	}
-	payload, err := nodeApplyPayload(node, recordedLabel(annotations), annotations)
+
+	labels := recordedLabel(annotations)
+	if slices.Contains(held, sgpumetadata.AssignmentRecordedLabel) {
+		labels = nil
+	}
+
+	payload, err := nodeApplyPayload(node, labels, annotations)
 	if err != nil {
 		return c.failCleanup(outcome, err, exactBindingPresent)
 	}

@@ -185,6 +185,7 @@ func TestNextLeaderKeepsAReleaseWhileAnotherManagerHoldsALabel(t *testing.T) {
 	}{
 		{name: "the assigned label", label: sgpumetadata.AssignedLabel},
 		{name: "the clique label", label: sgpumetadata.CliqueLabel},
+		{name: "the recorded label", label: sgpumetadata.AssignmentRecordedLabel},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -502,6 +502,55 @@ func TestCleanupRequiresExactAnnotationAndSupportsPartialProgress(t *testing.T) 
 	}, metadata["annotations"], "the release leaves a tombstone one generation above the binding")
 }
 
+func TestCleanupLeavesOutARecordedLabelThatAnotherManagerHolds(t *testing.T) {
+	rack := testRack()
+	node := testNode("node", "node-uid")
+	setExactProjection(t, node, rack)
+	assignment := node.Annotations[sgpumetadata.AssignmentAnnotation]
+	node.Labels[sgpumetadata.AssignmentRecordedLabel] = "false"
+	setManagedFields(node, FieldManager, []string{sgpumetadata.AssignedLabel, sgpumetadata.CliqueLabel},
+		[]string{sgpumetadata.AssignmentAnnotation})
+	setManagedFields(node, "kubectl-label", []string{sgpumetadata.AssignmentRecordedLabel}, nil)
+	cache := &fakeCache{nodes: map[string]*corev1.Node{node.Name: node}, racks: map[string]*mokkav1alpha1.SGPURack{rack.Name: rack}}
+	patcher := &recordingPatcher{node: node}
+	controller := NewController(cache, patcher)
+	cleanup := cleanupFor(rack)
+
+	outcome, err := controller.Cleanup(t.Context(), cleanup)
+
+	require.Error(t, err)
+	require.Equal(t, StateConflict, outcome.State)
+	require.False(t, controller.Ready(cleanup), "the release waits while another manager holds the recorded label")
+	require.Len(t, patcher.calls, 1)
+	var partial map[string]any
+	require.NoError(t, json.Unmarshal(patcher.calls[0].data, &partial))
+	metadata := partial["metadata"].(map[string]any)
+	require.NotContains(t, metadata, "labels",
+		"the API server refuses the whole apply if it asks for a value another manager owns, so the assigned and clique labels go only without the recorded label")
+	require.Equal(t, map[string]any{sgpumetadata.AssignmentAnnotation: assignment}, metadata["annotations"])
+
+	// The other manager lets go the way its next apply without the label does.
+	released := applyNodePayload(node, node.Name, patcher.calls[0].data)
+	delete(released.Labels, sgpumetadata.AssignmentRecordedLabel)
+	released.ManagedFields = nil
+	setManagedFields(released, FieldManager, nil, []string{sgpumetadata.AssignmentAnnotation})
+	cache.nodes[node.Name] = released
+	patcher.node = released
+	patcher.calls = nil
+
+	outcome, err = controller.Cleanup(t.Context(), cleanup)
+
+	require.NoError(t, err)
+	require.Equal(t, StateCleaned, outcome.State)
+	require.True(t, controller.Ready(cleanup))
+	require.Len(t, patcher.calls, 1)
+	var complete map[string]any
+	require.NoError(t, json.Unmarshal(patcher.calls[0].data, &complete))
+	metadata = complete["metadata"].(map[string]any)
+	require.Equal(t, map[string]any{sgpumetadata.AssignmentRecordedLabel: "true"}, metadata["labels"],
+		"the recorded label comes back with the tombstone")
+}
+
 func TestCleanupRetryClearsMetadataConflictOnGenericError(t *testing.T) {
 	rack := testRack()
 	node := testNode("node", "node-uid")
