@@ -591,7 +591,7 @@ go down.
 | Command | What changes |
 |---|---|
 | `nic port --device <dev> [--port N] --state down` | `/sys/class/infiniband/<dev>/ports/<N>/state` reads `1: DOWN` and `phys_state` `3: Disabled`; the port's interface reads `operstate` `down` and `carrier` `0`, and `carrier_changes` counts one more; an Ethernet port's tap goes down |
-| `nic netdev --name <if> --operstate down` | The interface's `operstate`, `carrier` and `carrier_changes`, and its tap; the RDMA port stays up |
+| `nic netdev --name <if> --operstate down` | The interface's `operstate`, `carrier` and `carrier_changes`, and its tap; on an Ethernet (RoCE) port the RDMA port's `state` and `phys_state` go down too, as on mlx5, while an InfiniBand port stays up when its IPoIB interface goes down |
 | `nic port ... --state up`, `nic netdev ... --operstate up` | Clears that fault: each file gets back the value the node booted with, and the tap comes back up, counting another carrier change |
 | `nic status` | Prints each fault in force and whether the node's files show it |
 | `nic clear` | Clears every NIC fault |

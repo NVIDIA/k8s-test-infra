@@ -393,7 +393,7 @@ kernel would:
 | Fault | What changes |
 |---|---|
 | Port down | The RDMA port's `state` (`1: DOWN`) and `phys_state` (`3: Disabled`); its interface's `operstate` (`down`), `carrier` (`0`) and `carrier_changes` (one more); an Ethernet port's tap goes down, so `ip link` and netlink consumers see the link go |
-| Interface down | The interface's `operstate`, `carrier` and `carrier_changes`, and its tap; the RDMA port stays as it is |
+| Interface down | The interface's `operstate`, `carrier` and `carrier_changes`, and its tap. On an Ethernet (RoCE) port the RDMA port's `state` and `phys_state` go down too, as mlx5 shows them while the interface is down; an InfiniBand port stays as it is while its IPoIB interface is down |
 
 The simulator owns these files: every port and interface no fault holds shows
 the value the renderer seeded, so clearing a fault restores it. It writes the

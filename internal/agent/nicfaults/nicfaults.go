@@ -10,9 +10,11 @@
 // down (state "1: DOWN", phys_state "3: Disabled") and its interface's link
 // with it: operstate down, carrier 0, one more carrier change, and, for an
 // Ethernet port, its tap down, so netlink consumers get the link event. An
-// interface fault changes only the link. The Simulator owns those files, so
-// every port and interface no fault holds shows the value the renderer
-// seeded, and clearing a fault restores it.
+// interface fault changes the link; on an Ethernet port it also takes the
+// RDMA state down, as mlx5 shows a RoCE port whose interface is down, and on
+// an InfiniBand port it leaves the RDMA state alone. The Simulator owns those
+// files, so every port and interface no fault holds shows the value the
+// renderer seeded, and clearing a fault restores it.
 //
 // Files change in the rendered tree and in the copy the merged /sys serves
 // (nicsysfs.WriteServed), in place and at a fixed size, so a consumer already
@@ -227,9 +229,42 @@ func (s *Simulator) apply() {
 // applyDoc shows doc on every port and interface, and returns what it
 // couldn't apply.
 func (s *Simulator) applyDoc(doc *faults.Doc) []string {
-	var problems []string
 	boot := nicsysfs.LoadBootValues(s.host.Root)
+	ifDown, problems := s.downInterfaces(doc)
+	linkDown, portProblems := s.showPorts(boot, doc, ifDown)
+	problems = append(problems, portProblems...)
+	for _, n := range slices.Sorted(maps.Keys(s.netdevs)) {
+		if err := s.showLink(boot, n, s.netdevs[n], linkDown[n] || ifDown[n]); err != nil {
+			problems = append(problems, err.Error())
+		}
+	}
+	return problems
+}
+
+// downInterfaces are the node's interfaces an interface fault holds down,
+// and the faults that name an interface the node doesn't have.
+func (s *Simulator) downInterfaces(doc *faults.Doc) (map[string]bool, []string) {
+	down := map[string]bool{}
+	var problems []string
+	for _, f := range doc.Netdevs {
+		if _, ok := s.netdevs[f.Name]; !ok {
+			problems = append(problems, f.String()+": no such interface on this node")
+			continue
+		}
+		down[f.Name] = true
+	}
+	return down, problems
+}
+
+// showPorts holds down every port a port fault names, and every Ethernet
+// port whose interface ifDown holds down: mlx5 reports a RoCE port DOWN and
+// Disabled while its interface is down (MEP-0020 D2). An InfiniBand port
+// keeps its state while its IPoIB interface is down. It returns the
+// interfaces of the ports a port fault holds down, which go down with them,
+// and what it couldn't apply.
+func (s *Simulator) showPorts(boot nicsysfs.BootValues, doc *faults.Doc, ifDown map[string]bool) (map[string]bool, []string) {
 	linkDown := map[string]bool{}
+	var problems []string
 	known := map[faults.PortFault]bool{}
 	for _, p := range s.ports {
 		known[faults.PortFault{Device: p.device, Port: p.number}] = true
@@ -237,6 +272,9 @@ func (s *Simulator) applyDoc(doc *faults.Doc) []string {
 		if down && p.netdev != "" {
 			linkDown[p.netdev] = true
 		}
+		// An interface's link layer is its port's, so an Ethernet interface
+		// is on an Ethernet port.
+		down = down || (ifDown[p.netdev] && s.netdevs[p.netdev])
 		if err := s.showPort(boot, p, down); err != nil {
 			problems = append(problems, err.Error())
 		}
@@ -246,19 +284,7 @@ func (s *Simulator) applyDoc(doc *faults.Doc) []string {
 			problems = append(problems, f.String()+": no such port on this node")
 		}
 	}
-	for _, f := range doc.Netdevs {
-		if _, ok := s.netdevs[f.Name]; !ok {
-			problems = append(problems, f.String()+": no such interface on this node")
-			continue
-		}
-		linkDown[f.Name] = true
-	}
-	for _, n := range slices.Sorted(maps.Keys(s.netdevs)) {
-		if err := s.showLink(boot, n, s.netdevs[n], linkDown[n]); err != nil {
-			problems = append(problems, err.Error())
-		}
-	}
-	return problems
+	return linkDown, problems
 }
 
 // showPort holds an RDMA port down, or gives it back its boot state. A port
