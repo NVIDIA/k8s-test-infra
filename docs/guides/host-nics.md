@@ -71,14 +71,15 @@ For each bound slot:
 |---|---|
 | The host NIC | Its PCI functions, driver, netdevs, RDMA devices (`mlx5_*`), verbs devices (`uverbs*`) and LLDP, as the host has them. Mokka renders no NIC of its own beside them |
 | PCI domains | A domain only the bound NICs used isn't moved, so on `gb300` the host keeps `0000` |
-| Data Direct functions (`gb300`) | Rendered in the GPUs' domains with the host NIC's VPD `V3`, so a consumer that pairs by `V3` pairs the host NIC with the slot's GPU, crosswise as on the real tray |
-| VPD `V3` | The host's, when each bound NIC has its own. A NIC with no `V3`, or one it shares with another bound NIC, pairs by its slot's `V3` instead (see below) |
+| Data Direct functions (`gb300`) | Rendered in the GPUs' domains with the host NIC's VPD `V3`, or the slot's own when the host's is missing or shared, so a consumer that pairs by `V3` pairs the host NIC with the slot's GPU, crosswise as on the real tray |
+| VPD `V3` | The host's, when no other NIC of the host has it. A NIC with no `V3`, or one it shares with another ConnectX NIC of the host, bound or not, pairs by its slot's `V3` instead (see below) |
 | NUMA node | Each host function's `numa_node` in the merged `/sys` and the PCI discovery view is the slot's declared NUMA node. The host's own file is unchanged |
 | PCI root (`pcieRoot`) | The host's |
 
 Pairing by `V3` needs a different value on each NIC. Some hosts give every
 NIC the same one, for example emulated ConnectX NICs whose VPD is one fixed
-image; every GPU would then match every NIC. For such a NIC Mokka uses the
+image; every GPU would then match every NIC, including a NIC you don't bind,
+which the merged `/sys` still shows. For such a NIC Mokka uses the
 `V3` a simulated NIC in its slot would have: the slot's Data Direct functions
 keep it, and each function's `vpd` in the merged `/sys` and the PCI discovery
 view shows it. That file is the host's own VPD with only the `V3` value

@@ -311,8 +311,9 @@ other slot takes the device, and the device is a Mellanox network controller
 - keeps the rest of the slot, such as `gb300`'s Data Direct functions in the
   GPUs' domains, and gives them the host NIC's VPD `V3`, so a consumer pairing
   NICs with GPUs by `V3` pairs the host NIC with the slot's GPU;
-- when the host NIC has no `V3`, or shares it with another bound NIC (as
-  emulated ConnectX NICs whose VPD is one fixed image do), pairs the slot by
+- when the host NIC has no `V3`, or shares it with another Mellanox network
+  device of the host, bound or not (as emulated ConnectX NICs whose VPD is
+  one fixed image do), pairs the slot by
   the `V3` a simulated NIC in the slot has instead: the Data Direct functions
   keep it, and each host function's `vpd` shows it in the merged `/sys` and
   the PCI discovery view. That `vpd` is the host's own bytes with only the

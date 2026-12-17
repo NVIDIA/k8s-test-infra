@@ -640,10 +640,11 @@ spec:
             {{- if include "nvml-mock.mergedSys" . }}
             # The node's devices, where the plugin checks that a simulated
             # port's interface exists before it mounts over the kernel's entry
-            # for it, and that a host NIC's numa_node does before it binds a
-            # NUMA override over it; the container's own /sys shows the pod's
-            # network namespace. Only this directory: readOnly on a hostPath
-            # /sys would leave its submounts, such as /sys/fs/cgroup, writable.
+            # for it, and that a host NIC function's numa_node or vpd does
+            # before it binds an override over it; the container's own /sys
+            # shows the pod's network namespace. Only this directory:
+            # readOnly on a hostPath /sys would leave its submounts, such as
+            # /sys/fs/cgroup, writable.
             - name: node-sysfs-devices
               mountPath: /host/sys/devices
               readOnly: true

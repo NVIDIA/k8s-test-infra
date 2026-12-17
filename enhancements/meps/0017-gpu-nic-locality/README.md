@@ -989,11 +989,14 @@ Consumers pair a NIC with its GPU by matching the NIC's VPD `V3` with a Data
 Direct function's ([D32](#d32-what-a-bound-slot-renders)). Some hosts give
 every NIC the same `V3`, for example emulated ConnectX NICs whose VPD is one
 fixed image, and offer no way to set it per NIC. Every Data Direct function
-then matches every bound NIC, and a consumer can't tell the pairs apart.
+then matches every bound NIC, and a consumer can't tell the pairs apart. A
+NIC no binding names counts too: the merged `/sys` shows it with the same
+`V3`, so a bound NIC that shares its `V3` only with it pairs both with one
+GPU.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **The slot's simulated `V3` (the slot-path value a simulated NIC there has), in the Data Direct functions and in the NIC's `vpd` in Mokka's `/sys` view, for each bound NIC whose `V3` is missing or shared with another bound NIC** | No input; deterministic per node and slot; NICs with unique `V3`s untouched; the host's file is untouched; reuses D33's per-function files | Only selected containers see it, from their next start; the NIC shows a `V3` its firmware doesn't hold |
+| **The slot's simulated `V3` (the slot-path value a simulated NIC there has), in the Data Direct functions and in the NIC's `vpd` in Mokka's `/sys` view, for each bound NIC whose `V3` is missing or shared with another Mellanox network device of the host, bound or not** | No input; deterministic per node and slot; NICs with unique `V3`s untouched; the host's file is untouched; reuses D33's per-function files | Only selected containers see it, from their next start; the NIC shows a `V3` its firmware doesn't hold |
 | An explicit `v3:` per binding in `nics.hostNICs` | The user picks the value | A chart value to keep compatible for a case Mokka can detect; the user must invent unique values and Mokka must still check them; still needs the `vpd` overlay to reach consumers |
 | Keep the host's `V3` and report the ambiguity | No change | Pairing by `V3` stays broken on these hosts |
 | Pair Data Direct functions by binding order only | No `vpd` change | Consumers pair by `V3`, not by Mokka's order |
@@ -1004,8 +1007,12 @@ the `RV` checksum recomputed, so the part number, serial number and other
 keywords stay the host's. The node agent stages it per function beside
 `numa_node` (D33), and the NRI plugin binds it the same way: the two files
 are one mechanism with a record per function that lists the files to bind.
-It fails open: a NIC without a `vpd` file keeps no `V3` and pairs with no
-GPU, and a slot that declares no `V3` keeps the host's, both reported.
+The node agent compares each bound NIC's `V3` with every Mellanox network
+device the host lists (vendor `15b3`, class `02xx`); the functions of one
+device count once. It fails open: if it can't list them, it compares the
+bound NICs with each other; a NIC without a `vpd` file keeps no `V3` and
+pairs with no GPU, and a slot that declares no `V3` keeps the host's, both
+reported.
 `/readyz` `host-nics` and the `HostNICBound` Event name the slots that pair
 by Mokka's `V3`.
 
