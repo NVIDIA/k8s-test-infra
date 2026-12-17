@@ -229,6 +229,12 @@ once through a Helm upgrade that adds the `mokka.nvidia.com/e2e-rollout` pod
 annotation to the release's values, and uninstall and install the nvml-mock
 release with the values it had.
 
+It runs on the profile's default NIC configuration only, and checks that
+before it installs anything: on another configuration, such as
+`tests/e2e/ci/nvml-mock-topograph.values.yaml`, NVSentinel cordons the
+workers with no fault (#1718). Run `helm uninstall nvsentinel -n nvsentinel`
+before switching a cluster that has the stack to such a configuration.
+
 ```bash
 tilt ci -- --gpu-profile=gb300 --nvmlmock-image=nvml-mock:e2e
 make e2e-nvsentinel                       # or E2E_PROFILES=vrnvl72
