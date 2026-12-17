@@ -38,13 +38,14 @@ tests:
           value: Helm
 
   # The chart grants no cluster permissions, since GPU node labels belong to
-  # NFD and GFD. The node agent may only record Events in its namespace.
-  - it: should render the ServiceAccount and the node agent's Events Role
+  # NFD and GFD. The node agent may only record Events in its namespace and
+  # get pods there, to learn its DaemonSet's UID.
+  - it: should render the ServiceAccount and the node agent's Role
     asserts:
       - hasDocuments:
           count: 3
 
-  - it: should let the node agent record Events and nothing else
+  - it: should let the node agent record Events and get pods, and nothing else
     documentIndex: 1
     asserts:
       - isKind:
@@ -55,6 +56,9 @@ tests:
             - apiGroups: [""]
               resources: [events]
               verbs: [create, patch]
+            - apiGroups: [""]
+              resources: [pods]
+              verbs: [get]
 
   - it: should bind the Events Role to the ServiceAccount
     documentIndex: 2

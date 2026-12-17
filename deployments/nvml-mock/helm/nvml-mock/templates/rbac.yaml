@@ -8,7 +8,10 @@ metadata:
     {{- include "nvml-mock.labels" . | nindent 4 }}
 ---
 # The node agent records Events on its own pod, such as an ignored NIC
-# declaration. That is all it may do with the API.
+# declaration, and reads its own pod once at start, to learn its DaemonSet's
+# UID and drop the NIC faults an earlier install left. A Role can't name one
+# pod, so get covers every pod in the release namespace. That is all it may
+# do with the API.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -19,6 +22,13 @@ rules:
   - apiGroups: [""]
     resources: [events]
     verbs: [create, patch]
+  # The pod's owner, the DaemonSet, has a UID that a restart, an upgrade and
+  # a rollback keep and an uninstall ends: the agent keeps the node's NIC
+  # faults while it matches and drops what an earlier install left. Get only,
+  # in the release namespace; without it the agent keeps the faults.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

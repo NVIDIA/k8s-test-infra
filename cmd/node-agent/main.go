@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/imex"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/install"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/migcaps"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/netdev"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/nicfaults"
@@ -30,6 +31,7 @@ import (
 	"github.com/urfave/cli/v3"
 	"go.uber.org/zap"
 	"golang.org/x/sync/errgroup"
+	"k8s.io/client-go/rest"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	crisim "github.com/NVIDIA/k8s-test-infra/internal/agent/cri"
@@ -43,6 +45,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/cri/containerd"
 	"github.com/NVIDIA/k8s-test-infra/internal/features"
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
+	"github.com/NVIDIA/k8s-test-infra/internal/installid"
 	"github.com/NVIDIA/k8s-test-infra/internal/logging"
 	"github.com/NVIDIA/k8s-test-infra/internal/nic/faults"
 	"github.com/NVIDIA/k8s-test-infra/internal/rdmadev"
@@ -305,6 +308,9 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
+
+	// Before anything reads or renders the node's state.
+	claimInstall(signalCtx, h, log)
 
 	// TODO: we should consider keeping runtime state in /var/ dir so it naturally gets reset on container restart
 	if err := resetRuntimeOverrides(h, log); err != nil {
@@ -635,6 +641,55 @@ func resetRuntimeOverrides(h *host.Host, log *zap.Logger) error {
 	}
 	log.Info("reset runtime overrides from previous pod lifetime", zap.Strings("paths", paths))
 	return nil
+}
+
+// Bounds on learning the agent's install: an API that can't be reached
+// delays the start by installLookup at most.
+const (
+	installLookup = 15 * time.Second
+	installRetry  = time.Second
+)
+
+// claimInstall drops the run-time state an earlier install of Mokka left on
+// the node, such as NIC faults (package install). It fails open: an install
+// the agent can't learn, as without API access, keeps the state.
+func claimInstall(ctx context.Context, h *host.Host, log *zap.Logger) {
+	id, err := installID(ctx)
+	if err != nil {
+		log.Warn("install not learned; keeping the node's run-time state, such as NIC faults", zap.Error(err))
+		return
+	}
+	dropped, err := install.Claim(h, id)
+	if err != nil {
+		log.Warn("run-time state of an earlier install not dropped", zap.Strings("dropped", dropped), zap.Error(err))
+		return
+	}
+	// From here on, this agent writes install-owned state only while the
+	// node is still this install's.
+	installid.SetOwn(id)
+	if len(dropped) > 0 {
+		log.Info("dropped the run-time state of an earlier install", zap.String("install", id), zap.Strings("dropped", dropped))
+		return
+	}
+	log.Info("node's run-time state belongs to this install", zap.String("install", id))
+}
+
+// installID is the UID of the controller that runs the agent's pod, its
+// DaemonSet, from the pod the chart names in POD_NAME and POD_NAMESPACE.
+func installID(ctx context.Context) (string, error) {
+	namespace, pod := os.Getenv("POD_NAMESPACE"), os.Getenv("POD_NAME")
+	if namespace == "" || pod == "" {
+		return "", errors.New("POD_NAMESPACE and POD_NAME are not set")
+	}
+	cfg, err := rest.InClusterConfig()
+	if err != nil {
+		return "", fmt.Errorf("no API access: %w", err)
+	}
+	client, err := podevents.CoreClient(cfg)
+	if err != nil {
+		return "", fmt.Errorf("no API access: %w", err)
+	}
+	return install.Lookup(ctx, client, namespace, pod, installLookup, installRetry)
 }
 
 // newFileSource watches the profile and, when --identity-derive is node, makes
