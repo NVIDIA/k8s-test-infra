@@ -25,17 +25,44 @@ import (
 // hostNICBinding is one entry of nics.hostNICs.
 type hostNICBinding = agent.HostNICBinding
 
-// fakeHostNICs are the host NICs the scenario lays over the node's /sys:
-// four ConnectX NICs, by default at 0000:05:00 to 0000:08:00 (freeHostNICs
-// moves them off addresses the node uses), with two functions each,
-// mlx5_0 to mlx5_7, synthetic V3s and numa_node -1, as a VM with one NUMA
-// node shows them.
-func fakeHostNICs() []fakehost.NIC { return fakehost.FourNICs() }
+// hostNICsCase is what the scenario binds on a profile.
+type hostNICsCase struct {
+	// Host are the fake host NICs it lays over the node's /sys and binds to
+	// slots nic0, nic1 and on, in order.
+	Host []fakehost.NIC
+	// DataDirect: the profile's slots have Data Direct functions, through
+	// whose VPD V3 a consumer pairs a host NIC with its slot's GPU, so host
+	// NICs that share a V3 pair by their slots'. Without them, nothing pairs
+	// by V3 and a shared V3 changes nothing.
+	DataDirect bool
+}
 
-// sharedV3HostNICs are fakeHostNICs with one V3 for all four, as emulated
-// ConnectX NICs whose VPD is one fixed image have it.
-func sharedV3HostNICs() []fakehost.NIC {
-	nics := fakeHostNICs()
+// hostNICsCases are the profiles the scenario runs on.
+var hostNICsCases = map[string]hostNICsCase{
+	// Four ConnectX NICs, by default at 0000:05:00 to 0000:08:00
+	// (freeHostNICs moves them off addresses the node uses), with two
+	// functions each, mlx5_0 to mlx5_7, synthetic V3s and numa_node -1, as
+	// a VM with one NUMA node shows them, in nic0 to nic3. frontend0 stays
+	// unbound.
+	"gb300": {Host: fakehost.FourNICs(), DataDirect: true},
+	// Eight ConnectX-9 NICs, by default at 0000:05:00 to 0000:0c:00, with
+	// one function each, mlx5_0 to mlx5_7, in nic0 to nic7. frontend0 stays
+	// unbound.
+	"vrnvl72": {Host: fakehost.EightConnectX9NICs()},
+}
+
+// hostNICsCaseFor is the case for profile; false when the scenario doesn't
+// run on it.
+func hostNICsCaseFor(profile string) (hostNICsCase, bool) {
+	c, ok := hostNICsCases[profile]
+	c.Host = slices.Clone(c.Host)
+	return c, ok
+}
+
+// sharedV3HostNICs are host with one V3 for all, as emulated ConnectX NICs
+// whose VPD is one fixed image have it.
+func sharedV3HostNICs(host []fakehost.NIC) []fakehost.NIC {
+	nics := slices.Clone(host)
 	for i := range nics {
 		nics[i].V3 = nics[0].V3
 	}
@@ -108,7 +135,8 @@ func freeBuses(taken map[string]bool, n int) []string {
 	return out
 }
 
-// hostNICBindings binds the fake host NICs to gb300's slots in order.
+// hostNICBindings binds the fake host NICs to the slots nic0, nic1 and on,
+// in order.
 func hostNICBindings(nics []fakehost.NIC) []hostNICBinding {
 	out := make([]hostNICBinding, 0, len(nics))
 	for i, nic := range nics {
@@ -313,11 +341,12 @@ func gpuBelowSwitchOf(dd sysPCIFunction, gpus []sysPCIFunction) string {
 }
 
 // wantNICPairs is how the scenario's RDMA devices pair on a node whose host
-// NICs fill the slots of bindings: each function of a slot's host NIC with
-// the slot's Data Direct function and the GPU the slot serves, as the
-// profile declares them in nics. They pair by the host NIC's V3, or by the
-// slot's declared one where host NICs share a V3. RDMA devices are numbered
-// over the host functions in order, as fakehost names them.
+// NICs fill the slots of bindings, on a profile with Data Direct functions:
+// each function of a slot's host NIC with the slot's Data Direct function
+// and the GPU the slot serves, as the profile declares them in nics. They
+// pair by the host NIC's V3, or by the slot's declared one where host NICs
+// share a V3. RDMA devices are numbered over the host functions in order, as
+// fakehost names them.
 func wantNICPairs(nics nicstate.NICs, host []fakehost.NIC, bindings []hostNICBinding) ([]nicPair, error) {
 	slotOf := map[string]string{}
 	for _, b := range bindings {
@@ -386,11 +415,12 @@ func hostNICComponentWants(host []fakehost.NIC, bindings []hostNICBinding, numa 
 
 // mokkaV3Want is the part of the host-nics /readyz component that names the
 // slots of bindings whose host NICs share a V3, so the node gives them their
-// slots'; empty when none does.
-func mokkaV3Want(host []fakehost.NIC, bindings []hostNICBinding) string {
+// slots'; empty when none does, or when the slots have no Data Direct
+// function (dataDirect) and so pair by no V3.
+func mokkaV3Want(host []fakehost.NIC, bindings []hostNICBinding, dataDirect bool) string {
 	var slots []string
 	for i, nic := range host {
-		if nic.V3 != "" && sharedV3(host, nic) {
+		if dataDirect && nic.V3 != "" && sharedV3(host, nic) {
 			slots = append(slots, bindings[i].Slot)
 		}
 	}
@@ -398,6 +428,56 @@ func mokkaV3Want(host []fakehost.NIC, bindings []hostNICBinding) string {
 		return ""
 	}
 	return "Mokka V3 on " + strings.Join(slots, ", ") + " (host V3 shared)"
+}
+
+// hostNICRDMANames are the RDMA and verbs class entries of host, as
+// fakehost numbers them over every function in order: infiniband/mlx5_<n>,
+// then infiniband_verbs/uverbs<n>.
+func hostNICRDMANames(host []fakehost.NIC) []string {
+	n := hostFunctionCount(host)
+	out := make([]string, 0, 2*n)
+	for i := range n {
+		out = append(out, fmt.Sprintf("infiniband/mlx5_%d", i))
+	}
+	for i := range n {
+		out = append(out, fmt.Sprintf("infiniband_verbs/uverbs%d", i))
+	}
+	return out
+}
+
+// hostFunctionCount is how many PCI functions host has.
+func hostFunctionCount(host []fakehost.NIC) int {
+	n := 0
+	for _, nic := range host {
+		n += nic.Functions
+	}
+	return n
+}
+
+// goneSimulatedFunctions are the declared functions a node whose host NICs
+// fill the slots of bindings no longer simulates: every function of a slot
+// no binding names, such as a frontend slot, and the network functions of a
+// bound slot, whose host NIC takes their place. Only a bound slot's Data
+// Direct functions stay. An address a host function has is left out.
+func goneSimulatedFunctions(nics nicstate.NICs, host []fakehost.NIC, bindings []hostNICBinding) []string {
+	bound := map[string]bool{}
+	for _, b := range bindings {
+		bound[b.Slot] = true
+	}
+	hostFn := map[string]bool{}
+	for _, nic := range host {
+		for _, fn := range hostNICFunctions(nic) {
+			hostFn[fn] = true
+		}
+	}
+	var out []string
+	for _, f := range nics.Functions {
+		if (bound[f.Slot] && f.Type == "dataDirect") || hostFn[f.Address] {
+			continue
+		}
+		out = append(out, f.Address)
+	}
+	return out
 }
 
 // gpuNICs is, by GPU, the host NICs (DDDD:BB:DD) whose ports pair with it.

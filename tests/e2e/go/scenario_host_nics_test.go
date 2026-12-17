@@ -47,23 +47,27 @@ const (
 	renderedSysDir = nriOverlayHostPath + "/sys"
 )
 
-// A node with ConnectX NICs of its own binds them to gb300's NIC slots with
-// nics.hostNICs. Kind nodes have no such NICs, so BeforeAll lays a generated
-// sysfs tree of four (fakehost, synthetic IDs, numa_node -1 as on a VM with
+// A node with ConnectX NICs of its own binds them to its profile's NIC slots
+// with nics.hostNICs. Kind nodes have no such NICs, so BeforeAll lays a
+// generated sysfs tree (fakehost, synthetic IDs, numa_node -1 as on a VM with
 // one NUMA node) over the worker's /sys, binds them, and restarts the node
-// agent so it reads them. The checks then read the node the way its
+// agent so it reads them: on gb300, four two-function NICs in nic0..nic3; on
+// vrnvl72, eight single-function ConnectX-9 NICs in nic0..nic7. The frontend
+// slot stays unbound on both. The checks then read the node the way its
 // consumers do: the node agent's record and /readyz, a pod with the merged
 // /sys (dranet, Topograph), and dranet's ResourceSlices with a GPU + NIC
-// claim aligned on NUMA. The last spec binds a device the host lacks.
+// claim aligned on NUMA. Later specs bind a device the host lacks, and host
+// NICs that share one V3.
 //
-// The cluster runs gb300 with the GPU DRA driver, as `tilt ci -- --dra`
-// rolls it out. Cleanup removes dranet, takes the fake NICs off the node and
+// The cluster runs gb300 or vrnvl72 (E2E_PROFILES) with the GPU DRA driver,
+// as `tilt ci -- --dra` rolls it out. Cleanup removes dranet, takes the fake NICs off the node and
 // puts the release's values back.
 var _ = Describe("Host NICs in NIC slots", Label("host-nics"), Ordered, ContinueOnFailure, func() {
 	var (
 		h      *harness.Harness
 		node   cluster.Node
 		values []byte
+		tc     hostNICsCase
 		// host are the fake NICs, at addresses BeforeAll picks free on the
 		// node, and missing a device neither the node nor they have.
 		host     []fakehost.NIC
@@ -80,7 +84,11 @@ var _ = Describe("Host NICs in NIC slots", Label("host-nics"), Ordered, Continue
 			Skip("E2E_NODE_NETWORK_SURFACES is off, so nodes render no NIC slot to bind")
 		}
 		profiles := config.SelectedProfileNames()
-		Expect(profiles).To(Equal([]string{"gb300"}), "the scenario binds four NICs to gb300's slots; set E2E_PROFILES=gb300")
+		Expect(profiles).To(HaveLen(1), "the scenario runs one profile; set E2E_PROFILES to gb300 or vrnvl72")
+		var ok bool
+		tc, ok = hostNICsCaseFor(profiles[0])
+		Expect(ok).To(BeTrue(), "the scenario binds NICs to gb300's or vrnvl72's slots; set E2E_PROFILES to one of them")
+		AddReportEntry("profile", profiles[0])
 		assertions.WaitDaemonSetReady(ctx, h.Kube, nvmlMockNamespace, "nvml-mock", config.ReadyTimeout(), config.PollInterval())
 		waitDRAPodsReady(ctx, h)
 		node = gpuNICNode(ctx, h)
@@ -103,7 +111,7 @@ var _ = Describe("Host NICs in NIC slots", Label("host-nics"), Ordered, Continue
 			rolloutRestart(ctx, h, nvmlMockNamespace, "nvml-mock")
 		})
 		DeferCleanup(func(ctx SpecContext) { removeFakeHostNICs(ctx, node.Container) })
-		host, missing = installFakeHostNICs(ctx, node.Container, fakeHostNICs())
+		host, missing = installFakeHostNICs(ctx, node.Container, tc.Host)
 		bindings = hostNICBindings(host)
 
 		bindHostNICs(ctx, h, values, bindings)
@@ -125,6 +133,7 @@ var _ = Describe("Host NICs in NIC slots", Label("host-nics"), Ordered, Continue
 			Expect(c.Reason).To(ContainSubstring(want))
 		}
 		Expect(c.Reason).NotTo(ContainSubstring("Mokka V3"), "unique host V3s stay the host's")
+		Expect(strings.Count(c.Reason, ";")).To(Equal(len(bindings)-1), "every slot binds and nothing is reported")
 		AddReportEntry("host-nics", c.Reason)
 
 		// The rendered tree links the node's own pci0000:00 (or the
@@ -136,7 +145,32 @@ var _ = Describe("Host NICs in NIC slots", Label("host-nics"), Ordered, Continue
 		Expect(strings.TrimSpace(res.Stdout)).To(BeEmpty(), "simulated entries in domain 0000 of the rendered tree")
 	})
 
+	It("simulates no function of the unbound slots or of the bound slots' network devices", Label("host-nics-unbound"), func(ctx SpecContext) {
+		res, err := h.Kube.ExecSh(ctx, check, pciDumpScript("/sys"))
+		Expect(err).NotTo(HaveOccurred(), res.Combined())
+		dump, err := parsePCIDump(res.Stdout)
+		Expect(err).NotTo(HaveOccurred())
+		shown := map[string]bool{}
+		for _, f := range dump.Functions {
+			shown[f.Address] = true
+		}
+		gone := goneSimulatedFunctions(declared, host, bindings)
+		Expect(gone).NotTo(BeEmpty(), "the profile declares a frontend slot the scenario leaves unbound")
+		for _, fn := range gone {
+			Expect(shown).NotTo(HaveKey(fn), "%s in the merged /sys", fn)
+		}
+		for _, fn := range declared.Functions {
+			if fn.Type == "dataDirect" && slices.ContainsFunc(bindings, func(b hostNICBinding) bool { return b.Slot == fn.Slot }) {
+				Expect(shown).To(HaveKey(fn.Address), "bound slot %s's Data Direct function", fn.Slot)
+			}
+		}
+		AddReportEntry("not simulated", gone)
+	})
+
 	It("pairs each host port with its slot's GPU through the Data Direct function's V3", Label("host-nics-pairs"), func(ctx SpecContext) {
+		if !tc.DataDirect {
+			Skip("the profile's slots have no Data Direct function to pair a host NIC with a GPU by V3")
+		}
 		res, err := h.Kube.ExecSh(ctx, check, pciDumpScript("/sys"))
 		Expect(err).NotTo(HaveOccurred(), res.Combined())
 		dump, err := parsePCIDump(res.Stdout)
@@ -160,14 +194,7 @@ var _ = Describe("Host NICs in NIC slots", Label("host-nics"), Ordered, Continue
 		for line := range strings.Lines(inPod.Stdout) {
 			names = append(names, strings.Fields(line)[0])
 		}
-		want := make([]string, 0, 16)
-		for i := range 8 {
-			want = append(want, fmt.Sprintf("infiniband/mlx5_%d", i))
-		}
-		for i := range 8 {
-			want = append(want, fmt.Sprintf("infiniband_verbs/uverbs%d", i))
-		}
-		Expect(names).To(Equal(want), "only the host's RDMA devices")
+		Expect(names).To(Equal(hostNICRDMANames(host)), "only the host's RDMA devices")
 	})
 
 	It("shows each host function its slot's NUMA node in the merged /sys only", Label("host-nics-numa"), func(ctx SpecContext) {
@@ -196,7 +223,7 @@ var _ = Describe("Host NICs in NIC slots", Label("host-nics"), Ordered, Continue
 			Expect(h.Kube.Delete(ctx, dranetDeviceClassManifest)).To(Succeed())
 		})
 
-		addrs := make([]string, 0, 2*len(host))
+		addrs := make([]string, 0, hostFunctionCount(host))
 		for _, nic := range host {
 			addrs = append(addrs, hostNICFunctions(nic)...)
 		}
@@ -264,13 +291,41 @@ var _ = Describe("Host NICs in NIC slots", Label("host-nics"), Ordered, Continue
 	})
 
 	// Last: it puts another set of fake NICs on the node.
-	It("pairs each GPU with one NIC when the host NICs share a V3", Label("host-nics-shared-v3"), func(ctx SpecContext) {
+	It("binds host NICs that share a V3 and pairs each GPU with one NIC", Label("host-nics-shared-v3"), func(ctx SpecContext) {
 		removeFakeHostNICs(ctx, node.Container)
-		shared, _ := installFakeHostNICs(ctx, node.Container, sharedV3HostNICs())
+		shared, _ := installFakeHostNICs(ctx, node.Container, sharedV3HostNICs(tc.Host))
 		Expect(hostNICBindings(shared)).To(Equal(bindings), "the shared-V3 NICs take the first set's addresses")
 		bindHostNICs(ctx, h, values, bindings)
 
-		want := mokkaV3Want(shared, bindings)
+		if !tc.DataDirect {
+			// Nothing pairs by V3: the shared one binds as it is, with no
+			// problem, and every host function shows the host's vpd.
+			c := hostNICsComponent(ctx, h, node.Name)
+			AddReportEntry("host-nics", c.Reason)
+			for _, want := range hostNICComponentWants(shared, bindings, slotNUMANodes(declared)) {
+				Expect(c.Reason).To(ContainSubstring(want))
+			}
+			Expect(c.Reason).NotTo(ContainSubstring("V3"), "no Mokka V3 and no V3 problem")
+			res, err := runner.RunQuiet(ctx, "docker", "exec", node.Container, "sh", "-c",
+				"grep -lx vpd "+nriOverlayHostPath+"/"+syslayer.FunctionOverridesRelPath+"/*/"+syslayer.OverrideRecordName+" 2>/dev/null | wc -l")
+			Expect(err).NotTo(HaveOccurred(), res.Combined())
+			Expect(strings.TrimSpace(res.Stdout)).To(Equal("0"), "staged vpd overrides")
+			check = startHostNICsCheckPod(ctx, h, node.Name)
+			res, err = h.Kube.ExecSh(ctx, check, pciDumpScript("/sys"))
+			Expect(err).NotTo(HaveOccurred(), res.Combined())
+			dump, err := parsePCIDump(res.Stdout)
+			Expect(err).NotTo(HaveOccurred())
+			for _, nic := range shared {
+				for _, fn := range hostNICFunctions(nic) {
+					i := slices.IndexFunc(dump.Functions, func(f sysPCIFunction) bool { return f.Address == fn })
+					Expect(i).To(BeNumerically(">=", 0), "%s in the merged /sys", fn)
+					Expect(dump.Functions[i].V3).To(Equal(shared[0].V3), "%s's vpd in the merged /sys", fn)
+				}
+			}
+			return
+		}
+
+		want := mokkaV3Want(shared, bindings, tc.DataDirect)
 		Eventually(func() string { return hostNICsComponent(ctx, h, node.Name).Reason }).
 			WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
 			Should(ContainSubstring(want))
@@ -288,7 +343,7 @@ var _ = Describe("Host NICs in NIC slots", Label("host-nics"), Ordered, Continue
 				"grep -lx vpd "+nriOverlayHostPath+"/"+syslayer.FunctionOverridesRelPath+"/*/"+syslayer.OverrideRecordName+" | wc -l")
 			return strings.TrimSpace(res.Stdout), err
 		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).
-			Should(Equal(strconv.Itoa(2*len(shared))), "a staged vpd for every host function")
+			Should(Equal(strconv.Itoa(hostFunctionCount(shared))), "a staged vpd for every host function")
 		Expect(h.Kube.Delete(ctx, hostNICsCheckPodManifest(node.Name))).To(Succeed())
 		check = startHostNICsCheckPod(ctx, h, node.Name)
 

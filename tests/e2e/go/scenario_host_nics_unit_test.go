@@ -8,16 +8,20 @@ package e2e
 import (
 	"bytes"
 	"encoding/base64"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/hostnic/fakehost"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/source"
+	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
 )
 
@@ -79,14 +83,99 @@ func TestHostNICValuesBindGB300Slots(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("no helm")
 	}
-	host := fakeHostNICs()
+	tc, ok := hostNICsCaseFor("gb300")
+	require.True(t, ok)
+	require.True(t, tc.DataDirect)
+	host := tc.Host
 	bindings := hostNICBindings(host)
-	data, err := hostNICValuesFor([]byte("gpu:\n  profile: gb300\nnics:\n  rdma: {umad: true}\n"), bindings)
-	require.NoError(t, err)
 	orig, err := hostNICValuesFor([]byte("gpu:\n  profile: gb300\n"), nil)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"gpu":{"profile":"gb300"}}`, string(orig), "nil bindings give the values back")
 
+	nics := renderedHostNICs(t, "gb300", bindings)
+	pairs, err := wantNICPairs(nics, host, bindings)
+	require.NoError(t, err)
+	require.Len(t, pairs, 8)
+	gpus := map[string]bool{}
+	for _, p := range pairs {
+		require.NotEmpty(t, p.DataDirect, p.String())
+		require.NotEmpty(t, p.GPU, p.String())
+		gpus[p.GPU] = true
+	}
+	require.Len(t, gpus, 4, "each slot serves its own GPU")
+	numa := slotNUMANodes(nics)
+	for slot, want := range map[string]int32{"nic0": 0, "nic1": 0, "nic2": 1, "nic3": 1} {
+		require.Equal(t, want, numa[slot], slot)
+	}
+	require.Empty(t, mokkaV3Want(host, bindings, true), "unique V3s keep the host's")
+
+	// Host NICs that share a V3 pair by their slots' declared V3s, still
+	// one GPU each.
+	shared := sharedV3HostNICs(host)
+	pairs, err = wantNICPairs(nics, shared, bindings)
+	require.NoError(t, err)
+	v3s := map[string]bool{}
+	for _, p := range pairs {
+		require.NotEqual(t, shared[0].V3, p.V3, p.String())
+		v3s[p.V3] = true
+	}
+	require.Len(t, v3s, 4)
+	require.Len(t, gpuNICs(pairs), 4)
+	require.Equal(t, "Mokka V3 on nic0, nic1, nic2, nic3 (host V3 shared)", mokkaV3Want(shared, bindings, true))
+	require.Equal(t, "nic2", slotOfFunction(bindings, "0000:07:00.1"))
+	require.Equal(t, "nic0=0000:05:00 (mlx5_0,mlx5_1) numa_node 0", hostNICComponentWants(host, bindings, slotNUMANodes(nics))[0])
+	require.Len(t, hostNICRDMANames(host), 16)
+	gone := goneSimulatedFunctions(nics, host, bindings)
+	require.NotEmpty(t, gone)
+	for _, f := range nics.Functions {
+		require.Equal(t, f.Type != "dataDirect", slices.Contains(gone, f.Address), "%s %s %s", f.Slot, f.Type, f.Address)
+	}
+}
+
+// On vrnvl72 eight single-function ConnectX-9 NICs fill nic0..nic7: the
+// first four show NUMA node 0, the rest 1. No slot has a Data Direct
+// function, so every declared function is gone once they bind, the frontend
+// slot's included, and a shared V3 needs no Mokka V3.
+func TestHostNICValuesBindVRSlots(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("no helm")
+	}
+	tc, ok := hostNICsCaseFor("vrnvl72")
+	require.True(t, ok)
+	require.False(t, tc.DataDirect)
+	host := tc.Host
+	require.Len(t, host, 8)
+	bindings := hostNICBindings(host)
+	nics := renderedHostNICs(t, "vrnvl72", bindings)
+
+	numa := slotNUMANodes(nics)
+	for i, b := range bindings {
+		require.Equal(t, fmt.Sprintf("nic%d", i), b.Slot)
+		require.Equal(t, int32(i/4), numa[b.Slot], b.Slot)
+	}
+	wants := hostNICComponentWants(host, bindings, numa)
+	require.Equal(t, "nic0=0000:05:00 (mlx5_0) numa_node 0", wants[0])
+	require.Equal(t, "nic7=0000:0c:00 (mlx5_7) numa_node 1", wants[7])
+	require.Equal(t, []string{
+		"infiniband/mlx5_0", "infiniband/mlx5_1", "infiniband/mlx5_2", "infiniband/mlx5_3",
+		"infiniband/mlx5_4", "infiniband/mlx5_5", "infiniband/mlx5_6", "infiniband/mlx5_7",
+		"infiniband_verbs/uverbs0", "infiniband_verbs/uverbs1", "infiniband_verbs/uverbs2", "infiniband_verbs/uverbs3",
+		"infiniband_verbs/uverbs4", "infiniband_verbs/uverbs5", "infiniband_verbs/uverbs6", "infiniband_verbs/uverbs7",
+	}, hostNICRDMANames(host))
+	gone := goneSimulatedFunctions(nics, host, bindings)
+	require.Len(t, gone, len(nics.Functions), "nothing simulated stays")
+	require.Contains(t, gone, "0005:41:00.0", "the frontend slot's")
+	require.Empty(t, mokkaV3Want(sharedV3HostNICs(host), bindings, false))
+}
+
+// renderedHostNICs renders the chart for profile with bindings over values
+// that set another NIC value, and resolves the NIC declaration the node agent
+// reads.
+func renderedHostNICs(t *testing.T, profile string, bindings []hostNICBinding) nicstate.NICs {
+	t.Helper()
+	data, err := hostNICValuesFor([]byte("gpu:\n  profile: "+profile+"\nnics:\n  rdma: {umad: true}\n"), bindings)
+	require.NoError(t, err)
 	values := filepath.Join(t.TempDir(), "values.json")
 	require.NoError(t, os.WriteFile(values, data, 0o600))
 	var stderr bytes.Buffer
@@ -102,53 +191,22 @@ func TestHostNICValuesBindGB300Slots(t *testing.T) {
 	doc := cm.Data["config.yaml"]
 	require.Contains(t, doc, "nic_host_bindings")
 	require.Contains(t, doc, "rdma", "the release's other NIC values stay")
-
 	nics, err := source.ResolveNICs([]byte(doc), "node-a")
 	require.NoError(t, err)
-	pairs, err := wantNICPairs(nics, host, bindings)
-	require.NoError(t, err)
-	require.Len(t, pairs, 8)
-	gpus := map[string]bool{}
-	for _, p := range pairs {
-		require.NotEmpty(t, p.DataDirect, p.String())
-		require.NotEmpty(t, p.GPU, p.String())
-		gpus[p.GPU] = true
-	}
-	require.Len(t, gpus, 4, "each slot serves its own GPU")
-	numa := slotNUMANodes(nics)
-	for slot, want := range map[string]int32{"nic0": 0, "nic1": 0, "nic2": 1, "nic3": 1} {
-		require.Equal(t, want, numa[slot], slot)
-	}
-	require.Empty(t, mokkaV3Want(host, bindings), "unique V3s keep the host's")
-
-	// Host NICs that share a V3 pair by their slots' declared V3s, still
-	// one GPU each.
-	shared := sharedV3HostNICs()
-	pairs, err = wantNICPairs(nics, shared, bindings)
-	require.NoError(t, err)
-	v3s := map[string]bool{}
-	for _, p := range pairs {
-		require.NotEqual(t, shared[0].V3, p.V3, p.String())
-		v3s[p.V3] = true
-	}
-	require.Len(t, v3s, 4)
-	require.Len(t, gpuNICs(pairs), 4)
-	require.Equal(t, "Mokka V3 on nic0, nic1, nic2, nic3 (host V3 shared)", mokkaV3Want(shared, bindings))
-	require.Equal(t, "nic2", slotOfFunction(bindings, "0000:07:00.1"))
-	require.Equal(t, "nic0=0000:05:00 (mlx5_0,mlx5_1) numa_node 0", hostNICComponentWants(host, bindings, slotNUMANodes(nics))[0])
+	return nics
 }
 
 // The fake NICs take root ports and buses the node doesn't use, and the
 // missing device is free too.
 func TestFreeHostNICs(t *testing.T) {
 	t.Parallel()
-	nics, missing, err := freeHostNICs(fakeHostNICs(), nil)
+	nics, missing, err := freeHostNICs(fakehost.FourNICs(), nil)
 	require.NoError(t, err)
-	require.Equal(t, fakeHostNICs(), nics, "a node with nothing in the way gets the default addresses")
+	require.Equal(t, fakehost.FourNICs(), nics, "a node with nothing in the way gets the default addresses")
 	require.Equal(t, "0000:09:00", missing)
 
 	used := []string{"0000:00:00.0", "0000:00:1c.0", "0000:00:1c.2", "0000:06:00.0", "0000:07:00.1"}
-	nics, missing, err = freeHostNICs(fakeHostNICs(), used)
+	nics, missing, err = freeHostNICs(fakehost.FourNICs(), used)
 	require.NoError(t, err)
 	got := make([]string, 0, len(nics))
 	for _, n := range nics {

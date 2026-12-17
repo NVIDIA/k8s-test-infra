@@ -772,7 +772,7 @@ image-load:
 #   make e2e-nfd                   # NFD label-provenance scenario
 #   make e2e-network-operator      # Network Operator's NFD labels NIC nodes; the operator places its SR-IOV device plugin on them only (gb300 or vrnvl72)
 #   make e2e-gpu-nic               # one DRA claim takes a GPU and a NIC on its NUMA node through dranet (gb300 or vrnvl72)
-#   make e2e-host-nics             # a node's own ConnectX NICs (faked in its /sys) fill gb300's NIC slots
+#   make e2e-host-nics             # a node's own ConnectX NICs (faked in its /sys) fill the NIC slots (gb300 or vrnvl72)
 #   make e2e-mig                   # MIG scenario, device plugin in migStrategy=single
 #   make e2e-vgpu                  # vGPU host and guest scenario
 #   make e2e-cc                    # Confidential Computing scenario (h100)
@@ -854,11 +854,13 @@ e2e-network-operator: ## e2e — the Network Operator labels NIC nodes from the 
 e2e-gpu-nic: ## e2e — one DRA claim takes a GPU and a NIC on the GPU's NUMA node through dranet (E2E_PROFILES, default gb300)
 	$(MAKE) e2e E2E_PROFILES=$(or $(E2E_PROFILES),gb300) E2E_GINKGO_FLAGS='--label-filter=gpu-nic'
 
-# gb300 only: the scenario binds four NICs to its slots. It changes the
-# worker's /sys (bind mounts inside the Kind node) and undoes it at the end;
-# run it on a throwaway cluster. Needs `tilt ci -- --dra`.
-e2e-host-nics: ## e2e — a node's own NICs, faked in a Kind node's /sys, fill gb300's NIC slots (nics.hostNICs)
-	$(MAKE) e2e E2E_PROFILES=gb300 E2E_GINKGO_FLAGS='--label-filter=host-nics'
+# Set E2E_PROFILES to the profile the cluster runs: gb300 (the default), whose
+# four slots take two-function NICs, or vrnvl72, whose eight take
+# single-function ConnectX-9 NICs. The scenario changes the worker's /sys
+# (bind mounts inside the Kind node) and undoes it at the end; run it on a
+# throwaway cluster. Needs `tilt ci -- --dra`.
+e2e-host-nics: ## e2e — a node's own NICs, faked in a Kind node's /sys, fill the NIC slots (nics.hostNICs; E2E_PROFILES, default gb300)
+	$(MAKE) e2e E2E_PROFILES=$(or $(E2E_PROFILES),gb300) E2E_GINKGO_FLAGS='--label-filter=host-nics'
 
 # NUMA uses one explicit two-zone fixture; CPU counts come from the worker.
 e2e-numa: ## e2e — real NFD publishes NUMA resources and tracks allocation
