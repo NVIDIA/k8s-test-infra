@@ -9,7 +9,8 @@
 // NIC's VPD V3 so a consumer pairs the host NIC with the GPU below the same
 // PCIe switch. A host NIC whose V3 is missing or shared with another bound
 // NIC pairs by its slot's V3 instead, which Mokka's /sys view shows in its
-// vpd.
+// vpd. A slot with no such function, such as a ConnectX-9 slot with one
+// network function, pairs by no V3, and its host NIC needs none.
 //
 // The enricher runs first, before pcidomain: it drops the bound slots'
 // network devices from the State, so their domains no longer count as
@@ -110,14 +111,14 @@ func (e *Enricher) Enrich(ctx context.Context, state *agent.State) error {
 // assign checks each binding against the host and the node's slots: the
 // slot exists, no other slot takes the device, and the device exists and is
 // a Mellanox network controller. A device whose VPD V3 is missing or not
-// unique binds with its slot's V3 (assignV3s). Problems name the slot and
-// say why.
+// unique binds with its slot's V3 (assignV3s) where the slot pairs by V3.
+// Problems name the slot and say why.
 func (e *Enricher) assign(state *agent.State) ([]agent.HostNIC, []string) {
 	slots := map[string]bool{}
 	for _, in := range state.NICs.Instances {
 		slots[in.Slot] = true
 	}
-	numa, slotV3 := SlotNUMANodes(&state.NICs), SlotV3s(&state.NICs)
+	numa, slotV3, v3Slots := SlotNUMANodes(&state.NICs), SlotV3s(&state.NICs), V3Slots(&state.NICs)
 	var bound []agent.HostNIC
 	var devices []Device
 	var problems []string
@@ -147,7 +148,7 @@ func (e *Enricher) assign(state *agent.State) ([]agent.HostNIC, []string) {
 		bound = append(bound, hn)
 		devices = append(devices, d)
 	}
-	return bound, append(problems, assignV3s(bound, devices, slotV3)...)
+	return bound, append(problems, assignV3s(bound, devices, slotV3, v3Slots)...)
 }
 
 // readNIC reads the device b binds, or says why it can't fill b's slot.

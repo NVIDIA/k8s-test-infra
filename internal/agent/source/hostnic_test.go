@@ -42,21 +42,28 @@ func (r *hostNICEvents) Normal(reason, msg string) {
 	r.normals = append(r.normals, reason+": "+msg)
 }
 
-// hostNICNode runs a gb300 node whose host has nics, with bindings (a YAML
-// flow sequence, or empty for none) in its config document, through the
-// enricher chain the agent runs, and stages pcibus with the result.
+// hostNICNode runs a node of profile, gb300 unless set, whose host has
+// nics, with bindings (a YAML flow sequence, or empty for none) in its config
+// document, through the enricher chain the agent runs, and stages pcibus with
+// the result.
 type hostNICNode struct {
-	t      *testing.T
-	host   *host.Host
-	board  *health.Board
-	events *hostNICEvents
-	chain  []agent.Enricher
+	t       *testing.T
+	profile string
+	host    *host.Host
+	board   *health.Board
+	events  *hostNICEvents
+	chain   []agent.Enricher
 }
 
 func newHostNICNode(t *testing.T, nics []fakehost.NIC) *hostNICNode {
 	t.Helper()
+	return newProfileHostNICNode(t, "gb300", nics)
+}
+
+func newProfileHostNICNode(t *testing.T, profile string, nics []fakehost.NIC) *hostNICNode {
+	t.Helper()
 	t.Setenv("NODE_NAME", "node-a")
-	n := &hostNICNode{t: t, host: host.New(t.TempDir()), board: health.NewBoard(), events: &hostNICEvents{}}
+	n := &hostNICNode{t: t, profile: profile, host: host.New(t.TempDir()), board: health.NewBoard(), events: &hostNICEvents{}}
 	require.NoError(t, fakehost.Write(n.host.SysPath(), nics))
 	n.chain = []agent.Enricher{
 		hostnic.NewEnricher(n.host, hostnic.Options{NetworkSurfaces: true, Board: n.board, Events: n.events}),
@@ -68,11 +75,11 @@ func newHostNICNode(t *testing.T, nics []fakehost.NIC) *hostNICNode {
 
 func (n *hostNICNode) run(bindings string) *agent.State {
 	n.t.Helper()
-	doc := assembledDocument(n.t, "gb300", "[]")
+	doc := assembledDocument(n.t, n.profile, "[]")
 	if bindings != "" {
 		doc = append(doc, []byte("\nnic_host_bindings: "+bindings+"\n")...)
 	}
-	state, err := compileState(doc, filepath.Join(chartDir, "profiles", "gb300.yaml"))
+	state, err := compileState(doc, filepath.Join(chartDir, "profiles", n.profile+".yaml"))
 	require.NoError(n.t, err)
 	require.Empty(n.t, state.NICError)
 	// As the file source carries it: the engine config declares gb300's

@@ -113,6 +113,23 @@ func SlotV3s(n *nicstate.NICs) map[string]string {
 	return out
 }
 
+// V3Slots are the slots that pair a NIC with a GPU by VPD V3: those with a
+// function a host NIC doesn't take the place of (filledDevices), such as a
+// Data Direct function in a GPU's domain, which keeps the slot's V3 after
+// Bind. A slot whose devices a host NIC fills entirely, such as one
+// ConnectX-9 network function with no Data Direct device, pairs by nothing
+// that needs a V3.
+func V3Slots(n *nicstate.NICs) map[string]bool {
+	filled := filledDevices(n)
+	out := map[string]bool{}
+	for _, f := range n.Functions {
+		if !filled[deviceOf(f.Address)] {
+			out[f.Slot] = true
+		}
+	}
+	return out
+}
+
 // pruneTree drops the switch ports and root ports nothing kept sits below.
 func pruneTree(n *nicstate.NICs) {
 	parent := make(map[string]string, len(n.Bridges))
