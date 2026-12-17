@@ -44,9 +44,6 @@ const (
 	// renderedSysDir is the node agent's rendered PCI tree on the node, the
 	// /sys a GPU container reads.
 	renderedSysDir = nriOverlayHostPath + "/sys"
-
-	// missingHostNIC is a device the fake host doesn't have.
-	missingHostNIC = "0000:0f:00"
 )
 
 // A node with ConnectX NICs of its own binds them to gb300's NIC slots with
@@ -63,11 +60,14 @@ const (
 // puts the release's values back.
 var _ = Describe("Host NICs in NIC slots", Label("host-nics"), Ordered, ContinueOnFailure, func() {
 	var (
-		h        *harness.Harness
-		node     cluster.Node
-		values   []byte
-		host     = fakeHostNICs()
-		bindings = hostNICBindings(host)
+		h      *harness.Harness
+		node   cluster.Node
+		values []byte
+		// host are the fake NICs, at addresses BeforeAll picks free on the
+		// node, and missing a device neither the node nor they have.
+		host     []fakehost.NIC
+		missing  string
+		bindings []hostNICBinding
 		// declared is the profile's NIC state, before any binding.
 		declared nicstate.NICs
 		check    kube.PodRef
@@ -101,7 +101,8 @@ var _ = Describe("Host NICs in NIC slots", Label("host-nics"), Ordered, Continue
 			rolloutRestart(ctx, h, nvmlMockNamespace, "nvml-mock")
 		})
 		DeferCleanup(func(ctx SpecContext) { removeFakeHostNICs(ctx, node.Container) })
-		installFakeHostNICs(ctx, node.Container, host)
+		host, missing = installFakeHostNICs(ctx, node.Container, fakeHostNICs())
+		bindings = hostNICBindings(host)
 
 		bindHostNICs(ctx, h, values, bindings)
 
@@ -239,10 +240,10 @@ var _ = Describe("Host NICs in NIC slots", Label("host-nics"), Ordered, Continue
 
 	It("reports a binding to a device the host lacks and keeps the others", Label("host-nics-invalid"), func(ctx SpecContext) {
 		bad := slices.Clone(bindings)
-		bad[3].Address = missingHostNIC
+		bad[3].Address = missing
 		bindHostNICs(ctx, h, values, bad)
 
-		want := fmt.Sprintf("%s: the host has no PCI device %s; the slot stays empty", bad[3].Slot, missingHostNIC)
+		want := fmt.Sprintf("%s: the host has no PCI device %s; the slot stays empty", bad[3].Slot, missing)
 		c := hostNICsComponent(ctx, h, node.Name)
 		Expect(c.OK).To(BeTrue(), "a bad binding never fails /readyz")
 		Expect(c.Reason).To(ContainSubstring(want))
@@ -276,8 +277,10 @@ func slotOfFunction(bindings []hostNICBinding, fn string) string {
 	return ""
 }
 
-// installFakeHostNICs lays the fake NICs over the node's /sys.
-func installFakeHostNICs(ctx context.Context, container string, nics []fakehost.NIC) {
+// installFakeHostNICs lays nics over the node's /sys, moved to addresses the
+// node doesn't use (freeHostNICs), and returns them as laid, with a device
+// address neither the node nor they have.
+func installFakeHostNICs(ctx context.Context, container string, nics []fakehost.NIC) ([]fakehost.NIC, string) {
 	GinkgoHelper()
 	script := filepath.Join(GinkgoT().TempDir(), "fake-host-nics.sh")
 	Expect(os.WriteFile(script, assets.FakeHostNICsScript, 0o755)).To(Succeed())
@@ -287,6 +290,10 @@ func installFakeHostNICs(ctx context.Context, container string, nics []fakehost.
 	res, err = runner.RunQuiet(ctx, "docker", "exec", container, "bash", fakeHostNICsScript, "parent")
 	Expect(err).NotTo(HaveOccurred(), res.Combined())
 	parent := strings.TrimSpace(res.Stdout)
+	res, err = runner.RunQuiet(ctx, "docker", "exec", container, "ls", "/sys/bus/pci/devices")
+	Expect(err).NotTo(HaveOccurred(), res.Combined())
+	nics, missing, err := freeHostNICs(nics, strings.Fields(res.Stdout))
+	Expect(err).NotTo(HaveOccurred())
 	tree := GinkgoT().TempDir()
 	Expect(fakehost.WriteAt(filepath.Join(tree, "src"), parent, nics)).To(Succeed())
 	res, err = runner.Run(ctx, "docker", "exec", container, "mkdir", "-p", fakeHostNICsDir)
@@ -295,7 +302,8 @@ func installFakeHostNICs(ctx context.Context, container string, nics []fakehost.
 	Expect(err).NotTo(HaveOccurred(), res.Combined())
 	res, err = runner.Run(ctx, "docker", "exec", container, "bash", fakeHostNICsScript, "install", fakeHostNICsDir)
 	Expect(err).NotTo(HaveOccurred(), res.Combined())
-	AddReportEntry("fake host NICs", fmt.Sprintf("%d, root complex below /sys/devices/%s", len(nics), parent))
+	AddReportEntry("fake host NICs", fmt.Sprintf("%d at %s.., root complex below /sys/devices/%s", len(nics), nics[0].Address, parent))
+	return nics, missing
 }
 
 // removeFakeHostNICs takes the fake NICs off the node.

@@ -26,10 +26,62 @@ import (
 type hostNICBinding = agent.HostNICBinding
 
 // fakeHostNICs are the host NICs the scenario lays over the node's /sys:
-// four ConnectX NICs at 0000:05:00 to 0000:08:00 with two functions each,
+// four ConnectX NICs, by default at 0000:05:00 to 0000:08:00 (freeHostNICs
+// moves them off addresses the node uses), with two functions each,
 // mlx5_0 to mlx5_7, synthetic V3s and numa_node -1, as a VM with one NUMA
 // node shows them.
 func fakeHostNICs() []fakehost.NIC { return fakehost.FourNICs() }
+
+// freeHostNICs moves nics off the PCI addresses the node uses (used, its
+// /sys/bus/pci/devices entries), so a fake name never hides one of the
+// node's own root ports or devices: each NIC takes the first free root port
+// 0000:00:1c.0 to 0000:00:1f.7 and the first bus from 05 on which the node
+// has no function. missing is a further free device, one the fake host
+// doesn't have either.
+func freeHostNICs(nics []fakehost.NIC, used []string) (out []fakehost.NIC, missing string, err error) {
+	taken := map[string]bool{}
+	for _, addr := range used {
+		taken[addr] = true
+		if len(addr) >= len("0000:00") {
+			taken[addr[:len("0000:00")]] = true // its bus
+		}
+	}
+	var ports []string
+	for dev := 0x1c; dev <= 0x1f; dev++ {
+		for fn := range 8 {
+			if p := fmt.Sprintf("0000:00:%02x.%d", dev, fn); !taken[p] {
+				ports = append(ports, p)
+			}
+		}
+	}
+	bus := 0x05
+	nextBus := func() (string, error) {
+		for ; bus <= 0xff; bus++ {
+			if b := fmt.Sprintf("0000:%02x", bus); !taken[b] {
+				bus++
+				return b, nil
+			}
+		}
+		return "", fmt.Errorf("no free bus in domain 0000 for %d fake NICs", len(nics))
+	}
+	if len(ports) < len(nics) {
+		return nil, "", fmt.Errorf("%d free root ports for %d fake NICs", len(ports), len(nics))
+	}
+	out = make([]fakehost.NIC, 0, len(nics))
+	for i, nic := range nics {
+		b, err := nextBus()
+		if err != nil {
+			return nil, "", err
+		}
+		nic.Address, nic.RootPort = b+":00", ports[i]
+		out = append(out, nic)
+	}
+	b, err := nextBus()
+	if err != nil {
+		return nil, "", err
+	}
+	return out, b + ":00", nil
+}
 
 // hostNICBindings binds the fake host NICs to gb300's slots in order.
 func hostNICBindings(nics []fakehost.NIC) []hostNICBinding {
