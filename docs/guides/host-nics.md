@@ -5,7 +5,9 @@ place of the profile's simulated ones. You name, per NIC slot, the host NIC
 that backs it. Mokka then leaves each bound NIC exactly as the host shows it,
 with its driver, netdevs and RDMA devices, and simulates only what the host
 lacks around it: the GPUs, their PCIe tree and, on `gb300`, the Data Direct
-functions that tie each NIC to its GPU. Software that pairs NICs with GPUs,
+functions that tie each NIC to its GPU. On `vrnvl72`, whose ConnectX-9 slots
+have no Data Direct device, a bound slot keeps nothing simulated: the host NIC
+and its slot's NUMA node are all there is. Software that pairs NICs with GPUs,
 such as Topograph, or allocates them together, such as dranet with the NVIDIA
 DRA driver, then sees the host's NICs next to Mokka's GPUs.
 
@@ -15,11 +17,12 @@ Mellanox VF, and a VM with emulated ConnectX NICs. Nodes that don't set
 
 What you need:
 
-- A profile with NIC slots, such as `gb300`, and the `NodeNetworkSurfaces`
-  [feature gate](../feature-gates.md) on (the default).
+- A profile with NIC slots, such as `gb300` or `vrnvl72`, and the
+  `NodeNetworkSurfaces` [feature gate](../feature-gates.md) on (the default).
 - One host NIC per slot you bind: a Mellanox network controller (vendor
-  `15b3`, class `02xx`). For GPU pairing on `gb300` it needs a readable `vpd`
-  file, as ConnectX cards and their emulations have.
+  `15b3`, class `02xx`), with any number of functions. For GPU pairing on
+  `gb300` it needs a readable `vpd` file, as ConnectX cards and their
+  emulations have. `vrnvl72` pairs no NIC by `V3` and needs none.
 - The NRI plugin, for consumers that read the merged `/sys`
   ([NRI injection](nri-injection.md)).
 
@@ -59,8 +62,23 @@ helm upgrade --install nvml-mock oci://ghcr.io/nvidia/k8s-test-infra/chart/nvml-
   --namespace mokka --create-namespace -f values.yaml
 ```
 
+On `vrnvl72` the slots are `nic0` to `nic7`, one ConnectX-9 network function
+each, on NUMA node 0 for `nic0`..`nic3` and 1 for `nic4`..`nic7`:
+
+```yaml
+gpu:
+  profile: vrnvl72
+nics:
+  hostNICs:
+    - {slot: nic0, address: "0000:05:00"}
+    - {slot: nic1, address: "0000:06:00"}
+    # ...
+    - {slot: nic7, address: "0000:0c:00"}
+```
+
 The slot names come from the profile (`nics.slots`). The chart refuses a slot
-the profile doesn't have. Slots you don't list render no NIC on a node that
+the profile doesn't have. Both profiles also have a `frontend0` slot (a
+BlueField NIC); leave it out unless the host has one to bind there. Slots you don't list render no NIC on a node that
 binds any, so a host with two NICs and a four-slot profile shows two NICs.
 
 ## What a bound node shows
@@ -71,14 +89,14 @@ For each bound slot:
 |---|---|
 | The host NIC | Its PCI functions, driver, netdevs, RDMA devices (`mlx5_*`), verbs devices (`uverbs*`) and LLDP, as the host has them. Mokka renders no NIC of its own beside them |
 | PCI domains | A domain only the bound NICs used isn't moved, so on `gb300` the host keeps `0000` |
-| Data Direct functions (`gb300`) | Rendered in the GPUs' domains with the host NIC's VPD `V3`, so a consumer that pairs by `V3` pairs the host NIC with the slot's GPU, crosswise as on the real tray |
-| VPD `V3` | The host's, when each bound NIC has its own. A NIC with no `V3`, or one it shares with another bound NIC, pairs by its slot's `V3` instead (see below) |
+| Data Direct functions (`gb300`) | Rendered in the GPUs' domains with the host NIC's VPD `V3`, so a consumer that pairs by `V3` pairs the host NIC with the slot's GPU, crosswise as on the real tray. `vrnvl72` declares none, so nothing of a bound slot is simulated |
+| VPD `V3` | The host's, when each bound NIC has its own. On `gb300`, a NIC with no `V3`, or one it shares with another bound NIC, pairs by its slot's `V3` instead (see below). On `vrnvl72` the host's stays as it is, shared or missing |
 | NUMA node | Each host function's `numa_node` in the merged `/sys` and the PCI discovery view is the slot's declared NUMA node. The host's own file is unchanged |
 | PCI root (`pcieRoot`) | The host's |
 
-Pairing by `V3` needs a different value on each NIC. Some hosts give every
-NIC the same one, for example emulated ConnectX NICs whose VPD is one fixed
-image; every GPU would then match every NIC. For such a NIC Mokka uses the
+Pairing by `V3`, on `gb300`, needs a different value on each NIC. Some hosts
+give every NIC the same one, for example emulated ConnectX NICs whose VPD is
+one fixed image; every GPU would then match every NIC. For such a NIC Mokka uses the
 `V3` a simulated NIC in its slot would have: the slot's Data Direct functions
 keep it, and each function's `vpd` in the merged `/sys` and the PCI discovery
 view shows it. That file is the host's own VPD with only the `V3` value
@@ -103,6 +121,12 @@ each binding it couldn't honor:
 ```console
 $ kubectl get --raw "/api/v1/namespaces/mokka/pods/<nvml-mock pod>:<health port>/proxy/readyz" | jq -r '.components["host-nics"].reason'
 bound nic0=0000:05:00 (mlx5_0,mlx5_1) numa_node 0; nic1=0000:06:00 (mlx5_2,mlx5_3) numa_node 0; nic2=0000:07:00 (mlx5_4,mlx5_5) numa_node 1; nic3=0000:08:00 (mlx5_6,mlx5_7) numa_node 1
+```
+
+On `vrnvl72` with eight single-function NICs:
+
+```text
+bound nic0=0000:05:00 (mlx5_0) numa_node 0; ...; nic3=0000:08:00 (mlx5_3) numa_node 0; nic4=0000:09:00 (mlx5_4) numa_node 1; ...; nic7=0000:0c:00 (mlx5_7) numa_node 1
 ```
 
 Slots that pair by Mokka's `V3` are named after the bindings, for example
