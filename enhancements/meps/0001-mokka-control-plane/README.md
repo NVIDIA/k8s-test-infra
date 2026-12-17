@@ -1065,27 +1065,15 @@ the next generation. A recreated rack has a new rack UID and may restart its
 rack generation, because assignment ordering across racks is provided by the
 Node-scoped fence.
 
-A rack that keeps its UID but loses its published state, for example after a
-rollback to a release that rewrites the rack status without it, is handled
-like a recreated rack. The leader sees the loss on a bound Node whose
-assignment annotation matches its binding, with the same assignment
-generation, rack UID, and coordinates, when the annotation's minimum is above
-the rack's persisted published generation. A rack with no published state
-counts as generation 0. Normal publication never produces this, because only
-the second phase below writes a minimum, after the rack's published state is
-settled, and publication never lowers the generation. The leader checks
-before it writes a rack's published state, because a plain restart at 1
-would hide the loss on every Node whose minimum is 1. When it sees the loss,
-it gives every bound Node the next assignment generation with the two-phase
-publication below, whose first phase publishes the rack again starting at
-generation 1. The new bindings no longer match the old annotations, so the
-restarted rack does not look lost. Agents order the restarted state by the
-higher assignment generation, so they never take it for the lost state.
-Replicas return retry/not-ready for a Node until its new annotation is
-written.
+A rack that keeps its UID but loses its published state, for example through a
+hand edit of its status, is not repaired. Its published generation then starts
+again at 1 and can fall below the minimums in its Nodes' assignment annotations
+and the rack generations their agents last applied. Such a Node gets no new
+state until the rack's published generation passes them.
 
 Assignment changes use two-phase publication because a rack binding and its
-Node projection cannot be changed in one Kubernetes transaction:
+Node projection cannot be changed in one Kubernetes transaction. A binding is
+published rack first:
 
 1. The leader reads the exact Node UID and its persisted assignment annotation,
    chooses the next assignment generation, and first changes the authoritative
@@ -1093,14 +1081,22 @@ Node projection cannot be changed in one Kubernetes transaction:
    the new one. An assigned `nodeRef` records the chosen assignment generation. The leader
    also advances each affected rack's `status.published` with
    `resourceVersion`-guarded updates until the new binding and its dependency
-   manifest are complete. A release ends this phase with no rack binding.
+   manifest are complete.
 2. Only after the authoritative binding, rack spec, and dependency manifest are
    settled, the leader publishes that completed state by updating the same
    exact Node with a fresh `resourceVersion`. An assignment annotation contains
    the new assignment generation, exact rack UID and coordinates, and the settled rack
-   published generation as its `minRackPublishedGeneration`. A release publishes the new
-   assignment generation as the minimal unassigned tombstone. Assignment labels are added or
-   removed with this projection update.
+   published generation as its `minRackPublishedGeneration`. Assignment labels are
+   added with this projection update.
+
+A release runs in the opposite order, Node first. In one update of the exact
+Node with a fresh `resourceVersion`, the leader removes the assignment labels
+and replaces the annotation with the minimal unassigned tombstone at the next
+assignment generation. Only then does it clear the rack binding and advance the
+rack's `status.published`. Until the binding is cleared, a reader finds neither
+an annotation that matches the binding nor a servable tombstone, so it retries,
+and the slot is never bound again while the released Node still carries its
+labels.
 
 ![Two-phase publication](./img/two-phase-publication.svg)
 

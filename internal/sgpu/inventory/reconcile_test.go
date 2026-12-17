@@ -431,7 +431,9 @@ func TestReconcileGroupIndexesLargeBindingSetOnce(t *testing.T) {
 				map[string]string{"pool": "gpu"},
 			)
 			nodes[nodeIndex] = node
-			rack.Spec.Nodes[rackNodeIndex].NodeRef = &mokkav1alpha1.SGPUNodeReference{Name: node.Name, UID: node.UID}
+			rack.Spec.Nodes[rackNodeIndex].NodeRef = &mokkav1alpha1.SGPUNodeReference{
+				Name: node.Name, UID: node.UID, AssignmentGeneration: 1,
+			}
 		}
 		objects = append(objects, rack)
 	}
@@ -1154,9 +1156,8 @@ func TestCleanupAcknowledgementSurvivesConflictAndStaleCache(t *testing.T) {
 	require.Nil(t, stored.Spec.Nodes[0].NodeRef)
 
 	_, err = reconciler.Reconcile(ctx, inventory.Name)
-	require.Error(t, err)
-	require.True(t, apierrors.IsConflict(err))
-	require.True(t, gate.Ready(sgpurelease.Cleanup{}), "a stale-cache conflict must not discard the acknowledgement")
+	require.ErrorIs(t, err, ErrRackSpecChanged)
+	require.True(t, gate.Ready(sgpurelease.Cleanup{}), "a stale cache must not discard the acknowledgement")
 	h.sync(t)
 	reconciler = NewReconciler(
 		h.cache,

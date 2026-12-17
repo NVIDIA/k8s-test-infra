@@ -6,8 +6,8 @@ through the Kubernetes API. The architecture page covers placement, Node
 projection, leader election and the [Stage 1 exclusions](../control-plane.md#stage-1-exclusions);
 this page describes the command line and probes.
 
-It is off by default: the chart renders a Deployment only when
-`controlPlane.enabled` is `true`.
+It is [in development](../control-plane.md) and off by default: the chart
+renders a Deployment only when `controlPlane.enabled` is `true`.
 
 ## Kubernetes prerequisites
 

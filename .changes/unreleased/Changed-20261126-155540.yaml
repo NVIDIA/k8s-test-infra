@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  control-plane: profile and runtime policy changes no longer write Nodes, and a released Node keeps an unassigned tombstone in `mokka.nvidia.com/sgpu-assignment`; the drain check before an uninstall is in [Disable or uninstall safely](docs/control-plane.md#disable-or-uninstall-safely).
+time: 2026-11-26T14:55:40Z
+custom:
+  Issue: "1258"

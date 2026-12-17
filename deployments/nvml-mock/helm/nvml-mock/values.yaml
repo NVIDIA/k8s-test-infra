@@ -750,7 +750,7 @@ kwok:
 
 # Mokka Control Plane (MEP-0001). Defaults to disabled.
 controlPlane:
-  # -- Enable the Mokka control-plane service.
+  # -- Enable the Mokka control-plane service, which is in development and not ready for use.
   enabled: false
   # -- Number of control-plane replicas.
   replicas: 1
