@@ -1429,10 +1429,12 @@ All six calls need a configured driver of `620` or newer; below it they answer
 
 The NVLink domain is the node's clique: every node the
 [topology](#default-and-admin-created-partitions) lists in the same clique, or
-the node alone when no topology names it. ALIDs number the domain's GPUs in the
-order the clique lists its nodes, then by GPU index, so every node derives the
-same ALIDs without asking the others. The remap table has one entry per GPU of
-the domain, up to 4096.
+the node alone when no topology names it. Each node gets a block of 8 ALIDs, in
+the order the clique lists its nodes, and a GPU's ALID is its node's first ALID
+plus its GPU index. Every node derives the same ALIDs without asking the others,
+even when nodes carry different GPU counts; a node with fewer than 8 GPUs leaves
+the rest of its block unused. The remap table has one entry per ALID of the
+domain, 8 per node, up to 4096.
 
 The key setup refuses with `NVML_ERROR_INVALID_ARGUMENT` unless the local ALID
 and private info are this GPU's and the remote ALID is another GPU of the
