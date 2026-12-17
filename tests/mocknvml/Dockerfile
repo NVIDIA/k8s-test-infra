@@ -27,9 +27,10 @@ WORKDIR /build
 # The mock library is a cgo build against the root module, so it needs the root
 # module's dependency graph, not this sub-module's.
 COPY go.mod go.sum ./
+COPY hack/retry-go-fetch.sh /usr/local/bin/retry-go-fetch
 RUN --mount=type=secret,id=goauth,mode=0500 \
     if [ -f /run/secrets/goauth ]; then export GOAUTH=/run/secrets/goauth; fi; \
-    go mod download
+    retry-go-fetch go mod download
 COPY pkg/ ./pkg/
 COPY cmd/ ./cmd/
 # The library reaches outside pkg/ for the architecture ordering, so this stage
@@ -57,9 +58,10 @@ WORKDIR /build
 
 # Copy the test code
 COPY tests/mocknvml/go.mod tests/mocknvml/go.sum* ./
+COPY hack/retry-go-fetch.sh /usr/local/bin/retry-go-fetch
 RUN --mount=type=secret,id=goauth,mode=0500 \
     if [ -f /run/secrets/goauth ]; then export GOAUTH=/run/secrets/goauth; fi; \
-    go mod download
+    retry-go-fetch go mod download
 
 COPY tests/mocknvml/*.go ./
 # The ABI tests call the library's MIG entry points directly and must pass the

@@ -34,6 +34,7 @@ def build_image(nvmlmock_image=''):
             'shims/',
             'Makefile',
             'deployments/nvml-mock/',
+            'hack/retry-go-fetch.sh',
         ],
     )
 

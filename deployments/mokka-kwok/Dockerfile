@@ -5,9 +5,10 @@ ARG GOPROXY=https://proxy.golang.org,direct
 ENV GOPROXY=${GOPROXY} GONOPROXY=none GOSUMDB=sum.golang.org GOTOOLCHAIN=local
 WORKDIR /src
 COPY go.mod go.sum ./
+COPY hack/retry-go-fetch.sh /usr/local/bin/retry-go-fetch
 RUN --mount=type=secret,id=goauth,mode=0500 \
     if [ -f /run/secrets/goauth ]; then export GOAUTH=/run/secrets/goauth; fi; \
-    go mod download
+    retry-go-fetch go mod download
 COPY api/ api/
 COPY pkg/ pkg/
 COPY internal/ internal/

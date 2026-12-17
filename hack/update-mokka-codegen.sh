@@ -14,9 +14,9 @@ code_generator_version="v0.37.0"
 
 trap 'rm -rf "${tool_dir}"' EXIT
 
-GOBIN="${tool_dir}" GOFLAGS=-mod=mod go install k8s.io/code-generator/cmd/client-gen@"${code_generator_version}"
-GOBIN="${tool_dir}" GOFLAGS=-mod=mod go install k8s.io/code-generator/cmd/lister-gen@"${code_generator_version}"
-GOBIN="${tool_dir}" GOFLAGS=-mod=mod go install k8s.io/code-generator/cmd/informer-gen@"${code_generator_version}"
+GOBIN="${tool_dir}" GOFLAGS=-mod=mod "${repo_root}/hack/retry-go-fetch.sh" go install k8s.io/code-generator/cmd/client-gen@"${code_generator_version}"
+GOBIN="${tool_dir}" GOFLAGS=-mod=mod "${repo_root}/hack/retry-go-fetch.sh" go install k8s.io/code-generator/cmd/lister-gen@"${code_generator_version}"
+GOBIN="${tool_dir}" GOFLAGS=-mod=mod "${repo_root}/hack/retry-go-fetch.sh" go install k8s.io/code-generator/cmd/informer-gen@"${code_generator_version}"
 
 export GOFLAGS=-mod=mod
 

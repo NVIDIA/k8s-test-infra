@@ -55,6 +55,7 @@ def build_nvml_mock_image(nvmlmock_image=''):
             'shims/',
             'Makefile',
             'deployments/nvml-mock/',
+            'hack/retry-go-fetch.sh',
         ],
     )
 
@@ -73,6 +74,7 @@ def build_control_plane_image(build_args={}, secrets=[]):
             'pkg/',
             'internal/',
             'deployments/control-plane/',
+            'hack/retry-go-fetch.sh',
         ],
     )
 
