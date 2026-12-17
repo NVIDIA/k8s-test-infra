@@ -333,6 +333,19 @@ func TestATapThatCantBeSetIsAReason(t *testing.T) {
 	require.Contains(t, n.sim.Reason(), "interface "+eth+": take the tap down")
 }
 
+// After a fault clears, the applier leaves the tap to its other owners.
+func TestAClearedTapIsLeftAlone(t *testing.T) {
+	t.Parallel()
+	n := newNode(t)
+	n.reconcile(true)
+	n.write(portDown)
+	n.write("version: 1\n")
+	n.links.calls = nil
+	n.links.down[eth] = true // another owner takes the tap down
+	n.sim.FollowNICFaults(t.Context())
+	require.Empty(t, n.links.calls)
+}
+
 // A document this agent can't read, such as one a newer Mokka wrote, leaves
 // the faults last read in force and says why; one it can read again takes
 // over.
