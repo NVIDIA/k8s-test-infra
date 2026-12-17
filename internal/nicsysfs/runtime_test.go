@@ -443,28 +443,8 @@ func TestStateReadsAreNeverMixed(t *testing.T) {
 	}
 
 	stop := make(chan struct{})
-	bad := make(chan string, 1)
-	reads := 0
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			b, err := os.ReadFile(full)
-			if err != nil || !valid[string(b)] {
-				select {
-				case bad <- fmt.Sprintf("%q (%v)", b, err):
-				default:
-				}
-				return
-			}
-			reads++
-		}
-	}()
+	result := make(chan readResult, 1)
+	go func() { result <- pollUntil(stop, full, valid) }()
 	for i := range 1000 {
 		v := "1: DOWN"
 		if i%2 == 1 {
@@ -473,11 +453,33 @@ func TestStateReadsAreNeverMixed(t *testing.T) {
 		require.NoError(t, WriteServed(root, RDMA, "mlx5_0", rel, v))
 	}
 	close(stop)
-	<-done
-	select {
-	case got := <-bad:
-		t.Fatalf("a reader saw %s", got)
-	default:
+	got := <-result
+	require.Empty(t, got.bad, "a reader saw a mixed value")
+	require.Positive(t, got.reads)
+}
+
+// readResult is what pollUntil saw: how many whole values it read, and the
+// first read that wasn't one, if any.
+type readResult struct {
+	reads int
+	bad   string
+}
+
+// pollUntil reads full until stop closes or a read returns contents valid
+// doesn't hold.
+func pollUntil(stop <-chan struct{}, full string, valid map[string]bool) readResult {
+	var r readResult
+	for {
+		select {
+		case <-stop:
+			return r
+		default:
+		}
+		b, err := os.ReadFile(full)
+		if err != nil || !valid[string(b)] {
+			r.bad = fmt.Sprintf("%q (%v)", b, err)
+			return r
+		}
+		r.reads++
 	}
-	require.Positive(t, reads)
 }

@@ -4,6 +4,7 @@
 package nicfaults
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -326,7 +327,7 @@ func TestATapThatCantBeSetIsAReason(t *testing.T) {
 	t.Parallel()
 	n := newNode(t)
 	n.reconcile(true)
-	n.links.err = fmt.Errorf("a link with this name exists and is not Mokka's")
+	n.links.err = errors.New("a link with this name exists and is not Mokka's")
 	n.write(portDown)
 	require.Equal(t, link{"down", "0", "1"}, n.link(eth))
 	require.Contains(t, n.sim.Reason(), "interface "+eth+": take the tap down")

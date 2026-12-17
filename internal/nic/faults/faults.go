@@ -177,8 +177,16 @@ func (d *Doc) Validate() error {
 	if d.Version != Version {
 		return fmt.Errorf("version %d: this Mokka writes version %d", d.Version, Version)
 	}
+	if err := validatePorts(d.Ports); err != nil {
+		return err
+	}
+	return validateNetdevs(d.Netdevs)
+}
+
+// validatePorts reports the first port fault that can't be applied.
+func validatePorts(faults []PortFault) error {
 	ports := map[PortFault]bool{}
-	for _, p := range d.Ports {
+	for _, p := range faults {
 		switch {
 		case !validName(p.Device, maxDeviceName):
 			return fmt.Errorf("ports: device %q is not an RDMA device name", p.Device)
@@ -193,8 +201,13 @@ func (d *Doc) Validate() error {
 		}
 		ports[key] = true
 	}
+	return nil
+}
+
+// validateNetdevs reports the first interface fault that can't be applied.
+func validateNetdevs(faults []NetdevFault) error {
 	netdevs := map[string]bool{}
-	for _, n := range d.Netdevs {
+	for _, n := range faults {
 		switch {
 		case !validName(n.Name, maxNetdevName):
 			return fmt.Errorf("netdevs: %q is not an interface name", n.Name)
