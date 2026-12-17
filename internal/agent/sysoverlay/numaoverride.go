@@ -107,27 +107,7 @@ func writeNUMAOverrides(dir string, overrides map[string]numaOverride, now time.
 	}
 	var errs []error
 	for bdf, o := range overrides {
-		fdir := filepath.Join(dir, bdf)
-		if err := os.MkdirAll(fdir, 0o755); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		// Back before its grace ran out: not retired any more.
-		if err := os.Remove(filepath.Join(fdir, retiredMarker)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			errs = append(errs, err)
-		}
-		// numa_node first: the plugin binds an override only once its
-		// directory record is there. A value that wasn't written takes the
-		// record away, so the plugin binds no stale or missing value.
-		record := filepath.Join(fdir, syslayer.NUMAOverrideDirName)
-		if err := fsutil.WriteInPlace(filepath.Join(fdir, syslayer.NUMANodeName), []byte(strconv.Itoa(o.Node)+"\n"), 0o644); err != nil {
-			errs = append(errs, err)
-			if err := os.Remove(record); err != nil && !errors.Is(err, os.ErrNotExist) {
-				errs = append(errs, err)
-			}
-			continue
-		}
-		errs = append(errs, fsutil.WriteInPlace(record, []byte(o.Dir+"\n"), 0o644))
+		errs = append(errs, writeNUMAOverride(filepath.Join(dir, bdf), o))
 	}
 	errs = append(errs, fsutil.PruneDir(dir, func(bdf string) bool {
 		if _, keep := overrides[bdf]; keep {
@@ -138,6 +118,28 @@ func writeNUMAOverrides(dir string, overrides map[string]numaOverride, now time.
 		return keep
 	}))
 	return errors.Join(errs...)
+}
+
+// writeNUMAOverride writes one override into fdir: its numa_node, then its
+// directory record, which the plugin binds an override by. A value that
+// wasn't written takes the record away, so the plugin binds no stale or
+// missing value. An override back before its retirement grace ran out is
+// not retired any more.
+func writeNUMAOverride(fdir string, o numaOverride) error {
+	if err := os.MkdirAll(fdir, 0o755); err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(fdir, retiredMarker)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	record := filepath.Join(fdir, syslayer.NUMAOverrideDirName)
+	if err := fsutil.WriteInPlace(filepath.Join(fdir, syslayer.NUMANodeName), []byte(strconv.Itoa(o.Node)+"\n"), 0o644); err != nil {
+		if rmErr := os.Remove(record); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return errors.Join(err, rmErr)
+		}
+		return err
+	}
+	return fsutil.WriteInPlace(record, []byte(o.Dir+"\n"), 0o644)
 }
 
 // retiredNUMAOverrideGrace is how long a retired override keeps its
