@@ -14,12 +14,15 @@
 # limitations under the License.
 #
 # Runs a Go command that downloads modules (`go install tool@version`,
-# `go mod download`) and runs it again when the Go proxy answered with a 5xx.
+# `go mod download`) and runs it again when the Go proxy answered with a 5xx or
+# the connection to it broke.
 #
-# Go itself never retries a proxy request. A short 502/503/504 from the proxy
-# fails the whole job, and that was most of CI's Go proxy failures. Any other
-# failure (401, 403, 404, a compile error) fails at once: retrying those only
-# delays the real error.
+# Go itself never retries a proxy request. A short 502/503/504 from the proxy,
+# or a download cut off half way ("unexpected EOF", "connection reset by
+# peer"), fails the whole job. Go writes a download to a temporary file and
+# deletes it on error, so a new try starts clean. Any other failure (401, 403,
+# 404, a compile error) fails at once: retrying those only delays the real
+# error.
 #
 # Waits double after each try, plus a random part up to the same length
 # (2-4s, 4-8s, 8-16s, 16-32s by default), so parallel jobs don't retry in step.
@@ -37,27 +40,36 @@ if [ "$#" -eq 0 ]; then
 	exit 2
 fi
 
+# A transport error after a quoted proxy URL: the connection closed early
+# ("EOF", "unexpected EOF"), was reset or timed out, or HTTP/2 dropped the
+# stream.
+network_error='"https?://[^"]+": .*(EOF|connection reset by peer|TLS handshake timeout|i/o timeout|stream error)'
+
 err="$(mktemp)"
 trap 'rm -f "${err}"' EXIT
 
 for ((try = 1; ; try++)); do
-	# stderr is held back until the command ends, so it can be searched for the 5xx.
+	# stderr is held back until the command ends, so it can be searched.
 	"$@" 2>"${err}"
 	status=$?
 	cat "${err}" >&2
 	if [ "${status}" -eq 0 ]; then
 		exit 0
 	fi
-	# Go prints proxy errors as "...: 502 Bad Gateway".
-	if ! grep -Eq ': 5[0-9]{2} [A-Za-z]' "${err}"; then
+	# Go prints proxy errors as "...: 502 Bad Gateway", and a broken connection
+	# as `Get "<url>": <error>` or `read "<url>": <error>`. Network errors only
+	# count after a URL, so a compile error such as "syntax error: unexpected
+	# EOF" still fails at once.
+	if ! grep -Eq -e ': 5[0-9]{2} [A-Za-z]' \
+		-e "${network_error}" "${err}"; then
 		exit "${status}"
 	fi
 	if [ "${try}" -ge "${attempts}" ]; then
-		echo "retry-go-fetch: the Go proxy still answered 5xx after ${attempts} tries: $*" >&2
+		echo "retry-go-fetch: the Go proxy download still failed after ${attempts} tries: $*" >&2
 		exit "${status}"
 	fi
 	wait_s=$((delay + RANDOM % (delay + 1)))
-	echo "retry-go-fetch: the Go proxy answered 5xx; try $((try + 1)) of ${attempts} in ${wait_s}s: $*" >&2
+	echo "retry-go-fetch: the Go proxy download failed; try $((try + 1)) of ${attempts} in ${wait_s}s: $*" >&2
 	sleep "${wait_s}"
 	delay=$((delay * 2))
 done
