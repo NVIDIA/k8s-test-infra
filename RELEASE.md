@@ -13,8 +13,10 @@ A Mokka version is `X.Y.Z`. The
 [support policy](docs/support-policy.md#versioning) defines when each part goes
 up, which releases receive fixes, and how long a deprecated feature stays. In
 short, a scheduled release is cut from `main` every second week, ships whatever
-has merged by then, and increases Y. A release that carries only security and
-bug fixes increases Z.
+has merged by then, and increases Y. An
+[out-of-cycle release](#out-of-cycle-and-security-releases) increases Z when
+every change since the last tag is a fix, security, dependency, docs, chore, CI
+or test change, and Y otherwise.
 
 Every release is cut from `main`, out-of-cycle and security releases included.
 There are no release branches and no backports. Only a stable
@@ -96,8 +98,10 @@ follows the same steps, with these differences:
   next Z only when every one is a fix, security, dependency, docs, chore, CI or
   test change. Otherwise it is the next Y, and its release notes say it shipped
   ahead of the schedule.
-- **Charts.** A Z release skips the chart bump in step 7, because the charts on
-  `main` are already at the next minor's `-dev` version.
+- **Charts.** A Z release skips the chart bump in step 7. Before it is cut,
+  confirm that the charts on `main` are at the next minor's `-dev` version, so
+  they sort after the release. If the bump pull request from the last Y release
+  is still open, merge it first.
 
 A security release is an out-of-cycle release whose reason is security. It also:
 
@@ -153,17 +157,17 @@ files to the release:
 
 If an image the tag publishes is missing or its attestation does not verify,
 the run fails and attaches nothing, so a release never carries a partial set.
-Releases published before the workflow existed, `v0.9.0` and earlier, have no
-assets until a maintainer runs it for them from `main`.
+The workflow first ran for `v0.9.0`, from `main` after that release was
+published. Earlier releases have no assets.
 
 ## Verifying a release
 
 The GitHub release lists the digest of each image and chart it shipped. Check
 that what you pull resolves to that digest, then verify its signature against
-the workflow that published it. For the nvml-mock image of `v0.8.0`:
+the workflow that published it. For the nvml-mock image of `v0.9.0`:
 
 ```bash
-VERSION=0.8.0
+VERSION=0.9.0
 cosign verify "ghcr.io/nvidia/nvml-mock:${VERSION}" \
   --certificate-identity "https://github.com/NVIDIA/k8s-test-infra/.github/workflows/nvml-mock-publish.yaml@refs/tags/v${VERSION}" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
