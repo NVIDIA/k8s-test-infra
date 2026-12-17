@@ -39,8 +39,14 @@ func TestNUMAOverridesComeFromTheNodesSys(t *testing.T) {
 		{Slot: "nic0", NUMANode: 0, Functions: []agent.HostFunction{fn("0000:05:00.0", "0000:00:1c.0"), fn("0000:05:00.1", "0000:00:1c.0")}},
 		{Slot: "nic1", NUMANode: 1, Functions: []agent.HostFunction{fn("0000:06:00.0", "0000:00:1c.1"), fn("0000:06:00.1", "0000:00:1c.1")}},
 		{Slot: "nic2", NUMANode: -1, Functions: []agent.HostFunction{fn("0000:07:00.0", "0000:00:1c.2")}},
-		{Slot: "nic3", NUMANode: 1, Functions: []agent.HostFunction{{Address: "0000:08:00.0", Link: "../../../../etc"}}},
+		{Slot: "nic3", NUMANode: 1, Functions: []agent.HostFunction{
+			{Address: "0000:08:00.0", Link: "../../../../etc"},
+			// Inside /sys, with a numa_node, but not below /sys/devices.
+			{Address: "0000:08:00.1", Link: "../../../class/fake/x"},
+		}},
 	}}
+	require.NoError(t, os.MkdirAll(h.SysPath("class/fake/x"), 0o755))
+	require.NoError(t, os.WriteFile(h.SysPath("class/fake/x/numa_node"), []byte("-1\n"), 0o644))
 	require.Equal(t, map[string]numaOverride{
 		"0000:05:00.0": {Node: 0, Dir: "devices/pci0000:00/0000:00:1c.0/0000:05:00.0"},
 		"0000:05:00.1": {Node: 0, Dir: "devices/pci0000:00/0000:00:1c.0/0000:05:00.1"},

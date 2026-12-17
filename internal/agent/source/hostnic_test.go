@@ -109,6 +109,7 @@ func TestHostNICsFillSlots(t *testing.T) {
 	p := n.component()
 	require.True(t, p.OK)
 	require.Contains(t, p.Reason, "nic3=0000:08:00 (mlx5_6,mlx5_7) numa_node 1")
+	require.Contains(t, p.Reason, "nic0=0000:05:00 (mlx5_0,mlx5_1) numa_node 0")
 	// Each host function shows its slot's network NUMA node in Mokka's /sys
 	// view: nic0 and nic1 on 0, nic2 and nic3 on 1.
 	require.Equal(t, map[string]int{
