@@ -155,9 +155,10 @@ func writeFunctionOverrides(dir string, overrides map[string]functionOverride, n
 // writeFunctionOverride writes one function's files, then its record, which
 // the plugin binds a file by. A file that wasn't written takes the record
 // away and is left out of the new one, so the plugin binds no stale or
-// missing content. A file the previous record listed and o no longer has is
-// retired; one neither lists nor retired goes. An override or a file back
-// before its retirement grace ran out is not retired any more.
+// missing content. A file the previous record listed, or any file when there
+// was no record, that o no longer has is retired; one neither lists nor
+// retired goes. An override or a file back before its retirement grace ran
+// out is not retired any more.
 func writeFunctionOverride(fdir string, o functionOverride, now time.Time) error {
 	if err := os.MkdirAll(fdir, 0o755); err != nil {
 		return err
@@ -166,7 +167,12 @@ func writeFunctionOverride(fdir string, o functionOverride, now time.Time) error
 		return err
 	}
 	record := filepath.Join(fdir, syslayer.OverrideRecordName)
-	_, listed, _ := readOverrideRecord(fdir) // none yet on a new override
+	_, listed, err := readOverrideRecord(fdir)
+	if err != nil {
+		// No record: a new override, which has no file yet, or one retired
+		// or withdrawn, whose files a container may still be given.
+		listed = syslayer.OverrideFiles
+	}
 	written, errs := writeOverrideFiles(fdir, o.Files)
 	if len(errs) > 0 || len(written) == 0 {
 		errs = append(errs, removeIfExists(record))

@@ -116,10 +116,19 @@ func TestFunctionOverridesAreWrittenInPlaceAndPruned(t *testing.T) {
 
 	require.NoError(t, writeFunctionOverrides(dir, nil, later))
 	require.FileExists(t, filepath.Join(dir, "0000:07:00.0", "numa_node"))
-	require.NoError(t, writeFunctionOverrides(dir, map[string]functionOverride{"0000:07:00.0": b}, later), "an override back within its grace")
+	numaOnly := functionOverride{Dir: b.Dir, Files: map[string][]byte{"numa_node": b.Files["numa_node"]}}
+	require.NoError(t, writeFunctionOverrides(dir, map[string]functionOverride{"0000:07:00.0": numaOnly}, later),
+		"back within its grace with fewer files")
+	require.FileExists(t, filepath.Join(dir, "0000:07:00.0", "vpd"), "a file the retired record listed keeps its grace")
+	require.Equal(t, b.Dir+"\nnuma_node\n", readStaged(t, dir, "0000:07:00.0", "bind"))
+	require.NoError(t, writeFunctionOverrides(dir, map[string]functionOverride{"0000:07:00.0": numaOnly}, later.Add(retiredOverrideGrace)))
+	require.NoFileExists(t, filepath.Join(dir, "0000:07:00.0", "vpd"))
+	last := later.Add(2 * retiredOverrideGrace)
+	require.NoError(t, writeFunctionOverrides(dir, nil, last))
+	require.NoError(t, writeFunctionOverrides(dir, map[string]functionOverride{"0000:07:00.0": b}, last), "an override back within its grace")
 	require.NoFileExists(t, filepath.Join(dir, "0000:07:00.0", retiredMarker))
-	require.NoError(t, writeFunctionOverrides(dir, nil, later))
-	require.NoError(t, writeFunctionOverrides(dir, nil, later.Add(retiredOverrideGrace)))
+	require.NoError(t, writeFunctionOverrides(dir, nil, last))
+	require.NoError(t, writeFunctionOverrides(dir, nil, last.Add(retiredOverrideGrace)))
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	require.Empty(t, entries)
