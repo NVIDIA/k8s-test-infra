@@ -690,7 +690,22 @@ func collectComputeDomainOnFailure(ctx context.Context, h *harness.Harness) {
 	c.Kubectl(ctx, "dra-pods.txt", "get", "pods", "-n", draNamespace, "-o", "wide")
 	c.Kubectl(ctx, "dra-daemons.txt", "logs", "-n", draNamespace, "-l", cdLabelKey, "--all-containers", "--tail=200")
 	c.Kubectl(ctx, "dra-kubelet-plugins.txt", "logs", "-n", draNamespace, "-l", draKubeletPluginSelector,
-		"-c", "compute-domains", "--tail=200")
+		"--all-containers", "--prefix", "--tail=200")
+	c.Kubectl(ctx, "dra-kubelet-plugins-describe.txt", "describe", "pods", "-n", draNamespace, "-l", draKubeletPluginSelector)
+	// A crash-looping container has usually logged nothing yet in its current
+	// instance; its cause is in the previous one. Asked per pod and container,
+	// since kubectl fails the whole request for a container that never restarted.
+	restarted, err := h.Kube.RestartedPods(ctx, draNamespace, draKubeletPluginSelector)
+	if err != nil {
+		// Recorded so a failed lookup is not read as "no plugin pod restarted".
+		_, _ = fmt.Fprintf(GinkgoWriter, "diagnostics: list restarted DRA kubelet plugin pods: %v\n", err)
+	}
+	for _, pod := range restarted {
+		for _, container := range []string{"gpus", "compute-domains"} {
+			c.Kubectl(ctx, "dra-kubelet-plugin-"+pod+"-"+container+"-previous.txt",
+				"logs", "-n", draNamespace, pod, "-c", container, "--previous", "--tail=200")
+		}
+	}
 	c.Kubectl(ctx, "nodes.txt", "get", "nodes", "--show-labels")
 	c.Kubectl(ctx, "node-agents.txt", "logs", "-n", nvmlMockNamespace, "-l", nvmlMockSelector, "-c", "node-agent", "--tail=100")
 }
