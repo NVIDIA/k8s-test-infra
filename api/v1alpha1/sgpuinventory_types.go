@@ -170,12 +170,15 @@ const (
 // NodeTemplate shapes the Nodes that the KWOK provisioner creates for a rack
 // group.
 type NodeTemplate struct {
-	// Labels are put on each Node, next to the labels that Mokka sets. Mokka's
-	// labels, such as kubernetes.io/hostname, replace template labels with the
-	// same key.
+	// Labels are put on each Node, next to the labels that Mokka sets, and
+	// cannot use their keys. Mokka sets app.kubernetes.io/managed-by,
+	// kubernetes.io/hostname, kubernetes.io/os, kubernetes.io/arch,
+	// beta.kubernetes.io/os, beta.kubernetes.io/arch, and keys under
+	// mokka.nvidia.com/, nvidia.com/ and feature.node.kubernetes.io/.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=64
 	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.startsWith('mokka.nvidia.com/') && !k.startsWith('nvidia.com/') && !k.startsWith('feature.node.kubernetes.io/'))",message="node template labels cannot use keys under mokka.nvidia.com/, nvidia.com/ or feature.node.kubernetes.io/, which Mokka sets"
+	// +kubebuilder:validation:XValidation:rule="['app.kubernetes.io/managed-by', 'kubernetes.io/hostname', 'kubernetes.io/os', 'kubernetes.io/arch', 'beta.kubernetes.io/os', 'beta.kubernetes.io/arch'].all(k, !(k in self))",message="node template labels cannot set app.kubernetes.io/managed-by, kubernetes.io/hostname, kubernetes.io/os, kubernetes.io/arch, beta.kubernetes.io/os or beta.kubernetes.io/arch, which the KWOK provisioner sets"
 	Labels map[string]string `json:"labels,omitempty"`
 
 	// Taints are put on each Node. Left out, they default to KWOK's

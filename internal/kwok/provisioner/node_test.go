@@ -4,10 +4,14 @@
 package provisioner
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apixv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	kubeletapis "k8s.io/kubelet/pkg/apis"
 	"sigs.k8s.io/yaml"
@@ -139,6 +143,8 @@ func TestNewNodeNeedsACompleteHost(t *testing.T) {
 	}
 }
 
+// The inventory CRD refuses these template labels. The builder replaces them
+// anyway, because the provisioner finds its Nodes by ManagedByLabel.
 func TestNewNodeKeepsMokkasLabels(t *testing.T) {
 	t.Parallel()
 
@@ -161,6 +167,30 @@ func TestNewNodeKeepsMokkasLabels(t *testing.T) {
 		kubeletapis.LabelOS:    "linux",
 		kubeletapis.LabelArch:  "arm64",
 	})
+}
+
+// A template can't set a label that the builder sets: the inventory CRD's rules
+// name each key or its prefix.
+// TestSGPUInventoryCRDKeepsTheKWOKProvisionersLabels runs the rules.
+func TestTheInventoryCRDRefusesTheLabelsNewNodeSets(t *testing.T) {
+	t.Parallel()
+
+	inv := loadTestInventory()
+	group := &inv.Spec.RackGroups[0]
+	group.Node.Template = nil
+	node, err := NewNode(inv, group, gb300Profile(), "x7k2p")
+	require.NoError(t, err)
+
+	var rules strings.Builder
+	for _, rule := range templateLabelsSchema(t).XValidations {
+		rules.WriteString(rule.Rule + "\n")
+	}
+	for key := range node.Labels {
+		prefix, _, _ := strings.Cut(key, "/")
+		if !strings.Contains(rules.String(), "startsWith('"+prefix+"/')") {
+			require.Contains(t, rules.String(), "'"+key+"'", "the CRD lets a node template set %s", key)
+		}
+	}
 }
 
 // The provisioner builds Nodes from its informers' cached objects, which it
@@ -220,6 +250,22 @@ func gb300Profile() *mokkav1alpha1.SGPURackProfile {
 			Memory: &mokkav1alpha1.HostMemory{Capacity: resource.MustParse("960Gi")},
 		}}},
 	}
+}
+
+// templateLabelsSchema returns the schema of a node template's labels in the
+// generated SGPUInventory CRD.
+func templateLabelsSchema(t *testing.T) apixv1.JSONSchemaProps {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "deployments", "mokka-crds", "helm", "mokka-crds", "templates", "mokka.nvidia.com_sgpuinventories.yaml"))
+	require.NoError(t, err)
+	var crd apixv1.CustomResourceDefinition
+	require.NoError(t, yaml.Unmarshal(data, &crd))
+
+	rackGroups := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"].Properties["rackGroups"]
+	require.NotNil(t, rackGroups.Items)
+	require.NotNil(t, rackGroups.Items.Schema)
+	return rackGroups.Items.Schema.Properties["node"].Properties["template"].Properties["labels"]
 }
 
 func capacity(cpu, memory, pods string) corev1.ResourceList {

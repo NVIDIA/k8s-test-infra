@@ -237,6 +237,40 @@ func TestSGPUInventoryCRDNodeSourceRules(t *testing.T) {
 	}
 }
 
+// The KWOK provisioner sets these labels itself, and finds its Nodes by some of
+// them.
+func TestSGPUInventoryCRDKeepsTheKWOKProvisionersLabels(t *testing.T) {
+	t.Parallel()
+	server := newCRDAPIServer(t, inventoryCRDFile)
+	const (
+		provisionerLabel = "node template labels cannot set app.kubernetes.io/managed-by, kubernetes.io/hostname, kubernetes.io/os, kubernetes.io/arch, beta.kubernetes.io/os or beta.kubernetes.io/arch, which the KWOK provisioner sets"
+		reservedLabel    = "node template labels cannot use keys under mokka.nvidia.com/, nvidia.com/ or feature.node.kubernetes.io/"
+	)
+
+	for key, refusal := range map[string]string{
+		"app.kubernetes.io/managed-by":   provisionerLabel,
+		"kubernetes.io/hostname":         provisionerLabel,
+		"kubernetes.io/os":               provisionerLabel,
+		"kubernetes.io/arch":             provisionerLabel,
+		"beta.kubernetes.io/os":          provisionerLabel,
+		"beta.kubernetes.io/arch":        provisionerLabel,
+		"mokka.nvidia.com/inventory":     reservedLabel,
+		"mokka.nvidia.com/rack-group":    reservedLabel,
+		"mokka.nvidia.com/sgpu-node":     reservedLabel,
+		"mokka.nvidia.com/node-type":     reservedLabel,
+		"nvidia.com/gpu.deploy.operands": reservedLabel,
+	} {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+
+			inventory := provisionedInventory()
+			inventory.Spec.RackGroups[0].Node.Template.Labels[key] = "x"
+			_, err := server.create(t, inventory)
+			require.ErrorContains(t, err, refusal)
+		})
+	}
+}
+
 // The control plane adds its finalizer with a typed client, which writes every
 // quantity in its shortest form, such as 1k for 1000.
 func TestSGPUInventoryCRDAcceptsTheQuantitiesThatTypedClientsWrite(t *testing.T) {
