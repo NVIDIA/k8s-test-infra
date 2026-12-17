@@ -30,6 +30,15 @@ const MAX_REVIEWS = 1000;
 // Bounds the per-PR failure reason so a full candidate scan stays within MAX_SUMMARY_BYTES.
 const MAX_REASON_LENGTH = 200;
 const MAX_LISTED_FAILURES = 5;
+
+// Main moved after the run resolved its trusted revision. The pull request still fails closed;
+// a newer run (schedule or queued workflow_run) re-evaluates it on the new revision.
+class PolicyRevisionChangedError extends TypeError {
+  constructor() {
+    super("trusted policy revision changed during evaluation");
+  }
+}
+
 const ZERO_OID = "0".repeat(40);
 const SUCCESS_SUMMARY = "Repository merge policy passed.";
 const LABEL_EDIT_TITLE = /^PR metadata label edit on #[1-9][0-9]{0,14}$/;
@@ -383,8 +392,8 @@ async function loadAuthority({ github, config, repository, pullRequest, policyRe
     || !Array.isArray(labels)
     || typeof revision !== "string"
     || !OID.test(revision)
-    || revision !== policyRevision
   ) throw new TypeError("pull request authority input is invalid");
+  if (revision !== policyRevision) throw new PolicyRevisionChangedError();
   if (!Array.isArray(commits) || commits.length === 0
     || commits.length > MAX_API_COLLECTION_ITEMS || commits.at(-1)?.sha !== pullRequest.headOid) {
     throw new TypeError("commit snapshot does not end at the live pull request head");
@@ -565,7 +574,7 @@ async function loadEvaluation({ github, config, repository, number, policyRevisi
     throw new TypeError("source CI state is invalid");
   }
   if (await github.getDefaultBranchRevision() !== policyRevision) {
-    throw new TypeError("trusted policy revision changed during evaluation");
+    throw new PolicyRevisionChangedError();
   }
   const labels = labelPlan(authority.labels, authority);
   return {
@@ -869,7 +878,7 @@ async function loadLabelEvaluation({ github, config, repository, number, policyR
   );
   const authority = await loadAuthority({ github, config, repository, pullRequest, policyRevision });
   if (await github.getDefaultBranchRevision() !== policyRevision) {
-    throw new TypeError("trusted policy revision changed during evaluation");
+    throw new PolicyRevisionChangedError();
   }
   // Only an /unhold clears a hold, and its Commands run removes the label itself. A hold
   // label without hold state can be a /hold run between its label write and state write.
@@ -952,12 +961,14 @@ async function runMergeEvaluate({
   const candidates = await candidatesFor({ event, eventName, github, repository, prNumber });
   const pullRequests = [];
   const failures = [];
+  const superseded = [];
   for (const number of candidates) {
     try {
       pullRequests.push(await reconcile({ github, config, repository, number, dryRun, policyRevision, labelsOnly }));
     } catch (error) {
       const reason = failureReason(error);
       failures.push(`#${number}: ${reason}`);
+      if (error instanceof PolicyRevisionChangedError) superseded.push(`#${number}`);
       // The fail-closed plan assumes no hold and would remove do-not-merge/hold.
       pullRequests.push({
         ...(labelsOnly
@@ -966,6 +977,20 @@ async function runMergeEvaluate({
         reason,
       });
     }
+  }
+  // Labels-only writes nothing for a failed pull request, so a run that failed only because main
+  // moved has nothing to report beyond a warning. The merge mode keeps failing: its fail-closed
+  // plan writes checks and disarms auto-merge.
+  if (labelsOnly && failures.length > 0 && superseded.length === failures.length) {
+    const listed = superseded.slice(0, MAX_LISTED_FAILURES).join(", ");
+    const more = superseded.length > MAX_LISTED_FAILURES ? ` and ${superseded.length - MAX_LISTED_FAILURES} more` : "";
+    return {
+      status: "superseded",
+      candidates,
+      pullRequests,
+      warning: `default branch moved during evaluation; nothing was written for ${listed}${more}; `
+        + "the next run re-evaluates against the new revision",
+    };
   }
   const failed = failures.length > 0;
   const summary = {
