@@ -301,8 +301,9 @@ func installFakeHostNICs(ctx context.Context, container string, nics []fakehost.
 // removeFakeHostNICs takes the fake NICs off the node.
 func removeFakeHostNICs(ctx context.Context, container string) {
 	GinkgoHelper()
+	// The remove step's status, not rm's, is the command's.
 	res, err := runner.Run(ctx, "docker", "exec", container, "sh", "-c",
-		"test ! -e "+fakeHostNICsScript+" || bash "+fakeHostNICsScript+" remove "+fakeHostNICsDir+"; rm -f "+fakeHostNICsScript)
+		"test ! -e "+fakeHostNICsScript+" || bash "+fakeHostNICsScript+" remove "+fakeHostNICsDir+"; rc=$?; rm -f "+fakeHostNICsScript+"; exit $rc")
 	Expect(err).NotTo(HaveOccurred(), res.Combined())
 }
 
