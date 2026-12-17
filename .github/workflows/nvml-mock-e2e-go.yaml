@@ -975,8 +975,8 @@ jobs:
         if: always()
         run: rm -f "${RUNNER_TEMP}/dgxc-goauth"
 
-  # A node's own ConnectX NICs fill gb300's NIC slots (nics.hostNICs). The
-  # runner has none to bind, so the scenario lays four fake ones over a Kind
+  # A node's own ConnectX NICs fill the profile's NIC slots (nics.hostNICs).
+  # The runner has none to bind, so the scenario lays fake ones over a Kind
   # worker's /sys with bind mounts inside the node, then checks pairing, the
   # merged /sys, the NUMA override through dranet (installed by the scenario)
   # and a GPU + NIC claim with the GPU DRA driver Tilt rolls out with --dra.
@@ -986,8 +986,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The scenario binds four NICs to gb300's slots.
-        gpu-profile: [gb300]
+        # The profiles whose NIC slots the scenario binds: four two-function
+        # NICs on gb300, eight single-function ConnectX-9 NICs on vrnvl72.
+        gpu-profile: [gb300, vrnvl72]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
