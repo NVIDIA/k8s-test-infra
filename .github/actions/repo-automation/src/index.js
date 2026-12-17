@@ -236,6 +236,7 @@ async function run(dependencies) {
     throw error;
   }
   await reportCollector?.write();
+  if (typeof summary?.warning === "string") core.warning?.(summary.warning);
   setCommentRepairs(core, summary);
   core.setOutput("summary", serializeSummary(summary));
   await publishJobSummary(core, mode, summary, metrics());

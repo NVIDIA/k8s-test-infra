@@ -2171,28 +2171,100 @@ test("a labels-only load error fails the run and writes nothing, keeping the hol
 });
 
 for (const labelsOnly of [true, false]) {
-  test(`a ${labelsOnly ? "labels-only" : "merge"} evaluation failure reports its reason`, async () => {
-    const { runMergeEvaluate } = require("../src/modes/merge-evaluate.js");
-    const github = createFakeGitHub(labelsOnly ? heldState() : evaluatorState());
-    const getRevision = github.getDefaultBranchRevision.bind(github);
-    let reads = 0;
-    github.getDefaultBranchRevision = async () => {
-      const value = await getRevision();
-      return ++reads < 2 ? value : NEXT_HEAD;
-    };
+  test(`a ${labelsOnly ? "labels-only" : "merge"} evaluation reports a revision change after the authority read`,
+    async () => {
+      const { runMergeEvaluate } = require("../src/modes/merge-evaluate.js");
+      const github = createFakeGitHub(labelsOnly ? heldState() : evaluatorState());
+      const getRevision = github.getDefaultBranchRevision.bind(github);
+      let reads = 0;
+      github.getDefaultBranchRevision = async () => {
+        const value = await getRevision();
+        return ++reads < 2 ? value : NEXT_HEAD;
+      };
+      const evaluate = () => runMergeEvaluate({ event: WORKFLOW_EVENT, eventName: "workflow_dispatch", github,
+        config, policyRevision: REVISION, dryRun: false, prNumber: "42", labelsOnly });
 
-    await assert.rejects(
-      () => runMergeEvaluate({ event: WORKFLOW_EVENT, eventName: "workflow_dispatch", github,
-        config, policyRevision: REVISION, dryRun: false, prNumber: "42", labelsOnly }),
-      (error) => {
-        assert.equal(error.summary.pullRequests[0].reason, "trusted policy revision changed during evaluation");
-        assert.equal(error.message,
-          "pull request evaluation failed closed: #42: trusted policy revision changed during evaluation");
-        return true;
-      },
-    );
-  });
+      if (labelsOnly) {
+        const summary = await evaluate();
+        assert.equal(summary.status, "superseded");
+        assert.equal(summary.pullRequests[0].reason, "trusted policy revision changed during evaluation");
+        return;
+      }
+      await assert.rejects(evaluate, {
+        message: "pull request evaluation failed closed: #42: trusted policy revision changed during evaluation",
+      });
+    });
 }
+
+test("a labels-only run ends with a warning when main moves before the authority read", async () => {
+  const { runMergeEvaluate } = require("../src/modes/merge-evaluate.js");
+  const github = createFakeGitHub(heldState());
+  github.getDefaultBranchRevision = async () => NEXT_HEAD;
+
+  const summary = await runMergeEvaluate({ event: { ...WORKFLOW_EVENT, schedule: "*/15 * * * *" },
+    eventName: "schedule", github, config, policyRevision: REVISION, dryRun: false, labelsOnly: true });
+
+  assert.equal(summary.status, "superseded");
+  assert.deepEqual(summary.pullRequests, [
+    { number: 42, failClosed: false, reason: "trusted policy revision changed during evaluation" },
+  ]);
+  assert.equal(summary.warning, "default branch moved during evaluation; nothing was written for #42; "
+    + "the next run re-evaluates against the new revision");
+  assert.deepEqual(github.calls.addPolicyLabel, []);
+  assert.deepEqual(github.calls.removePolicyLabel, []);
+  assertNoMergeOperations(github);
+});
+
+test("a labels-only warning lists the first few superseded pull requests and counts the rest", async () => {
+  const { runMergeEvaluate } = require("../src/modes/merge-evaluate.js");
+  const github = createFakeGitHub(heldState());
+  const getPullRequest = github.getPullRequest;
+  github.getPullRequest = async (number) => ({ ...(await getPullRequest(42)), number });
+  github.listOpenPullRequestNumbers = async () => [42, 43, 44, 45, 46, 47, 48];
+  github.getDefaultBranchRevision = async () => NEXT_HEAD;
+
+  const summary = await runMergeEvaluate({ event: { ...WORKFLOW_EVENT, schedule: "*/15 * * * *" },
+    eventName: "schedule", github, config, policyRevision: REVISION, dryRun: false, labelsOnly: true });
+
+  assert.equal(summary.status, "superseded");
+  assert.equal(summary.warning, "default branch moved during evaluation; nothing was written for "
+    + "#42, #43, #44, #45, #46 and 2 more; the next run re-evaluates against the new revision");
+});
+
+test("a merge run still fails when main moves before the authority read", async () => {
+  const { runMergeEvaluate } = require("../src/modes/merge-evaluate.js");
+  const github = createFakeGitHub(evaluatorState());
+  github.getDefaultBranchRevision = async () => NEXT_HEAD;
+
+  await assert.rejects(
+    () => runMergeEvaluate({ event: WORKFLOW_EVENT, eventName: "workflow_dispatch", github,
+      config, policyRevision: REVISION, dryRun: false, prNumber: "42" }),
+    { message: "pull request evaluation failed closed: #42: trusted policy revision changed during evaluation" },
+  );
+  assert.equal(github.calls.setMergePolicyCheck.at(-1).conclusion, "action_required");
+});
+
+test("a revision change still fails the run when another pull request failed for a different reason", async () => {
+  const { runMergeEvaluate } = require("../src/modes/merge-evaluate.js");
+  const github = createFakeGitHub(heldState());
+  github.listOpenPullRequestNumbers = async () => [42, 43];
+  const getPullRequest = github.getPullRequest.bind(github);
+  github.getPullRequest = async (number) => {
+    if (number === 43) throw new Error("unavailable");
+    return getPullRequest(number);
+  };
+  github.getDefaultBranchRevision = async () => NEXT_HEAD;
+
+  await assert.rejects(
+    () => runMergeEvaluate({ event: { ...WORKFLOW_EVENT, schedule: "*/15 * * * *" }, eventName: "schedule", github,
+      config, policyRevision: REVISION, dryRun: false, labelsOnly: true }),
+    (error) => {
+      assert.equal(error.summary.status, "failed");
+      return error.message === "pull request evaluation failed closed: "
+        + "#42: trusted policy revision changed during evaluation; #43: unavailable";
+    },
+  );
+});
 
 test("an evaluation failure reason is truncated and failures beyond the first few are counted", async () => {
   const { runMergeEvaluate } = require("../src/modes/merge-evaluate.js");
@@ -2228,6 +2300,22 @@ test("policy-labels mode runs labels-only evaluation through the action entry po
   assert.deepEqual(github.calls.removePolicyLabel.map(({ label }) => label), ["approved"]);
   assertNoMergeOperations(github);
   assert.deepEqual(outputs, [{ name: "summary", value: JSON.stringify(summary) }]);
+});
+
+test("policy-labels mode warns instead of failing when main moves during the run", async () => {
+  const { run: runAction } = require("../src/index.js");
+  const github = createFakeGitHub(heldState());
+  github.getDefaultBranchRevision = async () => NEXT_HEAD;
+  const inputs = { mode: "policy-labels", "pr-number": "42", "policy-revision": REVISION };
+  const warnings = [];
+
+  const summary = await runAction({ githubClient: github, workspace: repositoryRoot, owner: "NVIDIA",
+    repo: "k8s-test-infra", eventName: "workflow_dispatch", event: WORKFLOW_EVENT,
+    core: { getInput: (name) => inputs[name] ?? "", getBooleanInput: () => false, setOutput: () => {},
+      warning: (message) => warnings.push(message) } });
+
+  assert.equal(summary.status, "superseded");
+  assert.deepEqual(warnings, [summary.warning]);
 });
 
 test("labels-only never removes do-not-merge/hold, even without hold state", async () => {
@@ -2299,7 +2387,7 @@ test("labels-only skips an add-only write when the head moves after the read", a
   assert.deepEqual(github.calls.addPolicyLabel, []);
 });
 
-test("labels-only fails and writes nothing when the trusted revision moves during the evaluation", async () => {
+test("labels-only writes nothing when the trusted revision moves during the evaluation", async () => {
   const { runMergeEvaluate } = require("../src/modes/merge-evaluate.js");
   const github = createFakeGitHub(heldState());
   const getRevision = github.getDefaultBranchRevision.bind(github);
@@ -2308,8 +2396,9 @@ test("labels-only fails and writes nothing when the trusted revision moves durin
     return github.calls.getDefaultBranchRevision.length > 1 ? NEXT_HEAD : revision;
   };
 
-  await assert.rejects(() => runMergeEvaluate({ event: WORKFLOW_EVENT, eventName: "workflow_dispatch", github,
-    config, policyRevision: REVISION, dryRun: false, prNumber: "42", labelsOnly: true }), /evaluation failed closed/);
+  const summary = await runMergeEvaluate({ event: WORKFLOW_EVENT, eventName: "workflow_dispatch", github,
+    config, policyRevision: REVISION, dryRun: false, prNumber: "42", labelsOnly: true });
+  assert.equal(summary.status, "superseded");
   assert.deepEqual(github.calls.addPolicyLabel, []);
   assert.deepEqual(github.calls.removePolicyLabel, []);
 });
