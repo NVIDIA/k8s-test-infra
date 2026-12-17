@@ -96,7 +96,8 @@ repository docs are the source of truth, and this skill points into them.
 - **Before a `helm upgrade`, confirm with the user if overrides are active.**
   An upgrade that rolls the DaemonSet wipes every GPU override `nvml-mock-ctl`
   set on the node, and so does a pod restart. NIC faults (`nvml-mock-ctl nic`)
-  stay in force across both; `nvml-mock-ctl nic clear` removes them.
+  stay in force across both; `nvml-mock-ctl nic clear` removes them, and so
+  does `helm uninstall` for the next install.
 
 ## Workflow
 

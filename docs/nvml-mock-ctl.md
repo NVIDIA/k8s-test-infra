@@ -739,7 +739,8 @@ faults when the fault clears.
 | `nvml-mock-ctl nic clear`, or `--state up` / `--operstate up` | removes every NIC fault, or the one named, from `nic-faults.yaml` | the ports and interfaces show the values they booted with within a second |
 | `nvml-mock-ctl nic counter ... --reset` | removes the counter's fault from `nic-faults.yaml` | the counter reads 0 within a second |
 | `nvml-mock-ctl nic chardev --device <dev> --clear` | removes the device's fault from `nic-faults.yaml` | its character device entries are back in the merged `/sys` within a second |
-| DaemonSet pod restart or `helm upgrade`, with NIC faults in force | none: `nic-faults.yaml` is not an override and stays | every NIC fault stays in force; the faulted ports never show up |
+| DaemonSet pod restart, `helm upgrade` or `helm rollback`, with NIC faults in force | none: `nic-faults.yaml` is not an override and stays | every NIC fault stays in force; the faulted ports never show up |
+| `helm uninstall`, then an install on the same node | the new install's agent removes `nic-faults.yaml` and the kept run-time values before it renders | every port and interface starts healthy; see [install-owned state](components/node-daemon.md#install-owned-state) |
 
 ## Worked examples
 

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  helm: the node agent's Role also grants `get` on pods in the release namespace, so the agent can read its DaemonSet's UID to tell a reinstall from a restart.
+time: 2026-12-17T01:11:00Z
+custom:
+  Issue: "1638"
