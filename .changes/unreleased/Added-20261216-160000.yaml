@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  node-agent: a host NIC bound to a NIC slot (`nics.hostNICs`) shows the slot's NUMA node as its `numa_node` in Mokka's `/sys` view, so a DRA claim that aligns a GPU and a NIC on `resource.kubernetes.io/numaNode` can allocate on a one-NUMA VM. See [Host NICs in NIC slots](docs/components/node-daemon.md#host-nics-in-nic-slots).
+time: 2026-12-16T23:00:00Z
+custom:
+  Issue: "1662"

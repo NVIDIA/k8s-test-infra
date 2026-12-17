@@ -802,7 +802,7 @@ tests:
           path: spec.template.spec.containers[1].name
           value: nvml-mock-nri
 
-  - it: should give the plugin only the node's network devices, read-only, to check simulated ports
+  - it: should give the plugin only the node's devices, read-only, to check simulated ports and host NICs
     asserts:
       - contains:
           path: spec.template.spec.containers[0].args
@@ -810,15 +810,15 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].volumeMounts
           content:
-            name: node-sysfs-net
-            mountPath: /host/sys/devices/virtual/net
+            name: node-sysfs-devices
+            mountPath: /host/sys/devices
             readOnly: true
       - contains:
           path: spec.template.spec.volumes
           content:
-            name: node-sysfs-net
+            name: node-sysfs-devices
             hostPath:
-              path: /sys/devices/virtual/net
+              path: /sys/devices
               type: Directory
       - notContains:
           path: spec.template.spec.containers[0].volumeMounts
@@ -876,18 +876,18 @@ tests:
       - notContains:
           path: spec.template.spec.containers[0].volumeMounts
           content:
-            name: node-sysfs-net
-            mountPath: /host/sys/devices/virtual/net
+            name: node-sysfs-devices
+            mountPath: /host/sys/devices
             readOnly: true
       - notContains:
           path: spec.template.spec.volumes
           content:
-            name: node-sysfs-net
+            name: node-sysfs-devices
             hostPath:
-              path: /sys/devices/virtual/net
+              path: /sys/devices
               type: Directory
 
-  - it: should give the plugin the node's network devices on every profile that declares NIC slots
+  - it: should give the plugin the node's devices on every profile that declares NIC slots
     set:
       gpu:
         profile: vrnvl72
@@ -898,9 +898,9 @@ tests:
       - contains:
           path: spec.template.spec.volumes
           content:
-            name: node-sysfs-net
+            name: node-sysfs-devices
             hostPath:
-              path: /sys/devices/virtual/net
+              path: /sys/devices
               type: Directory
 
   - it: should not give the plugin the node's /sys while NodeNetworkSurfaces is off
@@ -914,15 +914,15 @@ tests:
       - notContains:
           path: spec.template.spec.containers[0].volumeMounts
           content:
-            name: node-sysfs-net
-            mountPath: /host/sys/devices/virtual/net
+            name: node-sysfs-devices
+            mountPath: /host/sys/devices
             readOnly: true
       - notContains:
           path: spec.template.spec.volumes
           content:
-            name: node-sysfs-net
+            name: node-sysfs-devices
             hostPath:
-              path: /sys/devices/virtual/net
+              path: /sys/devices
               type: Directory
 
   - it: should not give the plugin the node's /sys with AllBeta off

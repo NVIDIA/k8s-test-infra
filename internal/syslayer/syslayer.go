@@ -112,6 +112,28 @@ const maxPortName = 15
 // The network marker may exist even when a link still needs a retry.
 func PCIReadyPath(root string) string { return filepath.Join(Dir(root), "pci-ready") }
 
+// NUMAOverridesRelPath holds, per PCI function, the NUMA node a merged /sys
+// and a PCI discovery view show for it in place of the kernel's:
+// <bdf>/numa_node, and the function's directory below /sys in
+// <bdf>/NUMAOverrideDirName. The functions are those of host NICs that fill
+// NIC slots, and the node is their slot's. It sits beside the layer, not in
+// it: the layer holds nothing of the node's, so the plugin binds each file
+// over the function's own numa_node instead of stacking a directory. The
+// agent records the directory because it reads the node's /sys through a
+// hostPath, as the containers with a merged /sys do, while the plugin's own
+// /sys can differ from it.
+const NUMAOverridesRelPath = "sys-numa"
+
+// NUMANodeName is a PCI function's NUMA node attribute.
+const NUMANodeName = "numa_node"
+
+// NUMAOverrideDirName holds a NUMA override's function directory below /sys,
+// such as devices/pci0000:00/0000:00:1c.0/0000:05:00.0.
+const NUMAOverrideDirName = "dir"
+
+// NUMAOverridesDir is the directory of NUMA overrides below root.
+func NUMAOverridesDir(root string) string { return filepath.Join(root, NUMAOverridesRelPath) }
+
 // Dir is the layer directory below root, the agent's host path.
 func Dir(root string) string { return filepath.Join(root, RelPath) }
 
