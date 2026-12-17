@@ -37,9 +37,8 @@ type RackState struct {
 }
 
 // Rack is the rack a state describes: the profile's rack block, and the rack's
-// name, UID, identity and published generation. The identity always names a
-// fabric UUID and clique; they describe a fabric only when Node declares a
-// GPU fabric.
+// name, UID, identity and published generation. The identity's fabric UUID
+// and clique describe a fabric only when Node declares a GPU fabric.
 type Rack struct {
 	Name                string    `json:"name"`
 	UID                 types.UID `json:"uid"`
