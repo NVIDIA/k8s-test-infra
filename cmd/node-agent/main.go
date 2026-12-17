@@ -349,6 +349,10 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 
 	// Fail-open surfaces publish their /readyz components here.
 	board := health.NewBoard()
+	// One reader of the NIC fault document: netdev creates a faulted port
+	// down from it, the applier follows it, and the sysfs layer leaves out
+	// the character devices it removes.
+	nicFaults := nicfaults.NewSource(h.RootPath(faults.RelPath))
 	netdevSim, err := netdev.New(h, netdev.Options{
 		Enabled:         features.Enabled(features.NodeNetworkSurfaces),
 		Events:          events,
@@ -357,6 +361,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		LLDPSocket:      cmd.String("lldpd-socket"),
 		LLDPSocketGroup: cmd.Int("lldpd-socket-group"),
 		NodeName:        nodeName(),
+		Faults:          nicFaults,
 	})
 	if err != nil {
 		return err
@@ -367,7 +372,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		Fabric:  cmd.Bool("ib-fabric"),
 	})
 	simulators, err := buildSimulators(cmd, h, board, simulatorDeps{
-		events: events, pluginLock: pluginLock, ib: ibSim, cri: criOpts, netdev: netdevSim,
+		events: events, pluginLock: pluginLock, ib: ibSim, cri: criOpts, netdev: netdevSim, nicFaults: nicFaults,
 	})
 	if err != nil {
 		return err
@@ -445,6 +450,7 @@ type simulatorDeps struct {
 	ib         *ib.Simulator
 	cri        crisim.Options
 	netdev     *netdev.Simulator
+	nicFaults  *nicfaults.Source
 }
 
 func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps simulatorDeps) ([]agent.Simulator, error) {
@@ -461,13 +467,11 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 		return nil, err
 	}
 
-	// One reader of the NIC fault document; the applier follows it and sets
-	// the faulted ports' taps through netdev, which owns them, and the sysfs
-	// layer takes the character devices a fault removes out of the merged
-	// /sys.
-	nicFaultSource := nicfaults.NewSource(h.RootPath(faults.RelPath))
+	// The applier sets the faulted ports' taps through netdev, which owns
+	// them, and the sysfs layer takes the character devices a fault removes
+	// out of the merged /sys.
 	nicFaults, err := nicfaults.New(h, nicfaults.Options{
-		Source: nicFaultSource,
+		Source: deps.nicFaults,
 		Links:  deps.netdev,
 	})
 	if err != nil {
@@ -481,7 +485,7 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 		Events:          deps.events,
 		StagingLockPath: cmd.String("staging-lock-path"),
 		LoadRDMAModules: cmd.Bool("load-rdma-modules"),
-		NICFaults:       nicFaultSource,
+		NICFaults:       deps.nicFaults,
 	})
 	if err != nil {
 		return nil, err

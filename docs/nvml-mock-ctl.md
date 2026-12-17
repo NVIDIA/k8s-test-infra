@@ -627,7 +627,9 @@ after its newline, so a reader polling them never sees half of a change:
 node_exporter and NVSentinel trim them.
 
 A fault holds across node agent restarts and Helm upgrades, unlike a GPU
-override: the port never comes back for a moment. When a fault doesn't show,
+override: the port never comes back for a moment, in its files or, on an
+Ethernet port, in `ip link`, where the agent creates the port's interface
+down. When a fault doesn't show,
 the `nic-faults` component of the agent's `/readyz` says why, for example a
 document written by a newer Mokka after a rollback, a fault the node can't
 apply, or a node without network surfaces; the node stays ready. `nic clear`

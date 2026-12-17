@@ -250,7 +250,7 @@ func tapGone(f *os.File) bool {
 	return errors.Is(err, unix.EBADFD)
 }
 
-func (k *kernelLinks) Create(name, mac string) error {
+func (k *kernelLinks) Create(name, mac string, up bool) error {
 	hw, err := net.ParseMAC(mac)
 	if err != nil {
 		return fmt.Errorf("MAC %q: %w", mac, err)
@@ -262,7 +262,7 @@ func (k *kernelLinks) Create(name, mac string) error {
 	if err != nil {
 		return err
 	}
-	if err := k.finish(name, hw, f); err != nil {
+	if err := k.finish(name, hw, f, up); err != nil {
 		// Never leave a half-made port behind: closing the descriptor
 		// deletes the tap.
 		return errors.Join(err, f.Close())
@@ -275,11 +275,12 @@ func (k *kernelLinks) Create(name, mac string) error {
 	return nil
 }
 
-// finish gives a new tap the port's MAC and Mokka's alias, sets it up and
-// turns its carrier off and on, so its operational state reads up. A carrier
-// that can't be turned is logged, not failed: the port works, with its
-// operational state unknown.
-func (k *kernelLinks) finish(name string, hw net.HardwareAddr, f *os.File) error {
+// finish gives a new tap the port's MAC and Mokka's alias, sets it up unless
+// up is false, and turns its carrier off and on, so its operational state
+// reads up whenever it is up: a tap created down comes up with its link when
+// its fault clears. A carrier that can't be turned is logged, not failed: the
+// port works, with its operational state unknown.
+func (k *kernelLinks) finish(name string, hw net.HardwareAddr, f *os.File, up bool) error {
 	l, err := k.node.LinkByName(name)
 	if err != nil {
 		return fmt.Errorf("find the tap: %w", err)
@@ -290,8 +291,10 @@ func (k *kernelLinks) finish(name string, hw net.HardwareAddr, f *os.File) error
 	if err := k.node.LinkSetAlias(l, alias); err != nil {
 		return fmt.Errorf("set the tap's alias: %w", err)
 	}
-	if err := k.node.LinkSetUp(l); err != nil {
-		return fmt.Errorf("set the tap up: %w", err)
+	if up {
+		if err := k.node.LinkSetUp(l); err != nil {
+			return fmt.Errorf("set the tap up: %w", err)
+		}
 	}
 	if err := kickCarrier(f); err != nil {
 		zap.L().Warn("network port's operational state stays unknown", zap.String("port", name), zap.Error(err))
