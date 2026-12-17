@@ -618,8 +618,12 @@ the trailing spaces, and parsers such as rdma-core, node_exporter and
 NVSentinel trim them.
 
 A fault holds across node agent restarts and Helm upgrades, unlike a GPU
-override: the port never comes back for a moment. When a fault doesn't show,
-the `nic-faults` component of the agent's `/readyz` says why, for example a
+override: the port's files stay down throughout. An Ethernet port's tap is
+the exception: the agent makes it again when it restarts, so `ip link` shows
+it up briefly until the agent's next pass takes it down. A fault names a port
+by its device name, so after a profile change it applies to whatever port the
+new profile gives that name; run `nvml-mock-ctl nic clear` before changing
+profiles. When a fault doesn't show, the `nic-faults` component of the agent's `/readyz` says why, for example a
 document written by a newer Mokka after a rollback, a fault the node can't
 apply, or a node without network surfaces; the node stays ready. `nic clear`
 removes the document without reading it, so it also clears a document a
@@ -639,7 +643,7 @@ left to its owner.
 | Consumer pod restart | none — the config override lives on the node, not in the consumer | consumer re-reads and picks up the *current* config override (does **not** reset it) |
 | `helm upgrade` (profile/values change) | rolls the DaemonSet pod (config checksum + `RollingUpdate`), so the node daemon wipes `overrides.yaml` on the new pod | **all** overrides reset to the new pristine config; only an upgrade that does not recreate the nvml-mock pod leaves an config override in place |
 | `nvml-mock-ctl nic clear`, or `--state up` / `--operstate up` | removes every NIC fault, or the one named, from `nic-faults.yaml` | the ports and interfaces show the values they booted with within a second |
-| DaemonSet pod restart or `helm upgrade`, with NIC faults in force | none: `nic-faults.yaml` is not an override and stays | every NIC fault stays in force; the faulted ports never show up |
+| DaemonSet pod restart or `helm upgrade`, with NIC faults in force | none: `nic-faults.yaml` is not an override and stays | every NIC fault stays in force: the faulted ports' files stay down, an Ethernet port's tap comes up briefly after the restart and goes down again within a second, and after a profile change each fault applies to the port the new profile gives its name |
 
 ## Worked examples
 

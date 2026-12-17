@@ -412,9 +412,10 @@ network surfaces. None of these fails the probe.
 
 Not covered: the mock verbs server still reports every port active, so
 libibverbs consumers such as `ibv_devinfo` don't see a port fault, and a tap
-moved into a pod, as dranet moves one, is left to its owner. A tap the agent
-makes again while a fault holds, such as after a restart, comes up and goes
-down at the next pass.
+moved into a pod, as dranet moves one, is left to its owner. The agent makes
+an Ethernet port's tap again when it restarts, and while a fault holds, the
+new tap comes up and goes down at the next pass; the port's files stay down
+throughout.
 
 ### RDMA device files
 
