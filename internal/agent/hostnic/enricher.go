@@ -7,9 +7,9 @@
 // RDMA devices, and simulates only the GPU side of its slot: on a profile
 // that declares them, the slot's Data Direct functions, which take the host
 // NIC's VPD V3 so a consumer pairs the host NIC with the GPU below the same
-// PCIe switch. A host NIC whose V3 is missing or shared with another bound
-// NIC pairs by its slot's V3 instead, which Mokka's /sys view shows in its
-// vpd.
+// PCIe switch. A host NIC whose V3 is missing or shared with another
+// Mellanox NIC of the host, bound or not, pairs by its slot's V3 instead,
+// which Mokka's /sys view shows in its vpd.
 //
 // The enricher runs first, before pcidomain: it drops the bound slots'
 // network devices from the State, so their domains no longer count as
@@ -109,9 +109,9 @@ func (e *Enricher) Enrich(ctx context.Context, state *agent.State) error {
 
 // assign checks each binding against the host and the node's slots: the
 // slot exists, no other slot takes the device, and the device exists and is
-// a Mellanox network controller. A device whose VPD V3 is missing or not
-// unique binds with its slot's V3 (assignV3s). Problems name the slot and
-// say why.
+// a Mellanox network controller. A device whose VPD V3 is missing or held
+// by another host NIC, bound or not, binds with its slot's V3 (assignV3s).
+// Problems name the slot and say why.
 func (e *Enricher) assign(state *agent.State) ([]agent.HostNIC, []string) {
 	slots := map[string]bool{}
 	for _, in := range state.NICs.Instances {
@@ -147,7 +147,12 @@ func (e *Enricher) assign(state *agent.State) ([]agent.HostNIC, []string) {
 		bound = append(bound, hn)
 		devices = append(devices, d)
 	}
-	return bound, append(problems, assignV3s(bound, devices, slotV3)...)
+	hostV3s, err := HostV3s(e.sys)
+	if err != nil {
+		// Fail open: the bound NICs still pair among themselves.
+		zap.L().Warn("comparing the bound host NICs' V3s with each other only", zap.Error(err))
+	}
+	return bound, append(problems, assignV3s(bound, devices, slotV3, hostV3s)...)
 }
 
 // readNIC reads the device b binds, or says why it can't fill b's slot.

@@ -725,9 +725,9 @@ type HostNIC struct {
 	// HostV3 is the V3 the device's own VPD holds; empty without one.
 	HostV3 string
 	// MokkaV3 is set when the host's V3 is missing or shared with another
-	// host NIC that fills a slot, so pairing by it would be ambiguous: V3 is
-	// then the one a simulated NIC in the slot has, and Mokka's /sys view
-	// shows it in the device's vpd (HostFunction.VPD).
+	// Mellanox NIC of the host, bound or not, so pairing by it would be
+	// ambiguous: V3 is then the one a simulated NIC in the slot has, and
+	// Mokka's /sys view shows it in the device's vpd (HostFunction.VPD).
 	MokkaV3 bool
 	// NUMANode is the NUMA node the slot declares for the device the host
 	// NIC takes the place of, which Mokka's /sys view shows as each of its

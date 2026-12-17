@@ -232,6 +232,52 @@ func TestEnrichGivesSharedV3sTheSlots(t *testing.T) {
 		"nic0: 0000:05:00 shares its VPD V3 with another host NIC, and the slot declares none, so pairing by V3 is ambiguous")
 }
 
+// A host NIC whose V3 only a NIC no binding names shares gets its slot's:
+// the merged /sys shows that NIC too, with the same V3. Functions of one
+// NIC and a Mellanox function that isn't a network controller don't share.
+func TestEnrichGivesAV3SharedWithAnUnboundNICTheSlots(t *testing.T) {
+	t.Parallel()
+	h := host.New(t.TempDir())
+	nics := fakehost.FourNICs()
+	nics[2].V3 = nics[0].V3 // 0000:07:00, bound to no slot
+	nics[3].V3 = nics[1].V3
+	nics[3].Class = "0x080100" // a Data Direct function, not a NIC
+	require.NoError(t, fakehost.Write(h.SysPath(), nics))
+	s := &agent.State{
+		NICs: twoSlots(), NICsDeclared: true,
+		HostNICBindings: []agent.HostNICBinding{{Slot: "nic0", Address: "0000:05:00"}, {Slot: "nic1", Address: "0000:06:00"}},
+	}
+	board := health.NewBoard()
+	require.NoError(t, NewEnricher(h, Options{NetworkSurfaces: true, Board: board}).Enrich(t.Context(), s))
+	require.Len(t, s.HostNICs, 2)
+	nic0, nic1 := s.HostNICs[0], s.HostNICs[1]
+	require.True(t, nic0.MokkaV3, "nic0 shares its V3 with the unbound 0000:07:00")
+	require.Equal(t, "sim-nic0", nic0.V3)
+	require.False(t, nic1.MokkaV3, "nic1's two functions and a Data Direct function share nothing")
+	require.Equal(t, nics[1].V3, nic1.V3)
+	p := health.Probe{Components: map[string]health.Probe{}}
+	board.Merge(&p)
+	require.Contains(t, p.Components[Component].Reason, "; Mokka V3 on nic0 (host V3 shared)")
+}
+
+// HostV3s lists each Mellanox network device once by V3, bound or not.
+func TestHostV3s(t *testing.T) {
+	t.Parallel()
+	h := host.New(t.TempDir())
+	nics := fakehost.FourNICs()
+	nics[2].V3 = nics[0].V3
+	nics[3].Vendor = "8086"
+	require.NoError(t, fakehost.Write(h.SysPath(), nics))
+	got, err := HostV3s(h.SysPath())
+	require.NoError(t, err)
+	require.Equal(t, map[string][]string{
+		nics[0].V3: {"0000:05:00", "0000:07:00"},
+		nics[1].V3: {"0000:06:00"},
+	}, got)
+	_, err = HostV3s(t.TempDir())
+	require.Error(t, err)
+}
+
 // A Mellanox function that isn't a network controller, such as gb300's Data
 // Direct function (class 0x0801), is not a NIC to bind.
 func TestNetworkRefusesAMellanoxNonNetworkFunction(t *testing.T) {

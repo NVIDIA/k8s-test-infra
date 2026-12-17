@@ -118,7 +118,7 @@ func fileMode(name string) os.FileMode {
 // with its files and its record (syslayer.OverrideRecordName): the
 // function's directory below /sys and the files to bind. A file is rewritten
 // in place, so a running container's bind keeps its inode and reads the new
-// content. A node that has none and never had any gets no directory.
+// content; the record, which nothing binds, is replaced whole. A node that has none and never had any gets no directory.
 //
 // What goes is retired first: it leaves the record (a whole override loses
 // its record), so the NRI plugin binds it into no new container, and a
@@ -183,7 +183,11 @@ func writeFunctionOverride(fdir string, o functionOverride, now time.Time) error
 		}
 	}
 	if len(written) > 0 {
-		errs = append(errs, fsutil.WriteInPlace(record,
+		// The plugin reads the record and binds only the files, so the
+		// record is replaced whole (temp file, then rename): a list that
+		// shrinks, rewritten in place, would read half old while the plugin
+		// reads it, and a record that doesn't parse binds nothing.
+		errs = append(errs, fsutil.Write(record,
 			[]byte(strings.Join(append([]string{o.Dir}, written...), "\n")+"\n"), 0o644))
 	}
 	return errors.Join(errs...)

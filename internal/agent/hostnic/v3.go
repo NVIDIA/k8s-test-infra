@@ -19,25 +19,40 @@ import (
 const v3Keyword = "V3"
 
 // assignV3s gives each host NIC in bound whose V3 is missing, or shared with
-// another one in bound, its slot's V3 (slotV3, the one a simulated NIC in
-// the slot has), so each slot pairs by a V3 of its own. Some hosts give
-// every NIC the same V3, such as emulated ConnectX NICs whose VPD is one
-// fixed image; every GPU's Data Direct function would then match every NIC.
-// Mokka's /sys view shows that V3 in each function's vpd: the host's own
-// bytes with only V3 replaced (agent.HostFunction.VPD). devices are bound's
-// devices, in the same order. A NIC with a unique V3 keeps it. The problems
-// name the NICs this can't help, which keep the host's V3.
-func assignV3s(bound []agent.HostNIC, devices []Device, slotV3 map[string]string) []string {
-	count := map[string]int{}
-	for _, hn := range bound {
-		if hn.HostV3 != "" {
-			count[hn.HostV3]++
+// another Mellanox network device of the host, bound or not, its slot's V3
+// (slotV3, the one a simulated NIC in the slot has), so each slot pairs by a
+// V3 of its own. Some hosts give every NIC the same V3, such as emulated
+// ConnectX NICs whose VPD is one fixed image; every GPU's Data Direct
+// function would then match every NIC, and a NIC no binding names still
+// shows in the merged /sys. hostV3s is the host's devices by V3 (HostV3s);
+// bound's devices count even when it is nil. Mokka's /sys view shows the
+// slot's V3 in each function's vpd: the host's own bytes with only V3
+// replaced (agent.HostFunction.VPD). devices are bound's devices, in the
+// same order. A NIC with a unique V3 keeps it. The problems name the NICs
+// this can't help, which keep the host's V3.
+func assignV3s(bound []agent.HostNIC, devices []Device, slotV3 map[string]string, hostV3s map[string][]string) []string {
+	owners := map[string]map[string]bool{}
+	own := func(v3, dev string) {
+		if v3 == "" {
+			return
 		}
+		if owners[v3] == nil {
+			owners[v3] = map[string]bool{}
+		}
+		owners[v3][dev] = true
+	}
+	for v3, devs := range hostV3s {
+		for _, dev := range devs {
+			own(v3, dev)
+		}
+	}
+	for _, hn := range bound {
+		own(hn.HostV3, hn.Address)
 	}
 	var problems []string
 	for i := range bound {
 		hn := &bound[i]
-		if hn.HostV3 != "" && count[hn.HostV3] == 1 {
+		if hn.HostV3 != "" && len(owners[hn.HostV3]) == 1 {
 			continue
 		}
 		if p := giveSlotV3(hn, devices[i], slotV3[hn.Slot]); p != "" {

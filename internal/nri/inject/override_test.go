@@ -84,6 +84,12 @@ func TestFunctionOverrideMounts(t *testing.T) {
 	odd := stage(t, cfg, "0000:0d:00.0", "devices/pci0000:00/0000:00:1c.6/0000:0d:00.0", map[string]string{"config": "x"})
 	require.NoError(t, os.WriteFile(filepath.Join(odd, syslayer.OverrideRecordName),
 		[]byte("devices/pci0000:00/0000:00:1c.6/0000:0d:00.0\n../../../etc/passwd\n"), 0o644))
+	// A file Mokka doesn't override, there on the node too: only the
+	// allow-list keeps it out.
+	foreign := "devices/pci0000:00/0000:00:1c.7/0000:0e:00.0"
+	stage(t, cfg, "0000:0e:00.0", foreign, map[string]string{"config": "x"})
+	require.NoError(t, os.MkdirAll(filepath.Join(cfg.NodeSysfsPath, foreign), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.NodeSysfsPath, foreign, "config"), nil, 0o644))
 	ownNUMANode(t, cfg, hostFunctionDir)
 	for _, dir := range []string{hostFunctionDir, "devices/pci0000:00/0000:00:1c.1/0000:06:00.0", "devices/pci0000:00/0000:00:1c.3/0000:0a:00.0", "devices/pci0000:00/0000:00:1c.5/0000:0c:00.0"} {
 		nodeNUMANode(t, cfg, dir)
