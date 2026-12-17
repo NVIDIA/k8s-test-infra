@@ -58,28 +58,16 @@ func (v View) Resolve(p string) (string, error) {
 			continue
 		}
 		next := path.Join(cur, c)
-		host, ok := v.host(next)
-		if !ok {
-			if v.aboveMount(next) {
-				cur = next
-				continue
-			}
-			return "", &fs.PathError{Op: "resolve", Path: next, Err: fs.ErrNotExist}
-		}
-		fi, err := os.Lstat(host)
+		target, err := v.link(next)
 		if err != nil {
-			return "", &fs.PathError{Op: "resolve", Path: next, Err: err}
+			return "", err
 		}
-		if fi.Mode()&fs.ModeSymlink == 0 {
+		if target == "" {
 			cur = next
 			continue
 		}
 		if links++; links > maxLinks {
 			return "", &fs.PathError{Op: "resolve", Path: p, Err: ErrLoop}
-		}
-		target, err := os.Readlink(host)
-		if err != nil {
-			return "", err
 		}
 		if path.IsAbs(target) {
 			cur = "/"
@@ -91,6 +79,26 @@ func (v View) Resolve(p string) (string, error) {
 		return "", &fs.PathError{Op: "resolve", Path: cur, Err: fs.ErrNotExist}
 	}
 	return host, nil
+}
+
+// link returns the target of p when it is a symlink, or "" when p is
+// something else that exists.
+func (v View) link(p string) (string, error) {
+	host, ok := v.host(p)
+	if !ok {
+		if v.aboveMount(p) {
+			return "", nil
+		}
+		return "", &fs.PathError{Op: "resolve", Path: p, Err: fs.ErrNotExist}
+	}
+	fi, err := os.Lstat(host)
+	if err != nil {
+		return "", &fs.PathError{Op: "resolve", Path: p, Err: err}
+	}
+	if fi.Mode()&fs.ModeSymlink == 0 {
+		return "", nil
+	}
+	return os.Readlink(host)
 }
 
 // host maps p to this machine through the deepest mount covering it.
