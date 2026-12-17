@@ -10,13 +10,16 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 
 	mokkav1alpha1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
+	sgpuassignment "github.com/NVIDIA/k8s-test-infra/internal/sgpu/assignment"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/rackrender"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/rackstate"
 )
@@ -29,8 +32,19 @@ func TestCompiledRackStatesMatchTheGoldens(t *testing.T) {
 	goldens := []struct {
 		profile string
 		bound   int
+		extras  func(*testing.T, *rackstate.Input)
 	}{
-		{profile: "gb300-nvl72", bound: 2},
+		{profile: "gb300-nvl72", bound: 2, extras: func(t *testing.T, in *rackstate.Input) {
+			// MEP0008's example: a bursty Node, a failed GPU and a slot being released.
+			policies := []*mokkav1alpha1.SGPURuntimePolicy{
+				runtimePolicy("node-0-bursty", 1, mokkav1alpha1.PolicyTargetRef{NodeIndexes: []int32{0}}, bursty()),
+				runtimePolicy("node-0-gpu-2-failed", 2, mokkav1alpha1.PolicyTargetRef{NodeIndexes: []int32{0}, GPUIndexes: []int32{2}},
+					&mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateFailed}),
+			}
+			publish(in.Rack, policies...)
+			in.Policies = policies
+			in.Assignments = tombstone(t, "node-1-uid", 3)
+		}},
 		{profile: "a100-pcie", bound: 1},
 		{profile: "l40s", bound: 1},
 	}
@@ -38,8 +52,11 @@ func TestCompiledRackStatesMatchTheGoldens(t *testing.T) {
 		t.Run(golden.profile, func(t *testing.T) {
 			t.Parallel()
 
-			rack, profile := publishedRack(t, golden.profile, golden.bound)
-			state, err := rackstate.Compile(rack, profile)
+			in := published(t, golden.profile, golden.bound)
+			if golden.extras != nil {
+				golden.extras(t, &in)
+			}
+			state, err := rackstate.Compile(in)
 			require.NoError(t, err)
 			compiled, err := json.MarshalIndent(state, "", "  ")
 			require.NoError(t, err)
@@ -56,9 +73,10 @@ func TestCompiledRackStatesMatchTheGoldens(t *testing.T) {
 	}
 }
 
-// publishedRack renders the only rack of an inventory from the profile in
-// testdata, binds its first slots and publishes its spec.
-func publishedRack(t *testing.T, name string, bound int) (*mokkav1alpha1.SGPURack, *mokkav1alpha1.SGPURackProfile) {
+// published renders the only rack of an inventory from the profile in
+// testdata, binds its first slots and publishes its spec, with no runtime
+// policy and no Node annotation.
+func published(t *testing.T, name string, bound int) rackstate.Input {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "profiles", name+".yaml"))
 	require.NoError(t, err)
@@ -98,5 +116,79 @@ func publishedRack(t *testing.T, name string, bound int) (*mokkav1alpha1.SGPURac
 		},
 	}
 
-	return rack, profile
+	return rackstate.Input{Rack: rack, Profile: profile}
+}
+
+// runtimePolicy targets inventory golden at generation 1, created at the given
+// second.
+func runtimePolicy(
+	name string,
+	created int64,
+	target mokkav1alpha1.PolicyTargetRef,
+	runtime *mokkav1alpha1.RuntimeState,
+) *mokkav1alpha1.SGPURuntimePolicy {
+	target.Group, target.Kind, target.Name = mokkav1alpha1.GroupName, "SGPUInventory", "golden"
+	return &mokkav1alpha1.SGPURuntimePolicy{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              name,
+			UID:               types.UID(name + "-uid"),
+			Generation:        1,
+			CreationTimestamp: metav1.NewTime(time.Unix(created, 0)),
+		},
+		Spec: mokkav1alpha1.SGPURuntimePolicySpec{TargetRef: target, Runtime: runtime},
+	}
+}
+
+// publish lists the policies in the rack's published state, as the leader
+// does for accepted policies that select the rack's GPUs.
+func publish(rack *mokkav1alpha1.SGPURack, policies ...*mokkav1alpha1.SGPURuntimePolicy) {
+	for _, policy := range policies {
+		rack.Status.Published.AcceptedPolicies = append(rack.Status.Published.AcceptedPolicies,
+			mokkav1alpha1.SGPURackDependency{UID: policy.UID, Generation: policy.Generation})
+	}
+}
+
+func celsius(gpu int32) *mokkav1alpha1.RuntimeState {
+	return &mokkav1alpha1.RuntimeState{Telemetry: &mokkav1alpha1.RuntimeTelemetry{
+		Temperature: &mokkav1alpha1.TemperatureTelemetry{GPUCelsius: ptr.To(gpu)},
+	}}
+}
+
+func bursty() *mokkav1alpha1.RuntimeState {
+	return &mokkav1alpha1.RuntimeState{Telemetry: &mokkav1alpha1.RuntimeTelemetry{
+		Utilization: &mokkav1alpha1.UtilizationTelemetry{
+			Mode: "Pattern",
+			Pattern: &mokkav1alpha1.UtilizationPattern{
+				Type: "Bursty", GPUPercent: &mokkav1alpha1.PercentRange{Minimum: 20, Maximum: 90},
+			},
+		},
+	}}
+}
+
+// tombstone returns the Node's decoded annotation after a release wrote its
+// tombstone at the given generation.
+func tombstone(t *testing.T, node types.UID, generation int64) map[types.UID]sgpuassignment.Assignment {
+	t.Helper()
+	return map[types.UID]sgpuassignment.Assignment{node: tombstoneOf(t, node, generation)}
+}
+
+func tombstoneOf(t *testing.T, node types.UID, generation int64) sgpuassignment.Assignment {
+	t.Helper()
+	encoded, err := sgpuassignment.EncodeTombstone(node, generation)
+	require.NoError(t, err)
+	decoded, err := sgpuassignment.DecodeAssignment(encoded)
+	require.NoError(t, err)
+	return decoded
+}
+
+// assigned returns a Node's decoded annotation that records an assignment at
+// the given generation.
+func assigned(node types.UID, generation int64) map[types.UID]sgpuassignment.Assignment {
+	return map[types.UID]sgpuassignment.Assignment{node: {
+		Version:    sgpuassignment.AssignmentVersion,
+		NodeUID:    node,
+		Generation: generation,
+		Assigned:   true,
+		Rack:       sgpuassignment.ObjectReference{Name: "golden-rack", UID: "golden-rack-uid"},
+	}}
 }
