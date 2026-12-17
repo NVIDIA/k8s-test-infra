@@ -99,7 +99,7 @@ var _ = Describe("NVSentinel NIC health monitor", Label("nvsentinel", "nvsentine
 			if ib == nil {
 				Skip("profile " + env.profile + " has no InfiniBand port")
 			}
-			expectPortFault(ctx, env, *ib)
+			expectPortFault(ctx, env, *ib, "port", "--device", ib.device, "--port", ib.portArg(), "--state", "down")
 		})
 
 	It("raises EthernetStateCheck and cordons the node on an Ethernet port down, and clears both on nic clear",
@@ -107,7 +107,18 @@ var _ = Describe("NVSentinel NIC health monitor", Label("nvsentinel", "nvsentine
 			if eth == nil {
 				Skip("profile " + env.profile + " has no Ethernet port")
 			}
-			expectPortFault(ctx, env, *eth)
+			expectPortFault(ctx, env, *eth, "port", "--device", eth.device, "--port", eth.portArg(), "--state", "down")
+		})
+
+	It("raises EthernetStateCheck and cordons the node when an Ethernet port's interface goes down, and clears both on nic clear",
+		Label("nvsentinel-port"), func(ctx SpecContext) {
+			// On Ethernet the RDMA port follows its interface down, as on
+			// mlx5 RoCE ports; an IPoIB interface going down changes nothing
+			// NVSentinel reads.
+			if eth == nil || eth.netdev == "" {
+				Skip("profile " + env.profile + " has no Ethernet port with an interface")
+			}
+			expectPortFault(ctx, env, *eth, "netdev", "--name", eth.netdev, "--operstate", "down")
 		})
 
 	It("raises a fatal degradation check and cordons the node on link_downed, and clears both on --reset",
@@ -216,13 +227,13 @@ func firstOf[T any](a, b *T) *T {
 	return b
 }
 
-// expectPortFault takes t down, checks NVSentinel's fatal state check, the
-// cordon and node_exporter, then clears every NIC fault and checks that all
-// three recover.
-func expectPortFault(ctx context.Context, env *nvsentinelEnv, t nicTarget) {
+// expectPortFault takes t down with the nvml-mock-ctl nic command fault,
+// checks NVSentinel's fatal state check, the cordon and node_exporter, then
+// clears every NIC fault and checks that all three recover.
+func expectPortFault(ctx context.Context, env *nvsentinelEnv, t nicTarget, fault ...string) {
 	GinkgoHelper()
 	waitMonitorSaw(ctx, env, t)
-	since := nicFault(ctx, env, "port", "--device", t.device, "--port", t.portArg(), "--state", "down")
+	since := nicFault(ctx, env, fault...)
 	expectFatal(ctx, env, t.state, t.entity(), t.String(), since)
 	expectPortMetrics(ctx, env, t, false)
 

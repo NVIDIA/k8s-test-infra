@@ -39,6 +39,7 @@ readonly NIC_PATHS=(
   '^docs/guides/nv-sentinel/'
   '^tests/e2e/nvsentinel\.lock\.json$'
   '^tests/e2e/go/nvsentinel/'
+  '^tests/e2e/go/framework/helm/'
   '^tests/e2e/go/scenario_nvsentinel'
   '^tests/e2e/go/(suite_cluster|suite_paths|scenario_nic_state|scenario_network_operator|scenario_network_operator_test|scenario_container_runtime_test)\.go$'
   '^\.github/workflows/(nvsentinel-e2e|nvml-mock-e2e-go)\.yaml$'

@@ -224,6 +224,12 @@ monitor's metrics must show a poll since the spec began that found the
 node's simulated NICs, so a monitor that reads the node's own `/sys` fails
 there instead of on a stale healthy condition.
 
+It runs on the profile's default NIC configuration only, and checks that
+before it installs anything: on another configuration, such as
+`tests/e2e/ci/nvml-mock-topograph.values.yaml`, NVSentinel cordons the
+workers with no fault (#1718). Run `helm uninstall nvsentinel -n nvsentinel`
+before switching a cluster that has the stack to such a configuration.
+
 ```bash
 tilt ci -- --gpu-profile=gb300 --nvmlmock-image=nvml-mock:e2e
 make e2e-nvsentinel                       # or E2E_PROFILES=vrnvl72

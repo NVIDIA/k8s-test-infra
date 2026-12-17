@@ -18,6 +18,7 @@ import (
 	. "github.com/onsi/gomega"
 	"sigs.k8s.io/yaml"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/source"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/assertions"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/cluster"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/config"
@@ -120,6 +121,7 @@ func setupNVSentinel(ctx context.Context, diagSub string) *nvsentinelEnv {
 	})
 	Expect(deployedProfile(ctx, h)).To(Equal(profileName),
 		"E2E_PROFILES names %s, but the nvml-mock release runs another profile", profileName)
+	requireDefaultNICs(ctx, h, profileName)
 
 	reinstalledMokka := selectSysReaders(ctx, h)
 	// A run that died mid-spec leaves its fault on the node, as faults
@@ -158,6 +160,23 @@ func deployedProfile(ctx context.Context, h *harness.Harness) string {
 	}
 	Expect(yaml.Unmarshal(data, &v)).To(Succeed())
 	return v.GPU.Profile
+}
+
+// requireDefaultNICs fails, before anything is installed, unless the
+// nvml-mock release renders profile's default NIC configuration. On another
+// one, such as gb300's eth-multiplane, NVSentinel cordons the workers with
+// no fault (#1718), and the stack it leaves installed keeps them cordoned.
+func requireDefaultNICs(ctx context.Context, h *harness.Harness, profile string) {
+	GinkgoHelper()
+	want, ok := nicFunctionsByProfile[profile]
+	if !ok || !config.NodeNetworkSurfaces() {
+		return
+	}
+	nics, err := source.ResolveNICs(deployedDocument(ctx, h), "e2e")
+	Expect(err).NotTo(HaveOccurred(), "resolve the deployed NIC declaration")
+	Expect(nics.Functions).To(HaveLen(want),
+		"the NVSentinel scenarios need %s's default NIC configuration (%d NIC functions); "+
+			"reinstall nvml-mock without a NIC configuration override", profile, want)
 }
 
 // selectSysReaders adds the node daemons that read the node's /sys to the
