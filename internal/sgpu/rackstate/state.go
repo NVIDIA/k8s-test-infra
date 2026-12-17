@@ -22,8 +22,13 @@ const APIVersion = "v1alpha1"
 // RackState is the compiled state of a rack in the profile's terms: the rack,
 // the node and software its profile declares, and the rack's slots as
 // SGPURack stores them. A Node's state is the same document with only its
-// slot in Nodes. Readers order states by the rack's published generation and
-// each slot's assignment generation.
+// slot in Nodes. Readers order a Node's states by its slot's assignment
+// generation first and by the rack's published generation second.
+//
+// A slot is the binding the rack published, which its Node may not have
+// confirmed: while the cache lags a release, the rack can bind the Node at
+// the generation of that release. Callers send a Node its slot only when the
+// Node's assignment annotation names that slot at that exact generation.
 type RackState struct {
 	Rack     Rack                         `json:"rack"`
 	Node     mokkav1alpha1.SGPUNode       `json:"node"`
