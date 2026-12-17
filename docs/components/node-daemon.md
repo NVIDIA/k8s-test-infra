@@ -393,7 +393,7 @@ kernel would:
 | Fault | What changes |
 |---|---|
 | Port down | The RDMA port's `state` (`1: DOWN`) and `phys_state` (`3: Disabled`); its interface's `operstate` (`down`), `carrier` (`0`) and `carrier_changes` (one more); an Ethernet port's tap goes down, so `ip link` and netlink consumers see the link go |
-| Interface down | The interface's `operstate`, `carrier` and `carrier_changes`, and its tap; the RDMA port stays as it is |
+| Interface down | The interface's `operstate`, `carrier` and `carrier_changes`, and its tap. On an Ethernet (RoCE) port the RDMA port's `state` and `phys_state` go down too, as mlx5 shows them while the interface is down; an InfiniBand port stays as it is while its IPoIB interface is down |
 | Counter | One counter of a port, in its `counters/` or `hw_counters/` folder, or of an interface: `carrier_changes` or one in `statistics/` |
 | Missing character devices | The device's `umadN`, `issmN` and `uverbsN` entries leave the merged `/sys/class/infiniband_mad` and `infiniband_verbs`; the rendered tree keeps them |
 
@@ -413,7 +413,9 @@ it holds in `/var/lib/nvml-mock/state/nic-counters-held.json`, so a fault
 removed while the agent was down still resets its counter. While a counter
 fault holds an interface's `carrier_changes`, a link change adds nothing, so
 the count never goes down. The folder a counter's file is in comes from the
-renderer's own counter lists.
+renderer's own counter lists, and so does its maximum: a port counter the
+kernel reads at a fixed width (`link_downed` 8 bits, `symbol_error` 16) stops
+there, as the hardware's does.
 
 A missing character device fault changes no file. `sys-overlay`, which keeps
 the merged `/sys` layer, follows the same fault document: in each RDMA class
@@ -438,9 +440,10 @@ network surfaces. None of these fails the probe.
 
 Not covered: the mock verbs server still reports every port active, so
 libibverbs consumers such as `ibv_devinfo` don't see a port fault, and a tap
-moved into a pod, as dranet moves one, is left to its owner. A tap the agent
-makes again while a fault holds, such as after a restart, comes up and goes
-down at the next pass.
+moved into a pod, as dranet moves one, is left to its owner. The agent makes
+an Ethernet port's tap again when it restarts, and while a fault holds, the
+new tap comes up and goes down at the next pass; the port's files stay down
+throughout.
 
 ### RDMA device files
 

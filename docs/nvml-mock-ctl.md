@@ -597,7 +597,7 @@ go down.
 | Command | What changes |
 |---|---|
 | `nic port --device <dev> [--port N] --state down` | `/sys/class/infiniband/<dev>/ports/<N>/state` reads `1: DOWN` and `phys_state` `3: Disabled`; the port's interface reads `operstate` `down` and `carrier` `0`, and `carrier_changes` counts one more; an Ethernet port's tap goes down |
-| `nic netdev --name <if> --operstate down` | The interface's `operstate`, `carrier` and `carrier_changes`, and its tap; the RDMA port stays up |
+| `nic netdev --name <if> --operstate down` | The interface's `operstate`, `carrier` and `carrier_changes`, and its tap; on an Ethernet (RoCE) port the RDMA port's `state` and `phys_state` go down too, as on mlx5, while an InfiniBand port stays up when its IPoIB interface goes down |
 | `nic port ... --state up`, `nic netdev ... --operstate up` | Clears that fault: each file gets back the value the node booted with, and the tap comes back up, counting another carrier change |
 | `nic counter --device <dev> [--port N] --name <c> ...` | One counter of the port, in `/sys/class/infiniband/<dev>/ports/<N>/counters/` or `hw_counters/`, as [Counter faults](#counter-faults) describes |
 | `nic counter --netdev <if> --name <c> ...` | One counter of the interface: `carrier_changes`, or one in `statistics/` |
@@ -627,8 +627,12 @@ after its newline, so a reader polling them never sees half of a change:
 node_exporter and NVSentinel trim them.
 
 A fault holds across node agent restarts and Helm upgrades, unlike a GPU
-override: the port never comes back for a moment. When a fault doesn't show,
-the `nic-faults` component of the agent's `/readyz` says why, for example a
+override: the port's files stay down throughout. An Ethernet port's tap is
+the exception: the agent makes it again when it restarts, so `ip link` shows
+it up briefly until the agent's next pass takes it down. A fault names a port
+by its device name, so after a profile change it applies to whatever port the
+new profile gives that name; run `nvml-mock-ctl nic clear` before changing
+profiles. When a fault doesn't show, the `nic-faults` component of the agent's `/readyz` says why, for example a
 document written by a newer Mokka after a rollback, a fault the node can't
 apply, or a node without network surfaces; the node stays ready. `nic clear`
 removes the document without reading it, so it also clears a document a
@@ -650,7 +654,14 @@ left to its owner.
 
 A counter only goes up, as on real hardware: a `--value` below the current
 value is refused with exit code 2, and only `--reset` or `nic clear` take a
-counter back to 0. Tests usually need both ends of a fault: `--clear` models
+counter back to 0. A port counter the kernel reads at a fixed width stops at
+its maximum, as on hardware: `link_downed`, `link_error_recovery` and the two
+constraint-error counters are 8 bits wide (at most 255),
+`local_link_integrity_errors` and `excessive_buffer_overrun_errors` 4 bits
+(15), `port_xmit_wait` 32 bits, and the other error counters in `counters/`
+16 bits (65535). A growing counter stops there, and a `--value` or `--add`
+past it exits with code 2 and names the maximum. Every other counter is 64
+bits wide. Tests usually need both ends of a fault: `--clear` models
 errors that stopped while the count stays, and `--reset` ends the fault, for
 example so a NIC health monitor that latches a fatal counter reports
 recovery.
@@ -676,7 +687,9 @@ node shows, such as the carrier changes a port fault counted.
 
 The agent grows a counter every half second from the time the fault was set,
 so a counter shows its new value within a second and a restart of the agent
-neither restarts the count nor jumps it back. While a counter fault holds an
+neither restarts the count nor jumps it back. Counts follow the node's wall
+clock: if the clock steps back, a growing counter reads lower until it
+catches up. While a counter fault holds an
 interface's `carrier_changes`, a port or interface fault on it adds nothing,
 so the count never goes down.
 
@@ -737,7 +750,7 @@ faults when the fault clears.
 | `nvml-mock-ctl nic clear`, or `--state up` / `--operstate up` | removes every NIC fault, or the one named, from `nic-faults.yaml` | the ports and interfaces show the values they booted with within a second |
 | `nvml-mock-ctl nic counter ... --reset` | removes the counter's fault from `nic-faults.yaml` | the counter reads 0 within a second |
 | `nvml-mock-ctl nic chardev --device <dev> --clear` | removes the device's fault from `nic-faults.yaml` | its character device entries are back in the merged `/sys` within a second |
-| DaemonSet pod restart or `helm upgrade`, with NIC faults in force | none: `nic-faults.yaml` is not an override and stays | every NIC fault stays in force; the faulted ports never show up |
+| DaemonSet pod restart or `helm upgrade`, with NIC faults in force | none: `nic-faults.yaml` is not an override and stays | every NIC fault stays in force: the faulted ports' files stay down, an Ethernet port's tap comes up briefly after the restart and goes down again within a second, and after a profile change each fault applies to the port the new profile gives its name |
 
 ## Worked examples
 
