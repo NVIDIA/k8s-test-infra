@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -146,6 +147,38 @@ func (w *fileOverrideWriter) SetNvlinkBwModeAsync(index int, mode uint8, settleA
 		return nil
 	})
 	return at, err
+}
+
+func (w *fileOverrideWriter) SetNvlinkNvleReady(index int, ready bool) error {
+	return w.mutate(index, func(bucket map[string]any) error {
+		bucket["nvlink_nvle_ready"] = ready
+		return nil
+	})
+}
+
+func (w *fileOverrideWriter) LockNvlinkRemapTable(index int) error {
+	return w.mutate(index, func(bucket map[string]any) error {
+		bucket["nvlink_remap_table_locked"] = true
+		return nil
+	})
+}
+
+func (w *fileOverrideWriter) AddNvlinkNvleKeyPeer(index int, remoteAlid uint32) error {
+	return w.mutate(index, func(bucket map[string]any) error {
+		var peers []uint32
+		if recorded, ok := bucket["nvlink_nvle_key_peers"].([]any); ok {
+			for _, p := range recorded {
+				peers = append(peers, uint32(p.(float64)))
+			}
+		}
+		if slices.Contains(peers, remoteAlid) {
+			return nil
+		}
+		peers = append(peers, remoteAlid)
+		slices.Sort(peers)
+		bucket["nvlink_nvle_key_peers"] = peers
+		return nil
+	})
 }
 
 func (w *fileOverrideWriter) SetNvlinkLowPowerThreshold(index int, threshold *uint32) error {

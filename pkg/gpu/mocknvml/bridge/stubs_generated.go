@@ -23,7 +23,7 @@ package main
 */
 import "C"
 
-// 37 stub functions for unimplemented NVML functions.
+// 31 stub functions for unimplemented NVML functions.
 // These return NVML_ERROR_NOT_SUPPORTED (3).
 
 //export nvmlDeviceGetDriverModel
@@ -51,24 +51,9 @@ func nvmlDeviceGetGridLicensableFeatures_v3(device C.nvmlDevice_t, pGridLicensab
 	return stubReturn("nvmlDeviceGetGridLicensableFeatures_v3")
 }
 
-//export nvmlDeviceGetNvLinkInfo_v3
-func nvmlDeviceGetNvLinkInfo_v3(device C.nvmlDevice_t, info *C.nvmlNvLinkInfo_v3_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetNvLinkInfo_v3")
-}
-
 //export nvmlDeviceGetNvLinkUtilizationControl
 func nvmlDeviceGetNvLinkUtilizationControl(device C.nvmlDevice_t, link C.uint, counter C.uint, control *C.nvmlNvLinkUtilizationControl_t) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceGetNvLinkUtilizationControl")
-}
-
-//export nvmlDeviceGetNvlinkNvlePrivateInfo_v1
-func nvmlDeviceGetNvlinkNvlePrivateInfo_v1(device C.nvmlDevice_t, privateInfo *C.nvmlNvlinkNvlePrivateInfo_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetNvlinkNvlePrivateInfo_v1")
-}
-
-//export nvmlDeviceGetNvlinkRemapTableInfo_v1
-func nvmlDeviceGetNvlinkRemapTableInfo_v1(device C.nvmlDevice_t, remapTableInfo *C.nvmlNvlinkGetRemapTableInfo_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceGetNvlinkRemapTableInfo_v1")
 }
 
 //export nvmlDeviceGetPgpuMetadataString
@@ -79,11 +64,6 @@ func nvmlDeviceGetPgpuMetadataString(device C.nvmlDevice_t, pgpuMetadata *C.char
 //export nvmlDeviceGetVgpuMetadata
 func nvmlDeviceGetVgpuMetadata(device C.nvmlDevice_t, pgpuMetadata *C.nvmlVgpuPgpuMetadata_t, bufferSize *C.uint) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceGetVgpuMetadata")
-}
-
-//export nvmlDeviceLockNvlinkRemapTable_v1
-func nvmlDeviceLockNvlinkRemapTable_v1(device C.nvmlDevice_t, remapTableLockInfo *C.nvmlNvlinkLockRemapTable_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceLockNvlinkRemapTable_v1")
 }
 
 //export nvmlDevicePerfMetricsGetSamples_v1
@@ -99,16 +79,6 @@ func nvmlDeviceSetDriverModel(device C.nvmlDevice_t, driverModel C.nvmlDriverMod
 //export nvmlDeviceSetNvLinkUtilizationControl
 func nvmlDeviceSetNvLinkUtilizationControl(device C.nvmlDevice_t, link C.uint, counter C.uint, control *C.nvmlNvLinkUtilizationControl_t, reset C.uint) C.nvmlReturn_t {
 	return stubReturn("nvmlDeviceSetNvLinkUtilizationControl")
-}
-
-//export nvmlDeviceSetNvlinkNvleReady_v1
-func nvmlDeviceSetNvlinkNvleReady_v1(device C.nvmlDevice_t, setNvleReady *C.nvmlNvlinkSetNvleReady_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceSetNvlinkNvleReady_v1")
-}
-
-//export nvmlDeviceSetupNvlinkNvleEncryptionKey_v1
-func nvmlDeviceSetupNvlinkNvleEncryptionKey_v1(device C.nvmlDevice_t, encryptionKey *C.nvmlNvlinkSetupNvleEncryptionKey_v1_t) C.nvmlReturn_t {
-	return stubReturn("nvmlDeviceSetupNvlinkNvleEncryptionKey_v1")
 }
 
 //export nvmlDeviceVgpuForceGspUnload

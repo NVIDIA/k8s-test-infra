@@ -208,6 +208,7 @@ func (e *Engine) createDevicesFromYAML(server *MockServer, base *mockserver.Serv
 		debugLog("[ENGINE] Created device %d: uuid=%s pci=%s\n", i, uuid, pciBusID)
 	}
 	markSharedBoards(server.configurableDevices[:])
+	linkNodeUUIDs(server.configurableDevices[:])
 }
 
 // markSharedBoards flags every GPU whose board ID another GPU also reports,

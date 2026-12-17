@@ -27,6 +27,7 @@ package mockctl
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -531,6 +532,46 @@ func SetNvlinkLowPowerThreshold(path string, index int, threshold *uint32) error
 	})
 }
 
+// SetNvlinkNvleReady persists whether NVLE is ready on one device, as
+// nvmlDeviceSetNvlinkNvleReady_v1 set it.
+func SetNvlinkNvleReady(path string, index int, ready bool) error {
+	return setDeviceFields(path, index, map[string]any{nvlinkNvleReadyKey: ready})
+}
+
+// LockNvlinkRemapTable persists that nvmlDeviceLockNvlinkRemapTable_v1 locked
+// one device's NVLink remap table.
+func LockNvlinkRemapTable(path string, index int) error {
+	return setDeviceFields(path, index, map[string]any{nvlinkRemapTableLockedKey: true})
+}
+
+// AddNvlinkNvleKeyPeer persists that one device set an NVLE key up with the GPU
+// of remoteAlid. The recorded list is read under the same lock as the write,
+// so concurrent setups with different peers each keep theirs.
+func AddNvlinkNvleKeyPeer(path string, index int, remoteAlid uint32) error {
+	return mutateDevice(path, func(d *Doc) error {
+		peers, err := d.nvleKeyPeers(index)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(peers, remoteAlid) {
+			return nil
+		}
+		peers = append(peers, remoteAlid)
+		slices.Sort(peers)
+		d.SetFields(Target{Index: index}, map[string]any{nvlinkNvleKeyPeersKey: peers})
+		return nil
+	})
+}
+
+// nvleKeyPeers is the peer list the running mock would read for device index.
+func (d *Doc) nvleKeyPeers(index int) ([]uint32, error) {
+	merged, err := d.resolveDevice(index, nil)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Clone(merged.NVLinkNvleKeyPeers), nil
+}
+
 // SetApplicationsClocks persists the applications clocks for one device. A
 // reset writes the board defaults through here too, so the pair is always
 // recorded rather than cleared.
@@ -654,6 +695,13 @@ func WorkloadProfilesPatch(requested []uint32) map[string]any {
 // nvlinkLowPowerThresholdKey is the override field the low-power setter writes,
 // named once because the reset path deletes the same key the set path writes.
 const nvlinkLowPowerThresholdKey = "nvlink_low_power_threshold"
+
+// The override fields the NVLE bring-up setters write.
+const (
+	nvlinkNvleReadyKey        = "nvlink_nvle_ready"
+	nvlinkRemapTableLockedKey = "nvlink_remap_table_locked"
+	nvlinkNvleKeyPeersKey     = "nvlink_nvle_key_peers"
+)
 
 // nvlinkBwModeKey is the override field both bandwidth-mode setters write,
 // named once because a node-wide write deletes from the per-device buckets the

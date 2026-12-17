@@ -1390,6 +1390,62 @@ the hardware declines instead of answering:
 | `nvlink -gLowPwrInfo`, `-sLowPwrThres` | A GPU with an active NVLink. The threshold is `1`-`1023`, or `0xFFFFFFFF` to restore the driver default |
 | the `NVLE:` and `Firmware Version:` rows of `nvlink --info` | Driver 580 or newer, on a board that has NVLink (`links_per_gpu`). Below 580 the function itself is absent, so `nvidia-smi` reports `Function Not Found` rather than an unsupported device. There is no architecture floor: a Hopper board prints the rows too, with NVLE off and no firmware |
 
+### NVLE bring-up and the remap table
+
+NVLink encryption (NVLE) encrypts the traffic between GPUs of an NVLink domain.
+Before a GPU carries any, a bring-up service sets it up: it reads every GPU's
+Address Lookup ID (ALID) and opaque private info, sets an encryption key up for
+each pair of GPUs, locks the NVLink remap table so the Multi-Socket Engine
+(MSE) can no longer change it, and marks the GPU NVLE-ready. The mock keeps the
+state that sequence leaves behind. It holds no keys and encrypts nothing.
+
+| Call | Answer |
+|---|---|
+| `nvmlDeviceGetNvLinkInfo_v3` | The `nvmlDeviceGetNvLinkInfo` answer, plus `isNvleReady` |
+| `nvmlDeviceSetNvlinkNvleReady_v1` | Records the GPU's ready flag |
+| `nvmlDeviceGetNvlinkNvlePrivateInfo_v1` | A 68-byte blob derived from the GPU's ALID and UUID, the same in every process |
+| `nvmlDeviceSetupNvlinkNvleEncryptionKey_v1` | Records that a key exists between this GPU and the remote ALID |
+| `nvmlDeviceGetNvlinkRemapTableInfo_v1` | The GPU's ALID and one placeholder FLA and GPA address per GPU of the domain |
+| `nvmlDeviceLockNvlinkRemapTable_v1` | Locks the table and reports it locked; locking is never disabled |
+
+`nvmlDeviceGetNvLinkInfo_v3` answers wherever `nvmlDeviceGetNvLinkInfo` does,
+and a GPU with NVLE off is never ready. The other five need NVLE on and answer
+`NVML_ERROR_NOT_SUPPORTED` otherwise. NVLE is on when the GPU has NVLink,
+`nvlink.nvle_enabled` is `true`, and
+[Confidential Computing](#confidential-computing) runs with
+`multi_gpu_mode: nvle`:
+
+```yaml
+nvlink:
+  nvle_enabled: true
+confidential_compute:
+  mode: "on"
+  multi_gpu_mode: nvle
+```
+
+All six calls need a configured driver of `620` or newer; below it they answer
+`FUNCTION_NOT_FOUND`. No shipped profile declares one, so set the chart's
+`driverVersion` or the profile's `system.driver_version`.
+
+The NVLink domain is the node's clique: every node the
+[topology](#default-and-admin-created-partitions) lists in the same clique, or
+the node alone when no topology names it. ALIDs number the domain's GPUs in the
+order the clique lists its nodes, then by GPU index, so every node derives the
+same ALIDs without asking the others. The remap table has one entry per GPU of
+the domain, up to 4096.
+
+The key setup refuses with `NVML_ERROR_INVALID_ARGUMENT` unless the local ALID
+and private info are this GPU's and the remote ALID is another GPU of the
+domain. A remote GPU on the same node must pass its exact private info. One on
+another node must pass a 68-byte blob that begins with its ALID, because this
+node cannot derive the rest.
+
+The ready flag, the lock and the key peers are per GPU, and recorded in the
+runtime override document as `nvlink_nvle_ready`, `nvlink_remap_table_locked`
+and `nvlink_nvle_key_peers`. Every process on the node reads them back, and a
+GPU reset (`nvidia-smi -r`, or `nvml-mock-ctl reset`) clears them. A mock with
+nowhere to record a write refuses it with `NVML_ERROR_NO_PERMISSION`.
+
 ### NVSwitches
 
 `switches:` lists the NVSwitches on the node. They are modelled as NVLink remote
@@ -1621,7 +1677,8 @@ is not. Protected PCIe requires Hopper and `mode: off`; it cannot run with
 CC `on` or `devtools`. NVLE requires Blackwell or newer and CC `on` or
 `devtools`: on Blackwell it is part of the CC feature, set with the CC mode,
 where Protected PCIe is a separate setting that switches CC off. The loader also refuses an attacker advantage outside 50..65 and an
-unprotected size larger than a GPU's framebuffer.
+unprotected size larger than a GPU's framebuffer. With NVLE, the GPUs also answer
+the [NVLE bring-up calls](#nvle-bring-up-and-the-remap-table).
 
 `nvidia-smi conf-compute` is in the 615 `nvidia-smi` the image bundles, not in
 the 580.65.06 one the shipped profiles run. To drive it, put the node on a 615
