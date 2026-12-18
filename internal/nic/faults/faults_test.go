@@ -48,9 +48,9 @@ netdevs:
 // this one doesn't know, so the error says what to do about it.
 func TestParseRefusesANewerVersionByName(t *testing.T) {
 	t.Parallel()
-	_, err := Parse([]byte("version: 3\nmissingCharDevices:\n  - device: mlx5_2\n"))
+	_, err := Parse([]byte("version: 4\nlinkFlaps:\n  - device: mlx5_2\n"))
 	require.ErrorIs(t, err, ErrNewerVersion)
-	require.ErrorContains(t, err, "version 3")
+	require.ErrorContains(t, err, "version 4")
 }
 
 func TestParseIsStrict(t *testing.T) {
@@ -78,6 +78,11 @@ func TestParseIsStrict(t *testing.T) {
 		"negative rate":      "version: 2\ncounters:\n  - {device: mlx5_0, port: 1, name: symbol_error, value: 1, ratePerSecond: -1, since: 2026-01-01T00:00:00Z}\n",
 		"rate without since": "version: 2\ncounters:\n  - {device: mlx5_0, port: 1, name: symbol_error, value: 1, ratePerSecond: 1}\n",
 		"same counter twice": "version: 2\ncounters:\n  - {netdev: eth0, name: carrier_changes, value: 1}\n  - {netdev: eth0, name: carrier_changes, value: 2}\n",
+		"chardev in v2":      "version: 2\nmissingCharDevices:\n  - device: mlx5_0\n",
+		"chardev no device":  "version: 3\nmissingCharDevices:\n  - {}\n",
+		"chardev in a dir":   "version: 3\nmissingCharDevices:\n  - device: ../mlx5_0\n",
+		"chardev unknown":    "version: 3\nmissingCharDevices:\n  - device: mlx5_0\n    port: 1\n",
+		"same device twice":  "version: 3\nmissingCharDevices:\n  - device: mlx5_0\n  - device: mlx5_0\n",
 	} {
 		_, err := Parse([]byte(doc))
 		require.Errorf(t, err, "%s parsed", name)
@@ -237,4 +242,45 @@ func TestRemoveDoesNotParse(t *testing.T) {
 	require.NoError(t, Remove(path))
 	require.NoFileExists(t, path)
 	require.NoError(t, Remove(path), "a missing document is already clear")
+}
+
+func TestParseReadsMissingCharDevices(t *testing.T) {
+	t.Parallel()
+	d, err := Parse([]byte(`version: 3
+missingCharDevices:
+  - device: mlx5_2
+  - device: mlx5_0
+`))
+	require.NoError(t, err)
+	require.Equal(t, []CharDeviceFault{{Device: "mlx5_0"}, {Device: "mlx5_2"}}, d.MissingCharDevices, "sorted by device")
+	require.Equal(t, []string{"mlx5_0", "mlx5_2"}, d.MissingCharDeviceNames())
+	require.True(t, d.CharDevicesMissing("mlx5_2"))
+	require.False(t, d.CharDevicesMissing("mlx5_1"))
+	require.False(t, d.Empty())
+}
+
+// A missing character device fault makes the document version 3, and the
+// version goes back down with the fault, so an agent that reads only
+// version 2 refuses the document only while it holds one.
+func TestSaveStampsVersion3ForMissingCharDevices(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), RelPath)
+	d := New()
+	d.SetCounter(CounterFault{Device: "mlx5_0", Port: 1, Name: "link_downed", Value: 1})
+	d.SetCharDevicesMissing("mlx5_1")
+	d.SetCharDevicesMissing("mlx5_1")
+	require.NoError(t, d.Save(path))
+	require.Equal(t, 3, versionOf(t, path))
+	got, err := Load(path)
+	require.NoError(t, err)
+	require.Equal(t, d, got)
+	require.Len(t, got.MissingCharDevices, 1, "setting a device twice keeps one entry")
+
+	require.True(t, got.ClearCharDevicesMissing("mlx5_1"))
+	require.False(t, got.ClearCharDevicesMissing("mlx5_1"))
+	require.NoError(t, got.Save(path))
+	require.Equal(t, 2, versionOf(t, path))
+
+	stale := &Doc{Version: 2, MissingCharDevices: []CharDeviceFault{{Device: "mlx5_1"}}}
+	require.ErrorContains(t, stale.Validate(), "missing character device faults need version 3")
 }

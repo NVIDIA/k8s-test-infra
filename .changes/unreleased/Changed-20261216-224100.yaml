@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  nri: on a node whose kernel lacks an RDMA class, selected node daemons get that class as a bind of Mokka's sysfs layer instead of through the `/sys/class` overlay, so class entries the node agent removes or restores show at once.
+time: 2026-12-16T22:41:00Z
+custom:
+  Issue: "1636"

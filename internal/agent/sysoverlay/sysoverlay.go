@@ -31,6 +31,15 @@
 // an entry is removed only when the rendered tree no longer has it, or, for a
 // port's device link, when the port is no longer live.
 //
+// A missing character device fault (MEP-0020) is the one exception: it takes
+// a device's umad, issm and uverbs entries out of the RDMA classes the node
+// lacks, and puts them back when it clears. The plugin binds those classes
+// from the layer rather than overlaying them, so a removed entry is gone by
+// name as well and one put back reads at once. An entry comes back whole,
+// built aside and moved in, never as a directory without its ibdev. Classes
+// the node has stay overlaid and keep every entry; the fault applier reports
+// the fault as not applied there.
+//
 // FinishStage copies the PCI tree for selected pods under the staging lock.
 // Apply adds the network surfaces only on nodes with NIC slots and the
 // NodeNetworkSurfaces gate on. Each has its own current-boot marker.
@@ -56,6 +65,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/fsutil"
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
 	"github.com/NVIDIA/k8s-test-infra/internal/liveports"
+	"github.com/NVIDIA/k8s-test-infra/internal/nicsysfs"
 	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
 	"github.com/NVIDIA/k8s-test-infra/internal/staginggate"
 	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
@@ -97,6 +107,10 @@ type Options struct {
 	// LoadModule loads a kernel module on the node, such as ib_core for a
 	// kernel without /sys/class/infiniband. Nil loads none.
 	LoadModule func(module string) error
+	// MissingCharDevices are the RDMA devices whose character devices a NIC
+	// fault takes away, from the agent's one NIC fault source. Nil takes
+	// none.
+	MissingCharDevices func() []string
 }
 
 // rdmaModules are the kernel modules that create each RDMA class directory,
@@ -150,6 +164,9 @@ type Simulator struct {
 	// error, nil once loaded. A module is tried once per agent process.
 	// Only a pass that holds work uses it.
 	loaded map[string]error
+	// hidden are the devices whose character devices the last pass took out
+	// of the layer, sorted. Only a pass that holds work uses it.
+	hidden []string
 	// retry is the delay before the next retry of an unavailable layer; retrying
 	// says one is scheduled, and stopped that the agent stopped. staged says
 	// the latest Stage wave succeeded: the agent applies only after one, and
@@ -173,6 +190,7 @@ var (
 	_ agent.Simulator         = (*Simulator)(nil)
 	_ agent.Applier           = (*Simulator)(nil)
 	_ agent.LivePortsFollower = (*Simulator)(nil)
+	_ agent.NICFaultsFollower = (*Simulator)(nil)
 )
 
 // New returns the simulator for h. It fails without a Board.
@@ -287,6 +305,46 @@ func (s *Simulator) FollowLivePorts(context.Context) {
 	s.publish()
 }
 
+// FollowNICFaults serves the layer again, as FollowLivePorts does, when the
+// devices whose character devices a fault takes away change. Other faults
+// change no entry of the layer, and a growing counter signals every second.
+func (s *Simulator) FollowNICFaults(context.Context) {
+	s.work.Lock()
+	defer s.work.Unlock()
+	s.mu.Lock()
+	serving := !s.stopped && s.staged && s.off == ""
+	s.mu.Unlock()
+	if !serving || slices.Equal(s.missingCharDevices(), s.hidden) {
+		return
+	}
+	s.serve()
+	s.publish()
+}
+
+// missingCharDevices are the devices a fault takes the character devices of,
+// sorted.
+func (s *Simulator) missingCharDevices() []string {
+	if s.opts.MissingCharDevices == nil {
+		return nil
+	}
+	devices := slices.Clone(s.opts.MissingCharDevices())
+	slices.Sort(devices)
+	return devices
+}
+
+// prepare creates the layer's top directories and clears the staging
+// directory. Every pass holds work and leaves staging empty, so whatever is
+// there was left by an agent that stopped in the middle of a pass.
+func (s *Simulator) prepare(layer string) error {
+	if err := makeTopDirs(layer); err != nil {
+		return fmt.Errorf("create the layer: %w", err)
+	}
+	if err := os.RemoveAll(s.host.RootPath(syslayer.StagingRelPath)); err != nil {
+		return fmt.Errorf("clear the staging directory: %w", err)
+	}
+	return nil
+}
+
 // serve keeps the layer and its marker. A node that cannot serve it loses
 // the marker, so the plugin emits no overlay over a half-written layer, and
 // tries again later. A node without a PCI bus in its /sys, such as some
@@ -306,8 +364,8 @@ func (s *Simulator) serve() {
 	}
 	s.setOff("")
 	layer := syslayer.Dir(s.host.Root)
-	if err := makeTopDirs(layer); err != nil {
-		s.unserved(fmt.Errorf("create the layer: %w", err))
+	if err := s.prepare(layer); err != nil {
+		s.unserved(err)
 		return
 	}
 	if err := s.probe(layer); err != nil {
@@ -614,12 +672,17 @@ func (s *Simulator) linkRDMAClasses(layer string) error {
 		}
 	}
 	noClass, why := s.loadRDMAModules(missing)
+	hidden := s.missingCharDevices()
+	if !slices.Equal(hidden, s.hidden) {
+		zap.L().Info("RDMA devices whose character devices a NIC fault takes away", zap.Strings("devices", hidden))
+	}
 	var clashes []string
 	for _, class := range syslayer.RDMAClasses {
-		classClashes, err := s.linkRDMAClass(layer, class, slices.Contains(noClass, class))
+		classClashes, err := s.linkRDMAClass(layer, class, slices.Contains(noClass, class), hidden)
 		errs = append(errs, err)
 		clashes = append(clashes, classClashes...)
 	}
+	s.hidden = hidden
 	s.setRDMAClass(clashes, noClass, why)
 	return errors.Join(errs...)
 }
@@ -716,9 +779,11 @@ func Modprobe(module string) error {
 }
 
 // linkRDMAClass is linkRDMAClasses for one class. It returns the node's own
-// entries that simulated ones hide. classFiles says the node lacks the class,
-// so the layer also carries the rendered class files, written in place.
-func (s *Simulator) linkRDMAClass(layer, class string, classFiles bool) (clashes []string, err error) {
+// entries that simulated ones hide. lacking says the node lacks the class,
+// so the layer also carries the rendered class files, written in place, and
+// the plugin binds the class from the layer: there, the character device
+// entries of the hidden devices leave the layer until their fault clears.
+func (s *Simulator) linkRDMAClass(layer, class string, lacking bool, hidden []string) (clashes []string, err error) {
 	src := filepath.Join(s.host.Root, "sys", class)
 	dst := filepath.Join(layer, class)
 	entries, err := os.ReadDir(src)
@@ -732,7 +797,10 @@ func (s *Simulator) linkRDMAClass(layer, class string, classFiles bool) (clashes
 	var errs []error
 	for _, e := range entries {
 		entry := e.Name()
-		kept, err := syncRDMAClassEntry(layer, class, e, filepath.Join(src, entry), filepath.Join(dst, entry), classFiles)
+		if s.hideCharDevice(class, entry, filepath.Join(src, entry), filepath.Join(dst, entry), lacking, hidden) {
+			continue // pruned below
+		}
+		kept, err := s.syncRDMAClassEntry(layer, class, e, filepath.Join(src, entry), filepath.Join(dst, entry), lacking)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s/%s: %w", class, entry, err))
 			continue
@@ -749,10 +817,44 @@ func (s *Simulator) linkRDMAClass(layer, class string, classFiles bool) (clashes
 	return clashes, errors.Join(errs...)
 }
 
+// hideCharDevice says whether the rendered entry src of class is a character
+// device entry a fault takes out of the layer, and logs when an entry leaves
+// the layer at dst or comes back to it.
+func (s *Simulator) hideCharDevice(class, entry, src, dst string, lacking bool, hidden []string) bool {
+	device, ok := s.charDevice(class, src, lacking, hidden)
+	if !ok {
+		return false
+	}
+	_, err := os.Lstat(dst)
+	if slices.Contains(hidden, device) {
+		if err == nil {
+			zap.L().Info("NIC fault: character device removed", zap.String("entry", filepath.Join(class, entry)), zap.String("device", device))
+		}
+		return true
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		zap.L().Info("NIC fault cleared: character device back", zap.String("entry", filepath.Join(class, entry)), zap.String("device", device))
+	}
+	return false
+}
+
+// charDevice is the device a character device entry of a class the node
+// lacks names, where a fault takes or took that device's entries away.
+func (s *Simulator) charDevice(class, entry string, lacking bool, hidden []string) (string, bool) {
+	if !lacking || (len(hidden) == 0 && len(s.hidden) == 0) || !slices.Contains(nicsysfs.CharDeviceClasses, class) {
+		return "", false
+	}
+	device, ok := nicsysfs.CharDeviceOf(entry)
+	if !ok || !(slices.Contains(hidden, device) || slices.Contains(s.hidden, device)) {
+		return "", false
+	}
+	return device, true
+}
+
 // syncRDMAClassEntry puts the rendered entry src of class into the layer at
 // dst and says whether the layer keeps it: a class link or an ib_umad entry
 // always, a class file only with classFiles.
-func syncRDMAClassEntry(layer, class string, e fs.DirEntry, src, dst string, classFiles bool) (bool, error) {
+func (s *Simulator) syncRDMAClassEntry(layer, class string, e fs.DirEntry, src, dst string, classFiles bool) (bool, error) {
 	if e.Type().IsRegular() {
 		if !classFiles {
 			return false, nil
@@ -761,6 +863,9 @@ func syncRDMAClassEntry(layer, class string, e fs.DirEntry, src, dst string, cla
 	}
 	if e.IsDir() {
 		// ib_umad's entries, which have no PCI-side directory to link to.
+		if _, err := os.Lstat(dst); errors.Is(err, fs.ErrNotExist) {
+			return true, s.addEntry(src, dst)
+		}
 		return true, syncEntry(src, dst)
 	}
 	target, err := classTarget(layer, class, src)
@@ -768,6 +873,36 @@ func syncRDMAClassEntry(layer, class string, e fs.DirEntry, src, dst string, cla
 		return false, err
 	}
 	return true, ensureSymlink(target, dst)
+}
+
+// addEntry copies the rendered directory src, which the layer lacks, to dst
+// in one rename: built in the staging directory, on the layer's filesystem,
+// then moved in, so a reader that lists the class never finds it without its
+// ibdev, as when a missing character device fault clears.
+func (s *Simulator) addEntry(src, dst string) error {
+	staging := s.host.RootPath(syslayer.StagingRelPath)
+	if err := os.MkdirAll(staging, 0o755); err != nil {
+		return err
+	}
+	info, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(staging, filepath.Base(dst))
+	if err != nil {
+		return err
+	}
+	err = os.Chmod(tmp, info.Mode().Perm())
+	if err == nil {
+		err = syncTree(src, tmp, func(string) bool { return true })
+	}
+	if err == nil {
+		err = os.Rename(tmp, dst)
+	}
+	if err != nil {
+		return errors.Join(err, os.RemoveAll(tmp))
+	}
+	return nil
 }
 
 // classTarget returns the target of a rendered class link in class, once it
