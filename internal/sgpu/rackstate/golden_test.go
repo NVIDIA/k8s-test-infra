@@ -88,13 +88,14 @@ func published(t *testing.T, name string, bound int) rackstate.Input {
 	require.NoError(t, rackrender.ValidateProfile(profile.Spec))
 
 	inventoryUID := types.UID(name + "-inventory-uid")
+	group := mokkav1alpha1.RackGroup{
+		ID: "compute", Count: 1, ProfileRef: mokkav1alpha1.ProfileReference{Name: profile.Name},
+	}
 	rendered, err := rackrender.RenderRack(rackrender.RackInput{
 		InventoryName: "golden",
 		InventoryUID:  inventoryUID,
-		Group: mokkav1alpha1.RackGroup{
-			ID: "compute", Count: 1, ProfileRef: mokkav1alpha1.ProfileReference{Name: profile.Name},
-		},
-		Profile: profile,
+		Group:         group,
+		Profile:       profile,
 	})
 	require.NoError(t, err)
 	rack := &mokkav1alpha1.SGPURack{
@@ -122,6 +123,7 @@ func published(t *testing.T, name string, bound int) rackstate.Input {
 	}
 	inventory := &mokkav1alpha1.SGPUInventory{
 		ObjectMeta: metav1.ObjectMeta{Name: "golden", UID: inventoryUID, Generation: 1},
+		Spec:       mokkav1alpha1.SGPUInventorySpec{RackGroups: []mokkav1alpha1.RackGroup{group}},
 	}
 
 	return rackstate.Input{Rack: rack, Inventory: inventory, Profile: profile, Assignments: assignments}

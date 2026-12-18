@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -121,6 +122,64 @@ func TestReplicasRefuseARackWhosePublishedPolicyTheyLack(t *testing.T) {
 		"the replica serves the rack once the leader publishes it without the policy")
 }
 
+func TestReplicasServeTheReleaseOfARemovedRackGroupOnceItStarts(t *testing.T) {
+	tests := []struct {
+		name string
+		// spareProfile is the profile of the only rack group the edited
+		// inventory keeps.
+		spareProfile string
+	}{
+		{name: "another rack group keeps the rack's profile", spareProfile: acceptanceProfile(1).Name},
+		{name: "no rack group keeps the rack's profile", spareProfile: "spare-profile"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			plane := startLeaderChange(t)
+			replica := startStandbyReplica(t, plane)
+			spare := acceptanceProfile(1)
+			spare.Name, spare.UID = "spare-profile", "spare-profile-uid"
+			_, err := plane.mokka.MokkaV1alpha1().SGPURackProfiles().Create(t.Context(), spare, metav1.CreateOptions{})
+			require.NoError(t, err)
+			plane.nodes.create(acceptanceNode("node", "node-uid", 1))
+			waitForAssignment(t, plane.nodes, plane.mokka, "node", plane.compute, 1)
+			policy := createAcceptancePolicy(t, plane.mokka, "hot", 1, mokkav1alpha1.PolicyTargetRef{}, 80)
+			waitForPublishedPolicies(t, plane.mokka, plane.compute, acceptanceInventory().Generation,
+				[]types.UID{"node-uid"}, policy.UID)
+			request := rackStateRequest(t, plane, plane.compute)
+			waitForRackState(t, replica, request, runsAtCelsius(80), "the replica serves the Node with the policy")
+
+			// The release's first write fails, so the Node keeps the
+			// assignment of its binding.
+			failReleases(t, plane.nodes)
+			edited := updateAcceptanceInventory(t, plane.mokka, func(inventory *mokkav1alpha1.SGPUInventory) {
+				inventory.Spec.RackGroups = []mokkav1alpha1.RackGroup{spareRackGroup(tt.spareProfile)}
+			})
+			waitForPublishedPolicies(t, plane.mokka, plane.compute, edited.Generation, []types.UID{"node-uid"})
+			waitForCachedPublication(t, replica, plane.compute, edited.Generation)
+			_, err = replica.RackState(request)
+			require.ErrorIs(t, err, rackstate.ErrNotPublished)
+			require.Never(t, func() bool {
+				state, err := replica.RackState(request)
+				return err == nil && len(state.Nodes[0].GPUs) > 0
+			}, 300*time.Millisecond, 10*time.Millisecond,
+				"the replica must not serve the Node without the policy it runs with before its release starts")
+
+			// The rack update that clears the binding fails, so the release
+			// stops after its first write.
+			plane.rackSpecUpdatesFail.Store(true)
+			plane.nodes.failPatches(nil)
+			waitForRelease(t, plane.nodes, "node", 2)
+			waitForRackState(t, replica, request, func(state rackstate.RackState) bool {
+				slot := state.Nodes[0]
+				return slot.Releasing && slot.NodeRef.UID == "node-uid" && slot.NodeRef.AssignmentGeneration == 2
+			}, "the replica serves the slot as releasing")
+
+			plane.rackSpecUpdatesFail.Store(false)
+			waitForRackStateError(t, replica, request, ErrRackNotFound, "the release ends, and the leader deletes the rack")
+		})
+	}
+}
+
 // startStandbyReplica starts a replica that runs only its caches, as every
 // replica but the leader does.
 func startStandbyReplica(t *testing.T, plane *leaderChange) *Controller {
@@ -142,6 +201,41 @@ func rackStateRequest(t *testing.T, plane *leaderChange, name string) RackStateR
 	}, 10*time.Second, 20*time.Millisecond, "rack %s must exist", name)
 
 	return RackStateRequest{Name: rack.Name, UID: rack.UID}
+}
+
+// waitForCachedPublication waits until the replica caches the inventory at the
+// generation, and the rack's published state of it.
+func waitForCachedPublication(t *testing.T, replica *Controller, name string, inventoryGeneration int64) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		object, exists, err := replica.rackStates.racks.GetByKey(name)
+		if err != nil || !exists {
+			return false
+		}
+		rack, ok := object.(*mokkav1alpha1.SGPURack)
+		if !ok || rack.Status.Published == nil || rack.Status.Published.InventoryRef.Generation != inventoryGeneration {
+			return false
+		}
+		inventory, err := replica.rackStates.runtime.inventories.Get(rack.Spec.InventoryRef.Name)
+		return err == nil && inventory.Generation == inventoryGeneration
+	}, 10*time.Second, 10*time.Millisecond, "the replica must cache rack %s published at inventory generation %d",
+		name, inventoryGeneration)
+}
+
+// failReleases fails each Node write that leaves a release's tombstone.
+func failReleases(t *testing.T, nodes *acceptanceNodeClient) {
+	t.Helper()
+	nodes.failPatches(func(_ string, payload []byte) error {
+		assignment, written, err := patchedAssignment(payload)
+		if err != nil {
+			t.Errorf("decode a Node write: %v", err)
+			return nil
+		}
+		if !written || !assignment.Tombstone() {
+			return nil
+		}
+		return apierrors.NewServiceUnavailable("the API server is unavailable")
+	})
 }
 
 // servesNode reports whether the state lists the Node in the first slot at

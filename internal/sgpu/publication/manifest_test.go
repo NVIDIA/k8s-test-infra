@@ -214,10 +214,6 @@ func TestRackManifestRefusesInputsTheRackWasNotRenderedFrom(t *testing.T) {
 				})
 			},
 		},
-		{
-			name:   "the rack group was removed",
-			change: func(w *world) { w.inventory.Spec.RackGroups = w.inventory.Spec.RackGroups[1:] },
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -230,6 +226,27 @@ func TestRackManifestRefusesInputsTheRackWasNotRenderedFrom(t *testing.T) {
 			require.ErrorIs(t, err, ErrStaleInputs)
 		})
 	}
+}
+
+func TestRackManifestListsTheInventoryThatRemovedTheRacksGroup(t *testing.T) {
+	t.Parallel()
+
+	// The rack keeps its profile while it retires, and no policy reaches a
+	// rack group that the inventory no longer has.
+	w := testWorld()
+	w.inventory.Spec.RackGroups = w.inventory.Spec.RackGroups[1:]
+	w.inventory.Generation++
+
+	manifest, err := w.manifest()
+	require.NoError(t, err, "a removed rack group never re-renders its racks, so they can't wait for it")
+
+	require.Equal(t, Manifest{
+		RackSpecGeneration: 7,
+		InventoryRef:       mokkav1alpha1.SGPURackDependency{UID: "dev-uid", Generation: 4},
+		ProfileRef: mokkav1alpha1.SGPURackProfileDependency{
+			UID: "large-uid", Generation: 2, Revision: "large-revision-2",
+		},
+	}, manifest)
 }
 
 func TestRackManifestRefusesPoliciesEvaluatedAgainstAnotherInventory(t *testing.T) {

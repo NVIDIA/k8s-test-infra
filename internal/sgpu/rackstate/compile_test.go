@@ -395,6 +395,112 @@ func TestCompileOrdersAReleasingSlotAfterTheBoundStateItEnds(t *testing.T) {
 		"a reader that applied the release refuses the bound state it ends")
 }
 
+func TestCompileServesARetiringRackOnlyOnceEveryBoundNodeShowsItsRelease(t *testing.T) {
+	t.Parallel()
+
+	// The leader publishes a rack that its inventory no longer declares at the
+	// inventory's new version, whose policies may no longer select the rack's
+	// GPUs, before its Nodes show their releases. node-0 is bound at
+	// assignment generation 3, and node-1 at 2.
+	retirements := []struct {
+		name   string
+		retire func(*rackstate.Input)
+	}{
+		{
+			name:   "its rack group was removed",
+			retire: func(in *rackstate.Input) { in.Inventory.Spec.RackGroups[0].ID = "other" },
+		},
+		{
+			name: "its rack group shrank to below its index",
+			retire: func(in *rackstate.Input) {
+				in.Rack.Spec.Identity.RackIndex = 1
+				in.Inventory.Spec.RackGroups[0].Count = 1
+			},
+		},
+	}
+	releases := []struct {
+		name    string
+		release func(*testing.T, *rackstate.Input)
+		served  bool
+	}{
+		{
+			name:    "neither bound Node shows its release",
+			release: func(*testing.T, *rackstate.Input) {},
+		},
+		{
+			name: "one bound Node shows its release",
+			release: func(t *testing.T, in *rackstate.Input) {
+				t.Helper()
+				in.Assignments["node-0-uid"] = tombstoneOf(t, "node-0-uid", 4)
+			},
+		},
+		{
+			name: "a bound Node shows only the tombstone of an earlier release",
+			release: func(t *testing.T, in *rackstate.Input) {
+				t.Helper()
+				in.Assignments["node-0-uid"] = tombstoneOf(t, "node-0-uid", 4)
+				in.Assignments["node-1-uid"] = tombstoneOf(t, "node-1-uid", 1)
+			},
+		},
+		{
+			name: "the cache holds no annotation for a bound Node",
+			release: func(t *testing.T, in *rackstate.Input) {
+				t.Helper()
+				in.Assignments["node-0-uid"] = tombstoneOf(t, "node-0-uid", 4)
+				delete(in.Assignments, "node-1-uid")
+			},
+		},
+		{
+			name: "both bound Nodes show their releases",
+			release: func(t *testing.T, in *rackstate.Input) {
+				t.Helper()
+				in.Assignments["node-0-uid"] = tombstoneOf(t, "node-0-uid", 4)
+				in.Assignments["node-1-uid"] = tombstoneOf(t, "node-1-uid", 3)
+			},
+			served: true,
+		},
+		{
+			name: "the rack binds no Node",
+			release: func(_ *testing.T, in *rackstate.Input) {
+				for i := range in.Rack.Spec.Nodes {
+					in.Rack.Spec.Nodes[i].NodeRef = nil
+				}
+			},
+			served: true,
+		},
+	}
+	for _, retirement := range retirements {
+		t.Run(retirement.name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, tt := range releases {
+				t.Run(tt.name, func(t *testing.T) {
+					t.Parallel()
+
+					in := published(t, "gb300-nvl72", 2)
+					retirement.retire(&in)
+					tt.release(t, &in)
+					state, err := rackstate.Compile(in)
+
+					if !tt.served {
+						require.ErrorIs(t, err, rackstate.ErrNotPublished,
+							"a bound slot would lose the policies its Node runs with")
+						return
+					}
+					require.NoError(t, err)
+					require.Len(t, state.Nodes, len(in.Rack.Spec.Nodes))
+					for _, slot := range state.Nodes {
+						if slot.NodeRef != nil {
+							require.True(t, slot.Releasing, "slot %d", slot.Index)
+							require.Empty(t, slot.GPUs, "slot %d", slot.Index)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestCompileCarriesTheGPUFabricOnlyWhenTheProfileDeclaresOne(t *testing.T) {
 	t.Parallel()
 

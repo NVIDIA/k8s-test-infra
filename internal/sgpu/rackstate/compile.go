@@ -17,19 +17,22 @@ import (
 )
 
 // ErrNotPublished reports that the rack's published state does not cover its
-// current spec, or that the inventory, the profile or a runtime policy is not
-// the version the published state names. A reader retries once its cache holds
-// the published inputs.
+// current spec, that the inventory, the profile or a runtime policy is not the
+// version the published state names, or that the inventory no longer declares
+// the rack and a Node the rack binds does not show its release yet. A reader
+// retries once its cache catches up.
 var ErrNotPublished = errors.New("the rack's published state does not name these inputs")
 
 // Input is what a rack's state is compiled from, as the caller's caches hold
 // it.
 type Input struct {
 	Rack *mokkav1alpha1.SGPURack
-	// Inventory is the rack's inventory. The state takes nothing from it, but
-	// the inventory's version decided which policies the published state
-	// lists, so the state is compiled only while the inventory is the version
-	// the published state names.
+	// Inventory is the rack's inventory. Its version decided which policies
+	// the published state lists, so the state is compiled only while the
+	// inventory is the version the published state names. Once the inventory
+	// no longer declares the rack, those policies may not select the rack's
+	// GPUs, so the state is compiled only after each Node the rack binds shows
+	// its release.
 	Inventory *mokkav1alpha1.SGPUInventory
 	Profile   *mokkav1alpha1.SGPURackProfile
 	// Policies are cached runtime policies, such as those that target the
@@ -56,6 +59,9 @@ func Compile(in Input) (RackState, error) {
 	}
 
 	if err := checkPublished(in.Rack, in.Inventory, in.Profile); err != nil {
+		return RackState{}, err
+	}
+	if err := checkReleased(in.Rack, in.Inventory, in.Assignments); err != nil {
 		return RackState{}, err
 	}
 	policies, err := publishedPolicies(in.Rack, in.Policies)
@@ -109,6 +115,37 @@ func checkPublished(
 	return nil
 }
 
+// checkReleased reports ErrNotPublished while the inventory no longer declares
+// the rack, through a removed rack group or a rack count at or below its
+// index, and a Node the rack binds does not show its release yet. The leader
+// publishes such a rack at the inventory's new version, whose policies may no
+// longer select the rack's GPUs, so a bound slot served then would lose the
+// policies its Node runs with.
+func checkReleased(
+	rack *mokkav1alpha1.SGPURack,
+	inventory *mokkav1alpha1.SGPUInventory,
+	assignments map[types.UID]sgpuassignment.Assignment,
+) error {
+	identity := rack.Spec.Identity
+	if slices.ContainsFunc(inventory.Spec.RackGroups, func(group mokkav1alpha1.RackGroup) bool {
+		return group.ID == identity.RackGroup && identity.RackIndex < group.Count
+	}) {
+		return nil
+	}
+
+	for i := range rack.Spec.Nodes {
+		ref := rack.Spec.Nodes[i].NodeRef
+		if ref == nil {
+			continue
+		}
+		if _, releasing := releaseGeneration(ref, assignments); !releasing {
+			return fmt.Errorf("%w: SGPUInventory %q no longer declares rack %q, and Node %q does not show its release",
+				ErrNotPublished, inventory.Name, rack.Name, ref.Name)
+		}
+	}
+	return nil
+}
+
 // publishedInventory reports whether the inventory is the rack's, at the
 // version the rack's published state names.
 func publishedInventory(rack *mokkav1alpha1.SGPURack, inventory *mokkav1alpha1.SGPUInventory) bool {
@@ -149,7 +186,7 @@ func publishedPolicies(
 // tombstone; every other slot lists its GPUs, each with its effective runtime.
 // A bound slot lists its GPUs whatever its Node's annotation records: the rack
 // is the authority for the binding, so a Node whose projection lags or fails
-// doesn't hold back its rack.
+// doesn't hold back a rack that its inventory declares.
 func compileNodes(
 	rack *mokkav1alpha1.SGPURack,
 	profile *mokkav1alpha1.SGPURackProfile,

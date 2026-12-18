@@ -211,7 +211,17 @@ func (v *runtimePolicyView) rackManifest(rack *mokkav1alpha1.SGPURack) (*sgpupub
 		return nil, err
 	}
 
-	manifest, err := sgpupublication.RackManifest(rack, inventory, profiles[rack.Spec.ProfileRef.Name], evaluation)
+	profile := profiles[rack.Spec.ProfileRef.Name]
+	if profile == nil {
+		// A retiring rack keeps a profile that no rack group may reference
+		// any more, and that no policy decision uses.
+		profile, err = v.profiles.Get(rack.Spec.ProfileRef.Name)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("get profile %q from cache: %w", rack.Spec.ProfileRef.Name, err)
+		}
+	}
+
+	manifest, err := sgpupublication.RackManifest(rack, inventory, profile, evaluation)
 	if errors.Is(err, sgpupublication.ErrStaleInputs) {
 		zap.L().Debug("Rack inputs are stale", zap.String("rack", rack.Name), zap.Error(err))
 		return nil, nil
