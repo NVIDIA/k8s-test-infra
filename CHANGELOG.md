@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.10.0] - 2026-12-17
+## [0.10.0] - 2026-12-18
 
 ### Added
 
@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - nvml-mock: evaluate nvmlDeviceGetP2PStatus per capability and return NOT_SUPPORTED for PCI on the h100 profile, matching hardware. ([#1499](https://github.com/NVIDIA/k8s-test-infra/issues/1499))
 - NRI plugin: a pod whose DRA claim takes a GPU and an Ethernet NIC through dranet now gets the node's GPUs; it used to get the mock library's default GPUs. ([#1449](https://github.com/NVIDIA/k8s-test-infra/issues/1449))
 - profiles: `gb200`, `gb300` and `vrnvl72` declare their NVSwitches at `0000:c1` to `0000:c4`, not `0000:01` to `0000:04`, so a profile whose GPUs are moved to low PCI buses, as on a VM, is no longer rejected for a duplicate PCI address.
+- node-agent: publish the live-ports file by rename, so a reader racing a rewrite gets one whole list instead of a cut line or a port that isn't there. ([#1654](https://github.com/NVIDIA/k8s-test-infra/issues/1654))
 
 ### Security
 
