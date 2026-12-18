@@ -54,7 +54,8 @@ type Simulator struct {
 type Options struct {
 	// Architecture selects the pinned archive; defaults to the agent's own.
 	Architecture string
-	// ShimPath is the --nogpu shim published as nvidia-imex.
+	// ShimPath is the --nogpu shim published as nvidia-imex; defaults to the
+	// image's, under the host's payload root.
 	ShimPath string
 	// ProvidedDir is where the pinned archive is looked up by its file name.
 	ProvidedDir string
@@ -72,7 +73,7 @@ type Options struct {
 func New(h *host.Host, options ...Options) *Simulator {
 	opt := Options{
 		Architecture: runtime.GOARCH,
-		ShimPath:     "/usr/local/bin/nvidia-imex-shim",
+		ShimPath:     h.PayloadPath("/usr/local/bin/nvidia-imex-shim"),
 		ProvidedDir:  DefaultProvidedDir,
 		Lock:         DefaultLock(),
 	}

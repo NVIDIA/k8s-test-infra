@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  standalone: mokka-agent.service, an agent.env example and make standalone-tarball, which cuts mokka-<version>-linux-amd64.tar.gz from a Mokka image
+time: 2026-12-16T13:15:56Z

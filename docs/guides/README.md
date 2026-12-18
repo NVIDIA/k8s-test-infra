@@ -2,7 +2,7 @@
 
 Runnable walkthroughs, each one a specific thing you can do with Mokka.
 
-Every guide needs [Helm 3.8 or newer](https://helm.sh/docs/intro/install/) and
+Every guide but [Standalone host](standalone-host.md) needs [Helm 3.8 or newer](https://helm.sh/docs/intro/install/) and
 [kubectl](https://kubernetes.io/docs/reference/kubectl/). Most use
 [Docker](https://docs.docker.com/get-started/get-docker/) and
 [Kind](https://kind.sigs.k8s.io/) for a local cluster; the Amazon EKS guide can
@@ -51,6 +51,7 @@ Things you do *with* Mokka, whichever consumer you are running.
 
 | Guide | What it covers |
 |---|---|
+| [Standalone host](standalone-host.md) | Serve mock GPUs on a Linux host without Kubernetes, from a systemd unit, and inject faults through a local API |
 | [Set up NRI injection](nri-injection.md) | Check that pods holding a GPU allocation get the mock driver, and keep workloads out |
 | [MIG partitioning](mig/README.md) | Carve a board into MIG slices, advertise each one, and schedule a pod onto a single slice |
 | [vGPU host and guest](vgpu/README.md) | Make a node a vGPU host running vGPU instances, or a licensed vGPU guest, and read either side with `nvidia-smi` |

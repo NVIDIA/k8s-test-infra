@@ -71,7 +71,8 @@ const (
 type Options struct {
 	// Enabled is the NodeNetworkSurfaces gate.
 	Enabled bool
-	// HookSource is the hook binary to install.
+	// HookSource is the hook binary to install; empty takes DefaultHookSource
+	// under the host's payload root.
 	HookSource string
 	// PluginLockPath is the NRI plugin's lifetime lock; empty when the node
 	// runs no plugin. See staginggate.WhilePluginStopped.
@@ -117,7 +118,7 @@ func New(h *host.Host, opts Options) (*Simulator, error) {
 		return nil, errors.New("procfs-hook: a health Board is required")
 	}
 	if opts.HookSource == "" {
-		opts.HookSource = DefaultHookSource
+		opts.HookSource = h.PayloadPath(DefaultHookSource)
 	}
 	if opts.ProcDriver == "" {
 		opts.ProcDriver = defaultProcDriver
