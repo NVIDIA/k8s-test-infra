@@ -43,6 +43,8 @@ func TestConfigValidate(t *testing.T) {
 			config.Controller.LiveNodeGetTimeout = 0
 		}},
 		{name: "qps", mutate: func(config *Config) { config.Kubernetes.QPS = 0 }},
+		{name: "rack API batches", mutate: func(config *Config) { config.Server.RackAPI.MaxConcurrentBatches = 0 }},
+		{name: "rack API racks per batch", mutate: func(config *Config) { config.Server.RackAPI.MaxRacksPerBatch = 0 }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			config := DefaultConfig()

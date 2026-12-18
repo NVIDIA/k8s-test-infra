@@ -60,13 +60,27 @@ func (config Config) validate() error {
 	if config.Kubernetes.QPS <= 0 || config.Kubernetes.Burst < 1 {
 		return errors.New("kubernetes API QPS and burst must be positive")
 	}
+	if rackAPI := config.Server.RackAPI; rackAPI.MaxConcurrentBatches < 1 || rackAPI.MaxRacksPerBatch < 1 {
+		return errors.New("the rack API's limits of concurrent batches and of racks per batch must be positive")
+	}
 	return nil
 }
 
-// ServerConfig controls the HTTP server lifecycle.
+// ServerConfig controls the HTTP server and the API it serves.
 type ServerConfig struct {
 	ListenAddr      string
 	ShutdownTimeout time.Duration
+	RackAPI         RackAPIConfig
+}
+
+// RackAPIConfig limits the rack state API.
+type RackAPIConfig struct {
+	// MaxConcurrentBatches is how many batches one replica serves at once.
+	// Each holds the compiled states of its racks until it is sent.
+	MaxConcurrentBatches int
+	// MaxRacksPerBatch is how many racks one request may name. A reader such
+	// as the KWOK data plane must not ask for more.
+	MaxRacksPerBatch int
 }
 
 // KubernetesConfig controls Kubernetes client construction.
@@ -96,6 +110,10 @@ func DefaultConfig() Config {
 		Server: ServerConfig{
 			ListenAddr:      ":8080",
 			ShutdownTimeout: 5 * time.Second,
+			RackAPI: RackAPIConfig{
+				MaxConcurrentBatches: 8,
+				MaxRacksPerBatch:     100,
+			},
 		},
 		Kubernetes: KubernetesConfig{
 			QPS:   50,

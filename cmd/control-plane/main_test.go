@@ -34,6 +34,8 @@ func TestConfigFromFlags(t *testing.T) {
 				"control-plane",
 				"--listen-addr", ":19090",
 				"--shutdown-timeout", "11s",
+				"--rack-api-max-concurrent-batches", "3",
+				"--rack-api-max-racks-per-batch", "250",
 				"--kubeconfig", "/tmp/control-plane.kubeconfig",
 				"--kube-api-qps", "12.5",
 				"--kube-api-burst", "13",
@@ -52,6 +54,10 @@ func TestConfigFromFlags(t *testing.T) {
 				Server: controlplane.ServerConfig{
 					ListenAddr:      ":19090",
 					ShutdownTimeout: 11 * time.Second,
+					RackAPI: controlplane.RackAPIConfig{
+						MaxConcurrentBatches: 3,
+						MaxRacksPerBatch:     250,
+					},
 				},
 				Kubernetes: controlplane.KubernetesConfig{
 					Kubeconfig: "/tmp/control-plane.kubeconfig",
