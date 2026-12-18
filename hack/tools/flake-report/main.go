@@ -159,6 +159,14 @@ type tallier struct {
 	// counts as a run of the parent, not a failure; a failed assertion of the
 	// parent's own, in another run, still counts.
 	childFailed map[key]bool
+	// On a timeout Go writes the panic into the running test's output but sends
+	// a fail event only for the package, so the tests still running at a
+	// package failure are the ones it stopped.
+	running map[key]bool
+	// A -run pattern whose subtest part matches nothing still runs and passes
+	// the parent, then prints "[no tests to run]". Those passes must not count,
+	// or a misspelled subtest goes green.
+	noTests map[string]bool
 }
 
 func tally(r runner) map[key]*result {
@@ -168,11 +176,22 @@ func tally(r runner) map[key]*result {
 		output:      map[key][]string{},
 		buildOutput: map[string][]string{},
 		childFailed: map[key]bool{},
+		running:     map[key]bool{},
+		noTests:     map[string]bool{},
 	}
 	for _, e := range r.events {
 		t.add(e)
 	}
+	t.dropNoTestPasses()
 	return t.results
+}
+
+func (t *tallier) dropNoTestPasses() {
+	for k, res := range t.results {
+		if t.noTests[k.pkg] && k.test != "" && res.fails == 0 {
+			delete(t.results, k)
+		}
+	}
 }
 
 func (t *tallier) get(k key) *result {
@@ -186,21 +205,47 @@ func (t *tallier) add(e event) {
 	k := key{t.label, e.Package, e.Test}
 	switch e.Action {
 	case "run":
+		t.running[k] = true
 		t.output[k] = nil
 		t.childFailed[k] = false
 	case "output":
-		t.output[k] = append(t.output[k], e.Output)
+		t.addOutput(k, e)
 	case "build-output":
 		t.buildOutput[e.ImportPath] = append(t.buildOutput[e.ImportPath], e.Output)
 	case "fail":
-		if e.Test == "" {
-			t.packageFailed(k, e)
-			return
-		}
-		t.testFailed(k, e)
+		t.failed(k, e)
+	case "skip":
+		delete(t.running, k)
 	case "pass":
+		delete(t.running, k)
 		if e.Test != "" {
 			t.get(k).runs++
+		}
+	}
+}
+
+func (t *tallier) addOutput(k key, e event) {
+	if e.Test == "" && strings.Contains(e.Output, "[no tests to run]") {
+		t.noTests[e.Package] = true
+	}
+	t.output[k] = append(t.output[k], e.Output)
+}
+
+func (t *tallier) failed(k key, e event) {
+	delete(t.running, k)
+	if e.Test == "" {
+		t.stoppedTestsFailed(e.Package)
+		t.packageFailed(k, e)
+		return
+	}
+	t.testFailed(k, e)
+}
+
+func (t *tallier) stoppedTestsFailed(pkg string) {
+	for k := range t.running {
+		if k.pkg == pkg {
+			delete(t.running, k)
+			t.testFailed(k, event{Package: pkg, Test: k.test})
 		}
 	}
 }
@@ -234,26 +279,30 @@ func (t *tallier) testFailed(k key, e event) {
 	}
 }
 
-// firstError picks the line that says what went wrong: a file:line location
-// (with testify's "Error:" message when the location line has none), else the
-// first panic, else the first line that is not go test's own.
+// firstError picks the line that says what went wrong: a testify assertion's
+// location with its message, else the first panic, else the last plain
+// file:line location, else the first line that is not go test's own.
 //
 // t.Log prints the same file:line form as t.Error, and make test runs with -v,
-// so a log line can come before the failure. The location of a testify
-// assertion (followed by "Error Trace:") wins; otherwise the last location
-// line, which is where t.Fatal stopped the test.
+// so a log line can come before the failure: a panic or timeout after a t.Log
+// must win over it. Among plain locations the last one is where t.Fatal
+// stopped the test.
 func firstError(lines []string) string {
 	split := make([]string, 0, len(lines))
 	for _, l := range lines {
 		split = append(split, strings.Split(strings.TrimRight(l, "\n"), "\n")...)
 	}
-	if at := failureLocation(split); at >= 0 {
+	at := failureLocation(split)
+	if at >= 0 && isTestify(split, at) {
 		return clip(describe(split, at))
 	}
 	for _, l := range split {
 		if t := strings.TrimSpace(l); strings.HasPrefix(t, "panic:") {
 			return clip(t)
 		}
+	}
+	if at >= 0 {
+		return clip(describe(split, at))
 	}
 	for _, l := range split {
 		if t := strings.TrimSpace(l); !isGoTestLine(t) {

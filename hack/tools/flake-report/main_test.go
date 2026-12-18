@@ -199,6 +199,10 @@ func TestFirstErrorSkipsLogLines(t *testing.T) {
 			},
 			want: "x_test.go:7: Should be true",
 		},
+		"panic after a t.Log": {
+			lines: []string{"    a_test.go:12: ready\n", "--- FAIL: TestPanic (0.00s)\n", "panic: boom\n"},
+			want:  "panic: boom",
+		},
 		"panic after other output": {
 			lines: []string{"some log without a location\n", "panic: boom [recovered]\n", "goroutine 7 [running]:\n"},
 			want:  "panic: boom [recovered]",
@@ -276,4 +280,43 @@ func TestFailsWhenNoTestRan(t *testing.T) {
 
 	require.False(t, ok)
 	require.Contains(t, out, "no test ran: check the packages and run inputs")
+}
+
+// fixture is a real `go test -json` stream under testdata, trimmed to the
+// lines that matter.
+func fixture(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", name))
+	require.NoError(t, err)
+	return string(b)
+}
+
+// go test -json -count=3 -run 'TestParent/chlid': the parent runs and
+// passes, the misspelled subtest never runs.
+func TestFailsWhenOnlyAParentRanForAMisspelledSubtest(t *testing.T) {
+	root := t.TempDir()
+	out, ok := run(t, writeRunner(t, root, "unit-0", fixture(t, "misspelled-subtest.json"), "0"))
+
+	require.False(t, ok)
+	require.Contains(t, out, "0 test runs on 1 runners.")
+	require.Contains(t, out, "no test ran: check the packages and run inputs")
+}
+
+// go test -json -timeout=2s: the test that hung gets no fail event of its own.
+func TestChargesATimeoutToTheTestThatWasRunning(t *testing.T) {
+	root := t.TempDir()
+	out, ok := run(t, writeRunner(t, root, "unit-0", fixture(t, "timeout.json"), "1"))
+
+	require.False(t, ok)
+	require.Contains(t, out, "| `TestSlow` | 1 / 1 | `example.com/m/a` | unit | panic: test timed out after 2s |")
+	require.NotContains(t, out, "no test ran")
+	require.NotContains(t, out, "(package)")
+}
+
+// go test -json -v: t.Log("ready") then panic("boom").
+func TestReportsThePanicNotTheLogLineBeforeIt(t *testing.T) {
+	root := t.TempDir()
+	out, _ := run(t, writeRunner(t, root, "unit-0", fixture(t, "panic-after-log.json"), "1"))
+
+	require.Contains(t, out, "| `TestPanic` | 1 / 1 | `example.com/m/a` | unit | panic: boom [recovered, repanicked] |")
 }

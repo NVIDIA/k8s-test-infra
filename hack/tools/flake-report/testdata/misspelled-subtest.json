@@ -1,0 +1,9 @@
+{"Time":"2026-12-18T13:08:09.22522-07:00","Action":"start","Package":"example.com/m/a"}
+{"Time":"2026-12-18T13:08:09.792378-07:00","Action":"run","Package":"example.com/m/a","Test":"TestParent"}
+{"Time":"2026-12-18T13:08:09.792599-07:00","Action":"output","Package":"example.com/m/a","Test":"TestParent","Output":"=== RUN   TestParent\n","OutputType":"frame"}
+{"Time":"2026-12-18T13:08:09.792714-07:00","Action":"output","Package":"example.com/m/a","Test":"TestParent","Output":"--- PASS: TestParent (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-18T13:08:09.792738-07:00","Action":"pass","Package":"example.com/m/a","Test":"TestParent","Elapsed":0}
+{"Time":"2026-12-18T13:08:09.792755-07:00","Action":"output","Package":"example.com/m/a","Output":"testing: warning: no tests to run\n"}
+{"Time":"2026-12-18T13:08:09.792766-07:00","Action":"output","Package":"example.com/m/a","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-18T13:08:09.793583-07:00","Action":"output","Package":"example.com/m/a","Output":"ok  \texample.com/m/a\t0.567s [no tests to run]\n"}
+{"Time":"2026-12-18T13:08:09.793639-07:00","Action":"pass","Package":"example.com/m/a","Elapsed":0.568}
