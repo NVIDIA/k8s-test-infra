@@ -37,7 +37,7 @@ func TestEventsLandOnThePod(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	client, err := coreClient(&rest.Config{Host: srv.URL})
+	client, err := CoreClient(&rest.Config{Host: srv.URL})
 	require.NoError(t, err)
 	pod := &corev1.ObjectReference{APIVersion: "v1", Kind: "Pod", Namespace: "mokka", Name: "nvml-mock-abcde", UID: "uid-1"}
 	r := New(client, pod, "node-a")

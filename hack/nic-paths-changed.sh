@@ -32,6 +32,8 @@ readonly NIC_PATHS=(
   '^internal/agent/[^/]+\.go$'
   '^internal/agent/(cri|nicfaults|netdev|sysoverlay)/'
   '^internal/syslayer/'
+  '^internal/agent/install/'
+  '^internal/installid/'
   '^internal/nri/'
   '^deployments/nvml-mock/helm/nvml-mock/templates/'
   '^deployments/nvml-mock/helm/nvml-mock/profiles/(gb300|vrnvl72)\.yaml$'

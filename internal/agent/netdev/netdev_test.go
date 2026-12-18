@@ -62,7 +62,7 @@ func (f *fakeLinks) List() (map[string]link, error) {
 	return maps.Clone(f.links), nil
 }
 
-func (f *fakeLinks) Create(name, mac string) error {
+func (f *fakeLinks) Create(name, mac string, up bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.tries++
@@ -73,7 +73,12 @@ func (f *fakeLinks) Create(name, mac string) error {
 		return err
 	}
 	f.links[name] = link{MAC: mac, Held: true}
-	f.ops = append(f.ops, "create "+name)
+	f.down[name] = !up
+	op := "create " + name
+	if !up {
+		op += " down"
+	}
+	f.ops = append(f.ops, op)
 	return nil
 }
 

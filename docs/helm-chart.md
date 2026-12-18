@@ -981,8 +981,8 @@ use the [node daemon rule](components/nri-plugin.md#node-daemons-that-read-the-n
 to merge the simulated functions into NFD's hostPath mount.
 
 Writing a feature file rather than the label is why the DaemonSet needs no
-cluster RBAC: the only API call in the pod is the node agent recording Events
-on itself.
+cluster RBAC: the only API calls in the pod are the node agent recording
+Events on itself and reading its own pod once at start.
 
 ### GPU Profiles
 
@@ -1360,8 +1360,10 @@ The chart deploys:
    profiles, and never with `gpu.customConfig`, whose table is the user's —
    see [where the table lives](mig.md#where-the-table-lives)
 3. **ServiceAccount** — no cluster RBAC. A Role lets the node agent record
-   Events in the release namespace, and only the node-agent container mounts
-   a token
+   Events and get pods in the release namespace, the latter to learn its
+   DaemonSet's UID, which tells a restart from a new
+   [install](components/node-daemon.md#install-owned-state); only the
+   node-agent container mounts a token
 
 Consumer components (DRA driver, device plugin) mount `/var/lib/nvml-mock`
 and use `--nvidia-driver-root=/var/lib/nvml-mock/driver` to discover GPUs

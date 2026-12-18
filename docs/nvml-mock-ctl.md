@@ -627,12 +627,12 @@ after its newline, so a reader polling them never sees half of a change:
 node_exporter and NVSentinel trim them.
 
 A fault holds across node agent restarts and Helm upgrades, unlike a GPU
-override: the port's files stay down throughout. An Ethernet port's tap is
-the exception: the agent makes it again when it restarts, so `ip link` shows
-it up briefly until the agent's next pass takes it down. A fault names a port
-by its device name, so after a profile change it applies to whatever port the
-new profile gives that name; run `nvml-mock-ctl nic clear` before changing
-profiles. When a fault doesn't show, the `nic-faults` component of the agent's `/readyz` says why, for example a
+override: the port never comes back for a moment, in its files or, on an
+Ethernet port, in `ip link`, where the agent creates the port's interface
+down. A fault names a port by its device name, so after a profile change it
+applies to whatever port the new profile gives that name; run
+`nvml-mock-ctl nic clear` before changing profiles. When a fault doesn't show,
+the `nic-faults` component of the agent's `/readyz` says why, for example a
 document written by a newer Mokka after a rollback, a fault the node can't
 apply, or a node without network surfaces; the node stays ready. `nic clear`
 removes the document without reading it, so it also clears a document a
@@ -750,7 +750,8 @@ faults when the fault clears.
 | `nvml-mock-ctl nic clear`, or `--state up` / `--operstate up` | removes every NIC fault, or the one named, from `nic-faults.yaml` | the ports and interfaces show the values they booted with within a second |
 | `nvml-mock-ctl nic counter ... --reset` | removes the counter's fault from `nic-faults.yaml` | the counter reads 0 within a second |
 | `nvml-mock-ctl nic chardev --device <dev> --clear` | removes the device's fault from `nic-faults.yaml` | its character device entries are back in the merged `/sys` within a second |
-| DaemonSet pod restart or `helm upgrade`, with NIC faults in force | none: `nic-faults.yaml` is not an override and stays | every NIC fault stays in force: the faulted ports' files stay down, an Ethernet port's tap comes up briefly after the restart and goes down again within a second, and after a profile change each fault applies to the port the new profile gives its name |
+| DaemonSet pod restart, `helm upgrade` or `helm rollback`, with NIC faults in force | none: `nic-faults.yaml` is not an override and stays | every NIC fault stays in force: the faulted ports never show up, in their files or in `ip link`, and after a profile change each fault applies to the port the new profile gives its name |
+| `helm uninstall`, then an install on the same node | the new install's agent removes `nic-faults.yaml` and the kept run-time values before it renders | every port and interface starts healthy; see [install-owned state](components/node-daemon.md#install-owned-state) |
 
 ## Worked examples
 

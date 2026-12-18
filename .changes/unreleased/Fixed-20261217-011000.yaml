@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  node-agent: a reinstall no longer comes up with the NIC faults an earlier install left on the node; restarts, upgrades and rollbacks keep them. See [install-owned state](docs/components/node-daemon.md#install-owned-state).
+time: 2026-12-17T01:10:00Z
+custom:
+  Issue: "1638"

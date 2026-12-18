@@ -154,7 +154,7 @@ func TestKernelLinksCreateATapUpWithTheDeclaredNameMACAndAlias(t *testing.T) {
 	t.Parallel()
 	k, node, events := openTestLinks(t)
 
-	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01"))
+	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01", true))
 
 	l, err := node.LinkByName("enp3s0f0np0")
 	require.NoError(t, err)
@@ -205,7 +205,7 @@ func TestKernelLinksLeaveForeignLinksAlone(t *testing.T) {
 				require.NoError(t, node.LinkSetAlias(l, alias))
 			}
 
-			require.ErrorIs(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01"), errForeignLink)
+			require.ErrorIs(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01", true), errForeignLink)
 			require.ErrorIs(t, k.Delete("enp3s0f0np0"), errForeignLink)
 			_, err = openTap(k.nodeNS, "enp3s0f0np0")
 			require.ErrorIs(t, err, errForeignLink, "the tap is made only under a free name")
@@ -227,7 +227,7 @@ func TestKernelLinksLeaveNoHalfMadePort(t *testing.T) {
 	t.Parallel()
 	k, node, _ := openTestLinks(t)
 
-	require.Error(t, k.Create("enp3s0f0np0", "01:00:00:00:00:01"), "a multicast MAC")
+	require.Error(t, k.Create("enp3s0f0np0", "01:00:00:00:00:01", true), "a multicast MAC")
 
 	// The tap goes with the descriptor's last reference, which a child
 	// another test forks may hold until it execs.
@@ -255,7 +255,7 @@ func TestKernelLinksReplaceAnEarlierAgentsVeth(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, map[string]link{"enp3s0f0np0": {MAC: "02:00:00:00:00:01"}}, got)
 
-	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01"))
+	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01", true))
 	l, err = node.LinkByName("enp3s0f0np0")
 	require.NoError(t, err)
 	require.Equal(t, "tuntap", l.Type())
@@ -271,7 +271,7 @@ func TestKernelLinksReplaceAnEarlierAgentsVeth(t *testing.T) {
 func TestKernelLinksReportADeletedPort(t *testing.T) {
 	t.Parallel()
 	k, node, events := openTestLinks(t)
-	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01"))
+	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01", true))
 	l, err := node.LinkByName("enp3s0f0np0")
 	require.NoError(t, err)
 
@@ -297,7 +297,7 @@ func TestKernelLinksReportADeletedPort(t *testing.T) {
 func TestKernelLinksFollowAPortMovedAwayAndBack(t *testing.T) {
 	t.Parallel()
 	k, node, events := openTestLinks(t)
-	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01"))
+	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01", true))
 	require.Eventually(t, operUp(node, "enp3s0f0np0"), 5*time.Second, 10*time.Millisecond)
 	podNS, pod := testNode(t)
 	pdu := mustLLDPDU(t, "leaf-plane0", "swp1", lldpTTL)
@@ -341,7 +341,7 @@ func TestKernelLinksFollowAPortMovedAwayAndBack(t *testing.T) {
 func TestKernelLinksDeleteAPortThatIsAway(t *testing.T) {
 	t.Parallel()
 	k, node, _ := openTestLinks(t)
-	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01"))
+	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01", true))
 	podNS, pod := testNode(t)
 	l, err := node.LinkByName("enp3s0f0np0")
 	require.NoError(t, err)
@@ -364,7 +364,7 @@ func TestKernelLinksDeleteAPortThatIsAway(t *testing.T) {
 func TestKernelLinksLoseAPortWhoseNamespaceGoes(t *testing.T) {
 	t.Parallel()
 	k, node, events := openTestLinks(t)
-	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01"))
+	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01", true))
 	podNS, err := newNetNS()
 	require.NoError(t, err)
 	l, err := node.LinkByName("enp3s0f0np0")
@@ -386,7 +386,7 @@ func TestKernelLinksLoseAPortWhoseNamespaceGoes(t *testing.T) {
 	require.Empty(t, got)
 	require.ErrorIs(t, held.f.Close(), os.ErrClosed, "List closes the lost tap's descriptor")
 	require.ErrorIs(t, k.SendLLDP("enp3s0f0np0", pdu), errPortGone)
-	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01"))
+	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01", true))
 }
 
 func TestIgnoreGoneDropsOnlyENODEV(t *testing.T) {
@@ -402,8 +402,8 @@ func TestIgnoreGoneDropsOnlyENODEV(t *testing.T) {
 func TestKernelLinksGoWhenClosed(t *testing.T) {
 	t.Parallel()
 	k, node, _ := openTestLinks(t)
-	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01"))
-	require.NoError(t, k.Create("enp3s0f1np1", "02:00:00:00:00:02"))
+	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01", true))
+	require.NoError(t, k.Create("enp3s0f1np1", "02:00:00:00:00:02", true))
 	podNS, pod := testNode(t)
 	l, err := node.LinkByName("enp3s0f1np1")
 	require.NoError(t, err)
@@ -423,7 +423,7 @@ func TestKernelLinksGoWhenClosed(t *testing.T) {
 func TestKernelLinksSendLLDPToThePort(t *testing.T) {
 	t.Parallel()
 	k, node, _ := openTestLinks(t)
-	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01"))
+	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01", true))
 	l, err := node.LinkByName("enp3s0f0np0")
 	require.NoError(t, err)
 	fd := lldpListener(t, k.nodeNS, l.Attrs().Index)
@@ -442,7 +442,7 @@ func htons(v uint16) uint16 { return v<<8 | v>>8 }
 func TestKernelLinksSetATapDownAndUp(t *testing.T) {
 	t.Parallel()
 	k, node, _ := openTestLinks(t)
-	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01"))
+	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01", true))
 	require.Eventually(t, operUp(node, "enp3s0f0np0"), 5*time.Second, 10*time.Millisecond)
 
 	require.NoError(t, k.SetUp("enp3s0f0np0", false))
@@ -456,4 +456,21 @@ func TestKernelLinksSetATapDownAndUp(t *testing.T) {
 	require.Eventually(t, operUp(node, "enp3s0f0np0"), 5*time.Second, 10*time.Millisecond,
 		"the tap's carrier holds while it is down, so it comes back up")
 	require.NoError(t, k.SetUp("enp3s0f1np1", false), "no such port")
+}
+
+// A tap created down, as for a port a NIC fault holds, shows no up flag, and
+// comes up with its link once set up, as when the fault clears.
+func TestKernelLinksCreateATapDownThatComesUpLater(t *testing.T) {
+	t.Parallel()
+	k, node, _ := openTestLinks(t)
+
+	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01", false))
+
+	l, err := node.LinkByName("enp3s0f0np0")
+	require.NoError(t, err)
+	require.Zero(t, l.Attrs().Flags&net.FlagUp)
+	require.NotEqual(t, netlink.OperUp, l.Attrs().OperState)
+
+	require.NoError(t, k.SetUp("enp3s0f0np0", true))
+	require.Eventually(t, operUp(node, "enp3s0f0np0"), 5*time.Second, 10*time.Millisecond)
 }

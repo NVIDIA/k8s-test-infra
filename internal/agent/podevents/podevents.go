@@ -44,7 +44,7 @@ func FromEnv(node string) (*Recorder, error) {
 	if err != nil {
 		return nil, fmt.Errorf("no API access: %w", err)
 	}
-	client, err := coreClient(cfg)
+	client, err := CoreClient(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("no API access: %w", err)
 	}
@@ -62,8 +62,8 @@ func coreScheme() *runtime.Scheme {
 	return s
 }
 
-// coreClient is a REST client for the core API group.
-func coreClient(cfg *rest.Config) (rest.Interface, error) {
+// CoreClient is a REST client for the core API group.
+func CoreClient(cfg *rest.Config) (rest.Interface, error) {
 	cfg = rest.CopyConfig(cfg)
 	cfg.APIPath = "/api"
 	cfg.GroupVersion = &schema.GroupVersion{Version: "v1"}

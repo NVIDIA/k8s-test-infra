@@ -12,7 +12,10 @@ import (
 	"path/filepath"
 	"strings"
 
+	"go.uber.org/zap"
+
 	"github.com/NVIDIA/k8s-test-infra/internal/fsutil"
+	"github.com/NVIDIA/k8s-test-infra/internal/installid"
 	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
 )
 
@@ -163,8 +166,16 @@ func keep(root string, base seeds, going func(rel string) bool) error {
 }
 
 // saveKept writes the kept values, or removes the record when there are none.
+// It leaves the record alone once the node belongs to another install: an
+// agent shutting down after an uninstall would otherwise bring back the
+// values the next install's agent dropped (installid.Foreign).
 func saveKept(root string, kept seeds) error {
 	path := filepath.Join(root, KeptRelPath)
+	if other, ok := installid.Foreign(root); ok {
+		zap.L().Info("kept run-time values not written: the node belongs to another install",
+			zap.String("install", other), zap.String("own", installid.Own()), zap.String("path", path))
+		return nil
+	}
 	if len(kept) == 0 {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err

@@ -98,7 +98,8 @@ repository docs are the source of truth, and this skill points into them.
   set on the node, and so does a pod restart. NIC faults (`nvml-mock-ctl nic`)
   stay in force across both and name ports by device name, so after a profile
   change they apply to the new profile's port of that name; run
-  `nvml-mock-ctl nic clear` first.
+  `nvml-mock-ctl nic clear` first. `helm uninstall` also removes them for the
+  next install.
 
 ## Workflow
 

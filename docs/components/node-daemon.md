@@ -90,7 +90,9 @@ A veth with the alias, left by a daemon from before taps, is replaced.
 The ports live as long as the daemon's process. A crash, a `SIGKILL` or an
 uninstall leaves no links on the node, because the kernel deletes a tap when
 the daemon's descriptor closes, and the daemon creates the ports again
-when it starts, with new interface indexes. A port that something else deletes
+when it starts, with new interface indexes. A port a [NIC fault](#nic-faults)
+holds down is created down, so its link never shows up across a restart or an
+upgrade; the others come up. A port that something else deletes
 comes back at once, and one that couldn't be created is tried again every 30
 seconds. A port moved into a pod's network namespace, as dranet does, stays
 there and is not created again; one that comes back is down, as the kernel
@@ -429,7 +431,11 @@ fault as not applied.
 
 The document lives in the agent's state folder, and the files are run-time
 values, so a fault holds across an agent restart and an upgrade; GPU
-overrides don't. The document is versioned, and each kind of fault a release adds raises
+overrides don't. `netdev` reads the faults whenever it creates a tap and
+creates a faulted Ethernet port's tap down, so netlink consumers see no up
+event for it. Until it has read a fault document, for example when the one on
+the node can't be parsed at start, it creates every tap up; after that, a bad
+edit keeps the faults last read. The document is versioned, and each kind of fault a release adds raises
 the version: version 1 holds port and interface faults, version 2 adds
 counter faults, version 3 missing character devices, and `nvml-mock-ctl` writes the lowest version that holds the
 faults in force. An agent that finds a version newer than it reads keeps the
@@ -438,12 +444,40 @@ component of `/readyz`, as it does for a fault naming a port or interface the
 node doesn't have, a tap it couldn't set, or a fault on a node that shows no
 network surfaces. None of these fails the probe.
 
+#### Install-owned state
+
+A fault outlives the agent but not the install. The agent can't tell an
+uninstall from a restart, since both reach it as `SIGTERM`, so it records
+which install the node's state belongs to: at start it reads its own pod and
+keeps the UID of the pod's controller, the chart's DaemonSet, in
+`/var/lib/nvml-mock/state/install-id`. A restart, an upgrade and a rollback
+keep that UID; an uninstall ends it. An agent of another install removes the
+install-owned state before it renders anything, so a reinstall starts with
+healthy NICs:
+
+| File in `/var/lib/nvml-mock/state` | Why it goes |
+|---|---|
+| `nic-faults.yaml` | The NIC faults in force |
+| `nicsysfs-kept.json` | The run-time values the renderer gives back, such as a faulted port's `state`; left alone, a port would come back down with no fault to clear |
+
+The list lives in one place, `install.Owned` in the agent; new run-time state
+that outlives the agent joins it. Boot values, such as
+`nicsysfs-seeds.json`, stay. State without a marker, from an agent before
+install IDs, is kept and claimed, so upgrading to this agent keeps a fault.
+Reading the pod needs `get pods` in the release namespace, which the chart's
+Role grants. Without it, or without a reachable API, the agent logs why,
+starts at once, or after 15 seconds of an unreachable API, and keeps the
+state. Re-creating the DaemonSet by hand counts as a new install.
+The new agent writes the marker before it removes the files, and an agent
+writes kept run-time values only while the marker names its own install, so
+an old pod still stopping after `helm uninstall` can't bring them back under
+an install that started at once; it logs that it skipped them.
+
 Not covered: the mock verbs server still reports every port active, so
 libibverbs consumers such as `ibv_devinfo` don't see a port fault, and a tap
-moved into a pod, as dranet moves one, is left to its owner. The agent makes
-an Ethernet port's tap again when it restarts, and while a fault holds, the
-new tap comes up and goes down at the next pass; the port's files stay down
-throughout.
+moved into a pod, as dranet moves one, is left to its owner. During a
+restart every Ethernet port is gone for a moment, faulted or not
+([#1167](https://github.com/NVIDIA/k8s-test-infra/issues/1167)).
 
 ### RDMA device files
 
@@ -508,7 +542,8 @@ function starts again from its boot values, as a device the kernel
 re-enumerates does. A port that kept its LID keeps it, and the sweep gives the
 other ports LIDs no port holds. Both files stay in `/var/lib/nvml-mock/state`
 when the node leaves its NIC slots or the gate turns off, so the values come
-back when it returns to them.
+back when it returns to them; a new install drops the kept values (see
+[install-owned state](#install-owned-state)).
 
 With the InfiniBand mock tier off (`infiniband.mockTier: off`), the node shows
 no RDMA devices from its NIC slots, as it shows none from the `infiniband`
