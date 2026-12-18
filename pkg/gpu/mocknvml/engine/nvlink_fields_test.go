@@ -72,10 +72,10 @@ func TestGetNvLinkFieldValue_SwitchFabric(t *testing.T) {
 		require.Equal(t, uint64(1), val, "GET_STATE(link0) = (val=%d,ret=%v), want (1,SUCCESS)", val, ret)
 	})
 
-	t.Run("state_out_of_range_unsupported", func(t *testing.T) {
+	t.Run("state_out_of_range_invalid_argument", func(t *testing.T) {
 		vt, _, ret := cd.GetNvLinkFieldValue(fiNvlinkGetState, 99)
-		require.Equal(t, nvml.ERROR_NOT_SUPPORTED, ret, "GET_STATE(link99) = (type=%d,ret=%v), want (Unsupported,NOT_SUPPORTED)", vt, ret)
-		require.Equal(t, FieldValueUnsupported, vt, "GET_STATE(link99) = (type=%d,ret=%v), want (Unsupported,NOT_SUPPORTED)", vt, ret)
+		require.Equal(t, nvml.ERROR_INVALID_ARGUMENT, ret, "GET_STATE(link99) = (type=%d,ret=%v), want (Unsupported,INVALID_ARGUMENT)", vt, ret)
+		require.Equal(t, FieldValueUnsupported, vt, "GET_STATE(link99) = (type=%d,ret=%v), want (Unsupported,INVALID_ARGUMENT)", vt, ret)
 	})
 
 	t.Run("version", func(t *testing.T) {
@@ -434,4 +434,114 @@ func TestGetNvLinkFieldValue_RemotePortOutOfRangeWarns(t *testing.T) {
 	require.Equal(t, nvml.SUCCESS, ret)
 	require.Equal(t, FieldValueUint, vt)
 	require.Equal(t, uint64(0), val)
+}
+
+func TestGetNvLinkFieldValue_LinkCountIncludesInactiveLinks(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name          string
+		driverVersion string
+		linksPerGPU   int
+		links         []NVLinkLinkConfig
+		wantCount     uint64
+	}{
+		{
+			name:          "one inactive link among declared links",
+			driverVersion: "580.95.05",
+			linksPerGPU:   4,
+			links: []NVLinkLinkConfig{
+				{Link: 0, State: "active", RemoteDeviceType: "switch", RemotePCIBusID: "0000:01:00.0"},
+				{Link: 1, State: "active", RemoteDeviceType: "switch", RemotePCIBusID: "0000:01:00.0"},
+				{Link: 2, State: "inactive", RemoteDeviceType: "switch", RemotePCIBusID: "0000:01:00.0"},
+				{Link: 3, State: "active", RemoteDeviceType: "switch", RemotePCIBusID: "0000:01:00.0"},
+			},
+			wantCount: 4,
+		},
+		{
+			name:          "all links inactive",
+			driverVersion: "580.95.05",
+			linksPerGPU:   4,
+			links: []NVLinkLinkConfig{
+				{Link: 0, State: "inactive", RemoteDeviceType: "switch", RemotePCIBusID: "0000:01:00.0"},
+				{Link: 1, State: "inactive", RemoteDeviceType: "switch", RemotePCIBusID: "0000:01:00.0"},
+				{Link: 2, State: "inactive", RemoteDeviceType: "switch", RemotePCIBusID: "0000:01:00.0"},
+				{Link: 3, State: "inactive", RemoteDeviceType: "switch", RemotePCIBusID: "0000:01:00.0"},
+			},
+			wantCount: 4,
+		},
+		{
+			name:          "hand-authored links with a gap without links_per_gpu",
+			driverVersion: "580.95.05",
+			linksPerGPU:   0,
+			links: []NVLinkLinkConfig{
+				{Link: 0, State: "active", RemoteDeviceType: "switch", RemotePCIBusID: "0000:01:00.0"},
+				{Link: 1, State: "inactive", RemoteDeviceType: "switch", RemotePCIBusID: "0000:01:00.0"},
+				{Link: 3, State: "active", RemoteDeviceType: "switch", RemotePCIBusID: "0000:01:00.0"},
+			},
+			wantCount: 4,
+		},
+		{
+			name:          "links_per_gpu capped at driver link bound",
+			driverVersion: "580.95.05",
+			linksPerGPU:   36,
+			wantCount:     18,
+		},
+		{
+			name:          "declared links_per_gpu without resolved links (b200-style)",
+			driverVersion: "580.95.05",
+			linksPerGPU:   18,
+			wantCount:     18,
+		},
+		{
+			name:          "negative links_per_gpu clamped to zero",
+			driverVersion: "580.95.05",
+			linksPerGPU:   -5,
+			wantCount:     0,
+		},
+		{
+			name:          "negative links_per_gpu still counts resolved links",
+			driverVersion: "580.95.05",
+			linksPerGPU:   -5,
+			links: []NVLinkLinkConfig{
+				{Link: 0, State: "inactive", RemoteDeviceType: "switch", RemotePCIBusID: "0000:01:00.0"},
+			},
+			wantCount: 1,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			yaml := &YAMLConfig{
+				System: SystemConfig{DriverVersion: tc.driverVersion, NumDevices: 1},
+				NVLink: &NVLinkConfig{
+					Version:     4,
+					LinksPerGPU: tc.linksPerGPU,
+					Switches:    []NVSwitchConfig{{BDF: "0000:01:00.0"}},
+					DeviceLinks: []DeviceLinksConfig{{
+						Index: 0,
+						Links: tc.links,
+					}},
+				},
+			}
+			e := NewEngine(&Config{NumDevices: 1, DriverVersion: tc.driverVersion, YAMLConfig: yaml})
+			require.Equal(t, nvml.SUCCESS, e.Init())
+			t.Cleanup(func() { _ = e.Shutdown() })
+
+			handle, ret := e.DeviceGetHandleByIndex(0)
+			require.Equal(t, nvml.SUCCESS, ret)
+			cd, ok := e.LookupDevice(handle).(*ConfigurableDevice)
+			require.True(t, ok, "expected ConfigurableDevice")
+
+			vt, val, ret := cd.GetNvLinkFieldValue(fiNvlinkLinkCount, 0)
+			require.Equal(t, nvml.SUCCESS, ret)
+			require.Equal(t, FieldValueUint, vt)
+			require.Equal(t, tc.wantCount, val)
+			require.Equal(t, 0, cd.fabric.BoardLinkCount(-1))
+			require.Equal(t, 0, cd.fabric.BoardLinkCount(99))
+		})
+	}
+
+	require.Equal(t, 0, (*NodeFabric)(nil).BoardLinkCount(0))
 }

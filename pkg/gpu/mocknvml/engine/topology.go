@@ -201,7 +201,7 @@ func resolveNvlinkLinksPerGPU(cfg *Config) int {
 	if cfg == nil || cfg.YAMLConfig == nil || cfg.YAMLConfig.NVLink == nil {
 		return 0
 	}
-	return cfg.YAMLConfig.NVLink.LinksPerGPU
+	return max(0, cfg.YAMLConfig.NVLink.LinksPerGPU)
 }
 
 // resolveNVLinkLinkBound returns the configured driver's
@@ -937,9 +937,26 @@ func (f *NodeFabric) CPUs(dev int) []int {
 	return f.cpusOf[dev]
 }
 
+// BoardLinkCount returns the total number of NVLink ports on a device,
+// including inactive links, bounded by the driver's LinkBound. Indices
+// 0..count-1 are the board's ports, derived from nvlink.links_per_gpu and the
+// highest declared link index (+1). This backs NVML_FI_DEV_NVLINK_LINK_COUNT
+// (field 91), which reports the board's port count even when one or more links
+// are down so consumers iterate 0..count-1 to probe per-link state.
+func (f *NodeFabric) BoardLinkCount(dev int) int {
+	if f == nil || dev < 0 || dev >= f.numDevices {
+		return 0
+	}
+	n := max(0, f.nvlinkDeclaredLinks)
+	for _, l := range f.links[dev] {
+		n = max(n, l.Link+1)
+	}
+	return min(n, f.LinkBound())
+}
+
 // ActiveLinkCount returns the number of active NVLinks on a device. This
-// backs NVML_FI_DEV_NVLINK_LINK_COUNT, which nvidia-smi queries first to
-// decide how many links to enumerate for `nvlink -s/-c/-e`.
+// gates low-power threshold support (supportsNvlinkLowPower and
+// fiNvlinkPowerThreshold*).
 func (f *NodeFabric) ActiveLinkCount(dev int) int {
 	if dev < 0 || dev >= f.numDevices {
 		return 0

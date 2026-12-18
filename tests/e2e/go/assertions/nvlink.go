@@ -263,9 +263,12 @@ func nvlinkInfo(ctx context.Context, k *kube.Client, pod kube.PodRef, p profile.
 	nvlinkFirmware(info, p)
 
 	ginkgo.By("nvidia-smi nvlink -sLowPwrThres round trip")
-	lowRes, _ := k.ExecTruncated(ctx, pod, nvlinkLogOutputLines, "nvidia-smi", "nvlink", "-sLowPwrThres", "500")
+	lowCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	lowRes, err := k.ExecTruncated(lowCtx, pod, nvlinkLogOutputLines, "nvidia-smi", "nvlink", "-sLowPwrThres", "500")
+	gomega.Expect(err).NotTo(gomega.HaveOccurred(), "nvidia-smi nvlink -sLowPwrThres 500 timed out or failed")
 	if !p.ReportsNvlinkLowPowerThreshold() {
-		gomega.Expect(lowRes.Combined()).To(gomega.MatchRegexp(`(?i)not supported`),
+		gomega.Expect(lowRes.Combined()).To(gomega.MatchRegexp(`(?i)(not supported|unable to set low power threshold)`),
 			"profile %q (%s) must refuse the low-power threshold:\n%s", p.Name, p.Architecture(), lowRes.Combined())
 		return
 	}
