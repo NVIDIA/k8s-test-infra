@@ -186,8 +186,8 @@ func (s *configOverrideStore) invalidateAfterLocalWrite() {
 	s.checked = time.Time{}
 	s.lastMod = time.Time{}
 	s.lastSize = -1
-	s.mu.Unlock()
 	s.checkedNanos.Store(0)
+	s.mu.Unlock()
 }
 
 var configOverrides = newConfigOverrideStore()

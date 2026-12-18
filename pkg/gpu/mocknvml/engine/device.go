@@ -281,7 +281,7 @@ func (d *ConfigurableDevice) refresh() {
 	// can be out of step with a document that never changed; reconcileMIG
 	// clears it. Costing the hot path one atomic load keeps that case from
 	// needing a second refresh entry point of its own.
-	if d.appliedGen.Load() == gen && !d.migDirty.Load() {
+	if d.hasApplied(gen) {
 		return
 	}
 	// TryLock rather than Lock: reconcileMIG rebuilds the partitioning through
@@ -307,6 +307,15 @@ func (d *ConfigurableDevice) refresh() {
 	d.refreshLocked(gen, doc)
 }
 
+// hasApplied reports whether this device has already moved past gen, or is at
+// gen with no MIG drift to reconcile. Generations only increase, so a caller
+// holding a snapshot from before a newer write was applied must not overwrite
+// the newer config or rewind appliedGen.
+func (d *ConfigurableDevice) hasApplied(gen uint64) bool {
+	applied := d.appliedGen.Load()
+	return applied > gen || (applied == gen && !d.migDirty.Load())
+}
+
 // applyOwnWrite applies the override document a setter has just written
 // before the setter returns, so the setter's own thread reads the write back.
 // A plain refresh is not enough: while another thread holds the refresh lock
@@ -325,7 +334,7 @@ func (d *ConfigurableDevice) applyOwnWrite() {
 // refreshLocked applies the document at gen unless the device already has.
 // The caller holds refreshMu.
 func (d *ConfigurableDevice) refreshLocked(gen uint64, doc *ConfigOverrideDoc) {
-	if d.appliedGen.Load() == gen && !d.migDirty.Load() {
+	if d.hasApplied(gen) {
 		return
 	}
 
