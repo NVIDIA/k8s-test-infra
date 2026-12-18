@@ -144,6 +144,16 @@ jobs:
           kubectl --context kind-mokka get nodes -o wide || true
           kubectl --context kind-mokka -n nvsentinel get pods -o wide || true
           kubectl --context kind-mokka -n nvsentinel logs -l app.kubernetes.io/name=nic-health-monitor --all-containers --tail=200 --prefix || true
+          # A container that exits before it logs (mongod) shows why only in
+          # its runtime spec, which holds what NRI added, and its runtime log.
+          for node in $(kind get nodes --name mokka); do
+            for id in $(docker exec "$node" crictl ps -a --name mongod -q 2>/dev/null | head -1); do
+              echo "----- $node: crictl inspect $id -----"
+              docker exec "$node" crictl inspect "$id" || true
+              echo "----- $node: crictl logs $id -----"
+              docker exec "$node" crictl logs "$id" 2>&1 | tail -50 || true
+            done
+          done
           if [ -d "$E2E_ARTIFACTS" ]; then
             find "$E2E_ARTIFACTS" -type f | while read -r f; do
               echo "----- $f -----"; cat "$f"; echo;
