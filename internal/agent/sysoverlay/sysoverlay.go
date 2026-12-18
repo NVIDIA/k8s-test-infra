@@ -634,11 +634,21 @@ func (s *Simulator) renderedClass(class string) (bool, error) {
 		return false, fmt.Errorf("read the rendered %s: %w", class, err)
 	}
 	for _, e := range entries {
+		if hostEntry(s.host.Root, class, e) {
+			continue
+		}
 		if !e.Type().IsRegular() {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// hostEntry reports whether e, an entry of the rendered class, is a host
+// device the tree only links to (pcisysfs.HostLink): the merged /sys shows
+// the kernel's own entry, and the node needs no module for it.
+func hostEntry(root, class string, e fs.DirEntry) bool {
+	return e.Type()&fs.ModeSymlink != 0 && pcisysfs.LinksIntoHost(root, filepath.Join("sys", class, e.Name()))
 }
 
 func (s *Simulator) nodeHasClass(class string) bool {
@@ -732,6 +742,9 @@ func (s *Simulator) linkRDMAClass(layer, class string, classFiles bool) (clashes
 	var errs []error
 	for _, e := range entries {
 		entry := e.Name()
+		if hostEntry(s.host.Root, class, e) {
+			continue
+		}
 		kept, err := syncRDMAClassEntry(layer, class, e, filepath.Join(src, entry), filepath.Join(dst, entry), classFiles)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s/%s: %w", class, entry, err))
