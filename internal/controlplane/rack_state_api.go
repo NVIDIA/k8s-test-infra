@@ -57,6 +57,12 @@ func newRackStateAPI(replica Replica, cfg RackAPIConfig) *rackStateAPI {
 
 // batchGet serves POST /v1alpha1/racks/state:batchGet.
 func (a *rackStateAPI) batchGet(w http.ResponseWriter, r *http.Request) {
+	// net/http reads a body that the handler left unread before it writes the
+	// response, so the deadline bounds the 503 below too. It clears the
+	// deadline once the body is read to its end, before it watches the
+	// connection for a client that leaves.
+	setDeadline(http.NewResponseController(w).SetReadDeadline, time.Now().Add(rackStateReadTimeout))
+
 	if !a.replica.Ready() {
 		writeError(w, apierror.New(apierror.NotReady, "this control plane replica is not ready"))
 		return
@@ -103,10 +109,6 @@ func (a *rackStateAPI) batchGet(w http.ResponseWriter, r *http.Request) {
 
 // readRequests reads and checks a batch request.
 func (a *rackStateAPI) readRequests(w http.ResponseWriter, r *http.Request) ([]controller.RackStateRequest, error) {
-	// net/http clears the deadline once the body is read to its end, before
-	// it watches the connection for a client that leaves.
-	setDeadline(http.NewResponseController(w).SetReadDeadline, time.Now().Add(rackStateReadTimeout))
-
 	limit := int64(a.maxRacks) * rackStateRequestBytesPerRack
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	decoder.DisallowUnknownFields()

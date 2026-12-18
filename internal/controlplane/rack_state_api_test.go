@@ -252,30 +252,44 @@ func TestRackStateBatchTakesItsSlotOnlyOnceItsBodyIsRead(t *testing.T) {
 // it doesn't run in parallel.
 func TestRackStateBatchStopsWaitingForAStalledBody(t *testing.T) {
 	controlplane.SetRackStateReadTimeout(t, 50*time.Millisecond)
-	server := httptest.NewServer(rackStateRouter(t, 1, func() bool { return true }, serveEveryRack))
-	t.Cleanup(server.Close)
-	body, sender := io.Pipe()
-	go func() { _, _ = sender.Write([]byte(`{"racks": [`)) }()
-	// A client waits for its request body to end even after it gives up on
-	// the response, so the test ends the body if the replica doesn't answer.
-	giveUp := time.AfterFunc(5*time.Second, func() {
-		sender.CloseWithError(errors.New("the replica didn't answer a stalled body"))
-	})
-	t.Cleanup(func() {
-		giveUp.Stop()
-		_ = sender.Close()
-	})
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+rackStateBatchPath, body)
-	require.NoError(t, err)
+	tests := []struct {
+		name   string
+		ready  bool
+		status int
+		reason apierror.Reason
+	}{
+		{name: "a ready replica", ready: true, status: http.StatusBadRequest, reason: apierror.UnreadableRequest},
+		{name: "a replica that isn't ready", status: http.StatusServiceUnavailable, reason: apierror.NotReady},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(rackStateRouter(t, 1, func() bool { return tt.ready }, serveEveryRack))
+			t.Cleanup(server.Close)
+			body, sender := io.Pipe()
+			go func() { _, _ = sender.Write([]byte(`{"racks": [`)) }()
+			// A client waits for its request body to end even after it gives
+			// up on the response, so the test ends the body if the replica
+			// doesn't answer.
+			giveUp := time.AfterFunc(5*time.Second, func() {
+				sender.CloseWithError(errors.New("the replica didn't answer a stalled body"))
+			})
+			t.Cleanup(func() {
+				giveUp.Stop()
+				_ = sender.Close()
+			})
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+rackStateBatchPath, body)
+			require.NoError(t, err)
 
-	response, err := server.Client().Do(request)
+			response, err := server.Client().Do(request)
 
-	require.NoError(t, err, "the replica answers a body that stops arriving instead of waiting for it")
-	t.Cleanup(func() { _ = response.Body.Close() })
-	require.Equal(t, http.StatusBadRequest, response.StatusCode)
-	var apiErr apierror.Error
-	require.NoError(t, json.NewDecoder(response.Body).Decode(&apiErr))
-	require.Equal(t, apierror.UnreadableRequest, apiErr.Reason)
+			require.NoError(t, err, "the replica answers a body that stops arriving instead of waiting for it")
+			t.Cleanup(func() { _ = response.Body.Close() })
+			require.Equal(t, tt.status, response.StatusCode)
+			var apiErr apierror.Error
+			require.NoError(t, json.NewDecoder(response.Body).Decode(&apiErr))
+			require.Equal(t, tt.reason, apiErr.Reason)
+		})
+	}
 }
 
 func TestRackStateBatchCompressesItsResponse(t *testing.T) {
