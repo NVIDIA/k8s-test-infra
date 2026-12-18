@@ -314,7 +314,7 @@ func (c *collector) captureHost(node string) {
 		{"host-dev-nvidia.txt", `ls -l /dev/nvidia* /dev/nvidia-caps* /dev/nvidia-caps-imex-channels 2>&1; stat -c "%n %t:%T %a %U:%G" /dev/nvidia* 2>&1; true`},
 		{"host-proc-devices.txt", `grep -i nvidia /proc/devices`},
 		{"host-proc-modules.txt", `grep -E "^(nvidia|nvidia_uvm|nvidia_modeset|nvidia_peermem|mlx5_core|ib_core)" /proc/modules`},
-		{"host-ib-sysfs.txt", `for h in /sys/class/infiniband/*; do echo "== $h"; for f in node_guid node_type fw_ver hca_type board_id; do echo "$f=$(cat $h/$f 2>&1)"; done; for p in $h/ports/*; do echo "port $(basename $p) state=$(cat $p/state) phys=$(cat $p/phys_state) rate=$(cat $p/rate) layer=$(cat $p/link_layer)"; done; done`},
+		{"host-ib-sysfs.txt", `for h in /sys/class/infiniband/*; do echo "== $h"; for f in node_guid node_type fw_ver hca_type board_id; do echo "$f=$(cat $h/$f 2>&1)"; done; for p in $h/ports/*; do echo "port $(basename $p) state=$(cat $p/state | head -n1) phys=$(cat $p/phys_state | head -n1) rate=$(cat $p/rate | head -n1) layer=$(cat $p/link_layer | head -n1)"; done; done`},
 	} {
 		c.capture(f.file, nil, c.host(sh(f.script)...)...)
 	}
@@ -372,7 +372,7 @@ func (c *collector) captureNetworkSurfaces() {
 	for _, f := range []struct{ file, script string }{
 		{"pci-all-functions.txt", `for d in /sys/bus/pci/devices/*; do echo "$(basename $d) vendor=$(cat $d/vendor) device=$(cat $d/device) class=$(cat $d/class) numa=$(cat $d/numa_node) driver=$(basename $(readlink $d/driver 2>/dev/null) 2>/dev/null) root=$(readlink -f $d | cut -d/ -f4)"; done`},
 		{"pci-nic-functions.txt", `for d in /sys/bus/pci/devices/*; do [ "$(cat $d/vendor)" = 0x15b3 ] || continue; echo "$(basename $d) subsys=$(cat $d/subsystem_vendor):$(cat $d/subsystem_device) sriov_totalvfs=$(cat $d/sriov_totalvfs 2>&1) sriov_numvfs=$(cat $d/sriov_numvfs 2>&1) physfn=$(readlink $d/physfn 2>&1) virtfn=$(ls -d $d/virtfn* 2>/dev/null | wc -l)"; done`},
-		{"net-sysfs.txt", `for i in /sys/class/net/*; do echo "== $(basename $i)"; for f in address operstate carrier speed duplex mtu type dev_id dev_port; do echo "$f=$(cat $i/$f 2>&1)"; done; for f in addr_len phys_port_name phys_switch_id mode pkey; do [ -e $i/$f ] && v=$(cat $i/$f 2>/dev/null) && echo "$f=$v"; done; echo "device=$(readlink -f $i/device 2>&1)"; echo "files=$(ls $i | tr "\n" "," | sed "s/,$//")"; done`},
+		{"net-sysfs.txt", `for i in /sys/class/net/*; do echo "== $(basename $i)"; for f in address operstate carrier speed duplex mtu type dev_id dev_port; do echo "$f=$(cat $i/$f 2>&1 | head -n1)"; done; for f in addr_len phys_port_name phys_switch_id mode pkey; do [ -e $i/$f ] && v=$(cat $i/$f 2>/dev/null) && echo "$f=$v"; done; echo "device=$(readlink -f $i/device 2>&1)"; echo "files=$(ls $i | tr "\n" "," | sed "s/,$//")"; done`},
 		{"net-ethtool-i.txt", `for i in /sys/class/net/*; do n=$(basename $i); echo "== $n"; ethtool -i $n 2>&1; done`},
 		{"rdma-classes.txt", `for c in infiniband infiniband_verbs infiniband_mad infiniband_cm; do echo "== /sys/class/$c"; ls /sys/class/$c 2>&1; done; true`},
 		{"host-ib-dev.txt", `ls -l /dev/infiniband 2>&1`},

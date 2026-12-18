@@ -4,15 +4,18 @@
 package nicsysfs
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
 )
 
 const fixtureFn = "sys/devices/pci0000:00/0000:00:01.0/0000:01:00.0"
@@ -332,4 +335,151 @@ func TestWriteInPlaceShortensALongerFile(t *testing.T) {
 	b, err := os.ReadFile(full)
 	require.NoError(t, err)
 	require.Equal(t, contents, string(b))
+}
+
+// A port's state and its interface's link are run-time values: a fault set
+// on them survives a re-render and a restart, and the renderer's seed record
+// still gives the boot value to restore when it clears.
+func TestPortStateAndLinkAreRuntimeValues(t *testing.T) {
+	t.Parallel()
+	root := fixture(t)
+	down := []struct {
+		k         Kind
+		name, rel string
+		value     string
+		boot      string
+	}{
+		{RDMA, "mlx5_0", "ports/1/state", "1: DOWN", "4: ACTIVE"},
+		{RDMA, "mlx5_0", "ports/1/phys_state", "3: Disabled", "5: LinkUp"},
+		{Netdev, "ibp1s0", "operstate", "down", "up"},
+		{Netdev, "ibp1s0", "carrier", "0", "1"},
+	}
+	for _, f := range down {
+		require.True(t, RuntimeOwned(f.k, f.rel), f.rel)
+		require.NoError(t, WriteRuntime(root, f.k, f.name, f.rel, f.value))
+	}
+
+	renderFixture(t, root, fixtureNICs("0000:0000:0000:0001"))
+	require.NoError(t, Clear(root))
+	renderFixture(t, root, fixtureNICs("0000:0000:0000:0001"))
+
+	boot := LoadBootValues(root)
+	for _, f := range down {
+		v, err := ReadRuntime(root, f.k, f.name, f.rel)
+		require.NoError(t, err)
+		require.Equal(t, f.value, v, "%s/%s survives a re-render and a restart", f.name, f.rel)
+		seed, ok := boot.Value(f.k, f.name, f.rel)
+		require.True(t, ok)
+		require.Equal(t, f.boot, seed, "%s/%s", f.name, f.rel)
+		b, err := os.ReadFile(filepath.Join(root, f.k.classDir(), f.name, f.rel))
+		require.NoError(t, err)
+		require.Len(t, b, FixedSize, "%s/%s is padded", f.name, f.rel)
+	}
+
+	_, ok := boot.Value(RDMA, "mlx5_9", "ports/1/state")
+	require.False(t, ok, "an entry that isn't rendered has no boot value")
+	_, ok = boot.Value(RDMA, "mlx5_0", "node_guid")
+	require.False(t, ok, "a file that isn't a run-time value has no seed")
+	_, ok = boot.Value(RDMA, "../infiniband/mlx5_0", "ports/1/state")
+	require.False(t, ok, "a name is an entry name, not a path")
+}
+
+// WriteServed writes the rendered file and the layer's copy of it, which
+// running consumers of the merged /sys read, and leaves both alone when they
+// already hold the value. A layer that doesn't hold the file yet is left to
+// the agent's next copy.
+func TestWriteServedWritesTheLayerCopy(t *testing.T) {
+	t.Parallel()
+	root := fixture(t)
+	const rel = "ports/1/state"
+	rendered := filepath.Join(root, ClassInfiniband, "mlx5_0", rel)
+
+	require.NoError(t, WriteServed(root, RDMA, "mlx5_0", rel, "1: DOWN"), "no layer yet")
+	v, err := ReadRuntime(root, RDMA, "mlx5_0", rel)
+	require.NoError(t, err)
+	require.Equal(t, "1: DOWN", v)
+
+	served := filepath.Join(syslayer.Dir(root), "devices/pci0000:00/0000:00:01.0/0000:01:00.0/infiniband/mlx5_0", rel)
+	require.NoError(t, os.MkdirAll(filepath.Dir(served), 0o755))
+	b, err := os.ReadFile(rendered)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(served, b, 0o644))
+	before, err := os.Stat(served)
+	require.NoError(t, err)
+
+	require.NoError(t, WriteServed(root, RDMA, "mlx5_0", rel, "4: ACTIVE"))
+	for _, p := range []string{rendered, served} {
+		b, err := os.ReadFile(p)
+		require.NoError(t, err)
+		require.Equal(t, runtimeContents(RDMA, rel, "4: ACTIVE"), string(b), p)
+	}
+	after, err := os.Stat(served)
+	require.NoError(t, err)
+	require.True(t, os.SameFile(before, after), "the served copy keeps its inode")
+
+	// An unchanged value is not written again.
+	stamp := time.Unix(1, 0)
+	require.NoError(t, os.Chtimes(served, stamp, stamp))
+	require.NoError(t, WriteServed(root, RDMA, "mlx5_0", rel, "4: ACTIVE"))
+	after, err = os.Stat(served)
+	require.NoError(t, err)
+	require.Equal(t, stamp, after.ModTime())
+
+	require.ErrorIs(t, WriteServed(root, RDMA, "mlx5_9", rel, "1: DOWN"), ErrNotRendered)
+	require.ErrorContains(t, WriteServed(root, RDMA, "mlx5_0", "node_guid", "x"), "not a run-time value")
+}
+
+// A reader polling a port's state while it goes down and up 1,000 times sees
+// one whole value or the other on every read, never the tail of the longer
+// one after the shorter.
+func TestStateReadsAreNeverMixed(t *testing.T) {
+	t.Parallel()
+	root := fixture(t)
+	const rel = "ports/1/state"
+	full := filepath.Join(root, ClassInfiniband, "mlx5_0", rel)
+	valid := map[string]bool{
+		runtimeContents(RDMA, rel, "1: DOWN"):   true,
+		runtimeContents(RDMA, rel, "4: ACTIVE"): true,
+	}
+
+	stop := make(chan struct{})
+	result := make(chan readResult, 1)
+	go func() { result <- pollUntil(stop, full, valid) }()
+	for i := range 1000 {
+		v := "1: DOWN"
+		if i%2 == 1 {
+			v = "4: ACTIVE"
+		}
+		require.NoError(t, WriteServed(root, RDMA, "mlx5_0", rel, v))
+	}
+	close(stop)
+	got := <-result
+	require.Empty(t, got.bad, "a reader saw a mixed value")
+	require.Positive(t, got.reads)
+}
+
+// readResult is what pollUntil saw: how many whole values it read, and the
+// first read that wasn't one, if any.
+type readResult struct {
+	reads int
+	bad   string
+}
+
+// pollUntil reads full until stop closes or a read returns contents valid
+// doesn't hold.
+func pollUntil(stop <-chan struct{}, full string, valid map[string]bool) readResult {
+	var r readResult
+	for {
+		select {
+		case <-stop:
+			return r
+		default:
+		}
+		b, err := os.ReadFile(full)
+		if err != nil || !valid[string(b)] {
+			r.bad = fmt.Sprintf("%q (%v)", b, err)
+			return r
+		}
+		r.reads++
+	}
 }

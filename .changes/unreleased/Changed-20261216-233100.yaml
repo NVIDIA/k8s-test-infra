@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  nvml-mock: a simulated RDMA port's `state` and `phys_state` and an interface's `operstate` and `carrier` are now 32-byte files padded with spaces, like the counters; parsers such as rdma-core and node_exporter are unaffected, `cat` shows trailing spaces.
+time: 2026-12-16T23:31:00Z
+custom:
+  Issue: "1458"
