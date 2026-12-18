@@ -107,9 +107,11 @@ domains:
 			CliqueID:    0,
 		}},
 	}
-	applyTopologyOverlay(cfg, "")
+	placement := applyTopologyOverlay(cfg, "")
 	require.Equal(t, uint32(5), cfg.DeviceDefaults.Fabric.CliqueID, "CliqueID")
 	require.Equal(t, "00000000-0000-0000-0000-0000000000ab", cfg.DeviceDefaults.Fabric.ClusterUUID, "ClusterUUID")
+	require.Equal(t, NVLinkDomainPlacement{Nodes: 2, Position: 1}, placement,
+		"nodeB is the second of the clique's two nodes")
 }
 
 func TestTopologyOverlay_NoFabricDefaults_NoOp(t *testing.T) {
