@@ -156,6 +156,9 @@ deterministically. It projects successful assignments onto the bound Node
 without forcing field ownership:
 
 - `mokka.nvidia.com/sgpu-assigned: "true"`
+- `mokka.nvidia.com/sgpu-assignment-recorded: "true"`: marks a Node that
+  carries the assignment annotation, an assignment or a tombstone, because a
+  watch can select Nodes by label but not by annotation
 - `nvidia.com/gpu.clique: <fabric UUID>.<clique ID>`
 - `mokka.nvidia.com/sgpu-assignment`: a versioned compact annotation containing
   the Node UID, assignment generation, exact rack UID and logical coordinates,
@@ -167,9 +170,9 @@ serve; it is not a second assignment authority. Its rack generation is the
 minimum generation settled before that assignment was published, not a
 permanently exact generation. The leader increments the persisted assignment generation with
 a Kubernetes `resourceVersion`-guarded Node update for every assignment
-transition. On release it removes the assignment labels and binding details but
-retains a minimal unassigned annotation containing the exact Node UID and
-advanced assignment generation. Thus a move, release, or later rebind cannot reuse an earlier
+transition. On release it removes `sgpu-assigned`, the clique label and the
+binding details, but retains the recorded label and a minimal unassigned
+annotation containing the exact Node UID and advanced assignment generation. Thus a move, release, or later rebind cannot reuse an earlier
 fence.
 
 The controller does not overwrite incompatible values or fields owned by
@@ -1043,9 +1046,14 @@ update. Policy conflicts are settled across the inventory, and rack counts and
 profile shapes bound the GPUs a target selects, so an inventory or profile edit
 can change the accepted policies of racks it does not re-render; an inventory
 edit advances every rack of the inventory. A rack whose rack group the edit
-removes or switches to another profile keeps its published state until it
-re-renders or is deleted, because the policy decisions already use the group's
-new shape. An inventory, profile or policy change requires one status update
+switches to another profile keeps its published state until it re-renders,
+because the policy decisions already use the group's new shape. A rack that the
+edit retires, by removing its rack group or shrinking the group's rack count to
+its index or below, never re-renders: the leader publishes it at the new
+inventory revision, whose policies may no longer select its GPUs, and a replica
+serves it only once each Node it binds carries its release tombstone. Its
+Nodes therefore go from their last state straight to their release. An
+inventory, profile or policy change requires one status update
 per affected rack, unless it also re-renders the rack or releases one of its
 Nodes, which can publish the rack again. It does not rewrite assignment
 annotations or create a Kubernetes object or persisted payload per Node.
@@ -1124,6 +1132,14 @@ all of the following:
   `rackSpecGeneration`; and
 - every inventory, profile, and accepted-policy identity and revision in that
   current published generation's complete dependency manifest.
+
+Every replica therefore watches the Nodes labeled
+`mokka.nvidia.com/sgpu-node: "true"` and, separately, the Nodes without that
+label that carry `mokka.nvidia.com/sgpu-assignment-recorded: "true"`. A bound
+Node that loses the eligibility label stays bound until its release ends, and
+its tombstone must still reach every replica. The first watch can't deliver it:
+when a Node stops matching a watch's selector, the API server sends that watch
+a deletion that carries the Node as it was before the change.
 
 The replica computes the payload from exactly that current manifest and offers
 `(assignmentGeneration, currentRackPublishedGeneration)`. Mutable profile and
