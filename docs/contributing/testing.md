@@ -100,6 +100,23 @@ make verify-greptile
     runs from a mirrored `pull-request/N` branch that copy-pr-bot creates, so it
     appears a little later and under a separate run — not on the PR event.
 
+## Hunting flaky tests
+
+CI runs each package once, so a timing race can pass on your pull request and
+fail later on `main`, where runners are slower and busier than a laptop. The
+Flake hunt workflow runs `make test` and `make test-privileged` many times on
+GitHub runners, split across parallel shards:
+
+```bash
+gh workflow run flake-hunt.yaml -f ref=my-branch -f count=20
+```
+
+Narrow it with `-f packages=./internal/controlplane/...`, `-f run='^TestName$'`
+or `-f privileged=false`; `-f shards=N` sets the parallel runners. The run
+summary lists each failed test with its failures out of runs and its first
+error, and each shard's raw `go test -json` is an artifact. The run fails if
+any test failed.
+
 ## Related
 
 | To read about | See |

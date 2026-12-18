@@ -1,0 +1,320 @@
+# Copyright 2026 NVIDIA CORPORATION
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Runs the unit tests many times on GitHub runners to find flaky tests before
+# they fail on main. CI runs each package once, on a pull request that may pass
+# by luck; a slow, loaded runner shows a timing race that a laptop hides.
+#
+# Each shard runs `make test` (and one runner `make test-privileged`) exactly as
+# golang.yaml does, with -count added. The report job lists every failed test,
+# its failures out of runs and its first error in the run summary, and fails
+# the run if any test failed. The raw `go test -json` is an artifact per shard.
+#
+#   gh workflow run flake-hunt.yaml -f ref=my-branch -f count=20
+name: Flake hunt
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit to test (default the branch this runs from)
+        required: false
+        default: ""
+        type: string
+      count:
+        description: Runs of each test (go test -count)
+        required: false
+        default: 20
+        type: number
+      shards:
+        description: Parallel runners for the unit tests (1-20)
+        required: false
+        default: 8
+        type: number
+      packages:
+        description: Go package pattern(s), space-separated
+        required: false
+        default: ./...
+        type: string
+      run:
+        description: Test name regex (go test -run); empty runs every test
+        required: false
+        default: ""
+        type: string
+      privileged:
+        description: Also run the root-only packages, as make test-privileged does
+        required: false
+        default: true
+        type: boolean
+
+# The same hunt dispatched again replaces the one running; hunts with other
+# inputs run side by side.
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.ref || github.ref }}-${{ inputs.packages }}-${{ inputs.run }}-${{ inputs.privileged }}
+  cancel-in-progress: true
+
+# -eo pipefail, so a failed `go list` fails the step instead of leaving a
+# shard with no packages.
+defaults:
+  run:
+    shell: bash
+
+env:
+  COUNT: ${{ inputs.count || 20 }}
+  SHARDS: ${{ inputs.shards || 8 }}
+  PACKAGES: ${{ inputs.packages || './...' }}
+  RUN: ${{ inputs.run }}
+  # Per test binary, so a hung test fails with a goroutine dump before the job
+  # timeout kills the runner with nothing.
+  GO_TEST_TIMEOUT: 150m
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      golang_version: ${{ steps.plan.outputs.golang_version }}
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - name: Check out the ref under test
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      # Every shard tests this one commit, even if the branch moves meanwhile.
+      - name: Resolve the commit and the shards
+        id: plan
+        run: |
+          if ! [[ "$COUNT" =~ ^[0-9]+$ ]] || [ "$COUNT" -lt 1 ] || [ "$COUNT" -gt 1000 ]; then
+            echo "::error::count must be 1-1000, got ${COUNT}"
+            exit 1
+          fi
+          if ! [[ "$SHARDS" =~ ^[0-9]+$ ]] || [ "$SHARDS" -lt 1 ] || [ "$SHARDS" -gt 20 ]; then
+            echo "::error::shards must be 1-20, got ${SHARDS}"
+            exit 1
+          fi
+          # The regex reaches the shell inside single quotes.
+          if [[ "$RUN" == *"'"* ]]; then
+            echo "::error::run must not contain a single quote"
+            exit 1
+          fi
+          # The shards run the tested commit's own make test with GO_TEST_FLAGS.
+          if ! grep -q '^GO_TEST_FLAGS' Makefile; then
+            echo "::error::$(git rev-parse --short HEAD) predates the flake hunt: its Makefile has no GO_TEST_FLAGS. Rebase it on main."
+            exit 1
+          fi
+          {
+            echo "sha=$(git rev-parse HEAD)"
+            echo "golang_version=$(./hack/golang-version.sh)"
+            echo "shards=$(seq 0 $((SHARDS - 1)) | jq -cs .)"
+          } >> "$GITHUB_OUTPUT"
+          echo "Testing $(git rev-parse HEAD): count=${COUNT} shards=${SHARDS} packages=${PACKAGES} run=${RUN:-<all>}"
+
+  unit:
+    needs: plan
+    name: unit (shard ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      # Mints the short-lived Artifactory token for the Go proxy.
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ needs.plan.outputs.golang_version }}
+
+      - name: Configure the DGXC Go proxy
+        uses: ./.github/actions/setup-dgxc-goproxy
+        with:
+          mode: routed
+          repo-key: dgxc-go-virtual-curated
+
+      - name: Assert the proxy is actually in front
+        run: ./hack/check-goproxy.sh
+
+      - name: Download modules
+        run: ./hack/retry-go-fetch.sh go mod download
+
+      # Packages go to shards round-robin in `go list` order. The step always
+      # passes; the report job reads the exit code and the results.
+      - name: Run the unit tests
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          out="${RUNNER_TEMP}/flake-hunt/unit-${SHARD}"
+          mkdir -p "$out"
+          # shellcheck disable=SC2086 # PACKAGES is a list of patterns.
+          pkgs="$(go list $PACKAGES | awk -v n="$SHARDS" -v i="$SHARD" '(NR - 1) % n == i' | tr '\n' ' ')"
+          echo "Packages: ${pkgs:-none}"
+          if [ -z "$pkgs" ]; then
+            : > "${out}/results.json"
+            echo 0 > "${out}/exit-code"
+            exit 0
+          fi
+          # make reads $ as its own; $$ passes one through.
+          flags="-json -count=${COUNT} -failfast=false -timeout=${GO_TEST_TIMEOUT}"
+          if [ -n "$RUN" ]; then
+            flags+=" -run='${RUN//\$/\$\$}'"
+          fi
+          set +e
+          make -s test GO_TEST_PACKAGES="$pkgs" GO_TEST_FLAGS="$flags" > "${out}/results.json"
+          echo $? > "${out}/exit-code"
+          echo "make test exited $(cat "${out}/exit-code")"
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: flake-hunt-unit-${{ matrix.shard }}
+          path: ${{ runner.temp }}/flake-hunt/unit-${{ matrix.shard }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Remove the proxy credential
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/dgxc-goauth"
+
+  privileged:
+    needs: plan
+    if: inputs.privileged
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      # Mints the short-lived Artifactory token for the Go proxy.
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ needs.plan.outputs.golang_version }}
+
+      - name: Configure the DGXC Go proxy
+        uses: ./.github/actions/setup-dgxc-goproxy
+        with:
+          mode: routed
+          repo-key: dgxc-go-virtual-curated
+
+      - name: Assert the proxy is actually in front
+        run: ./hack/check-goproxy.sh
+
+      # make test-privileged runs offline (GOPROXY=off) from this module cache.
+      - name: Download modules
+        run: ./hack/retry-go-fetch.sh go mod download
+
+      # Only the root-only packages that the packages input also matches.
+      - name: Run the privileged tests
+        run: |
+          out="${RUNNER_TEMP}/flake-hunt/privileged"
+          mkdir -p "$out"
+          # Listed first, so a failed listing fails the step.
+          # shellcheck disable=SC2086 # a list of patterns.
+          wanted="$(go list $PACKAGES | sort)"
+          # shellcheck disable=SC2046 # a list of patterns.
+          root_only="$(go list $(make -s print-privileged-test-packages) | sort)"
+          pkgs="$(comm -12 <(echo "$wanted") <(echo "$root_only") | tr '\n' ' ')"
+          echo "Packages: ${pkgs:-none}"
+          if [ -z "$pkgs" ]; then
+            : > "${out}/results.json"
+            echo 0 > "${out}/exit-code"
+            exit 0
+          fi
+          flags="-json -count=${COUNT} -failfast=false -timeout=${GO_TEST_TIMEOUT}"
+          if [ -n "$RUN" ]; then
+            flags+=" -run='${RUN//\$/\$\$}'"
+          fi
+          set +e
+          make -s test-privileged PRIVILEGED_TEST_PACKAGES="$pkgs" GO_TEST_FLAGS="$flags" > "${out}/results.json"
+          echo $? > "${out}/exit-code"
+          echo "make test-privileged exited $(cat "${out}/exit-code")"
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: flake-hunt-privileged
+          path: ${{ runner.temp }}/flake-hunt/privileged
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Remove the proxy credential
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/dgxc-goauth"
+
+  report:
+    needs: [plan, unit, privileged]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The workflow's own commit, not the tested one, so the report tool is
+      # the one this workflow was written for.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read the Go version
+        id: golang_version
+        run: echo "version=$(./hack/golang-version.sh)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.golang_version.outputs.version }}
+          cache: false
+
+      - name: Download the results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: flake-hunt-*
+          path: ${{ runner.temp }}/flake-hunt
+
+      # The report tool needs only the standard library, so no proxy. A runner
+      # cancelled or timed out mid-run still uploads its partial results; one
+      # that never started uploads nothing, which the job results below catch.
+      - name: Summarize the failures
+        env:
+          GOPROXY: "off"
+          SHA: ${{ needs.plan.outputs.sha }}
+          UNIT: ${{ needs.unit.result }}
+          PRIVILEGED: ${{ needs.privileged.result }}
+        run: |
+          {
+            echo "Commit \`${SHA}\`, count ${COUNT}, ${SHARDS} unit shards, packages \`${PACKAGES}\`, run \`${RUN:-all}\`."
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          make -s flake-report FLAKE_HUNT_RESULTS="${RUNNER_TEMP}/flake-hunt" >> "$GITHUB_STEP_SUMMARY" || status=$?
+          cat "$GITHUB_STEP_SUMMARY"
+          if [ "$UNIT" != success ] || { [ "$PRIVILEGED" != success ] && [ "$PRIVILEGED" != skipped ]; }; then
+            echo "::error::a runner did not finish: unit=${UNIT} privileged=${PRIVILEGED}; its results are missing"
+            status=1
+          fi
+          exit "$status"

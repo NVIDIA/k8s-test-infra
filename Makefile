@@ -499,9 +499,27 @@ mokka-control-plane-image-attest: ## Attest each Mokka control-plane child manif
 	trap - EXIT
 
 
+# GO_TEST_FLAGS adds `go test` flags to `test` and `test-privileged`, and
+# GO_TEST_PACKAGES narrows `test` to some packages. The flake-hunt workflow sets
+# them (-count, -json, -run, one shard's packages); unset, both targets run as
+# they always have.
+GO_TEST_FLAGS ?=
+GO_TEST_PACKAGES ?= ./...
+PRIVILEGED_TEST_PACKAGES ?= ./internal/fsutil/... ./internal/agent/gpudriver/... ./internal/agent/imex/... ./internal/agent/netdev/... ./internal/procfshook/... ./internal/agent/sysoverlay/... ./internal/rdmadev/... ./internal/ib/sysfs/...
+
 .PHONY: test
 test: ## Run unit tests with race detection and coverage
-	@$(GO_CMD) test -v -race -coverprofile=coverage.out -covermode=atomic ./...
+	@$(GO_CMD) test -v -race -coverprofile=coverage.out -covermode=atomic $(GO_TEST_FLAGS) $(GO_TEST_PACKAGES)
+
+# The flake-hunt workflow's summary: FLAKE_HUNT_RESULTS holds one directory per
+# runner, each with results.json and exit-code. Fails when any test failed.
+.PHONY: flake-report
+flake-report: ## Summarize flake-hunt results in FLAKE_HUNT_RESULTS as a Markdown table of failed tests
+	@$(GO_CMD) run ./hack/tools/flake-report $(FLAKE_HUNT_RESULTS)/*/
+
+.PHONY: print-privileged-test-packages
+print-privileged-test-packages:
+	@echo $(PRIVILEGED_TEST_PACKAGES)
 
 .PHONY: license-fmt
 license-fmt: addlicense ## Add Apache-2.0 headers to tracked source files missing them.
@@ -526,7 +544,7 @@ test-privileged: ## Run internal/fsutil, internal/agent/gpudriver, internal/agen
 		-v "$(CURDIR)":/src -w /src \
 		-v "$(shell $(GO_CMD) env GOMODCACHE)":/go/pkg/mod \
 		golang:$(shell ./hack/golang-version.sh) \
-		go test -v ./internal/fsutil/... ./internal/agent/gpudriver/... ./internal/agent/imex/... ./internal/agent/netdev/... ./internal/procfshook/... ./internal/agent/sysoverlay/... ./internal/rdmadev/... ./internal/ib/sysfs/...
+		go test -v $(GO_TEST_FLAGS) $(PRIVILEGED_TEST_PACKAGES)
 
 HELM_CHART_DIR      := deployments/nvml-mock/helm/nvml-mock
 CRDS_HELM_CHART_DIR := deployments/mokka-crds/helm/mokka-crds
