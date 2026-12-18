@@ -172,7 +172,7 @@ func (d *ConfigurableDevice) GetNvLinkFieldValue(fieldID, scopeID uint32) (Field
 
 	switch fieldID {
 	case fiNvlinkLinkCount:
-		return FieldValueUint, uint64(f.ActiveLinkCount(d.index)), nvml.SUCCESS
+		return FieldValueUint, uint64(f.BoardLinkCount(d.index)), nvml.SUCCESS
 
 	case fiNvlinkGetState:
 		l, ok := f.Link(d.index, link)

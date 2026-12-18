@@ -140,13 +140,8 @@ const (
 	// nvLinkWideMinDriver: NVML_NVLINK_MAX_LINKS was 18 there, so indices
 	// outside [0, 18) are invalid arguments.
 	//
-	// FIDELITY (#255): the bound is the driver's, not the profile's link count.
-	// On a profile with fewer links than the bound (e.g. a100 = 12), indices in
-	// [links_per_gpu, bound) resolve as valid-but-DISABLED, whereas real NVML
-	// returns ERROR_INVALID_ARGUMENT for link >= links_per_gpu. Harmless for
-	// current consumers (nvidia-smi enumerates via LINK_COUNT and stops at the
-	// active links); revisit if a consumer probes beyond the profile's link
-	// count.
+	// The bound is the driver's, not the board's: indices from the board's
+	// link count up to the bound answer NOT_SUPPORTED (see BoardLinkCount).
 	nvLinkLegacyMaxLinks = 18
 
 	// nvLinkMaxLinks is NVML_NVLINK_MAX_LINKS from nvLinkWideMinDriver on, and
@@ -937,9 +932,26 @@ func (f *NodeFabric) CPUs(dev int) []int {
 	return f.cpusOf[dev]
 }
 
+// BoardLinkCount returns the total number of NVLink ports on a device,
+// including inactive links, bounded by the driver's LinkBound. Indices
+// 0..count-1 are the board's ports, derived from nvlink.links_per_gpu and the
+// highest declared link index (+1). This backs NVML_FI_DEV_NVLINK_LINK_COUNT
+// (field 91), which reports the board's port count even when one or more links
+// are down so consumers iterate 0..count-1 to probe per-link state.
+func (f *NodeFabric) BoardLinkCount(dev int) int {
+	if f == nil || dev < 0 || dev >= f.numDevices {
+		return 0
+	}
+	n := f.nvlinkDeclaredLinks
+	for _, l := range f.links[dev] {
+		n = max(n, l.Link+1)
+	}
+	return min(n, f.LinkBound())
+}
+
 // ActiveLinkCount returns the number of active NVLinks on a device. This
-// backs NVML_FI_DEV_NVLINK_LINK_COUNT, which nvidia-smi queries first to
-// decide how many links to enumerate for `nvlink -s/-c/-e`.
+// gates low-power threshold support (supportsNvlinkLowPower and
+// fiNvlinkPowerThreshold*).
 func (f *NodeFabric) ActiveLinkCount(dev int) int {
 	if dev < 0 || dev >= f.numDevices {
 		return 0
