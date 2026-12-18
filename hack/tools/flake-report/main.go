@@ -163,7 +163,9 @@ type tallier struct {
 	childFailed map[key]bool
 	// On a timeout Go writes the panic into the running test's output but sends
 	// a fail event only for the package, so the tests still running at a
-	// package failure are the ones it stopped.
+	// package failure are the ones it stopped. A test paused by t.Parallel()
+	// is not running until its cont event: if the package stops first, it
+	// never ran.
 	running map[key]bool
 	// A -run pattern whose subtest part matches nothing still runs and passes
 	// the parent, then prints "[no tests to run]". Those passes must not count,
@@ -216,6 +218,10 @@ func (t *tallier) add(e event) {
 		t.buildOutput[e.ImportPath] = append(t.buildOutput[e.ImportPath], e.Output)
 	case "fail":
 		t.failed(k, e)
+	case "pause":
+		delete(t.running, k)
+	case "cont":
+		t.running[k] = true
 	case "skip":
 		delete(t.running, k)
 	case "pass":

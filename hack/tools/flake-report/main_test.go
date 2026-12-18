@@ -331,3 +331,15 @@ func TestChargesATimeoutInASubtestToTheSubtestOnly(t *testing.T) {
 	require.Contains(t, out, "| `TestOuter/inner` | 1 / 1 | `example.com/m/a` | unit | panic: test timed out after 2s |")
 	require.NotContains(t, out, "| `TestOuter` |")
 }
+
+// go test -json -v -parallel=1 -timeout=2s: TestHang hangs, while TestP1 and
+// TestP2 stay paused behind it and never run.
+func TestChargesATimeoutOnlyToTheTestThatWasNotPaused(t *testing.T) {
+	root := t.TempDir()
+	out, _ := run(t, writeRunner(t, root, "unit-0", fixture(t, "timeout-with-paused-tests.json"), "1"))
+
+	require.Contains(t, out, "1 tests failed at least once.")
+	require.Contains(t, out, "| `TestHang` | 1 / 1 | `example.com/m/a` | unit | panic: test timed out after 2s |")
+	require.NotContains(t, out, "TestP1")
+	require.NotContains(t, out, "TestP2")
+}

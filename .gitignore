@@ -54,3 +54,6 @@ site/
 !*.tfvars.example
 *.tfplan
 crash.log
+
+# go build ./hack/tools/flake-report in the repo root
+/flake-report
