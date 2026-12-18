@@ -314,3 +314,27 @@ func TestNvle_SettersReadBackUnderConcurrentPolling(t *testing.T) {
 		require.True(t, locked, "round %d: a successful lock reports locked", i)
 	}
 }
+
+// A reader that snapshotted an older generation before a setter wrote and
+// applied a newer one must not rewind the device back to the older state when
+// it later acquires the refresh lock.
+func TestNvle_StaleSnapshotDoesNotRewindReady(t *testing.T) {
+	persistSetterWrites(t)
+	dev := nvleDevices(t, nvleProfile(), NVLinkDomainPlacement{})[0]
+
+	require.Equal(t, nvml.SUCCESS, dev.SetMockNvlinkNvleReady(true))
+	staleGen, staleDoc := configOverrides.snapshot()
+
+	require.Equal(t, nvml.SUCCESS, dev.SetMockNvlinkNvleReady(false))
+	afterGen := dev.appliedGen.Load()
+	require.Greater(t, afterGen, staleGen)
+
+	dev.refreshMu.Lock()
+	dev.refreshLocked(staleGen, staleDoc)
+	dev.refreshMu.Unlock()
+
+	require.Equal(t, afterGen, dev.appliedGen.Load(), "appliedGen must not move backwards")
+	_, ready, ret := dev.GetMockNvLinkInfoV3()
+	require.Equal(t, nvml.SUCCESS, ret)
+	require.False(t, ready, "stale snapshot must not restore ready=true")
+}

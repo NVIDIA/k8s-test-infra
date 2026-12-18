@@ -498,7 +498,23 @@ func (w *fileOverrideWriter) write(
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(w.path, out, 0o644)
+	// Publish atomically, as mockctl does, so concurrent readers never observe
+	// a truncated document mid-write.
+	tmp, err := os.CreateTemp(filepath.Dir(w.path), ".overrides-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(out); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return os.Rename(tmpName, w.path)
 }
 
 func (w *fileOverrideWriter) load() (*ConfigOverrideDoc, error) {
