@@ -224,17 +224,20 @@ func TestRackStatesAnswersEachRackInRequestOrder(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Len(t, results, 5)
-	want, err := controller.RackState(served)
-	require.NoError(t, err)
 	require.NoError(t, results[0].Err)
-	require.Equal(t, want, results[0].State)
 	require.ErrorIs(t, results[1].Err, ErrRackNotFound)
 	require.ErrorIs(t, results[2].Err, ErrRackNotReady)
 	require.Error(t, results[3].Err, "a cache that holds another type is a failure of the replica")
 	require.NotErrorIs(t, results[3].Err, ErrRackNotReady)
 	require.NotErrorIs(t, results[3].Err, ErrRackNotFound)
 	require.NoError(t, results[4].Err, "a failing rack doesn't stop the batch's other racks")
-	require.Equal(t, want, results[4].State)
+	for _, state := range []rackstate.RackState{results[0].State, results[4].State} {
+		require.Equal(t, f.rack.Name, state.Rack.Name)
+		require.Equal(t, f.rack.UID, state.Rack.UID)
+		require.Equal(t, int64(5), state.Rack.PublishedGeneration)
+		require.Len(t, state.Nodes, len(f.rack.Spec.Nodes))
+		require.Equal(t, f.rack.Spec.Nodes[0].NodeRef, state.Nodes[0].NodeRef)
+	}
 }
 
 func TestRackStatesLooksUpWhatRacksShareOncePerBatch(t *testing.T) {

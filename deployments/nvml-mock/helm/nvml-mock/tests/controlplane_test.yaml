@@ -541,6 +541,15 @@ tests:
           path: spec.template.spec.containers[0].args
           content: --rack-api-max-racks-per-batch=250
 
+  - it: uses the binary defaults when an older release has no rack API values
+    set:
+      controlPlane.enabled: true
+      controlPlane.rackAPI: null
+    template: templates/controlplane/deployment.yaml
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].args[?(@ =~ /^--rack-api-/)]
+
   # Moving the port must move the bind flag, the container port, and the
   # Service port together — a mismatch is exactly the silent-Ready failure
   # class the probes-on-the-bind-port test above already guards for the

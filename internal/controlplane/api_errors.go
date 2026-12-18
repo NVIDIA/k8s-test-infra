@@ -46,7 +46,6 @@ func writeError(w http.ResponseWriter, err error) {
 	}
 }
 
-// codeOf returns the HTTP status code that err answers with.
 func codeOf(err error) int {
 	if apiErr, ok := errors.AsType[*apierror.Error](err); ok {
 		return apiErr.Code

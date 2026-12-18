@@ -69,7 +69,7 @@ func newCLI() *cli.Command {
 				Name:    "rack-api-max-racks-per-batch",
 				Value:   defaults.Server.RackAPI.MaxRacksPerBatch,
 				Sources: cli.EnvVars("MOKKA_CP_RACK_API_MAX_RACKS_PER_BATCH"),
-				Usage:   "racks one rack state request may name; a request with more gets 400",
+				Usage:   "racks one rack state request may name; a request with more gets 422",
 			},
 			&cli.StringFlag{
 				Name: "kubeconfig", Value: defaults.Kubernetes.Kubeconfig,
