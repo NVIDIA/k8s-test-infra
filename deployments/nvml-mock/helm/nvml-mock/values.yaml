@@ -794,7 +794,7 @@ controlPlane:
     # limit, a replica answers 429 and the KWOK data plane retries.
     # -- Rack state batches one control-plane replica serves at once.
     maxConcurrentBatches: 8
-    # A request that names more racks gets 400, so a reader such as the KWOK
+    # A request that names more racks gets 422, so a reader such as the KWOK
     # data plane must not batch more. The request body may take 1 KiB per rack.
     # -- Racks one rack state request may name.
     maxRacksPerBatch: 100
