@@ -5,6 +5,7 @@ package engine
 
 import (
 	"encoding/binary"
+	"sync"
 	"testing"
 
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
@@ -272,4 +273,44 @@ func TestNvle_SettersDeclineWithoutAWriter(t *testing.T) {
 	require.Equal(t, nvml.ERROR_NO_PERMISSION, dev.SetupMockNvlinkNvleEncryptionKey(NvlinkNvleKeySetup{
 		LocalAlid: 0, RemoteAlid: 1, LocalPrivate: local, RemotePrivate: peer,
 	}), "key setup")
+}
+
+// A bring-up service reads back what it just set while other threads poll the
+// same GPU; the poller's refresh must not hide the setter's own write from it.
+func TestNvle_SettersReadBackUnderConcurrentPolling(t *testing.T) {
+	persistSetterWrites(t)
+	dev := nvleDevices(t, nvleProfile(), NVLinkDomainPlacement{})[0]
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_, _, _ = dev.GetMockNvLinkInfoV3()
+				}
+			}
+		}()
+	}
+	t.Cleanup(func() {
+		close(stop)
+		wg.Wait()
+	})
+
+	for i := range 200 {
+		want := i%2 == 0
+		require.Equal(t, nvml.SUCCESS, dev.SetMockNvlinkNvleReady(want))
+		_, ready, ret := dev.GetMockNvLinkInfoV3()
+		require.Equal(t, nvml.SUCCESS, ret)
+		require.Equal(t, want, ready, "round %d: read back the ready flag just set", i)
+
+		locked, _, ret := dev.LockMockNvlinkRemapTable()
+		require.Equal(t, nvml.SUCCESS, ret)
+		require.True(t, locked, "round %d: a successful lock reports locked", i)
+	}
 }

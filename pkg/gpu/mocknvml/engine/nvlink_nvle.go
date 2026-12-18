@@ -209,9 +209,20 @@ func (d *ConfigurableDevice) SetMockNvlinkNvleReady(ready bool) nvml.Return {
 	if ret := d.nvleGate("nvmlDeviceSetNvlinkNvleReady_v1"); ret != nvml.SUCCESS {
 		return ret
 	}
-	return recordSetterWrite("nvmlDeviceSetNvlinkNvleReady_v1", func(w OverrideWriter) error {
+	return d.recordNvleWrite("nvmlDeviceSetNvlinkNvleReady_v1", func(w OverrideWriter) error {
 		return w.SetNvlinkNvleReady(d.PhysicalIndex(), ready)
 	})
+}
+
+// recordNvleWrite records an NVLE setter's write and applies it to the device
+// before returning, because bring-up reads its own writes straight back while
+// other threads may be polling the same GPU.
+func (d *ConfigurableDevice) recordNvleWrite(op string, write func(OverrideWriter) error) nvml.Return {
+	if ret := recordSetterWrite(op, write); ret != nvml.SUCCESS {
+		return ret
+	}
+	d.applyOwnWrite()
+	return nvml.SUCCESS
 }
 
 // GetMockNvlinkNvlePrivateInfo backs nvmlDeviceGetNvlinkNvlePrivateInfo_v1.
@@ -243,7 +254,7 @@ func (d *ConfigurableDevice) SetupMockNvlinkNvleEncryptionKey(setup NvlinkNvleKe
 			op, setup.LocalAlid, setup.RemoteAlid, reason)
 		return nvml.ERROR_INVALID_ARGUMENT
 	}
-	return recordSetterWrite(op, func(w OverrideWriter) error {
+	return d.recordNvleWrite(op, func(w OverrideWriter) error {
 		return w.AddNvlinkNvleKeyPeer(d.PhysicalIndex(), setup.RemoteAlid)
 	})
 }
@@ -306,10 +317,10 @@ func (d *ConfigurableDevice) LockMockNvlinkRemapTable() (locked, lockDisabled bo
 	if ret := d.nvleGate(op); ret != nvml.SUCCESS {
 		return false, false, ret
 	}
-	if ret := recordSetterWrite(op, func(w OverrideWriter) error {
+	if ret := d.recordNvleWrite(op, func(w OverrideWriter) error {
 		return w.LockNvlinkRemapTable(d.PhysicalIndex())
 	}); ret != nvml.SUCCESS {
 		return false, false, ret
 	}
-	return d.cfg().NVLinkRemapTableLocked, false, nvml.SUCCESS
+	return true, false, nvml.SUCCESS
 }

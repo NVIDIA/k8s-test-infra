@@ -304,6 +304,27 @@ func (d *ConfigurableDevice) refresh() {
 		return
 	}
 	defer d.refreshMu.Unlock()
+	d.refreshLocked(gen, doc)
+}
+
+// applyOwnWrite applies the override document a setter has just written
+// before the setter returns, so the setter's own thread reads the write back.
+// A plain refresh is not enough: while another thread holds the refresh lock
+// applying the document as it was before the write, refresh returns at once
+// and the caller would read the previous config.
+//
+// It blocks on the refresh lock, so it must only run at the top of an NVML
+// call, never from a reconciler that refresh itself runs.
+func (d *ConfigurableDevice) applyOwnWrite() {
+	d.refreshMu.Lock()
+	defer d.refreshMu.Unlock()
+	gen, doc := configOverrides.snapshot()
+	d.refreshLocked(gen, doc)
+}
+
+// refreshLocked applies the document at gen unless the device already has.
+// The caller holds refreshMu.
+func (d *ConfigurableDevice) refreshLocked(gen uint64, doc *ConfigOverrideDoc) {
 	if d.appliedGen.Load() == gen && !d.migDirty.Load() {
 		return
 	}
