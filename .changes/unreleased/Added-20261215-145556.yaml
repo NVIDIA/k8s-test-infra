@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  node-agent: in --mode=standalone, faults and announced Xids survive an agent restart. They reset after a host reboot (boot ID) or a profile change
+time: 2026-12-15T13:55:56Z
