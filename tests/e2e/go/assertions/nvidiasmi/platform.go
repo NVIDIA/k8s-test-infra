@@ -171,7 +171,10 @@ func fabricGUIDProblems(label, guid, pdi string) []string {
 			label, pdi)}
 	case guid == unsupportedReading:
 		return []string{fmt.Sprintf("%s gpu_fabric_guid = %q, want its PDI %q", label, guid, pdi)}
-	case guid != pdi:
+	}
+	gv, gok := parseRenderedID(guid)
+	pv, pok := parseRenderedID(pdi)
+	if !gok || !pok || gv != pv {
 		return []string{fmt.Sprintf("%s gpu_fabric_guid = %q, want its PDI %q", label, guid, pdi)}
 	}
 	return nil

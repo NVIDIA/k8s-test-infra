@@ -260,6 +260,10 @@ func TestPlatformIdentityProblems_FabricGUIDIsPDI(t *testing.T) {
 			assert.Contains(t, problems[0], tc.wantErr)
 		})
 	}
+	t.Run("same value, PDI unpadded", func(t *testing.T) {
+		problems := PlatformIdentityProblems(xmlDocument(fabricGUIDGPU("0x1a07a274e8ebc3f", "0x01a07a274e8ebc3f")), want)
+		require.Empty(t, problems)
+	})
 }
 
 // Without the expectation the GUID is not compared, so a profile that never

@@ -104,9 +104,10 @@ func TestDeviceIdentityProblems_GatesOnDriver(t *testing.T) {
 func TestDeviceIdentityProblems_RejectsMalformedPDI(t *testing.T) {
 	t.Parallel()
 	for _, pdi := range []string{
-		"0x0000000000000000", // an identifier of zero names no GPU
-		"617befaae11e6abc",   // missing the 0x prefix nvidia-smi renders
-		"0x617b",             // not the full 64 bits
+		"0x0000000000000000",  // an identifier of zero names no GPU
+		"617befaae11e6abc",    // missing the 0x prefix nvidia-smi renders
+		"0x",                  // no digits
+		"0x0123456789abcdef0", // 17 digits, though the value fits in 64 bits
 		"N/A",
 	} {
 		t.Run(pdi, func(t *testing.T) {
@@ -130,6 +131,32 @@ func TestDeviceIdentityProblems_RejectsSharedPDI(t *testing.T) {
 	problems := DeviceIdentityProblems(out, identityOnDriver580("HMM"))
 	require.Len(t, problems, 1)
 	assert.Contains(t, problems[0], "0000:1B:00.0 reports pdi 0x617befaae11e6abc, already reported by 0000:1A:00.0")
+}
+
+func TestDeviceIdentityProblems_AcceptsUnpaddedPDI(t *testing.T) {
+	t.Parallel()
+	for _, pdi := range []string{
+		"0x123456789abcdef",
+		"0x617b",
+	} {
+		t.Run(pdi, func(t *testing.T) {
+			t.Parallel()
+			out := xmlDocument(identityGPU("0000:1A:00.0", "HMM", pdi, egmDisabled))
+			problems := DeviceIdentityProblems(out, identityOnDriver580("HMM"))
+			assert.Empty(t, problems, strings.Join(problems, "; "))
+		})
+	}
+}
+
+func TestDeviceIdentityProblems_RejectsSharedPDIDifferentPadding(t *testing.T) {
+	t.Parallel()
+	out := xmlDocument(
+		identityGPU("0000:1A:00.0", "HMM", "0x01a07a274e8ebc3f", egmDisabled),
+		identityGPU("0000:1B:00.0", "HMM", "0x1a07a274e8ebc3f", egmDisabled),
+	)
+	problems := DeviceIdentityProblems(out, identityOnDriver580("HMM"))
+	require.Len(t, problems, 1)
+	assert.Contains(t, problems[0], "0000:1B:00.0 reports pdi 0x1a07a274e8ebc3f, already reported by 0000:1A:00.0")
 }
 
 // An absent element is a renamed one, not an empty reading.
