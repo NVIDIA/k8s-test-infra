@@ -320,3 +320,14 @@ func TestReportsThePanicNotTheLogLineBeforeIt(t *testing.T) {
 
 	require.Contains(t, out, "| `TestPanic` | 1 / 1 | `example.com/m/a` | unit | panic: boom [recovered, repanicked] |")
 }
+
+// go test -json -timeout=2s with the hang inside TestOuter/inner: both are
+// running when the package fails, and the parent stopped only because its
+// subtest did.
+func TestChargesATimeoutInASubtestToTheSubtestOnly(t *testing.T) {
+	root := t.TempDir()
+	out, _ := run(t, writeRunner(t, root, "unit-0", fixture(t, "timeout-in-subtest.json"), "1"))
+
+	require.Contains(t, out, "| `TestOuter/inner` | 1 / 1 | `example.com/m/a` | unit | panic: test timed out after 2s |")
+	require.NotContains(t, out, "| `TestOuter` |")
+}

@@ -1,0 +1,12 @@
+{"Time":"2026-12-18T13:26:55.311746-07:00","Action":"start","Package":"example.com/m/a"}
+{"Time":"2026-12-18T13:26:55.786442-07:00","Action":"run","Package":"example.com/m/a","Test":"TestOuter"}
+{"Time":"2026-12-18T13:26:55.78671-07:00","Action":"output","Package":"example.com/m/a","Test":"TestOuter","Output":"=== RUN   TestOuter\n","OutputType":"frame"}
+{"Time":"2026-12-18T13:26:55.786807-07:00","Action":"run","Package":"example.com/m/a","Test":"TestOuter/inner"}
+{"Time":"2026-12-18T13:26:55.786816-07:00","Action":"output","Package":"example.com/m/a","Test":"TestOuter/inner","Output":"=== RUN   TestOuter/inner\n","OutputType":"frame"}
+{"Time":"2026-12-18T13:26:55.786837-07:00","Action":"output","Package":"example.com/m/a","Test":"TestOuter/inner","Output":"    c_test.go:9: waiting\n"}
+{"Time":"2026-12-18T13:26:57.789064-07:00","Action":"output","Package":"example.com/m/a","Test":"TestOuter/inner","Output":"panic: test timed out after 2s\n"}
+{"Time":"2026-12-18T13:26:57.789104-07:00","Action":"output","Package":"example.com/m/a","Test":"TestOuter/inner","Output":"\trunning tests:\n"}
+{"Time":"2026-12-18T13:26:57.789131-07:00","Action":"output","Package":"example.com/m/a","Test":"TestOuter/inner","Output":"\t\tTestOuter (2s)\n"}
+{"Time":"2026-12-18T13:26:57.789144-07:00","Action":"output","Package":"example.com/m/a","Test":"TestOuter/inner","Output":"\t\tTestOuter/inner (2s)\n"}
+{"Time":"2026-12-18T13:26:57.790444-07:00","Action":"output","Package":"example.com/m/a","Output":"FAIL\texample.com/m/a\t2.477s\n","OutputType":"frame"}
+{"Time":"2026-12-18T13:26:57.790478-07:00","Action":"fail","Package":"example.com/m/a","Elapsed":2.479}

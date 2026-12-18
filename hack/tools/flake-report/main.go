@@ -18,6 +18,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -241,12 +243,21 @@ func (t *tallier) failed(k key, e event) {
 	t.testFailed(k, e)
 }
 
+// Subtests go before their parents, as Go reports them, so a parent stopped
+// inside its subtest counts that as the subtest's failure, not its own.
 func (t *tallier) stoppedTestsFailed(pkg string) {
+	var stopped []key
 	for k := range t.running {
 		if k.pkg == pkg {
-			delete(t.running, k)
-			t.testFailed(k, event{Package: pkg, Test: k.test})
+			stopped = append(stopped, k)
 		}
+	}
+	slices.SortFunc(stopped, func(a, b key) int {
+		return cmp.Or(strings.Count(b.test, "/")-strings.Count(a.test, "/"), strings.Compare(a.test, b.test))
+	})
+	for _, k := range stopped {
+		delete(t.running, k)
+		t.testFailed(k, event{Package: pkg, Test: k.test})
 	}
 }
 
