@@ -205,8 +205,6 @@ func (b *rackStateBatch) input(rack *mokkav1alpha1.SGPURack) (rackstate.Input, e
 	}, nil
 }
 
-// lookUpOnce returns what the batch looked up under name before, or looks it
-// up and keeps it.
 func lookUpOnce[T any](found map[string]T, name string, lookUp func(string) (T, error)) (T, error) {
 	if value, looked := found[name]; looked {
 		return value, nil
