@@ -107,7 +107,7 @@ func TestDeviceIdentityProblems_RejectsMalformedPDI(t *testing.T) {
 		"0x0000000000000000",  // an identifier of zero names no GPU
 		"617befaae11e6abc",    // missing the 0x prefix nvidia-smi renders
 		"0x",                  // no digits
-		"0x1ffffffffffffffff", // more than 16 hex digits
+		"0x0123456789abcdef0", // 17 digits, though the value fits in 64 bits
 		"N/A",
 	} {
 		t.Run(pdi, func(t *testing.T) {
