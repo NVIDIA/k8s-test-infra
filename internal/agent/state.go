@@ -676,6 +676,24 @@ func (s *State) HostNICFunctions() map[string]bool {
 	return out
 }
 
+// HostNICNUMANodes are, by function address, the NUMA nodes Mokka's /sys
+// view shows for the functions of the host NICs that fill NIC slots, in
+// place of the kernel's numa_node: the slot's, where it declares one. A VM
+// with one NUMA node reports -1, which DRA drivers publish as no NUMA node
+// at all, so a claim that aligns a GPU and a NIC on NUMA could never match.
+func (s *State) HostNICNUMANodes() map[string]int {
+	out := map[string]int{}
+	for _, hn := range s.HostNICs {
+		if hn.NUMANode < 0 {
+			continue
+		}
+		for _, f := range hn.Functions {
+			out[f.Address] = int(hn.NUMANode)
+		}
+	}
+	return out
+}
+
 // LinksHostFunctions reports whether the rendered PCI tree shows functions
 // of the node's own through links to its root complexes, which a container
 // served the tree reads through the node's /sys/devices mounted at
@@ -702,7 +720,11 @@ type HostNIC struct {
 	// V3 is the ASIC UUID the device's VPD holds, which the slot's other
 	// functions, such as Data Direct ones, take so consumers pair them; empty
 	// when the device has none, and the slot pairs with nothing.
-	V3        string
+	V3 string
+	// NUMANode is the NUMA node the slot declares for the device the host
+	// NIC takes the place of, which Mokka's /sys view shows as each of its
+	// functions' numa_node; -1 leaves the kernel's.
+	NUMANode  int32
 	Functions []HostFunction
 }
 
