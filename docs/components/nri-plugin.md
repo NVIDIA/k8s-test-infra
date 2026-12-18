@@ -334,6 +334,19 @@ the node's `/sys`, unless that mount is shared with the node
 the node's own `/sys`. Such a container keeps the node's `/sys` and still gets
 `/proc/driver`.
 
+A selected container can also ask the NVIDIA runtime for GPUs with
+`NVIDIA_VISIBLE_DEVICES`, as NVSentinel's metadata collector does. Mokka's
+`nvidia.com/gpu` CDI spec mounts the rendered PCI tree at `/sys/devices`,
+`/sys/bus/pci/devices` and `/sys/bus/pci/drivers`, which would replace a merged
+`/sys` mounted at `/sys`. So for such a container the plugin renames the
+requested GPUs to the same names in `nvml-mock.nvidia.com/host-sys-gpu`, a
+copy of that spec without the rendered PCI tree; `/sys/module` still comes
+from it, as on any GPU container. The container then sees the rewritten value
+in `NVIDIA_VISIBLE_DEVICES`. A container that mounts the node's `/sys`
+elsewhere, such as at `/host/sys`, has no clash and keeps its value.
+If the node agent has not written that spec, the container keeps the node's
+`/sys` and the plugin logs a warning.
+
 | Mount | At | Shows |
 |---|---|---|
 | Overlay | `devices` | The simulated root complexes beside the node's own |

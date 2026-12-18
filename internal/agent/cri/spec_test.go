@@ -13,6 +13,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/fabricmanager"
 	"github.com/NVIDIA/k8s-test-infra/internal/kmod"
 	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
+	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
 )
 
 func twoGPUState() *agent.State {
@@ -557,4 +558,35 @@ func TestNvidiaSpecOmitsIMEXWhenNotStaged(t *testing.T) {
 	for _, m := range spec.ContainerEdits.Mounts {
 		require.NotContains(t, m.ContainerPath, "nvidia-imex")
 	}
+}
+
+// A container that gets the merged /sys names its GPUs from the host-sys spec:
+// the nvidia.com/gpu spec without the rendered PCI tree, which would replace the
+// merged /sys/devices and fail the container (#1634).
+func TestHostSysSpecIsTheNvidiaSpecWithoutTheRenderedSys(t *testing.T) {
+	t.Parallel()
+
+	state := pciState()
+	nvidia := buildNvidiaSpec(state, true, true)
+	spec := buildHostSysSpec(state, true)
+
+	require.Equal(t, syslayer.GPUCDIKind, spec.Kind)
+	for _, path := range []string{"/sys/devices", "/sys/bus/pci/devices", "/sys/bus/pci/drivers"} {
+		_, ok := mountByContainerPath(spec, path)
+		require.False(t, ok, "%s is the merged /sys's", path)
+	}
+	var want []cdiMount
+	for _, m := range nvidia.ContainerEdits.Mounts {
+		if !strings.HasPrefix(m.ContainerPath, "/sys/devices") && !strings.HasPrefix(m.ContainerPath, "/sys/bus/pci/") {
+			want = append(want, m)
+		}
+	}
+	require.Equal(t, want, spec.ContainerEdits.Mounts, "the driver, IMEX and module mounts stay")
+	require.Equal(t, nvidia.ContainerEdits.DeviceNodes, spec.ContainerEdits.DeviceNodes)
+	require.Equal(t, nvidia.ContainerEdits.Hooks, spec.ContainerEdits.Hooks)
+	require.Equal(t, nvidia.ContainerEdits.Env, spec.ContainerEdits.Env)
+	require.Equal(t, nvidia.Devices, spec.Devices, "every name the runtime resolves, all, indexes and UUIDs")
+
+	_, ok := mountByContainerPath(nvidia, "/sys/devices")
+	require.True(t, ok, "the nvidia.com/gpu spec keeps serving ordinary GPU containers")
 }
