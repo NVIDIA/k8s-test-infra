@@ -71,7 +71,8 @@ PROJECT_DIR := $(shell dirname $(abspath $(lastword $(MAKEFILE_LIST))))
 
 BIN_DIR := $(PROJECT_DIR)/tmp/bin
 GOBIN := $(BIN_DIR)
-# Runs a module download again when the Go proxy answers 5xx; see the script.
+# Runs a module download again when the Go proxy answers 5xx or the download
+# breaks off; see the script.
 RETRY_GO_FETCH := $(PROJECT_DIR)/hack/retry-go-fetch.sh
 
 export GOBIN
@@ -108,15 +109,21 @@ GOLANGCI_LINT_VERSION ?= v2.14.0
 print-golangci-lint-version:
 	@echo $(GOLANGCI_LINT_VERSION)
 
+# The installs run in parallel. A bare `wait` returns 0 whatever the jobs did,
+# so each one is waited on and a failed install fails the target here, not as
+# a missing binary later. pipefail is set here too because make 3.81 (macOS)
+# ignores .SHELLFLAGS, and `curl | sh` would otherwise hide a failed download.
 .PHONY: tools
 tools: ## Install static checkers & other binaries
 	@echo "🚚 Downloading tools.."
 	@mkdir -p $(GOBIN)
-	@ \
-	$(BIN_DIR)/golangci-lint version 2>/dev/null | grep -q " $(GOLANGCI_LINT_VERSION:v%=%) " || curl -sSfL https://golangci-lint.run/install.sh | sh -s -- -b $(BIN_DIR) $(GOLANGCI_LINT_VERSION) & \
-	test -x $(BIN_DIR)/govulncheck || $(RETRY_GO_FETCH) go install golang.org/x/vuln/cmd/govulncheck@latest & \
-	test -x $(BIN_DIR)/controller-gen || $(RETRY_GO_FETCH) go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION) & \
-	wait
+	@set -o pipefail; pids=(); \
+	{ $(BIN_DIR)/golangci-lint version 2>/dev/null | grep -q " $(GOLANGCI_LINT_VERSION:v%=%) " || curl -sSfL https://golangci-lint.run/install.sh | sh -s -- -b $(BIN_DIR) $(GOLANGCI_LINT_VERSION); } & pids+=($$!); \
+	{ test -x $(BIN_DIR)/govulncheck || $(RETRY_GO_FETCH) go install golang.org/x/vuln/cmd/govulncheck@latest; } & pids+=($$!); \
+	{ test -x $(BIN_DIR)/controller-gen || $(RETRY_GO_FETCH) go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION); } & pids+=($$!); \
+	status=0; \
+	for pid in "$${pids[@]}"; do wait "$$pid" || status=$$?; done; \
+	exit $$status
 
 .PHONY: lint
 lint: tools gen-check ## Lint the source code

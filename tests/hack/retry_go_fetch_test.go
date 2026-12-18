@@ -32,6 +32,12 @@ import (
 // `failures` runs, then succeeds. It counts its runs in a file.
 func fakeGo(t *testing.T, goError string, failures int) (cmd, count string) {
 	t.Helper()
+	return fakeGoLine(t, `go: example.com/x@v1.0.0: reading https://proxy.example/example.com/x/@v/v1.0.0.zip: `+goError, failures)
+}
+
+// fakeGoLine is fakeGo with the whole line Go prints on stderr.
+func fakeGoLine(t *testing.T, line string, failures int) (cmd, count string) {
+	t.Helper()
 	dir := t.TempDir()
 	count = filepath.Join(dir, "count")
 	cmd = filepath.Join(dir, "fake-go")
@@ -39,7 +45,9 @@ func fakeGo(t *testing.T, goError string, failures int) (cmd, count string) {
 n=$(( $(cat "` + count + `" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "` + count + `"
 if [ "$n" -le ` + strconv.Itoa(failures) + ` ]; then
-	echo "go: example.com/x@v1.0.0: reading https://proxy.example/example.com/x/@v/v1.0.0.zip: ` + goError + `" >&2
+	cat >&2 <<'GOERR'
+` + line + `
+GOERR
 	exit 1
 fi
 echo "FOO=${FOO:-}"
@@ -90,7 +98,7 @@ func TestRetryGoFetchStopsAfterItsAttempts(t *testing.T) {
 	out, code := runRetry(t, cmd, 3)
 	require.Equal(t, 1, code, out)
 	require.Equal(t, 3, runs(t, count))
-	require.Contains(t, out, "still answered 5xx after 3 tries")
+	require.Contains(t, out, "still failed after 3 tries")
 }
 
 // With a 1s base, the first wait is 1-2s and the second 2-4s: the wait doubles,
@@ -121,6 +129,50 @@ func TestRetryGoFetchFailsAtOnceOnOtherErrors(t *testing.T) {
 			require.Equal(t, 1, code, out)
 			require.Equal(t, 1, runs(t, count))
 			require.Contains(t, out, status, "Go's own error is still printed")
+		})
+	}
+}
+
+// Go writes a cut-off or broken download as `read "<url>": <error>` (the zip
+// body) or `Get "<url>": <error>` (the request). These are the forms CI saw.
+func TestRetryGoFetchRetriesBrokenDownloads(t *testing.T) {
+	for name, line := range map[string]string{
+		"cut-off zip": `../../../go/pkg/mod/sigs.k8s.io/controller-tools@v0.20.1/pkg/rbac/parser.go:30:2: ` +
+			`k8s.io/api@v0.35.0: read "https://proxy.example/k8s.io/api/@v/v0.35.0.zip": unexpected EOF`,
+		"connection reset": `go: example.com/x@v1.0.0: read "https://proxy.example/example.com/x/@v/v1.0.0.zip": ` +
+			`read tcp 10.1.0.4:41234->10.2.0.1:443: read: connection reset by peer`,
+		"closed before an answer": `go: example.com/x@v1.0.0: Get "https://proxy.example/example.com/x/@v/v1.0.0.mod": EOF`,
+		"TLS handshake timeout": `go: example.com/x@v1.0.0: Get "https://proxy.example/example.com/x/@v/v1.0.0.info": ` +
+			`net/http: TLS handshake timeout`,
+		"dial timeout": `go: example.com/x@v1.0.0: Get "https://proxy.example/example.com/x/@v/v1.0.0.info": ` +
+			`dial tcp 10.2.0.1:443: i/o timeout`,
+		"HTTP/2 stream error": `go: example.com/x@v1.0.0: read "https://proxy.example/example.com/x/@v/v1.0.0.zip": ` +
+			`stream error: stream ID 5; INTERNAL_ERROR; received from peer`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmd, count := fakeGoLine(t, line, 2)
+			out, code := runRetry(t, cmd, 5)
+			require.Equal(t, 0, code, out)
+			require.Equal(t, 3, runs(t, count))
+			require.Contains(t, out, "the Go proxy download failed; try 2 of 5")
+		})
+	}
+}
+
+// The same words without a proxy URL are not a download: a truncated source
+// file or a test that prints "EOF" must fail at once.
+func TestRetryGoFetchFailsAtOnceOnNetworkWordsOutsideADownload(t *testing.T) {
+	for name, line := range map[string]string{
+		"syntax error": `./main.go:12:1: syntax error: unexpected EOF, expected }`,
+		"plain EOF":    `go: reading go.mod: EOF`,
+		"reset in a test": `--- FAIL: TestDial (0.00s)
+    dial_test.go:20: read tcp 127.0.0.1:1->127.0.0.1:2: read: connection reset by peer`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmd, count := fakeGoLine(t, line, 10)
+			out, code := runRetry(t, cmd, 5)
+			require.Equal(t, 1, code, out)
+			require.Equal(t, 1, runs(t, count))
 		})
 	}
 }
