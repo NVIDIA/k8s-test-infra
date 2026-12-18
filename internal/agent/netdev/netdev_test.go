@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
@@ -665,8 +666,15 @@ func TestAPortMovedIntoAPodIsAwayNotMissing(t *testing.T) {
 	fake.set("enp3s0f0np0", &link{Held: true, Away: true})
 	s.linkEvents <- linkEvent{Name: "enp3s0f0np0", Deleted: true}
 	require.Eventually(t, func() bool { return len(readPorts(t, s)) == 1 }, time.Second, time.Millisecond)
-	require.Never(t, func() bool { return fake.creates("enp3s0f0np0") > 1 }, 100*time.Millisecond, time.Millisecond)
-	require.Equal(t, health.Probe{OK: true, Reason: "2 network ports, 1 in another network namespace"}, component(s, name))
+	// Run sets the component after it writes the file, so the component
+	// may still be behind the file here.
+	away := health.Probe{OK: true, Reason: "2 network ports, 1 in another network namespace"}
+	require.EventuallyWithT(t, func(c *assert.CollectT) { require.Equal(c, away, component(s, name)) },
+		time.Second, time.Millisecond)
+	require.Never(t, func() bool {
+		p := component(s, name)
+		return fake.creates("enp3s0f0np0") > 1 || p.OK != away.OK || p.Reason != away.Reason
+	}, 100*time.Millisecond, time.Millisecond, "the port stays away and is not created again")
 	require.Empty(t, ev.list(), "nothing is missing")
 
 	fake.set("enp3s0f0np0", &link{MAC: "02:00:00:00:00:01", Held: true})
