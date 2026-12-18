@@ -198,7 +198,7 @@ implements its staging, publication, and daemon interfaces.
 
 | Interface | Implemented by | Purpose |
 |---|---|---|
-| `Enricher` | the PCI domain enricher, first; then the NUMA topology enricher, registered only with NUMA simulation enabled | `Enrich` reads the node and never changes it. It writes the state fields it owns; the PCI domain enricher also rewrites every address and name derived from one, so it runs before anything reads them |
+| `Enricher` | the host NIC enricher, first, which drops the NIC functions host NICs fill (`nics.hostNICs`); then the PCI domain enricher; then the NUMA topology enricher, registered only with NUMA simulation enabled | `Enrich` reads the node and never changes it. It writes the state fields it owns; the PCI domain enricher also rewrites every address and name derived from one, so it runs before anything reads them |
 | `StagePreparer` | `numa` | `PrepareStage` restores a changed host setup before any simulator stages files, under the staging lock |
 | `Simulator` | all simulators | `Stage` writes artifacts that are not yet externally visible. Idempotent, re-runs on every state change |
 | `StageFinalizer` | `sys-overlay` | `FinishStage` prepares the PCI view after all simulators stage successfully, before the agent unlocks the tree for NRI |
@@ -292,7 +292,42 @@ fails the probe. It also records Events on its pod once per change:
 |---|---|---|
 | `PCIDomainRemapped` | Normal | A declared domain renders as another |
 | `PCIDomainClash` | Warning | The node renders a domain the host uses: no free domain fits, the host took it while the node ran, or the host's `/sys` can't be read. The component is degraded. A clash about the same domain is not reported again when only the host's function count changes |
-| `HostNICVisible` | Warning | A host Mellanox NIC sits in a declared domain, so a consumer of a merged `/sys` sees it beside the simulated NICs. After the move it sits in a domain apart from them and pairs with none, so the component stays OK and notes it with its address |
+| `HostNICVisible` | Warning | A host Mellanox NIC that fills no NIC slot sits in a declared domain, so a consumer of a merged `/sys` sees it beside the simulated NICs. After the move it sits in a domain apart from them and pairs with none, so the component stays OK and notes it with its address |
+
+### Host NICs in NIC slots
+
+On a node with real or emulated ConnectX NICs of its own, `nics.hostNICs`
+binds each to a NIC slot by its PCI device address. The host NIC enricher runs
+before the PCI domain enricher and checks each binding: the slot exists, no
+other slot takes the device, and the device is a Mellanox network controller
+(vendor `15b3`, class `02xx`). For a bound slot the node then:
+
+- renders none of the slot's network device: no PCI functions, RDMA devices,
+  netdevs or switch ports used only by it. The host's device, driver, netdevs
+  and RDMA devices stay as the host has them;
+- keeps the rest of the slot, such as `gb300`'s Data Direct functions in the
+  GPUs' domains, and gives them the host NIC's VPD `V3`, so a consumer pairing
+  NICs with GPUs by `V3` pairs the host NIC with the slot's GPU. A host NIC
+  without a `V3` still fills its slot, but pairs with no GPU;
+- links the host NIC's functions and RDMA devices into the rendered tree
+  through the node's own root complex. The tree replaces `/sys/devices` in a
+  GPU container, so that link points at `/run/nvml-mock/host-sys/devices`,
+  where every GPU container served the tree (through the CDI spec or the NRI
+  plugin) gets the node's own `/sys/devices`, read-only. Such a container
+  lists and reads the host NIC's functions, their VPD and their RDMA devices
+  beside the simulated GPUs. Nothing below such a link is ever written or
+  removed.
+
+Slots no binding names render nothing on a node that binds any, and declared
+domains only the bound devices used no longer move. A binding the node can't
+honor leaves its slot empty and the others bound. The `host-nics` component
+of `/readyz` lists each bound slot with its RDMA devices and each failure, and
+never fails the probe:
+
+| Event | Type | When |
+|---|---|---|
+| `HostNICBound` | Normal | The host NICs that fill slots change |
+| `HostNICBindingInvalid` | Warning | A binding can't be honored, once per slot and reason: no such slot or device, the device is taken or isn't a Mellanox network controller, it has no VPD `V3`, or the bindings don't parse |
 
 With NUMA simulation enabled, the NUMA topology enricher reads the node's real
 CPUs and RAM and resolves one layout in `State.NodeShape.NUMA`. The NUMA
@@ -486,7 +521,7 @@ Both probes are served on port 9091 and answer different questions:
 | Probe | Passes when | Reports |
 |---|---|---|
 | `/healthz` | the last `Stage` wave completed without error | the simulators that failed. Recovers on the next successful staging |
-| `/readyz` | every simulator reports itself ready | which simulator is not serving. Fail-open surfaces report under their own component without failing the probe, since the node still serves its GPUs: `nics` says why the profile's NIC declaration was ignored, if it was, `pcibus` why the NIC functions don't render beside the GPUs, if they don't, `ib` which RDMA devices it leaves out because `pcibus` couldn't place them, `rdma-source` where the RDMA devices come from, `pci-domains` what the node did about declared PCI domains the host uses, `pci-discovery` whether the shared PCI tree is ready for selected containers, `procfs-hook` whether selected node daemons get `/proc/driver`, and `sys-overlay` whether they get the merged `/sys`. Each sets a component on the agent's `health.Board`, as does `netdev`: `ok: true` while the surface is whole, `ok: false` with a reason while it is degraded, and `ok: true` with a reason starting `off:` on a node without it, such as `off: the profile declares no NIC slots` |
+| `/readyz` | every simulator reports itself ready | which simulator is not serving. Fail-open surfaces report under their own component without failing the probe, since the node still serves its GPUs: `nics` says why the profile's NIC declaration was ignored, if it was, `pcibus` why the NIC functions don't render beside the GPUs, if they don't, `ib` which RDMA devices it leaves out because `pcibus` couldn't place them, `rdma-source` where the RDMA devices come from, `pci-domains` what the node did about declared PCI domains the host uses, `host-nics` which host NICs fill which NIC slots, `pci-discovery` whether the shared PCI tree is ready for selected containers, `procfs-hook` whether selected node daemons get `/proc/driver`, and `sys-overlay` whether they get the merged `/sys`. Each sets a component on the agent's `health.Board`, as does `netdev`: `ok: true` while the surface is whole, `ok: false` with a reason while it is degraded, and `ok: true` with a reason starting `off:` on a node without it, such as `off: the profile declares no NIC slots` |
 
 Neither consults the state source. Liveness reflects what staging did, not
 whether new state can be fetched — so an unreachable source leaves the node
