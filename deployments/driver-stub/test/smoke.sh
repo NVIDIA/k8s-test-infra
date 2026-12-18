@@ -58,6 +58,12 @@ nvidia_modeset:0::live
 nvidia_uvm:0::live" ] || fail "loaded modules: $loaded"
 echo "ok: loaded nvidia, held by nvidia_uvm and nvidia_modeset"
 
+nodes=$(docker exec "$name" sh -c 'for d in nvidiactl nvidia-uvm nvidia-uvm-tools; do stat -c "%n %F %t:%T" /dev/$d; done')
+[ "$nodes" = "/dev/nvidiactl character special file c3:ff
+/dev/nvidia-uvm character special file 1fe:0
+/dev/nvidia-uvm-tools character special file 1fe:1" ] || fail "control nodes: $nodes"
+echo "ok: created the control nodes the probe requires"
+
 firmware=$(docker exec "$name" sh -c 'ls /sys/module/firmware_class/parameters; cat /sys/module/firmware_class/parameters/path')
 [ "$firmware" = "path
 /lib/firmware" ] || fail "firmware search path: $firmware"

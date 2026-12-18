@@ -15,6 +15,8 @@ After `STUB_INSTALL_SECONDS` (default 0), it:
 - writes `nvidia`, `nvidia_uvm` and `nvidia_modeset` into `/sys/module`, with `refcnt`,
   `holders/` and `initstate` as the kernel publishes them; the NRI plugin binds that directory
   from the node (without it, the stand-in exits) and shows it the GPU operands too;
+- creates `/dev/nvidiactl`, `/dev/nvidia-uvm` and `/dev/nvidia-uvm-tools` in its own `/dev`, as
+  the real driver container does, with the numbers Mokka's node agent stages (195:255, 510:0, 510:1);
 - removes its binds when it stops.
 
 The operator's startup probe is unchanged; its 60 s initial delay floors every
