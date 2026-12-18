@@ -57,6 +57,7 @@ type SGPUInventorySpec struct {
 // RackGroup is a homogeneous group of racks sharing a profile.
 //
 // +kubebuilder:validation:XValidation:rule="self.node.source != 'Mokka' || !has(self.placement) || !has(self.placement.nodeSelector) || !has(self.placement.nodeSelector.matchExpressions)",message="a rack group with node source Mokka selects its Nodes by matchLabels only, which the KWOK provisioner puts on the Nodes it creates"
+// +kubebuilder:validation:XValidation:rule="self.node.source != 'Mokka' || !has(self.placement) || !has(self.placement.nodeSelector) || !has(self.placement.nodeSelector.matchLabels) || ['app.kubernetes.io/managed-by', 'kubernetes.io/hostname', 'kubernetes.io/os', 'kubernetes.io/arch', 'beta.kubernetes.io/os', 'beta.kubernetes.io/arch', 'mokka.nvidia.com/inventory', 'mokka.nvidia.com/rack-group', 'mokka.nvidia.com/sgpu-node', 'nvidia.com/gpu.deploy.operands'].all(k, !(k in self.placement.nodeSelector.matchLabels))",message="a rack group with node source Mokka cannot select app.kubernetes.io/managed-by, kubernetes.io/hostname, kubernetes.io/os, kubernetes.io/arch, beta.kubernetes.io/os, beta.kubernetes.io/arch, mokka.nvidia.com/inventory, mokka.nvidia.com/rack-group, mokka.nvidia.com/sgpu-node or nvidia.com/gpu.deploy.operands, which the KWOK provisioner sets"
 // +kubebuilder:validation:XValidation:rule="!has(self.node.template) || !has(self.node.template.labels) || !has(self.placement) || !has(self.placement.nodeSelector) || !has(self.placement.nodeSelector.matchLabels) || self.node.template.labels.all(k, !(k in self.placement.nodeSelector.matchLabels))",message="node template labels cannot set a label that placement selects"
 type RackGroup struct {
 	// ID uniquely identifies this group within its inventory.
@@ -79,6 +80,14 @@ type RackGroup struct {
 
 	// +optional
 	// Placement optionally restricts the Nodes eligible for this rack group.
+	// With node source Mokka, it selects by matchLabels only, and the KWOK
+	// provisioner puts these labels on the Nodes it creates. They cannot use a
+	// key that the provisioner sets: app.kubernetes.io/managed-by,
+	// kubernetes.io/hostname, kubernetes.io/os, kubernetes.io/arch,
+	// beta.kubernetes.io/os, beta.kubernetes.io/arch,
+	// mokka.nvidia.com/inventory, mokka.nvidia.com/rack-group,
+	// mokka.nvidia.com/sgpu-node, mokka.nvidia.com/node-type or
+	// nvidia.com/gpu.deploy.operands.
 	Placement *RackPlacement `json:"placement,omitempty"`
 
 	// +optional
@@ -163,10 +172,15 @@ const (
 // group.
 type NodeTemplate struct {
 	// Labels are put on each Node, next to the labels that the group's
-	// placement selects and the labels Mokka sets.
+	// placement selects and the labels that Mokka sets, and cannot use their
+	// keys. Mokka sets app.kubernetes.io/managed-by, kubernetes.io/hostname,
+	// kubernetes.io/os, kubernetes.io/arch, beta.kubernetes.io/os,
+	// beta.kubernetes.io/arch, and keys under mokka.nvidia.com/, nvidia.com/
+	// and feature.node.kubernetes.io/.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=64
 	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.startsWith('mokka.nvidia.com/') && !k.startsWith('nvidia.com/') && !k.startsWith('feature.node.kubernetes.io/'))",message="node template labels cannot use keys under mokka.nvidia.com/, nvidia.com/ or feature.node.kubernetes.io/, which Mokka sets"
+	// +kubebuilder:validation:XValidation:rule="['app.kubernetes.io/managed-by', 'kubernetes.io/hostname', 'kubernetes.io/os', 'kubernetes.io/arch', 'beta.kubernetes.io/os', 'beta.kubernetes.io/arch'].all(k, !(k in self))",message="node template labels cannot set app.kubernetes.io/managed-by, kubernetes.io/hostname, kubernetes.io/os, kubernetes.io/arch, beta.kubernetes.io/os or beta.kubernetes.io/arch, which the KWOK provisioner sets"
 	Labels map[string]string `json:"labels,omitempty"`
 
 	// Taints are put on each Node. Left out, they default to KWOK's
@@ -191,6 +205,26 @@ type NodeTemplate struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.startsWith('nvidia.com/'))",message="node template capacity cannot set nvidia.com/ resources, which the KWOK data plane publishes"
 	// +kubebuilder:validation:XValidation:rule="'pods' in self && (type(self.pods) == int ? self.pods >= 1 : int(self.pods) >= 1)",message="node template capacity must set pods to a whole number of at least 1"
 	Capacity map[corev1.ResourceName]resource.Quantity `json:"capacity,omitempty"` // not corev1.ResourceList: controller-gen can't put MaxProperties on it
+}
+
+// TemplateWithDefaults returns a copy of the group's node template with the
+// defaults that the CRD gives the fields it leaves out. A group without a
+// template gets every default, as if it had an empty one.
+func (n *RackGroupNode) TemplateWithDefaults() NodeTemplate {
+	var template NodeTemplate
+	if n.Template != nil {
+		n.Template.DeepCopyInto(&template)
+	}
+
+	// The defaults repeat the markers on NodeTemplate's fields;
+	// TestTemplateWithDefaultsMatchesTheCRD keeps them equal.
+	if template.Taints == nil {
+		template.Taints = []corev1.Taint{{Key: "kwok.x-k8s.io/node", Value: "fake", Effect: corev1.TaintEffectNoSchedule}}
+	}
+	if template.Capacity == nil {
+		template.Capacity = map[corev1.ResourceName]resource.Quantity{corev1.ResourcePods: *resource.NewQuantity(110, resource.DecimalSI)}
+	}
+	return template
 }
 
 // NodeSelector returns the group's placement Node selector, or nil when none

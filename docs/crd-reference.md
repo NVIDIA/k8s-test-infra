@@ -408,7 +408,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `vendor` _string_ | Vendor is the processor manufacturer. |  | Optional: \{\} <br /> |
 | `product` _string_ | Product is the processor product identifier. |  | Optional: \{\} <br /> |
-| `architecture` _string_ | Architecture is the host processor architecture. |  | Optional: \{\} <br /> |
+| `architecture` _string_ | Architecture is the host processor architecture, named as in the<br />kubernetes.io/arch Node label, such as amd64 or arm64. The KWOK<br />provisioner gives its Nodes this architecture. |  | Optional: \{\} <br /> |
 | `cores` _integer_ | Cores is the number of host CPU cores. |  | Optional: \{\} <br /> |
 
 
@@ -824,7 +824,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `labels` _object (keys:string, values:string)_ | Labels are put on each Node, next to the labels that the group's<br />placement selects and the labels Mokka sets. |  | MaxProperties: 64 <br />Optional: \{\} <br /> |
+| `labels` _object (keys:string, values:string)_ | Labels are put on each Node, next to the labels that the group's<br />placement selects and the labels that Mokka sets, and cannot use their<br />keys. Mokka sets app.kubernetes.io/managed-by, kubernetes.io/hostname,<br />kubernetes.io/os, kubernetes.io/arch, beta.kubernetes.io/os,<br />beta.kubernetes.io/arch, and keys under mokka.nvidia.com/, nvidia.com/<br />and feature.node.kubernetes.io/. |  | MaxProperties: 64 <br />Optional: \{\} <br /> |
 | `taints` _[Taint](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#taint-v1-core) array_ | Taints are put on each Node. Left out, they default to KWOK's<br />kwok.x-k8s.io/node=fake:NoSchedule, so only Pods that tolerate it run on<br />the Nodes. An empty list leaves the Nodes untainted. | [map[effect:NoSchedule key:kwok.x-k8s.io/node value:fake]] | MaxItems: 64 <br />Optional: \{\} <br /> |
 | `capacity` _object (keys:[ResourceName](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#resourcename-v1-core), values:[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#quantity-resource-api))_ | Capacity is each Node's capacity and allocatable for resources that the<br />rack profile doesn't define, such as pods and ephemeral-storage. It must<br />set pods, and left out, it is the kubelet's default of 110 pods. CPU and<br />memory come from the profile's node.host, and nvidia.com/ resources from<br />the KWOK data plane. | \{ pods:110 \} | MaxProperties: 64 <br />Optional: \{\} <br /> |
 
@@ -1066,7 +1066,7 @@ _Appears in:_
 | `count` _integer_ | Count is the number of racks to materialize from this group. |  | Maximum: 100000 <br />Minimum: 1 <br /> |
 | `profileRef` _[ProfileReference](#profilereference)_ | ProfileRef names the rack profile used to materialize each rack. |  |  |
 | `node` _[RackGroupNode](#rackgroupnode)_ | Node describes the Nodes of this group: their type and who creates them. | \{  \} | Optional: \{\} <br /> |
-| `placement` _[RackPlacement](#rackplacement)_ | Placement optionally restricts the Nodes eligible for this rack group. |  | Optional: \{\} <br /> |
+| `placement` _[RackPlacement](#rackplacement)_ | Placement optionally restricts the Nodes eligible for this rack group.<br />With node source Mokka, it selects by matchLabels only, and the KWOK<br />provisioner puts these labels on the Nodes it creates. They cannot use a<br />key that the provisioner sets: app.kubernetes.io/managed-by,<br />kubernetes.io/hostname, kubernetes.io/os, kubernetes.io/arch,<br />beta.kubernetes.io/os, beta.kubernetes.io/arch,<br />mokka.nvidia.com/inventory, mokka.nvidia.com/rack-group,<br />mokka.nvidia.com/sgpu-node, mokka.nvidia.com/node-type or<br />nvidia.com/gpu.deploy.operands. |  | Optional: \{\} <br /> |
 | `nicConfigurations` _[NICConfigurationChoice](#nicconfigurationchoice) array_ | NICConfigurations select the configuration NIC slots of this group's<br />racks run, so groups sharing a rack profile can run their NICs in other<br />modes. A slot no entry names runs its profile's default configuration. |  | Optional: \{\} <br /> |
 
 
