@@ -1,0 +1,21 @@
+{"Time":"2026-12-18T13:32:57.006738-07:00","Action":"start","Package":"example.com/m/a"}
+{"Time":"2026-12-18T13:32:57.42994-07:00","Action":"run","Package":"example.com/m/a","Test":"TestHang"}
+{"Time":"2026-12-18T13:32:57.430349-07:00","Action":"output","Package":"example.com/m/a","Test":"TestHang","Output":"=== RUN   TestHang\n","OutputType":"frame"}
+{"Time":"2026-12-18T13:32:57.43042-07:00","Action":"output","Package":"example.com/m/a","Test":"TestHang","Output":"=== PAUSE TestHang\n","OutputType":"frame"}
+{"Time":"2026-12-18T13:32:57.430428-07:00","Action":"pause","Package":"example.com/m/a","Test":"TestHang"}
+{"Time":"2026-12-18T13:32:57.430434-07:00","Action":"run","Package":"example.com/m/a","Test":"TestP1"}
+{"Time":"2026-12-18T13:32:57.430442-07:00","Action":"output","Package":"example.com/m/a","Test":"TestP1","Output":"=== RUN   TestP1\n","OutputType":"frame"}
+{"Time":"2026-12-18T13:32:57.430447-07:00","Action":"output","Package":"example.com/m/a","Test":"TestP1","Output":"=== PAUSE TestP1\n","OutputType":"frame"}
+{"Time":"2026-12-18T13:32:57.430452-07:00","Action":"pause","Package":"example.com/m/a","Test":"TestP1"}
+{"Time":"2026-12-18T13:32:57.430457-07:00","Action":"run","Package":"example.com/m/a","Test":"TestP2"}
+{"Time":"2026-12-18T13:32:57.430462-07:00","Action":"output","Package":"example.com/m/a","Test":"TestP2","Output":"=== RUN   TestP2\n","OutputType":"frame"}
+{"Time":"2026-12-18T13:32:57.430467-07:00","Action":"output","Package":"example.com/m/a","Test":"TestP2","Output":"=== PAUSE TestP2\n","OutputType":"frame"}
+{"Time":"2026-12-18T13:32:57.430475-07:00","Action":"pause","Package":"example.com/m/a","Test":"TestP2"}
+{"Time":"2026-12-18T13:32:57.430483-07:00","Action":"cont","Package":"example.com/m/a","Test":"TestHang"}
+{"Time":"2026-12-18T13:32:57.4305-07:00","Action":"output","Package":"example.com/m/a","Test":"TestHang","Output":"=== CONT  TestHang\n","OutputType":"frame"}
+{"Time":"2026-12-18T13:32:57.430508-07:00","Action":"output","Package":"example.com/m/a","Test":"TestHang","Output":"    d_test.go:8: hanging\n"}
+{"Time":"2026-12-18T13:32:59.433397-07:00","Action":"output","Package":"example.com/m/a","Test":"TestHang","Output":"panic: test timed out after 2s\n"}
+{"Time":"2026-12-18T13:32:59.433489-07:00","Action":"output","Package":"example.com/m/a","Test":"TestHang","Output":"\trunning tests:\n"}
+{"Time":"2026-12-18T13:32:59.4335-07:00","Action":"output","Package":"example.com/m/a","Test":"TestHang","Output":"\t\tTestHang (2s)\n"}
+{"Time":"2026-12-18T13:32:59.434511-07:00","Action":"output","Package":"example.com/m/a","Output":"FAIL\texample.com/m/a\t2.425s\n","OutputType":"frame"}
+{"Time":"2026-12-18T13:32:59.43454-07:00","Action":"fail","Package":"example.com/m/a","Elapsed":2.428}

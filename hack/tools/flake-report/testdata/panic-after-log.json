@@ -1,0 +1,10 @@
+{"Time":"2026-12-18T13:08:12.875262-07:00","Action":"start","Package":"example.com/m/a"}
+{"Time":"2026-12-18T13:08:13.193354-07:00","Action":"run","Package":"example.com/m/a","Test":"TestPanic"}
+{"Time":"2026-12-18T13:08:13.19342-07:00","Action":"output","Package":"example.com/m/a","Test":"TestPanic","Output":"=== RUN   TestPanic\n","OutputType":"frame"}
+{"Time":"2026-12-18T13:08:13.193471-07:00","Action":"output","Package":"example.com/m/a","Test":"TestPanic","Output":"    a_test.go:12: ready\n"}
+{"Time":"2026-12-18T13:08:13.193489-07:00","Action":"output","Package":"example.com/m/a","Test":"TestPanic","Output":"--- FAIL: TestPanic (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-18T13:08:13.195942-07:00","Action":"output","Package":"example.com/m/a","Test":"TestPanic","Output":"panic: boom [recovered, repanicked]\n"}
+{"Time":"2026-12-18T13:08:13.195975-07:00","Action":"output","Package":"example.com/m/a","Test":"TestPanic","Output":"goroutine 35 [running]:\n"}
+{"Time":"2026-12-18T13:08:13.196582-07:00","Action":"fail","Package":"example.com/m/a","Test":"TestPanic","Elapsed":0}
+{"Time":"2026-12-18T13:08:13.196606-07:00","Action":"output","Package":"example.com/m/a","Output":"FAIL\texample.com/m/a\t0.321s\n","OutputType":"frame"}
+{"Time":"2026-12-18T13:08:13.196628-07:00","Action":"fail","Package":"example.com/m/a","Elapsed":0.321}
