@@ -107,11 +107,12 @@ func xidDeviceUUID(handle unsafe.Pointer) string {
 // the next injected Xid, writes it in the format the set asked for, and leaves
 // the event's context records on the set.
 func pollPendingXidV3(set unsafe.Pointer, params *C.nvmlEventSetWait_v3_t) bool {
-	handle, xid, ok := pendingXidClaim()
+	event, ok := pendingXidClaim()
 	if !ok {
 		return false
 	}
-	uuid := xidDeviceUUID(handle)
+	ev := newPendingXid(event)
+	uuid := xidDeviceUUID(event.Handle)
 
 	// A caller reuses the block across waits, so every output is rewritten:
 	// a field left over from a structured event would misdescribe an
@@ -119,13 +120,13 @@ func pollPendingXidV3(set unsafe.Pointer, params *C.nvmlEventSetWait_v3_t) bool 
 	*params = C.nvmlEventSetWait_v3_t{timeoutMs: params.timeoutMs}
 	// The zeroed last byte stays the terminator.
 	copy(unsafe.Slice((*byte)(unsafe.Pointer(&params.uuid[0])), len(params.uuid)-1), uuid)
-	params.gpuInstanceId = C.uint(nvmlNoMIGInstanceID)
-	params.computeInstanceId = C.uint(nvmlNoMIGInstanceID)
+	params.gpuInstanceId = C.uint(ev.gpuInstanceID)
+	params.computeInstanceId = C.uint(ev.computeInstanceID)
 
 	if !eventSets.subscribed(set, uuid) {
 		params.dataType = C.uint(nvml.EVENT_DATA_TYPE_NVML_EVENT)
 		params.eventType = C.NVML_EVENT_TYPE_XID_CRITICAL_ERROR
-		params.eventData = C.ulonglong(xid)
+		params.eventData = C.ulonglong(ev.xid)
 		eventSets.recordEvent(set, nil)
 		return true
 	}
@@ -144,7 +145,7 @@ func pollPendingXidV3(set unsafe.Pointer, params *C.nvmlEventSetWait_v3_t) bool 
 	// are the structured equivalents.
 	params.severity = C.uint(nvml.OPERATIONAL_EVENT_SEVERITY_FATAL)
 	params.logLevel = C.uint(nvml.GPU_OPERATIONAL_EVENT_LOG_LEVEL_ERROR)
-	eventSets.recordEvent(set, []eventContext{legacyXidContext(uint32(xid))})
+	eventSets.recordEvent(set, []eventContext{legacyXidContext(uint32(ev.xid))})
 	return true
 }
 

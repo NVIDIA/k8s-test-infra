@@ -251,6 +251,16 @@ type DeviceConfig struct {
 	// healthy hardware.
 	Failure *FailureInjectionConfig `json:"failure,omitempty"`
 
+	// Events lists NVML events the device raises, so a test chooses an Xid's
+	// code and the MIG instance it names. Each is delivered once per process,
+	// by id, to the next nvmlEventSetWait. See NVMLEventConfig.
+	Events NVMLEventList `json:"events,omitempty"`
+
+	// RecoveryAction is what NVML_FI_DEV_GET_GPU_RECOVERY_ACTION (field 230)
+	// reports. Empty leaves the field unmodeled, so it answers NOT_SUPPORTED;
+	// none is what a healthy GPU reports.
+	RecoveryAction GPURecoveryAction `json:"recovery_action,omitempty"`
+
 	// Fabric enables the GB200/GB300 NVLink fabric API surface. When nil
 	// (default) GetGpuFabricInfo / GetGpuFabricInfoV report
 	// ERROR_NOT_SUPPORTED — matching every non-fabric-attached GPU.
