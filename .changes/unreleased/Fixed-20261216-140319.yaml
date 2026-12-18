@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  node-agent: on a host that uses PCI domain `0000`, as most do, `vrnvl72` nodes keep their NVSwitches at `0000:c1` to `0000:c4` instead of moving them to another domain; those switches are off the node's PCIe bus.
+time: 2026-12-16T21:03:19Z
+custom:
+  Issue: "1659"
