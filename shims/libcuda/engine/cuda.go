@@ -17,6 +17,7 @@ package engine
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 )
@@ -35,6 +36,11 @@ func debugLog(format string, args ...any) {
 	}
 }
 
+// warnLog reports a degraded mock to stderr regardless of MOCK_CUDA_DEBUG.
+func warnLog(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, format, args...)
+}
+
 // Engine manages CUDA mock state: device count, current device, and allocations.
 type Engine struct {
 	mu            sync.Mutex
@@ -44,6 +50,16 @@ type Engine struct {
 	currentDevice int
 	allocations   map[uintptr]AllocationInfo
 	nextAllocID   uintptr
+	devices       []DeviceInfo
+	// contexts maps a context handle to its device. primary holds each
+	// device's primary context and its retain count.
+	contexts map[uintptr]int
+	primary  map[int]primaryCtx
+}
+
+type primaryCtx struct {
+	handle uintptr
+	refs   int
 }
 
 var (
@@ -65,23 +81,39 @@ func ResetEngine() {
 	engineInstance = nil
 }
 
-// NewEngine creates a new CUDA engine with default or environment-configured state.
+// NewEngine creates a CUDA engine with the devices of the installed source.
+// MOCK_CUDA_NUM_DEVICES overrides the count; indices past the source's devices
+// are synthesised so the override can still grow the set.
 func NewEngine() *Engine {
-	deviceCount := DefaultDeviceCount
-	// Fallback: shared NVML config for device count
-	if num := os.Getenv("MOCK_NVML_NUM_DEVICES"); num != "" {
-		if val, err := strconv.Atoi(num); err == nil && val >= 0 {
-			deviceCount = val
-		}
+	return newEngine(deviceSource)
+}
+
+func newEngine(src DeviceSource) *Engine {
+	devices, profileVersion, err := loadDevices(src)
+	if err != nil {
+		warnLog("[CUDA] WARNING: no device data, using defaults: %v\n", err)
 	}
-	// Override: CUDA-specific env var takes priority
-	if num := os.Getenv("MOCK_CUDA_NUM_DEVICES"); num != "" {
-		if val, err := strconv.Atoi(num); err == nil && val >= 0 {
-			deviceCount = val
-		}
+	deviceCount := len(devices)
+	if devices == nil {
+		deviceCount = DefaultDeviceCount
 	}
+	if n, ok := envInt("MOCK_CUDA_NUM_DEVICES"); ok {
+		deviceCount = n
+	}
+	for len(devices) < deviceCount {
+		devices = append(devices, syntheticDevice(len(devices)))
+	}
+	devices = devices[:deviceCount]
+	if v, ok := os.LookupEnv("CUDA_VISIBLE_DEVICES"); ok {
+		devices = visibleDevices(devices, v)
+	}
+	devices = slices.DeleteFunc(devices, func(d DeviceInfo) bool { return d.Lost })
+	deviceCount = len(devices)
 
 	driverVersion := DefaultDriverVersion
+	if profileVersion > 0 {
+		driverVersion = profileVersion
+	}
 	if ver := os.Getenv("MOCK_CUDA_DRIVER_VERSION"); ver != "" {
 		if val, err := strconv.Atoi(ver); err == nil && val > 0 {
 			driverVersion = val
@@ -92,14 +124,22 @@ func NewEngine() *Engine {
 		deviceCount:   deviceCount,
 		driverVersion: driverVersion,
 		allocations:   make(map[uintptr]AllocationInfo),
-		nextAllocID:   0x1000, // Start at a non-zero fake address
+		nextAllocID:   allocBase,
+		devices:       devices,
+		contexts:      make(map[uintptr]int),
+		primary:       make(map[int]primaryCtx),
 	}
 }
 
-// Init initializes the CUDA driver.
+// Init initializes the CUDA driver. With no visible device it fails and
+// leaves the driver uninitialized, as the real driver does.
 func (e *Engine) Init(flags uint) CudaError {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if len(e.devices) == 0 {
+		debugLog("[CUDA] cuInit(%d) -> NO_DEVICE\n", flags)
+		return CudaErrorNoDevice
+	}
 	e.initialized = true
 	debugLog("[CUDA] cuInit(%d) -> SUCCESS\n", flags)
 	return CudaSuccess
@@ -137,43 +177,38 @@ func (e *Engine) GetDevice() (int, CudaError) {
 	return e.currentDevice, CudaSuccess
 }
 
-// Malloc allocates tracked memory and returns a fake device pointer.
+// allocBase is where device addresses start. Linux places heap and mappings
+// far from it, so a unified address is never mistaken for host memory.
+// shortcut: addresses are never reused; fine until a process allocates tens of
+// TiB in total, then recycle freed ranges.
+const allocBase uintptr = 0x2000_0000_0000
+
+// Malloc is cudaMalloc: an opaque device address in the current device's
+// budget. Nothing backs it, so device memory costs the node no RAM.
 func (e *Engine) Malloc(size uint64) (uintptr, CudaError) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if size == 0 {
 		return 0, CudaErrorInvalidValue
 	}
-	ptr := e.nextAllocID
-	e.nextAllocID += uintptr(size)
-	// Align next allocation
-	if e.nextAllocID%256 != 0 {
-		e.nextAllocID += 256 - (e.nextAllocID % 256)
-	}
-	e.allocations[ptr] = AllocationInfo{
-		Ptr:      ptr,
-		Size:     size,
-		DeviceID: e.currentDevice,
+	ptr, ok := e.allocLocked(e.currentDevice, 0, size)
+	if !ok {
+		debugLog("[CUDA] cudaMalloc(%d) -> OUT_OF_MEMORY on device %d\n", size, e.currentDevice)
+		return 0, CudaErrorMemoryAllocation
 	}
 	debugLog("[CUDA] cudaMalloc(%d) -> 0x%x\n", size, ptr)
 	return ptr, CudaSuccess
 }
 
-// TrackAllocation records an externally-allocated pointer in the tracker.
-// Used by the bridge layer which allocates real C memory via C.malloc.
-func (e *Engine) TrackAllocation(ptr uintptr, size uint64) CudaError {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if size == 0 {
-		return CudaErrorInvalidValue
+// allocLocked reserves size bytes of dev's memory for ctx, 0 for none.
+func (e *Engine) allocLocked(dev int, ctx uintptr, size uint64) (uintptr, bool) {
+	if dev < len(e.devices) && size > e.devices[dev].TotalMem-e.usedLocked(dev) {
+		return 0, false
 	}
-	e.allocations[ptr] = AllocationInfo{
-		Ptr:      ptr,
-		Size:     size,
-		DeviceID: e.currentDevice,
-	}
-	debugLog("[CUDA] TrackAllocation(0x%x, %d) -> SUCCESS\n", ptr, size)
-	return CudaSuccess
+	ptr := e.nextAllocID
+	e.nextAllocID += uintptr((size + 255) &^ 255)
+	e.allocations[ptr] = AllocationInfo{Ptr: ptr, Size: size, DeviceID: dev, Ctx: ctx}
+	return ptr, true
 }
 
 // Free releases a tracked allocation.
@@ -193,9 +228,12 @@ func (e *Engine) Free(ptr uintptr) CudaError {
 	return CudaSuccess
 }
 
-// Memcpy performs a memory copy operation. For host-to-host it does real copies
-// via the bridge layer. For device copies it's a tracked no-op.
+// Memcpy validates a copy direction. Device memory holds no bytes, so the
+// bridge moves data only between host buffers.
 func (e *Engine) Memcpy(kind CudaMemcpyKind) CudaError {
+	if kind < CudaMemcpyHostToHost || kind > CudaMemcpyDefault {
+		return CudaErrorInvalidMemcpyDirection
+	}
 	debugLog("[CUDA] cudaMemcpy(kind=%d) -> SUCCESS\n", kind)
 	return CudaSuccess
 }
