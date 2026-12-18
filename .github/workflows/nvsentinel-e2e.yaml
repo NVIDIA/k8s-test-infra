@@ -83,6 +83,28 @@ jobs:
         if: ${{ !inputs.use_image_artifact }}
         run: make mokka-image MOKKA_IMAGE="$E2E_IMAGE" MOKKA_IMAGE_GOAUTH_FILE="${GOAUTH:-}"
 
+      # Some runners (Azure D4ads) carry a Mellanox VF. Its RDMA device files
+      # reach every privileged container in Kind, and Mokka's NRI plugin
+      # then keeps NVSentinel's metadata collector, a privileged pod, on the
+      # node's own /sys rather than pair simulated RDMA devices with real
+      # device files: the NIC monitor finds no NIC and crash-loops. The job
+      # never uses the VF's RDMA side, so take it off before Kind starts; its
+      # Ethernet side (mlx5_core) stays.
+      - name: Remove the runner's own RDMA devices
+        run: |
+          if [ -z "$(ls -A /sys/class/infiniband 2>/dev/null)" ]; then
+            echo "no RDMA device on this runner"
+            exit 0
+          fi
+          echo "runner RDMA devices: $(ls /sys/class/infiniband | tr '\n' ' ')"
+          sudo modprobe -r mlx5_ib
+          left=$(ls /dev/infiniband 2>/dev/null | grep -E '^(uverbs|umad|issm)' || true)
+          if [ -n "${left}" ]; then
+            echo "::error::RDMA device files remain after unloading mlx5_ib: ${left}"
+            exit 1
+          fi
+          echo "removed; /sys/class/infiniband now: $(ls /sys/class/infiniband 2>/dev/null | tr '\n' ' ')"
+
       - name: Install binaries and create Kind cluster
         run: ./hack/e2e-ci-cluster.sh
 

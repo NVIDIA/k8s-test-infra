@@ -7,6 +7,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -461,5 +462,40 @@ func printNVSentinelState(ctx context.Context, h *harness.Harness) {
 	} {
 		out, err := h.Kube.KubectlCombined(ctx, args...)
 		GinkgoWriter.Printf("--- kubectl %s (err=%v)\n%s\n", strings.Join(args, " "), err, out)
+	}
+	printRestartedContainers(ctx, h, nvsentinelNamespace)
+}
+
+// printRestartedContainers writes the last state and the previous run's log
+// of every container in ns that restarted, such as a crash-looping mongod,
+// whose current log is empty between restarts.
+func printRestartedContainers(ctx context.Context, h *harness.Harness, ns string) {
+	var pods struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+			Status struct {
+				ContainerStatuses []struct {
+					Name         string          `json:"name"`
+					RestartCount int             `json:"restartCount"`
+					LastState    json.RawMessage `json:"lastState"`
+				} `json:"containerStatuses"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := h.Kube.GetJSON(ctx, &pods, "pods", "-n", ns); err != nil {
+		GinkgoWriter.Printf("--- restarted containers in %s: %v\n", ns, err)
+		return
+	}
+	for _, p := range pods.Items {
+		for _, c := range p.Status.ContainerStatuses {
+			if c.RestartCount == 0 {
+				continue
+			}
+			logs, err := h.Kube.KubectlCombined(ctx, "logs", "-n", ns, p.Metadata.Name, "-c", c.Name, "--previous", "--tail=40")
+			GinkgoWriter.Printf("--- %s/%s restarted %d times, last state %s; previous log (err=%v)\n%s\n",
+				p.Metadata.Name, c.Name, c.RestartCount, c.LastState, err, logs)
+		}
 	}
 }
