@@ -14,8 +14,10 @@
 package mockctl
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -399,6 +401,271 @@ func TestResolveTarget_IndexBounds(t *testing.T) {
 	tg, err = ResolveTarget("99", nil)
 	require.NoError(t, err)
 	require.Equal(t, 99, tg.Index)
+}
+
+// shippedProfiles is where the chart keeps the profiles a node serves.
+const shippedProfiles = "../../../deployments/nvml-mock/helm/nvml-mock/profiles"
+
+// loadProfile loads a shipped profile the way nvml-mock-ctl loads --config.
+func loadProfile(t *testing.T, name string) *engine.Config {
+	t.Helper()
+	cfg, err := LoadConfig(filepath.Join(shippedProfiles, name+".yaml"))
+	require.NoError(t, err)
+	return cfg
+}
+
+// trimmedProfile loads a shipped profile with system.num_devices set to n, as
+// the agent stages it when GPU_COUNT serves fewer GPUs than the profile lists:
+// the devices past n stay in the list.
+func trimmedProfile(t *testing.T, name string, n int) *engine.Config {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(shippedProfiles, name+".yaml"))
+	require.NoError(t, err)
+	trimmed := strings.Replace(string(data), "\nsystem:\n", fmt.Sprintf("\nsystem:\n  num_devices: %d\n", n), 1)
+	require.NotEqual(t, string(data), trimmed, "%s.yaml has no system block", name)
+
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(trimmed), 0o600))
+	cfg, err := LoadConfig(path)
+	require.NoError(t, err)
+	require.Equal(t, n, cfg.NumDevices)
+	return cfg
+}
+
+// A GPU past the served count is not there, so no kind of target names it,
+// though the profile still lists its UUID, serial and bus ID. A target that
+// named it would write a fault no served GPU reads, and the fault would wake
+// up once the count grows. GPU 6 of h100.yaml is past a count of 4, and GPU 3
+// is served.
+func TestResolveTargetRefusesGPUsPastTheServedCount(t *testing.T) {
+	t.Parallel()
+	trimmed := trimmedProfile(t, "h100", 4)
+
+	for _, tc := range []struct{ spec, want string }{
+		{spec: "6", want: "GPU index 6 out of range [0,4)"},
+		{
+			spec: "GPU-01000100-0000-0000-0000-000000000006",
+			want: `UUID "GPU-01000100-0000-0000-0000-000000000006" names GPU 6, out of range [0,4)`,
+		},
+		{spec: "serial:1562821083906", want: `no GPU has serial "1562821083906"`},
+		{spec: "bdf:0000:CA:00.0", want: `no GPU has bus ID "0000:CA:00.0"`},
+	} {
+		t.Run("past "+tc.spec, func(t *testing.T) {
+			t.Parallel()
+			_, err := ResolveTarget(tc.spec, trimmed)
+			require.ErrorIs(t, err, ErrUnknownTarget)
+			require.EqualError(t, err, tc.want)
+		})
+	}
+
+	for _, spec := range []string{
+		"3", "GPU-01000100-0000-0000-0000-000000000003", "serial:1562821083903", "bdf:0000:4B:00.0",
+	} {
+		t.Run("served "+spec, func(t *testing.T) {
+			t.Parallel()
+			got, err := ResolveTarget(spec, trimmed)
+			require.NoError(t, err)
+			require.Equal(t, Target{Index: 3}, got)
+		})
+	}
+}
+
+// A GPU can be named by the serial its profile declares. The two GPUs of a
+// GB200 superchip report one board serial, so a shared serial fails as
+// ambiguous instead of picking one of the pair.
+func TestResolveTargetSerial(t *testing.T) {
+	t.Parallel()
+	h100 := loadProfile(t, "h100")
+
+	for _, tc := range []struct {
+		spec string
+		want Target
+	}{
+		{spec: "serial:1562821083900", want: Target{Index: 0}},
+		{spec: "serial:1562821083901", want: Target{Index: 1}},
+	} {
+		t.Run(tc.spec, func(t *testing.T) {
+			t.Parallel()
+			got, err := ResolveTarget(tc.spec, h100)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+
+	t.Run("a serial no GPU has", func(t *testing.T) {
+		t.Parallel()
+		_, err := ResolveTarget("serial:nope", h100)
+		require.ErrorIs(t, err, ErrUnknownTarget)
+		require.EqualError(t, err, `no GPU has serial "nope"`)
+	})
+
+	t.Run("a serial two GPUs share", func(t *testing.T) {
+		t.Parallel()
+		_, err := ResolveTarget("serial:1562849103700", loadProfile(t, "gb200"))
+		require.ErrorIs(t, err, ErrAmbiguousTarget)
+		require.NotErrorIs(t, err, ErrUnknownTarget)
+		require.EqualError(t, err, `serial "1562849103700" matches GPUs 0, 1; use bdf:<bus id>`)
+	})
+
+	// An empty serial is malformed, not a lookup, so it never matches a GPU
+	// whose profile leaves the serial unset, as this one does.
+	t.Run("an empty serial", func(t *testing.T) {
+		t.Parallel()
+		noSerial := &engine.Config{NumDevices: 1, YAMLConfig: &engine.YAMLConfig{}}
+		_, err := ResolveTarget("serial:", noSerial)
+		require.EqualError(t, err, `serial target needs a serial after "serial:"`)
+		require.NotErrorIs(t, err, ErrUnknownTarget)
+	})
+
+	// The prefix is lowercase. Any other spelling is read as a UUID.
+	t.Run("an uppercase prefix", func(t *testing.T) {
+		t.Parallel()
+		_, err := ResolveTarget("SERIAL:1562821083900", h100)
+		require.EqualError(t, err,
+			`cannot resolve GPU target "SERIAL:1562821083900" (not 'all', an index, a known UUID, serial:<serial> or bdf:<bus id>)`)
+	})
+}
+
+// A GPU can be named by the PCI bus ID its profile declares, with the
+// four-digit domain of sysfs or the eight-digit one of NVML, or in the short
+// BB:DD.F form, domain 0, that the engine and NVML also read, in either case.
+func TestResolveTargetBDF(t *testing.T) {
+	t.Parallel()
+	h100 := loadProfile(t, "h100")
+
+	for _, tc := range []struct {
+		spec string
+		want Target
+	}{
+		{spec: "bdf:0000:1A:00.0", want: Target{Index: 0}},
+		{spec: "bdf:00000000:1a:00.0", want: Target{Index: 0}},
+		{spec: "bdf:0000:1b:00.0", want: Target{Index: 1}},
+		{spec: "bdf:1a:00.0", want: Target{Index: 0}},
+		{spec: "bdf:1B:00.0", want: Target{Index: 1}},
+	} {
+		t.Run(tc.spec, func(t *testing.T) {
+			t.Parallel()
+			got, err := ResolveTarget(tc.spec, h100)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+
+	// All four numbers count: the first bus ID is on no GPU's bus, and each
+	// of the others differs from GPU 0's 0000:1A:00.0 in one other number.
+	for _, busID := range []string{"0000:ff:00.0", "0001:1a:00.0", "0000:1a:01.0", "0000:1a:00.1"} {
+		t.Run("unknown "+busID, func(t *testing.T) {
+			t.Parallel()
+			_, err := ResolveTarget("bdf:"+busID, h100)
+			require.ErrorIs(t, err, ErrUnknownTarget)
+			require.EqualError(t, err, `no GPU has bus ID "`+busID+`"`)
+		})
+	}
+
+	// A malformed bus ID is the caller's mistake, not an unknown GPU: the
+	// fault API answers it with 400. The domain, when present, has four or
+	// eight digits, the bus and device two, the function one, and nothing may
+	// follow it.
+	for _, busID := range []string{
+		"zz", "", "000:1a:00.0", "0000:01a:00.0", "0000:1a:000.0", "0000:1a:00.00",
+		"0000:1a:00.0x", "0000:1a:00:0", "1:00.0", "1a:0.0", "1a:00.00", "1a:00.0x", ":1a:00.0",
+	} {
+		t.Run("malformed "+busID, func(t *testing.T) {
+			t.Parallel()
+			_, err := ResolveTarget("bdf:"+busID, h100)
+			require.EqualError(t, err,
+				`bdf target "`+busID+`" is not a PCI bus ID (expected DDDD:BB:DD.F, DDDDDDDD:BB:DD.F or BB:DD.F)`)
+			require.NotErrorIs(t, err, ErrUnknownTarget)
+		})
+	}
+
+	t.Run("an uppercase prefix", func(t *testing.T) {
+		t.Parallel()
+		_, err := ResolveTarget("BDF:0000:1a:00.0", h100)
+		require.EqualError(t, err,
+			`cannot resolve GPU target "BDF:0000:1a:00.0" (not 'all', an index, a known UUID, serial:<serial> or bdf:<bus id>)`)
+	})
+}
+
+// Serials and bus IDs come only from the profile. Without one, these targets
+// name no GPU, whatever the device count.
+func TestResolveTargetSerialAndBDFNeedTheProfile(t *testing.T) {
+	t.Parallel()
+
+	for name, cfg := range map[string]*engine.Config{
+		"nil config": nil,
+		"no profile": {NumDevices: 8},
+	} {
+		for _, spec := range []string{"serial:1562821083900", "bdf:0000:1a:00.0"} {
+			t.Run(name+" "+spec, func(t *testing.T) {
+				t.Parallel()
+				_, err := ResolveTarget(spec, cfg)
+				require.ErrorIs(t, err, ErrUnknownTarget)
+				require.EqualError(t, err, "serial and bdf targets need the profile")
+			})
+		}
+	}
+
+	// The syntax is checked first: a malformed target stays malformed with
+	// or without a profile.
+	for _, tc := range []struct{ spec, want string }{
+		{spec: "bdf:zz", want: `bdf target "zz" is not a PCI bus ID (expected DDDD:BB:DD.F, DDDDDDDD:BB:DD.F or BB:DD.F)`},
+		{spec: "serial:", want: `serial target needs a serial after "serial:"`},
+	} {
+		t.Run("malformed without a profile "+tc.spec, func(t *testing.T) {
+			t.Parallel()
+			_, err := ResolveTarget(tc.spec, nil)
+			require.EqualError(t, err, tc.want)
+			require.NotErrorIs(t, err, ErrUnknownTarget)
+		})
+	}
+}
+
+// An empty target is malformed, not a lookup: it must not reach the UUID
+// match, where a GPU whose profile declares no uuid has the empty UUID. The
+// fault API is the first caller that can pass one, and answers it 400.
+func TestResolveTargetRefusesAnEmptySpec(t *testing.T) {
+	t.Parallel()
+
+	for name, cfg := range map[string]*engine.Config{
+		"a GPU without a uuid": {NumDevices: 2, YAMLConfig: &engine.YAMLConfig{
+			Devices: []engine.DeviceOverride{{Index: 1}},
+		}},
+		"no config": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := ResolveTarget("", cfg)
+			require.EqualError(t, err,
+				"empty GPU target (want 'all', an index, a GPU UUID, serial:<serial> or bdf:<bus id>)")
+			require.NotErrorIs(t, err, ErrUnknownTarget)
+		})
+	}
+}
+
+// The index and UUID errors match ErrUnknownTarget, so a caller can tell an
+// unknown GPU from a malformed target without parsing the text. Their text
+// suits both callers, nvml-mock-ctl's --gpu and the fault API's path, and
+// lists every form a target takes.
+func TestResolveTargetUnknownMessages(t *testing.T) {
+	t.Parallel()
+	h100 := loadProfile(t, "h100")
+
+	for _, tc := range []struct{ spec, want string }{
+		{spec: "8", want: "GPU index 8 out of range [0,8)"},
+		{spec: "-1", want: "GPU index -1 out of range [0,8)"},
+		{
+			spec: "GPU-ffffffff-0000-0000-0000-000000000000",
+			want: `cannot resolve GPU target "GPU-ffffffff-0000-0000-0000-000000000000" (not 'all', an index, a known UUID, serial:<serial> or bdf:<bus id>)`,
+		},
+	} {
+		t.Run(tc.spec, func(t *testing.T) {
+			t.Parallel()
+			_, err := ResolveTarget(tc.spec, h100)
+			require.EqualError(t, err, tc.want)
+			require.ErrorIs(t, err, ErrUnknownTarget)
+		})
+	}
 }
 
 // What the node agent reads back to decide whether a device has a new Xid to

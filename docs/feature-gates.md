@@ -73,6 +73,12 @@ When the gate is off, newly created node daemons keep the original hostPath
 mount and `/proc/driver`. Restart running daemons to refresh their mounts.
 The separate PCI discovery selectors still apply to a container's own `/sys`.
 
+On a host without Kubernetes, the node agent's `--mode=standalone` turns
+`NodeNetworkSurfaces` off unless `--feature-gates` names it, as
+`NodeNetworkSurfaces=true` does. `AllBeta=true` names no single gate, so the
+gate stays off there. See the `--mode` row in
+[node-agent flags](tools/node-agent.md#flags).
+
 ## Set gates
 
 Set gates through the chart, which passes the same list to the node agent, the
