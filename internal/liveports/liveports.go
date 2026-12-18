@@ -20,13 +20,11 @@
 //
 // The writer adds a line only after its interface exists and removes it
 // before the interface goes; a starting agent empties the file its
-// predecessor left. It changes the file in place, never by rename, with one
-// write, while it holds the agent's staging lock (package staginggate). A reader that holds the lock's
-// shared side never sees a write in progress; Read, without it, reports one it
-// catches as ErrPartial, and the reader reads again. A read caught between
-// two lines returns a prefix of the new list instead; that is safe, since the
-// writer truncates the file first, so a prefix lists fewer ports, never one
-// that doesn't exist.
+// predecessor left. It replaces the whole file by rename (fsutil.Write) while
+// it holds the agent's staging lock (package staginggate), so a reader that
+// opens the path gets one complete list or the other, with or without the
+// lock. No reader holds the file open between reads or mounts it on its own:
+// each opens the path again, and the chart mounts the parent directory.
 package liveports
 
 import (
@@ -39,6 +37,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/fsutil"
 )
 
 // RelPath is where the file sits below the node agent's host path.
@@ -107,8 +107,11 @@ func Parse(data []byte) ([]Port, error) {
 	return out, s.Err()
 }
 
-// ErrPartial is Read's error for a file caught while it was being written:
-// it lacks the header Write puts first or the newline that ends every line.
+// ErrPartial is Read's error for a file that lacks the header Write puts
+// first or the newline that ends every line. Write never leaves one, since it
+// replaces the file by rename; a file in that state was written some other way,
+// for example by hand or by an agent from before the rename, and the reader
+// reads it again.
 var ErrPartial = errors.New("live-ports file caught mid-write; read it again")
 
 // Read reads the file at path. A missing file lists no ports.
@@ -127,18 +130,14 @@ func Read(path string) ([]Port, error) {
 }
 
 // Write replaces the file at path with ports, creating it and its directory
-// when missing. It changes the file in place with a single write, never by
-// rename: a reader that holds the file, or a bind mount of it, keeps seeing
-// the current content.
+// when missing. It writes a temporary file beside it and renames it over the
+// path, so a reader sees the old list or the new one, never part of either.
 func Write(path string, ports []Port) error {
 	data, err := Marshal(ports)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, data, 0o644)
+	return fsutil.Write(path, data, 0o644)
 }
 
 func orNone(s string) string {

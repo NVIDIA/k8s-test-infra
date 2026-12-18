@@ -389,8 +389,10 @@ reports ready when every scale-out port has a neighbor
 Mokka's own tree, with their `device` and class links; `netdev` owns the live
 interfaces that `ip link` and netlink show. The live-ports file
 (`network/ports` under the agent's host path) lists each port whose tap
-is in the node's network namespace, with its function and peer; it is the contract with the NRI plugin and
-changes in place with a single write.
+is in the node's network namespace, with its function and peer; it is the contract with the NRI plugin.
+The agent replaces it by rename, so a reader gets one whole list: unlike the
+`sys-layer` files ([D3](#d3-runtime-values-across-a-re-render)), no overlay holds it as
+a lower layer and no reader keeps its inode, since each opens the path again.
 
 #### D8. Who sends the switch side of LLDP
 

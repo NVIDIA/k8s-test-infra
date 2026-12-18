@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  node-agent: publish the live-ports file by rename, so a reader racing a rewrite gets one whole list instead of a cut line or a port that isn't there.
+time: 2026-12-16T12:00:00Z
