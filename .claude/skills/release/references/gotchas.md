@@ -4,12 +4,12 @@ Things that went wrong or nearly went wrong in earlier releases, with what to do
 
 ## Local gates on macOS
 
-- `make lint` reports `nolintlint` on `internal/agent/imex/stage.go`: the
-  `//nolint:unconvert` is "unused". On Darwin `stat.Rdev` is `int32`, so the
-  conversion is real and the directive looks unused; on Linux, where CI runs,
-  it is needed. Check with
-  `GOOS=linux tmp/bin/golangci-lint run ./internal/agent/imex/...`, and report
-  it as a darwin-only result. Never let `make lint-fix` remove the directive.
+- `make lint` reports `nolintlint` on `internal/agent/imex/stage.go` and
+  `internal/rdmadev/rdmadev.go`: the `//nolint:unconvert` is "unused". On
+  Darwin `stat.Rdev` is `int32`, so the conversion is real and the directive
+  looks unused; on Linux, where CI runs, it is needed. Check with
+  `GOOS=linux tmp/bin/golangci-lint run ./internal/agent/imex/... ./internal/rdmadev/...`,
+  and report it as a darwin-only result. Never let `make lint-fix` remove the directive.
 - `make lint` stops at golangci-lint, so govulncheck never runs. Run it on its
   own with CI's Go toolchain (`FROM golang:<v>` in
   `deployments/devel/Dockerfile`):
@@ -17,6 +17,30 @@ Things that went wrong or nearly went wrong in earlier releases, with what to do
   An older local Go reports standard-library CVEs that CI never sees.
 - If a gitignored scratch package under `tmp/` breaks `make test` or `lint`,
   it is local noise. Verify against everything outside `tmp/`.
+
+## verify-release on macOS
+
+- `make verify-release` needs `cosign` on the `PATH` (`brew install cosign`).
+- Docker Desktop's `docker-credential-desktop` can hang when called from an
+  agent's shell, so `docker manifest` / `buildx imagetools` stall on public
+  ghcr.io images. Run it with an empty Docker config, keeping the CLI plugins:
+
+  ```bash
+  d=$(mktemp -d); echo '{}' > "$d/config.json"
+  ln -s ~/.docker/cli-plugins "$d/cli-plugins"
+  DOCKER_CONFIG="$d" make verify-release RELEASE_VERSION=X.Y.Z
+  ```
+
+## Which commit to tag
+
+- v0.9.0's prep merge could not build, because Ubuntu had dropped an
+  nvidia-smi package, so the tag went on the next commit with green CI and
+  publish runs. v0.10.0's tag went on a commit after the prep merge, to ship a
+  fix and the Go download retries in the publish runs. Both are fine. Any
+  commit on `main` works: a tag sets the chart version even when that
+  commit's `Chart.yaml` is already at the next `-dev`. What matters is green
+  CI on that commit, the late-fragment list taken up to it, and the reason
+  written in the issue.
 
 ## Changelog
 
@@ -45,16 +69,22 @@ Things that went wrong or nearly went wrong in earlier releases, with what to do
   so the `X.Y.Z` digest can change. Take digests only after the rerun passes.
 - `gh run rerun` fails with "already running" when another maintainer
   already reran it. Watch that attempt instead.
+- **The DGXC Go proxy** (Artifactory) sometimes cuts a download short
+  (`unexpected EOF`) or answers 503, in CI and in the publish runs. Since
+  #1678 and #1720 the workflows retry those. If a run still fails at the
+  proxy, wait for the proxy to come back and rerun. Don't work around it in
+  CI.
 
-## gh-stack
+## GitHub API
 
-- Stack branches live in `upstream`. Fork-head PRs cannot form a stack.
-- `gh stack init` attaches existing PRs by head-branch name, fork PRs
-  included, and records the local `main` SHA as the trunk, which is often
-  stale. The bases on GitHub are still right. Before `gh stack sync` or
-  `gh stack rebase`, update the local `main` or check what they will do.
-- Pass `</dev/null` and `GH_STACK_NO_UPDATE_NOTIFIER=1` so it never waits for
-  input.
+- Polling many runs with `gh run view` / `gh run watch` can hit GitHub's
+  secondary rate limit (HTTP 403). `gh run watch` then exits 1 even though
+  the run is fine. Poll every minute or two, and read a commit's check
+  results through GraphQL, which has its own limit:
+
+  ```bash
+  gh api graphql -f query='{repository(owner:"NVIDIA",name:"k8s-test-infra"){object(expression:"<sha>"){... on Commit{checkSuites(first:30){nodes{workflowRun{workflow{name}} status conclusion}}}}}}'
+  ```
 
 ## Tag message template
 
