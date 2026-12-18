@@ -453,6 +453,53 @@ func TestStageNVMLShim_CopiesLibAndCreatesLinks(t *testing.T) {
 	}
 }
 
+// An unpacked release keeps the image layout under its payload root, so the
+// shim is staged from there and never from the host's own /usr/local/lib.
+func TestStageNVMLShimFromPayloadRoot(t *testing.T) {
+	t.Parallel()
+	payload := t.TempDir()
+	require.NoError(t, fsutil.Write(filepath.Join(payload, "usr/local/lib/libnvidia-ml.so.1.2.3"), []byte("lib"), 0o755))
+	h := testHost(t)
+	h.Payload = payload
+	state := testState(t)
+	state.Software.DriverVersion = "580.65.06"
+
+	require.NoError(t, stageNVMLShim(t.Context(), h, state))
+
+	data, err := os.ReadFile(h.RootPath("driver/usr/lib64/libnvidia-ml.so.580.65.06"))
+	require.NoError(t, err)
+	require.Equal(t, "lib", string(data))
+}
+
+// The error names the directory searched, so an operator sees which payload
+// root lacks the shim.
+func TestStageNVMLShimMissingNamesPayloadDir(t *testing.T) {
+	t.Parallel()
+	payload := t.TempDir()
+	h := testHost(t)
+	h.Payload = payload
+
+	err := stageNVMLShim(t.Context(), h, testState(t))
+
+	require.ErrorContains(t, err, filepath.Join(payload, "usr/local/lib"))
+}
+
+func TestStageCUDAShimFromPayloadRoot(t *testing.T) {
+	t.Parallel()
+	payload := t.TempDir()
+	require.NoError(t, fsutil.Write(filepath.Join(payload, "usr/local/lib/libcuda.so.1.2.3"), []byte("cuda"), 0o755))
+	h := testHost(t)
+	h.Payload = payload
+	state := testState(t)
+	state.Software.DriverVersion = "580.65.06"
+
+	require.NoError(t, stageCUDAShim(t.Context(), h, state))
+
+	data, err := os.ReadFile(h.RootPath("driver/usr/lib64/libcuda.so.580.65.06"))
+	require.NoError(t, err)
+	require.Equal(t, "cuda", string(data))
+}
+
 func TestCharDevsForDevices_UsesConfiguredMinorNumbers(t *testing.T) {
 	t.Parallel()
 

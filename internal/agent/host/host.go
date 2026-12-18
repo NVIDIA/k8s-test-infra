@@ -9,7 +9,8 @@ import (
 	"path/filepath"
 )
 
-// Host holds the roots for each host filesystem namespace the agent writes to.
+// Host holds the roots for each host filesystem namespace the agent writes to,
+// and the payload root it reads the artifacts it stages from.
 // Production: hostPrefix = "/host". Tests: hostPrefix = t.TempDir().
 type Host struct {
 	// Prefix is where the host filesystem is mounted in the agent's namespace,
@@ -22,6 +23,11 @@ type Host struct {
 	Sys  string // /host/sys
 	Etc  string // /host/etc
 	Run  string // /host/run
+
+	// Payload is where the image layout of the artifacts the agent stages
+	// starts: "/" (or empty) in the node agent's image, or the directory a
+	// release tarball is unpacked into on a standalone host.
+	Payload string
 }
 
 // New returns a Host whose paths are rooted under hostPrefix.
@@ -60,6 +66,17 @@ func (h *Host) RunPath(parts ...string) string { return join(h.Run, parts) }
 // HostPath maps an absolute host path into the agent's namespace, for
 // directories the deployment names rather than this package deriving them.
 func (h *Host) HostPath(abs string) string { return filepath.Join(h.Prefix, abs) }
+
+// PayloadPath maps an absolute path of the image layout, such as a staged
+// artifact's source or a glob of them, under Payload. An empty or "/" Payload
+// returns abs unchanged. Glob patterns pass through: joining keeps their
+// metacharacters.
+func (h *Host) PayloadPath(abs string) string {
+	if h.Payload == "" || h.Payload == "/" {
+		return abs
+	}
+	return filepath.Join(h.Payload, abs)
+}
 
 func join(root string, parts []string) string {
 	return filepath.Join(append([]string{root}, parts...)...)
