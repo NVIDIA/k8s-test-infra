@@ -45,6 +45,13 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 : "${GPU_PROFILE:=h100}"
 : "${FORCE_RECREATE:=false}"
 : "${KIND_NODE_IMAGE:=kindest/node:v1.35.0}"
+# NVSentinel's NIC health monitor exits when the metadata collector finds no
+# NIC, so run it only on a profile that declares NIC slots (gb300, vrnvl72).
+if [[ -z "${NIC_HEALTH_MONITOR:-}" ]]; then
+  NIC_HEALTH_MONITOR=false
+  grep -q '^nics:' "${REPO_ROOT}/deployments/nvml-mock/helm/nvml-mock/profiles/${GPU_PROFILE}.yaml" 2>/dev/null \
+    && NIC_HEALTH_MONITOR=true
+fi
 
 : "${NAMESPACE:=mokka}"
 : "${WORKLOAD_NAMESPACE:=default}"
@@ -52,7 +59,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 : "${GPU_OPERATOR_VERSION:=v26.7.3}"
 : "${CERT_MANAGER_VERSION:=v1.19.1}"
 : "${NVSENTINEL_NAMESPACE:=nvsentinel}"
-: "${NVSENTINEL_VERSION:=v1.21.0}"
+: "${NVSENTINEL_VERSION:=v1.36.0}"
 : "${NVSENTINEL_CHART:=oci://ghcr.io/nvidia/nvsentinel}"
 
 # The GPU (index) overheated on the target worker.
@@ -177,6 +184,9 @@ info "Loading image into Kind"
 kind load docker-image "${IMAGE_NAME}" --name "${CLUSTER_NAME}"
 
 # --- Install nvml-mock (pinned to the GPU workers) ----------------------------
+# mokka-values.yaml selects NVSentinel's NIC health monitor and metadata
+# collector for Mokka's merged /sys, where they find the profile's simulated
+# NICs (see "Fail a NIC" in the README).
 # nodeAgent.kernelLog is what this demo turns on: the chart ships it off, since
 # it makes the node-agent container privileged, and without it an injected Xid
 # reaches NVML alone -- invisible to NVSentinel's syslog monitor, which is the
@@ -191,6 +201,7 @@ helm upgrade --install nvml-mock "${REPO_ROOT}/${CHART_PATH}" \
   --set gpu.dynamicMetrics.enabled=true \
   --set-string "nodeSelector.nvml-mock-gpu=true" \
   --set nodeAgent.kernelLog.enabled=true \
+  -f "${REPO_ROOT}/${DEMO_DIR}/mokka-values.yaml" \
   --wait --timeout 180s
 # Helm 3's --wait lets up to a quarter of the node pods, rounded up, stay
 # unready (the chart's maxUnavailable), so wait for every node before the GPU
@@ -249,11 +260,14 @@ info "Applying the Percona CRDs from NVSentinel ${NVSENTINEL_VERSION}"
 kubectl_ctx apply --server-side --force-conflicts -f "${PSMDB_CRDS}"
 kubectl_ctx wait --for=condition=Established -f "${PSMDB_CRDS}" --timeout=120s
 
-info "Installing NVSentinel ${NVSENTINEL_VERSION} (Percona MongoDB store, DCGM health monitor)"
+nic_monitor_note=""
+[[ "${NIC_HEALTH_MONITOR}" == true ]] && nic_monitor_note=", NIC health monitor"
+info "Installing NVSentinel ${NVSENTINEL_VERSION} (Percona MongoDB store, DCGM health monitor${nic_monitor_note})"
 helm upgrade --install nvsentinel "${NVSENTINEL_CHART_DIR}/nvsentinel" \
   --kube-context "${KUBE_CONTEXT}" \
   --namespace "${NVSENTINEL_NAMESPACE}" --create-namespace \
   -f "${REPO_ROOT}/${DEMO_DIR}/nvsentinel-values.yaml" \
+  --set "global.nicHealthMonitor.enabled=${NIC_HEALTH_MONITOR}" \
   --timeout 5m
 
 info "Waiting for the MongoDB collection-setup Job"

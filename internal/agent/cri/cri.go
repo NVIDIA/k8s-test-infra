@@ -21,14 +21,16 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/imex"
+	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
 )
 
 const (
 	name = "cri"
 	// Paths are relative to host.Run (/run on the host; /var/run is a symlink to /run).
-	nvidiaSpecFile = "cdi/nvidia.yaml"
-	nriSpecFile    = "cdi/nvml-mock-nri.yaml"
-	noneSpecFile   = "cdi/nvidia-none.yaml"
+	nvidiaSpecFile  = "cdi/nvidia.yaml"
+	nriSpecFile     = "cdi/nvml-mock-nri.yaml"
+	noneSpecFile    = "cdi/nvidia-none.yaml"
+	hostSysSpecFile = "cdi/" + syslayer.GPUCDISpecFile
 )
 
 var (
@@ -37,9 +39,10 @@ var (
 )
 
 // Simulator owns what the container runtime needs to inject mock GPUs: the
-// CDI specs nvidia.yaml and nvidia-none.yaml (nvidia-container-runtime path)
-// and nvml-mock-nri.yaml (NRI CDI path), and, with a Runtime, the NVIDIA
-// runtime and its hook and the nvidia handler that runs them.
+// CDI specs nvidia.yaml, nvidia-none.yaml and nvml-mock-host-sys.yaml
+// (nvidia-container-runtime path) and nvml-mock-nri.yaml (NRI CDI path), and,
+// with a Runtime, the NVIDIA runtime and its hook and the nvidia handler that
+// runs them.
 type Simulator struct {
 	host  *host.Host
 	opts  Options
@@ -205,6 +208,7 @@ func (s *Simulator) Revoke(ctx context.Context) error {
 		fsutil.Remove(s.host.RunPath(nvidiaSpecFile)),
 		fsutil.Remove(s.host.RunPath(nriSpecFile)),
 		fsutil.Remove(s.host.RunPath(noneSpecFile)),
+		fsutil.Remove(s.host.RunPath(hostSysSpecFile)),
 	)
 
 	if s.opts.Runtime != nil {
@@ -236,6 +240,10 @@ func (s *Simulator) revert(ctx context.Context) error {
 func (s *Simulator) publishSpecs(state *agent.State) error {
 	if err := writeSpec(s.host.RunPath(nvidiaSpecFile), buildNvidiaSpec(state, imex.Staged(s.host.Root), state.NetworkSurfaces)); err != nil {
 		return fmt.Errorf("nvidia.yaml: %w", err)
+	}
+
+	if err := writeSpec(s.host.RunPath(hostSysSpecFile), buildHostSysSpec(state, imex.Staged(s.host.Root))); err != nil {
+		return fmt.Errorf("%s: %w", syslayer.GPUCDISpecFile, err)
 	}
 
 	if err := writeSpec(s.host.RunPath(noneSpecFile), buildNoneSpec()); err != nil {

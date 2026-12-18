@@ -39,6 +39,7 @@ func TestApplyWritesSpecs(t *testing.T) {
 	require.FileExists(t, h.RunPath(nvidiaSpecFile))
 	require.FileExists(t, h.RunPath(nriSpecFile))
 	require.FileExists(t, h.RunPath(noneSpecFile))
+	require.FileExists(t, h.RunPath(hostSysSpecFile))
 }
 
 func TestNvidiaSpec(t *testing.T) {
@@ -190,6 +191,8 @@ func TestRevoke(t *testing.T) {
 	_, err = os.Stat(h.RunPath(nriSpecFile))
 	require.ErrorIs(t, err, os.ErrNotExist)
 	_, err = os.Stat(h.RunPath(noneSpecFile))
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = os.Stat(h.RunPath(hostSysSpecFile))
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
