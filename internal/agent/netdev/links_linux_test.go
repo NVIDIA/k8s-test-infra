@@ -435,3 +435,25 @@ func TestKernelLinksSendLLDPToThePort(t *testing.T) {
 }
 
 func htons(v uint16) uint16 { return v<<8 | v>>8 }
+
+// SetUp takes a port's tap down and brings it back with its carrier, so
+// `ip link` and netlink consumers see the link go and return; a port with no
+// link in the node's namespace is left alone.
+func TestKernelLinksSetATapDownAndUp(t *testing.T) {
+	t.Parallel()
+	k, node, _ := openTestLinks(t)
+	require.NoError(t, k.Create("enp3s0f0np0", "02:00:00:00:00:01"))
+	require.Eventually(t, operUp(node, "enp3s0f0np0"), 5*time.Second, 10*time.Millisecond)
+
+	require.NoError(t, k.SetUp("enp3s0f0np0", false))
+	l, err := node.LinkByName("enp3s0f0np0")
+	require.NoError(t, err)
+	require.Zero(t, l.Attrs().Flags&net.FlagUp)
+	require.NotEqual(t, netlink.OperUp, l.Attrs().OperState)
+	require.NoError(t, k.SetUp("enp3s0f0np0", false), "already down")
+
+	require.NoError(t, k.SetUp("enp3s0f0np0", true))
+	require.Eventually(t, operUp(node, "enp3s0f0np0"), 5*time.Second, 10*time.Millisecond,
+		"the tap's carrier holds while it is down, so it comes back up")
+	require.NoError(t, k.SetUp("enp3s0f1np1", false), "no such port")
+}

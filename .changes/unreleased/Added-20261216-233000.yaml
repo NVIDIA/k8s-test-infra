@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  nvml-mock: `nvml-mock-ctl nic port` and `nic netdev` take a simulated NIC port or interface down and back up, in its RDMA state, link files and tap within a second; faults survive node agent restarts and upgrades. See [NIC faults](docs/nvml-mock-ctl.md#nic-faults).
+time: 2026-12-16T23:30:00Z
+custom:
+  Issue: "1458"

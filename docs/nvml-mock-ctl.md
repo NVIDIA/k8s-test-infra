@@ -3,7 +3,8 @@
 `nvml-mock-ctl` mutates the simulated GPU state of a running nvml-mock node
 **without** a Helm upgrade, image rebuild, or pod restart. Use it to inject
 failures, flip ECC state, or tweak metrics (temperature, power, utilization,
-clocks, fan, …) on the fly while a test is in flight.
+clocks, fan, …) on the fly while a test is in flight. Its `nic` commands take
+a simulated NIC port or interface down; see [NIC faults](#nic-faults).
 
 - **Boot-time state** comes from the Helm profile / `config.yaml` (see the
   [Helm chart README](helm-chart.md) and
@@ -135,6 +136,7 @@ COMMANDS:
    status             print the overrides currently in effect
    reset              clear the targeted overrides, returning the device(s) to the pristine profile
    watch-allocations  mirror each pod's nvidia.com/gpu claim into memory.used_bytes/free_bytes
+   nic                take a NIC port or interface down, or bring it back (faults survive pod restarts)
    help, h            Shows a list of commands or help for one command
 
 GLOBAL OPTIONS:
@@ -165,7 +167,13 @@ nvml-mock-ctl set --gpu <t> key.path=value [key.path=value ...]
 nvml-mock-ctl status [--gpu <idx>]
 nvml-mock-ctl reset [--gpu <t>]
 nvml-mock-ctl watch-allocations [--socket PATH] [--interval D] [--used-fraction F]
+nvml-mock-ctl nic port --device <rdma-device> [--port N] --state down|up
+nvml-mock-ctl nic netdev --name <interface> --operstate down|up
+nvml-mock-ctl nic status
+nvml-mock-ctl nic clear
 ```
+
+The `nic` commands take no `--gpu`; see [NIC faults](#nic-faults).
 
 ### Targeting: `--gpu <idx|all|uuid>`
 
@@ -569,6 +577,60 @@ and `nvidia-smi` itself stay read-only). Mounted read-only it would fail with
 `GPU Reset couldn't run` on exactly the GPUs that had state to clear, while
 healthy ones reported success through the no-write path above.
 
+## NIC faults
+
+On a profile with NIC slots, with the `NodeNetworkSurfaces`
+[feature gate](feature-gates.md) on, `nvml-mock-ctl nic` takes one of the
+node's simulated NIC ports or interfaces down. The node agent shows the fault
+within a second everywhere the kernel would: the files below, in the agent's
+tree and in the [merged `/sys`](components/nri-plugin.md#the-merged-sys) that
+selected node daemons such as a NIC health monitor or node_exporter read, and,
+on an Ethernet port, the tap's link, which `ip link` and netlink consumers see
+go down.
+
+| Command | What changes |
+|---|---|
+| `nic port --device <dev> [--port N] --state down` | `/sys/class/infiniband/<dev>/ports/<N>/state` reads `1: DOWN` and `phys_state` `3: Disabled`; the port's interface reads `operstate` `down` and `carrier` `0`, and `carrier_changes` counts one more; an Ethernet port's tap goes down |
+| `nic netdev --name <if> --operstate down` | The interface's `operstate`, `carrier` and `carrier_changes`, and its tap; on an Ethernet (RoCE) port the RDMA port's `state` and `phys_state` go down too, as on mlx5, while an InfiniBand port stays up when its IPoIB interface goes down |
+| `nic port ... --state up`, `nic netdev ... --operstate up` | Clears that fault: each file gets back the value the node booted with, and the tap comes back up, counting another carrier change |
+| `nic status` | Prints each fault in force and whether the node's files show it |
+| `nic clear` | Clears every NIC fault |
+
+```bash
+# Take mlx5_0's port 1 down, check it, then bring it back
+kubectl -n mokka exec "$POD" -- nvml-mock-ctl nic port --device mlx5_0 --port 1 --state down
+kubectl -n mokka exec "$POD" -- nvml-mock-ctl nic status
+kubectl -n mokka exec "$POD" -- cat /var/lib/nvml-mock/sys/class/infiniband/mlx5_0/ports/1/state
+kubectl -n mokka exec "$POD" -- nvml-mock-ctl nic port --device mlx5_0 --port 1 --state up
+```
+
+The command checks the device, port or interface against the node's
+simulated NICs, as `ls /var/lib/nvml-mock/sys/class/infiniband` and
+`/var/lib/nvml-mock/sys/class/net` list them in the pod, and refuses a name
+the node doesn't have with exit code 2, writing nothing. On success it prints
+an `ok:` line. Faults are kept in `/var/lib/nvml-mock/state/nic-faults.yaml`,
+written under a lock and in one rename, so concurrent invocations don't lose
+each other's faults. `--root` points the commands at another agent host path.
+
+State and link files are 32 bytes, the value padded with spaces after its
+newline, so a reader polling them never sees half of a change: `cat` shows
+the trailing spaces, and parsers such as rdma-core, node_exporter and
+NVSentinel trim them.
+
+A fault holds across node agent restarts and Helm upgrades, unlike a GPU
+override: the port's files stay down throughout. An Ethernet port's tap is
+the exception: the agent makes it again when it restarts, so `ip link` shows
+it up briefly until the agent's next pass takes it down. A fault names a port
+by its device name, so after a profile change it applies to whatever port the
+new profile gives that name; run `nvml-mock-ctl nic clear` before changing
+profiles. When a fault doesn't show, the `nic-faults` component of the agent's `/readyz` says why, for example a
+document written by a newer Mokka after a rollback, a fault the node can't
+apply, or a node without network surfaces; the node stays ready. `nic clear`
+removes the document without reading it, so it also clears a document a
+newer Mokka wrote. What a port fault does not change: the mock verbs server
+still reports the port active to libibverbs, and a tap moved into a pod is
+left to its owner.
+
 ## Reset semantics
 
 | Action | Effect on runtime overrides | Result |
@@ -580,6 +642,8 @@ healthy ones reported success through the no-write path above.
 | DaemonSet pod restart | the node daemon deletes `overrides.yaml` at startup | **all** overrides wiped; back to pristine profile |
 | Consumer pod restart | none — the config override lives on the node, not in the consumer | consumer re-reads and picks up the *current* config override (does **not** reset it) |
 | `helm upgrade` (profile/values change) | rolls the DaemonSet pod (config checksum + `RollingUpdate`), so the node daemon wipes `overrides.yaml` on the new pod | **all** overrides reset to the new pristine config; only an upgrade that does not recreate the nvml-mock pod leaves an config override in place |
+| `nvml-mock-ctl nic clear`, or `--state up` / `--operstate up` | removes every NIC fault, or the one named, from `nic-faults.yaml` | the ports and interfaces show the values they booted with within a second |
+| DaemonSet pod restart or `helm upgrade`, with NIC faults in force | none: `nic-faults.yaml` is not an override and stays | every NIC fault stays in force: the faulted ports' files stay down, an Ethernet port's tap comes up briefly after the restart and goes down again within a second, and after a profile change each fault applies to the port the new profile gives its name |
 
 ## Worked examples
 

@@ -121,6 +121,18 @@ func ReadyPath(root string) string { return filepath.Join(Dir(root), ReadyName) 
 // PortDir is the directory of a live port below root.
 func PortDir(root, port string) string { return filepath.Join(Dir(root), NetRelPath, port) }
 
+// ServedPath is where the layer below root holds its copy of rendered, a
+// path relative to root in the rendered tree's sys/devices, which the agent
+// copies to the layer's devices/. ok is false for a path outside it. The
+// copy may not exist yet: the agent makes it when it next serves the layer.
+func ServedPath(root, rendered string) (path string, ok bool) {
+	rel, ok := strings.CutPrefix(filepath.Clean(rendered), "sys/"+DevicesRelPath+"/")
+	if !ok || rel == ".." || strings.HasPrefix(rel, "../") {
+		return "", false
+	}
+	return filepath.Join(Dir(root), DevicesRelPath, rel), true
+}
+
 // ValidPortName reports whether name is an interface name the kernel takes
 // (dev_valid_name: 1 to 15 bytes, not . or .., no /, : or whitespace) and
 // that has no comma either. The name ends up in an overlay's lowerdir=

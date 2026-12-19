@@ -11,8 +11,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// nvml-mock-ctl mutates the nvml-mock runtime config override so a running node's
-// simulated GPU state can be changed without a Helm upgrade or pod restart.
+// nvml-mock-ctl changes the simulated hardware state of a running nvml-mock
+// node without a Helm upgrade or pod restart. The GPU commands mutate the
+// runtime config override, which every consumer's mock library re-reads and
+// the node agent wipes when it starts. The nic commands write the NIC fault
+// document, which the node agent applies to the node's simulated NICs and
+// keeps across its restarts and upgrades.
 package main
 
 import (
@@ -99,6 +103,7 @@ func newCLI(stdout, stderr io.Writer) *cli.Command {
 			statusCommand(),
 			resetCommand(),
 			watchAllocationsCommand(),
+			nicCommand(),
 		},
 		Action:    rootAction,
 		Writer:    stdout,
