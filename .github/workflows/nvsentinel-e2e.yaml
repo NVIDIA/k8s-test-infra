@@ -83,24 +83,35 @@ jobs:
         if: ${{ !inputs.use_image_artifact }}
         run: make mokka-image MOKKA_IMAGE="$E2E_IMAGE" MOKKA_IMAGE_GOAUTH_FILE="${GOAUTH:-}"
 
-      # Some runners (Azure D4ads) carry a Mellanox VF. Its RDMA device files
-      # reach every privileged container in Kind, and Mokka's NRI plugin
-      # then keeps NVSentinel's metadata collector, a privileged pod, on the
-      # node's own /sys rather than pair simulated RDMA devices with real
-      # device files: the NIC monitor finds no NIC and crash-loops. The job
-      # never uses the VF's RDMA side, so take it off before Kind starts; its
-      # Ethernet side (mlx5_core) stays.
+      # Some Azure runners carry RDMA devices of their own: a Mellanox VF on
+      # D4ads, or Azure's MANA adapter. Their device files reach every
+      # privileged container in Kind, and Mokka's NRI plugin then keeps
+      # NVSentinel's metadata collector, a privileged pod, on the node's own
+      # /sys rather than pair simulated RDMA devices with real device files:
+      # the NIC monitor finds no NIC and crash-loops. The job never uses
+      # RDMA, so unload the module that registers each device before Kind
+      # starts; the adapter's Ethernet side stays.
       - name: Remove the runner's own RDMA devices
         run: |
           if [ -z "$(ls -A /sys/class/infiniband 2>/dev/null)" ]; then
             echo "no RDMA device on this runner"
             exit 0
           fi
-          echo "runner RDMA devices: $(ls /sys/class/infiniband | tr '\n' ' ')"
-          sudo modprobe -r mlx5_ib
+          mods=""
+          for dev in /sys/class/infiniband/*; do
+            if [ ! -e "${dev}/device/driver/module" ]; then
+              echo "::error::no driver module for RDMA device $(basename "${dev}")"
+              exit 1
+            fi
+            mod=$(basename "$(readlink -f "${dev}/device/driver/module")")
+            echo "runner RDMA device $(basename "${dev}"): module ${mod}"
+            mods="${mods} ${mod}"
+          done
+          # shellcheck disable=SC2086 # one word per module
+          sudo modprobe -r $(echo ${mods} | tr ' ' '\n' | sort -u)
           left=$(ls /dev/infiniband 2>/dev/null | grep -E '^(uverbs|umad|issm)' || true)
           if [ -n "${left}" ]; then
-            echo "::error::RDMA device files remain after unloading mlx5_ib: ${left}"
+            echo "::error::RDMA device files remain after unloading${mods}: ${left}"
             exit 1
           fi
           echo "removed; /sys/class/infiniband now: $(ls /sys/class/infiniband 2>/dev/null | tr '\n' ' ')"
