@@ -462,9 +462,12 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 	}
 
 	// One reader of the NIC fault document; the applier follows it and sets
-	// the faulted ports' taps through netdev, which owns them.
+	// the faulted ports' taps through netdev, which owns them, and the sysfs
+	// layer takes the character devices a fault removes out of the merged
+	// /sys.
+	nicFaultSource := nicfaults.NewSource(h.RootPath(faults.RelPath))
 	nicFaults, err := nicfaults.New(h, nicfaults.Options{
-		Source: nicfaults.NewSource(h.RootPath(faults.RelPath)),
+		Source: nicFaultSource,
 		Links:  deps.netdev,
 	})
 	if err != nil {
@@ -478,6 +481,7 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 		Events:          deps.events,
 		StagingLockPath: cmd.String("staging-lock-path"),
 		LoadRDMAModules: cmd.Bool("load-rdma-modules"),
+		NICFaults:       nicFaultSource,
 	})
 	if err != nil {
 		return nil, err
@@ -518,6 +522,9 @@ type surfaceOptions struct {
 	// LoadRDMAModules loads the RDMA modules a node without RDMA hardware
 	// lacks.
 	LoadRDMAModules bool
+	// NICFaults is the node's NIC fault source; nil applies no fault to the
+	// sysfs layer.
+	NICFaults *nicfaults.Source
 }
 
 // failOpenSurfaces builds the simulators that report on the Board instead of
@@ -544,6 +551,12 @@ func failOpenSurfaces(h *host.Host, board *health.Board, opts surfaceOptions) ([
 		Board:           board,
 		StagingLockPath: opts.StagingLockPath,
 		LoadModule:      loadModule,
+		MissingCharDevices: func() []string {
+			if opts.NICFaults == nil {
+				return nil
+			}
+			return opts.NICFaults.Snapshot().MissingCharDevices()
+		},
 	})
 	if err != nil {
 		return nil, err

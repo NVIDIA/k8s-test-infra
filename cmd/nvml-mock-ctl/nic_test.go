@@ -149,7 +149,7 @@ func TestNICClearRemovesANewerDocument(t *testing.T) {
 	root := nicRootDir(t)
 	path := filepath.Join(root, faults.RelPath)
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	require.NoError(t, os.WriteFile(path, []byte("version: 3\nmissingCharDevices:\n  - device: mlx5_0\n"), 0o644))
+	require.NoError(t, os.WriteFile(path, []byte("version: 4\nlinkFlaps:\n  - device: mlx5_0\n"), 0o644))
 
 	_, errOut, code := runNIC(t, root, "port", "--device", "mlx5_0", "--state", "down")
 	require.Equal(t, exitFailure, code)

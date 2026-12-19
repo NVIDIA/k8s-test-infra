@@ -346,6 +346,7 @@ the node's own `/sys`. Such a container keeps the node's `/sys` and still gets
 | Overlay, where the node's kernel has one | `class/infiniband_mad` | The simulated ports' `umadN` and, on InfiniBand ports without planes, `issmN` beside the node's own, the same way, each with the `dev` file of its [device file](#rdma-device-files); `abi_version` stays the kernel's |
 | Overlay, where the node's kernel lacks an RDMA class the simulated devices need | `class` | The simulated RDMA classes the node lacks, with their class files such as `infiniband_verbs/abi_version`, beside the node's own classes |
 | Bind, one per class of the node, with the `class` overlay only | `class/<class>`, such as `class/net` and `class/block` | The node's own classes, live, so none of their entries goes stale behind the `class` overlay. A class that gets an overlay of its own, such as `class/net` where the node has simulated ports, gets no bind: the runtime takes one mount per destination |
+| Bind, one per RDMA class the node's kernel lacks, with the `class` overlay only | `class/infiniband`, `class/infiniband_verbs`, `class/infiniband_mad` | Mokka's class directory, live: an entry the node agent removes, as a [missing character device fault](../nvml-mock-ctl.md#missing-character-devices) does, is gone by name too, and one it puts back reads at once |
 | Overlay, where the node has simulated ports | `class/net` | Each simulated port as a link into its NIC function, `../../devices/<root complex>/…/<function>/net/<port>`, as on a physical NIC, in place of the kernel's link into `devices/virtual/net`. Files read through it are the simulated netdev's static ones, such as `address`, `phys_port_name` and an `operstate` of `up`, with no `ifindex`; netlink and `devices/virtual/net/<port>` show the live link. The node's own links, `bonding_masters` and links created after the container started show through below |
 
 Only the simulated root complexes stay behind the `devices` overlay. A host
@@ -355,7 +356,7 @@ simulated PCI domain, stays merged with it. The number of mounts per hostPath
 live simulated port, 2 for `bus/pci`, 1 for `class/net` where the node has
 simulated ports, and up to 3 for the RDMA classes, or, on a node that lacks
 one of them, 1 for `class` plus one per other class of the node (36 besides
-`net` on Docker Desktop). The
+`net` on Docker Desktop) and one per RDMA class it lacks. The
 node's entries include its PCI root complexes, each perf PMU, and `platform`,
 `system` and `virtual`, plus others such as ACPI's `LNXSYSTM:00` and `pnp0` on
 servers: 8 on Docker Desktop (`breakpoint`, `kprobe`,
@@ -388,6 +389,16 @@ binds each of the node's own classes back over that overlay, as for
 of each class the node lacks into the layer, such as
 `infiniband_verbs/abi_version`, without which libibverbs lists no device;
 where the node has the class, they stay the kernel's.
+
+Each RDMA class the node lacks is then bound from Mokka's layer above the
+`class` overlay, rather than shown through it. An overlay keeps the entries
+it looked up: an entry removed from the layer would still read by name, and
+one created again would stay listed but unreadable to a container that looked
+it up while it was gone. The bind serves the layer's entries as they are, so
+the node agent can remove and restore a device's `umadN`, `issmN` and
+`uverbsN` entries while containers run. A class the node has stays overlaid
+beside the node's own entries, so the agent applies no missing character
+device fault there.
 
 #### RDMA device files
 
