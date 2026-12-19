@@ -68,12 +68,20 @@ const (
 
 // nvsentinelOverlay is what the e2e adds to the guide's NVSentinel values:
 // the guide's GPU health monitor reads the GPU Operator's DCGM, which the e2e
-// cluster doesn't run.
+// cluster doesn't run. It also runs MongoDB 7.0 instead of the chart's 8.0,
+// which refuses to start on Linux 6.19 or newer (SERVER-121912), the CI
+// runners' kernel. Remove the image pin once NVSentinel's chart ships a
+// MongoDB that starts on that kernel.
 const nvsentinelOverlay = `global:
   gpuHealthMonitor:
     enabled: false
   dcgm:
     enabled: false
+mongodb-store:
+  psmdb-db:
+    image:
+      repository: percona/percona-server-mongodb
+      tag: 7.0.50-26@sha256:1d74dd3588d23402500cb3185b5f677bf6309732b0eb50038313d982b616725f
 `
 
 // nvidiaRuntimeClass is the RuntimeClass NVSentinel's metadata collector

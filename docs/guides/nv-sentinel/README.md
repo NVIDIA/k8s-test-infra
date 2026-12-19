@@ -347,6 +347,11 @@ otherwise insists on three) with smaller CPU/memory requests and no metrics
 sidecar. NVSentinel only needs change streams, which a one-member replica set
 provides.
 
+On Linux 6.19 or newer, `mongodb-rs0-0` crash-loops: mongod exits 1 with an
+empty log, because MongoDB 8.0 refuses to start on that kernel
+([SERVER-121912](https://jira.mongodb.org/browse/SERVER-121912)). Run MongoDB 7.0
+instead with `--set mongodb-store.psmdb-db.image.tag=7.0.50-26`.
+
 ## Inspecting the result
 
 ```bash
