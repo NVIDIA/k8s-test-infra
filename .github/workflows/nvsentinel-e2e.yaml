@@ -99,11 +99,16 @@ jobs:
           fi
           # An RDMA device's parent is the adapter's PCI function, whose driver
           # is the Ethernet/core module (mlx5_core, mana). Unload only the RDMA
-          # module that holds it (mlx5_ib, mana_ib), never the core module.
+          # module that holds it (mlx5_ib, mana_ib), never the core module. A
+          # core module built into the kernel (mana on some Azure images) has
+          # no holders; then take the *_ib modules that hold ib_core.
           mods=""
           for dev in /sys/class/infiniband/*; do
             core=$(basename "$(readlink -f "${dev}/device/driver/module" 2>/dev/null)" 2>/dev/null || true)
             ib=$(ls "/sys/module/${core}/holders" 2>/dev/null | grep -E '_ib$' || true)
+            if [ -n "${core}" ] && [ -z "${ib}" ]; then
+              ib=$(ls /sys/module/ib_core/holders 2>/dev/null | grep -E '_ib$' || true)
+            fi
             echo "runner RDMA device $(basename "${dev}"): core module ${core:-?}, RDMA module ${ib:-?}"
             if [ -z "${core}" ] || [ -z "${ib}" ]; then
               echo "::error::no *_ib module holds ${core:-the driver} of RDMA device $(basename "${dev}")"
@@ -161,12 +166,21 @@ jobs:
           kubectl --context kind-mokka -n nvsentinel logs -l app.kubernetes.io/name=nic-health-monitor --all-containers --tail=200 --prefix || true
           # A container that exits before it logs (mongod) shows why only in
           # its runtime spec, which holds what NRI added, and its runtime log.
+          # Percona's entrypoint pipes `mongod --version` into head and awk, so
+          # a mongod that fails there exits 1 with its error swallowed: run it
+          # again on the node, as the container's user, with its output kept.
           for node in $(kind get nodes --name mokka); do
-            for id in $(docker exec "$node" crictl ps -a --name mongod -q 2>/dev/null | head -1); do
+            for id in $(docker exec "$node" crictl ps -a --name '^mongod$' -q 2>/dev/null | head -1); do
               echo "----- $node: crictl inspect $id -----"
               docker exec "$node" crictl inspect "$id" || true
               echo "----- $node: crictl logs $id -----"
               docker exec "$node" crictl logs "$id" 2>&1 | tail -50 || true
+              img=$(docker exec "$node" crictl inspect -o go-template --template '{{.status.image.image}}' "$id" 2>/dev/null || true)
+              echo "----- $node: mongod --version in ${img} as 1001 -----"
+              docker exec "$node" ctr -n k8s.io run --rm --user 1001:0 \
+                --env GLIBC_TUNABLES=glibc.pthread.rseq=0 "${img}" mongod-version-check \
+                mongod --version 2>&1 | tail -40 || true
+              echo "exit ${PIPESTATUS[0]}"
             done
           done
           if [ -d "$E2E_ARTIFACTS" ]; then
