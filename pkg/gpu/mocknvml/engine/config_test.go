@@ -22,11 +22,20 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/NVIDIA/go-nvml/pkg/nvml"
 	"github.com/NVIDIA/go-nvml/pkg/nvml/mock/dgxa100"
 	mockserver "github.com/NVIDIA/go-nvml/pkg/nvml/mock/server"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
 )
+
+func loadConfig(t *testing.T) *Config {
+	t.Helper()
+	config, err := LoadConfig()
+	require.NoError(t, err)
+	require.NotNil(t, config, "LoadConfig returned nil")
+	return config
+}
 
 func TestDefaultConfig(t *testing.T) {
 	config := DefaultConfig()
@@ -39,7 +48,7 @@ func TestLoadConfig_Defaults(t *testing.T) {
 	// Clear config cache to ensure clean state
 	ClearConfigCache()
 
-	config := LoadConfig()
+	config := loadConfig(t)
 	require.NotNil(t, config, "LoadConfig returned nil")
 	require.Equal(t, 8, config.NumDevices, "Expected default NumDevices 8")
 	require.Equal(t, "550.163.01", config.DriverVersion, "Expected default DriverVersion")
@@ -69,7 +78,7 @@ func TestLoadConfig_NumDevices(t *testing.T) {
 				t.Setenv("MOCK_NVML_NUM_DEVICES", tt.envValue)
 			}
 
-			config := LoadConfig()
+			config := loadConfig(t)
 			require.Equal(t, tt.expected, config.NumDevices, "Expected NumDevices %d", tt.expected)
 		})
 	}
@@ -82,7 +91,7 @@ func TestLoadConfig_DriverVersion(t *testing.T) {
 	customVersion := "999.99.99"
 	t.Setenv("MOCK_NVML_DRIVER_VERSION", customVersion)
 
-	config := LoadConfig()
+	config := loadConfig(t)
 	require.Equal(t, customVersion, config.DriverVersion, "Expected DriverVersion %s", customVersion)
 }
 
@@ -93,7 +102,7 @@ func TestLoadConfig_AllEnvVars(t *testing.T) {
 	t.Setenv("MOCK_NVML_NUM_DEVICES", "6")
 	t.Setenv("MOCK_NVML_DRIVER_VERSION", "600.00.00")
 
-	config := LoadConfig()
+	config := loadConfig(t)
 	require.Equal(t, 6, config.NumDevices, "NumDevices not set correctly")
 	require.Equal(t, "600.00.00", config.DriverVersion, "DriverVersion not set correctly")
 }
@@ -105,7 +114,7 @@ func TestLoadConfig_EmptyEnvVars(t *testing.T) {
 	t.Setenv("MOCK_NVML_NUM_DEVICES", "")
 	t.Setenv("MOCK_NVML_DRIVER_VERSION", "")
 
-	config := LoadConfig()
+	config := loadConfig(t)
 	// Empty strings should result in defaults
 	require.Equal(t, 8, config.NumDevices, "Expected default NumDevices 8")
 	require.Equal(t, "550.163.01", config.DriverVersion, "Expected default DriverVersion")
@@ -134,7 +143,7 @@ devices:
 	ClearConfigCache()
 	t.Setenv("MOCK_NVML_CONFIG", configPath)
 
-	config := LoadConfig()
+	config := loadConfig(t)
 	require.Equal(t, 4, config.NumDevices, "Expected NumDevices=4 from system.num_devices")
 }
 
@@ -161,7 +170,7 @@ devices:
 	ClearConfigCache()
 	t.Setenv("MOCK_NVML_CONFIG", configPath)
 
-	config := LoadConfig()
+	config := loadConfig(t)
 	require.Equal(t, 3, config.NumDevices, "Expected NumDevices=3 from device list")
 }
 
@@ -187,7 +196,7 @@ func TestLoadConfig_AutoDiscoverFallback(t *testing.T) {
 	// should fall back to env vars / defaults
 	ClearConfigCache()
 
-	config := LoadConfig()
+	config := loadConfig(t)
 	require.NotNil(t, config, "LoadConfig returned nil")
 	require.Equal(t, 8, config.NumDevices, "Expected default NumDevices 8")
 }
@@ -231,7 +240,7 @@ func TestLoadConfig_FallsBackToCDIConfigPath(t *testing.T) {
 	withCDIConfigPath(t, configPath)
 	t.Setenv("MOCK_NVML_CONFIG", "")
 
-	config := LoadConfig()
+	config := loadConfig(t)
 	require.NotNil(t, config.YAMLConfig, "expected the CDI-mounted profile to load")
 	require.Equal(t, 2, config.NumDevices)
 	require.Equal(t, "570.00.00", config.DriverVersion)
@@ -263,7 +272,7 @@ func TestLoadConfig_FallsBackToNRIConfigPath(t *testing.T) {
 	t.Setenv("MOCK_NVML_CONFIG", "")
 	t.Setenv("MOCK_NVML_OVERRIDES", "")
 
-	config := LoadConfig()
+	config := loadConfig(t)
 	require.NotNil(t, config.YAMLConfig, "expected the NRI-mounted profile to load")
 	require.Equal(t, 2, config.NumDevices)
 	require.Equal(t, filepath.Join(dir, "overrides.yaml"), ConfigOverridePath(),
@@ -284,7 +293,7 @@ devices:
 `), 0o644))
 	t.Setenv("MOCK_NVML_CONFIG", explicit)
 
-	config := LoadConfig()
+	config := loadConfig(t)
 	require.Equal(t, 1, config.NumDevices)
 	require.Equal(t, "550.163.01", config.DriverVersion)
 }
@@ -306,9 +315,134 @@ func TestLoadConfig_MissingCDIConfigPathUsesDefaults(t *testing.T) {
 	withCDIConfigPath(t, filepath.Join(t.TempDir(), "absent", "config.yaml"))
 	t.Setenv("MOCK_NVML_CONFIG", "")
 
-	config := LoadConfig()
+	config := loadConfig(t)
 	require.Nil(t, config.YAMLConfig)
 	require.Equal(t, 8, config.NumDevices)
+}
+
+// isolateConfigLookup points the CDI and NRI fallbacks at files that do not
+// exist, so a resolved-path test cannot pick up a host mount.
+func isolateConfigLookup(t *testing.T) {
+	t.Helper()
+	withCDIConfigPath(t, filepath.Join(t.TempDir(), "absent-cdi.yaml"))
+	withNRIConfigPath(t, filepath.Join(t.TempDir(), "absent-nri.yaml"))
+	t.Setenv("MOCK_NVML_CONFIG", "")
+}
+
+func writeInvalidYAML(t *testing.T, path string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(path, []byte("version: \"1.0\"\nsystem:\n  driver_version: [\n"), 0o644))
+}
+
+func writeCollidingBDFConfig(t *testing.T, path, gpuBusID string) {
+	t.Helper()
+	content := fmt.Sprintf(`version: "1.0"
+system:
+  driver_version: "580.65.06"
+devices:
+  - index: 0
+    uuid: "GPU-collide-0"
+    pci:
+      bus_id: %q
+nvlink:
+  switches:
+    - bdf: "0000:c1:00.0"
+`, gpuBusID)
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+}
+
+// A resolved profile that cannot be loaded must not become the built-in
+// 8-GPU default: a consumer that only checks nvidia-smi's exit status would
+// otherwise report success on the wrong hardware (#1624).
+func TestEngineInit_FailsWhenResolvedConfigCannotLoad(t *testing.T) {
+	shippedGB200 := filepath.Join("..", "configs", "mock-nvml-config-gb200.yaml")
+
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T)
+	}{
+		{
+			name: "explicit path does not exist",
+			setup: func(t *testing.T) {
+				t.Setenv("MOCK_NVML_CONFIG", filepath.Join(t.TempDir(), "nope.yaml"))
+			},
+		},
+		{
+			name: "explicit path is invalid YAML",
+			setup: func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "bad.yaml")
+				writeInvalidYAML(t, path)
+				t.Setenv("MOCK_NVML_CONFIG", path)
+			},
+		},
+		{
+			name: "explicit path fails validation",
+			setup: func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "collide.yaml")
+				writeCollidingBDFConfig(t, path, "0000:c1:00.0")
+				t.Setenv("MOCK_NVML_CONFIG", path)
+			},
+		},
+		{
+			name: "eight-digit domain collision fails validation",
+			setup: func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "collide-8digit.yaml")
+				writeCollidingBDFConfig(t, path, "00000000:c1:00.0")
+				t.Setenv("MOCK_NVML_CONFIG", path)
+			},
+		},
+		{
+			name: "CDI mount exists but is invalid",
+			setup: func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "config.yaml")
+				writeInvalidYAML(t, path)
+				withCDIConfigPath(t, path)
+			},
+		},
+		{
+			name: "NRI mount exists but is invalid",
+			setup: func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "config.yaml")
+				writeInvalidYAML(t, path)
+				withNRIConfigPath(t, path)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateConfigLookup(t)
+			tc.setup(t)
+			ClearConfigCache()
+
+			e := NewEngine(nil)
+			require.NotEqual(t, nvml.SUCCESS, e.Init(),
+				"nvmlInit must fail when a resolved profile cannot be loaded")
+		})
+	}
+
+	t.Run("no config path uses defaults", func(t *testing.T) {
+		isolateConfigLookup(t)
+		ClearConfigCache()
+
+		e := NewEngine(nil)
+		require.Equal(t, nvml.SUCCESS, e.Init())
+		t.Cleanup(func() { require.Equal(t, nvml.SUCCESS, e.Shutdown()) })
+		require.Equal(t, 8, e.config.NumDevices)
+		require.Equal(t, "550.163.01", e.config.DriverVersion)
+		require.Nil(t, e.config.YAMLConfig)
+	})
+
+	t.Run("shipped profile loads", func(t *testing.T) {
+		isolateConfigLookup(t)
+		t.Setenv("MOCK_NVML_CONFIG", shippedGB200)
+		ClearConfigCache()
+
+		e := NewEngine(nil)
+		require.Equal(t, nvml.SUCCESS, e.Init())
+		t.Cleanup(func() { require.Equal(t, nvml.SUCCESS, e.Shutdown()) })
+		require.NotNil(t, e.config.YAMLConfig)
+		require.Equal(t, 4, e.config.NumDevices)
+		require.Equal(t, "580.65.06", e.config.DriverVersion)
+	})
 }
 
 // Per-device processes, decoded from real YAML through the inline-embedded
@@ -821,6 +955,34 @@ nvlink:
     - bdf: "0000:0A:00.0"
 `,
 			wantErr: `duplicate pci bus id: 0000:0a:00.0 (device 0 and nvlink.switches[0])`,
+		},
+		{
+			// nvidia-smi prints the 8-digit domain. The same function written
+			// that way is still one address, not a second claim.
+			name: "eight-digit domain does not make a second address",
+			yaml: `
+devices:
+  - index: 0
+    pci:
+      bus_id: "00000000:0a:00.0"
+nvlink:
+  switches:
+    - bdf: "0000:0a:00.0"
+`,
+			wantErr: `duplicate pci bus id:`,
+		},
+		{
+			name: "short form does not make a second address",
+			yaml: `
+devices:
+  - index: 0
+    pci:
+      bus_id: "0a:00.0"
+nvlink:
+  switches:
+    - bdf: "0000:0a:00.0"
+`,
+			wantErr: `duplicate pci bus id:`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -32,6 +32,10 @@ import (
 type Engine struct {
 	server *MockServer
 	config *Config
+	// configErr is set when NewEngine loaded a resolved profile that could
+	// not be read, parsed, or validated. Init fails rather than serving the
+	// built-in default in its place.
+	configErr error
 	// handles maps device handles; gpuInstances and computeInstances map the
 	// MIG instance handles NVML hands callers separately from device handles.
 	handles          *HandleTable
@@ -68,12 +72,14 @@ func GetEngine() *Engine {
 // If config is nil, it loads from environment.
 // The server is created lazily on first Init() call.
 func NewEngine(config *Config) *Engine {
+	var configErr error
 	if config == nil {
-		config = LoadConfig()
+		config, configErr = LoadConfig()
 	}
 
 	e := &Engine{
 		config:           config,
+		configErr:        configErr,
 		handles:          NewHandleTable(),
 		gpuInstances:     NewGpuInstanceTable(),
 		computeInstances: NewComputeInstanceTable(),
@@ -93,6 +99,10 @@ func (e *Engine) Init() nvml.Return {
 	if e.initCount > 0 {
 		e.initCount++
 		return nvml.SUCCESS
+	}
+
+	if e.configErr != nil {
+		return nvml.ERROR_UNKNOWN
 	}
 
 	// Create the server on the first init only. After a full shutdown the
