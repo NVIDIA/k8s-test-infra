@@ -1,0 +1,220 @@
+# Copyright 2026 NVIDIA CORPORATION
+# SPDX-License-Identifier: Apache-2.0
+#
+# NVSentinel's NIC health monitor, from the release pinned in
+# tests/e2e/nvsentinel.lock.json, against Mokka's simulated NIC faults: one
+# job per profile with NICs. It runs nightly on main, and from the CI
+# pipeline (nvml-mock-e2e-go.yaml) on a change to a NIC path, which
+# hack/nic-paths-changed.sh lists; the pipeline skips it otherwise, and a
+# skipped job leaves the pipeline green.
+name: NVSentinel NIC e2e
+
+on:
+  workflow_call:
+    inputs:
+      # The pipeline hands over the nvml-mock image it built; the nightly
+      # and manual runs build their own.
+      use_image_artifact:
+        type: boolean
+        default: false
+      golang_version:
+        type: string
+        default: ""
+  schedule:
+    - cron: "40 2 * * *" # daily 02:40 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # Mints the short-lived Artifactory token for the Go proxy.
+  id-token: write
+
+env:
+  E2E_IMAGE: nvml-mock:e2e
+  E2E_ARTIFACTS: ${{ github.workspace }}/artifacts/e2e/go
+  # As in every e2e job: no node agent downloads IMEX inside the cluster.
+  E2E_IMEX_DOWNLOAD: "false"
+
+jobs:
+  e2e-nvsentinel:
+    name: NVSentinel NIC monitor (${{ matrix.gpu-profile }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # The profiles with simulated NICs: gb300 has InfiniBand and
+        # Ethernet ports, vrnvl72 Ethernet only.
+        gpu-profile: [gb300, vrnvl72]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+
+      - name: Read the repository Go version
+        id: toolchain
+        env:
+          GOLANG_VERSION: ${{ inputs.golang_version }}
+        run: echo "version=${GOLANG_VERSION:-$(./hack/golang-version.sh)}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6
+        with:
+          go-version: ${{ steps.toolchain.outputs.version }}
+
+      - name: Download pre-built nvml-mock image
+        if: inputs.use_image_artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: nvml-mock-image
+          path: ${{ runner.temp }}
+
+      - name: Load pre-built nvml-mock image
+        if: inputs.use_image_artifact
+        run: make image-load TARBALL="${RUNNER_TEMP}/nvml-mock.tar" IMAGE="$E2E_IMAGE"
+
+      - name: Configure the DGXC Go proxy for the image build
+        if: ${{ !inputs.use_image_artifact }}
+        uses: ./.github/actions/setup-dgxc-goproxy
+        with:
+          mode: routed
+          repo-key: dgxc-go-virtual-curated
+
+      - name: Build the nvml-mock image
+        if: ${{ !inputs.use_image_artifact }}
+        run: make mokka-image MOKKA_IMAGE="$E2E_IMAGE" MOKKA_IMAGE_GOAUTH_FILE="${GOAUTH:-}"
+
+      # Some Azure runners carry RDMA devices of their own: a Mellanox VF on
+      # D4ads, or Azure's MANA adapter. Their device files reach every
+      # privileged container in Kind, and Mokka's NRI plugin then keeps
+      # NVSentinel's metadata collector, a privileged pod, on the node's own
+      # /sys rather than pair simulated RDMA devices with real device files:
+      # the NIC monitor finds no NIC and crash-loops. The job never uses
+      # RDMA, so unload the RDMA module behind each device before Kind
+      # starts; the adapter's Ethernet side stays.
+      - name: Remove the runner's own RDMA devices
+        run: |
+          # The kernel's RDMA character-device classes (infiniband_verbs,
+          # infiniband_mad) reach selected containers through Mokka's /sys
+          # overlay, which then can't take a device's character devices away:
+          # unload the modules that register them once no device needs them
+          # (the Helm values below keep the node agent from loading them again).
+          unload_rdma_user_modules() {
+            for m in rdma_ucm ib_umad ib_uverbs; do
+              if [ -e "/sys/module/${m}/refcnt" ]; then sudo modprobe -r "${m}" || true; fi
+            done
+            for c in infiniband_verbs infiniband_mad; do
+              if [ -e "/sys/class/${c}" ]; then
+                echo "::warning::/sys/class/${c} remains; NVSentinel's character-device spec can't pass on this runner"
+              fi
+            done
+          }
+          if [ -z "$(ls -A /sys/class/infiniband 2>/dev/null)" ]; then
+            echo "no RDMA device on this runner"
+            unload_rdma_user_modules
+            exit 0
+          fi
+          # An RDMA device's parent is the adapter's PCI function, whose driver
+          # is the Ethernet/core module (mlx5_core, mana). Unload only the RDMA
+          # module that holds it (mlx5_ib, mana_ib), never the core module. A
+          # core module built into the kernel (mana on some Azure images) has
+          # no holders; then take the *_ib modules that hold ib_core.
+          mods=""
+          for dev in /sys/class/infiniband/*; do
+            core=$(basename "$(readlink -f "${dev}/device/driver/module" 2>/dev/null)" 2>/dev/null || true)
+            ib=$(ls "/sys/module/${core}/holders" 2>/dev/null | grep -E '_ib$' || true)
+            if [ -n "${core}" ] && [ -z "${ib}" ]; then
+              ib=$(ls /sys/module/ib_core/holders 2>/dev/null | grep -E '_ib$' || true)
+            fi
+            echo "runner RDMA device $(basename "${dev}"): core module ${core:-?}, RDMA module ${ib:-?}"
+            if [ -z "${core}" ] || [ -z "${ib}" ]; then
+              echo "::error::no *_ib module holds ${core:-the driver} of RDMA device $(basename "${dev}")"
+              exit 1
+            fi
+            mods="${mods} ${ib}"
+          done
+          # shellcheck disable=SC2086 # one word per module
+          sudo modprobe -r $(echo ${mods} | tr ' ' '\n' | sort -u)
+          left=$(ls /dev/infiniband 2>/dev/null | grep -E '^(uverbs|umad|issm)' || true)
+          if [ -n "${left}" ]; then
+            echo "::error::RDMA device files remain after unloading${mods}: ${left}"
+            exit 1
+          fi
+          unload_rdma_user_modules
+          echo "removed; /sys/class/infiniband now: $(ls /sys/class/infiniband 2>/dev/null | tr '\n' ' ')"
+
+      - name: Install binaries and create Kind cluster
+        run: ./hack/e2e-ci-cluster.sh
+
+      - name: Load nvml-mock image into Kind
+        run: kind load docker-image "$E2E_IMAGE" --name mokka
+
+      # The node agent loads ib_uverbs and ib_umad on a node whose kernel has
+      # them but lacks their classes, as the runner's does once the step
+      # above unloads them. With those classes on the node, a character
+      # device fault can't take a device's entries away, so keep the
+      # runner's RDMA modules out, as on a kernel without them.
+      - name: Stage CI Helm values for Tilt
+        run: |
+          cp tests/e2e/ci/nvml-mock.values.yaml local/nvml-mock.values.local.yaml
+          printf 'nodeAgent:\n  rdmaModules:\n    load: false\n' >> local/nvml-mock.values.local.yaml
+
+      - name: Roll out nvml-mock via Tilt (${{ matrix.gpu-profile }})
+        # No consumer flag: the scenario selects NVSentinel's node daemons
+        # for the merged /sys and installs NVSentinel itself.
+        run: tilt ci -- --gpu-profile="${{ matrix.gpu-profile }}" --nvmlmock-image="$E2E_IMAGE"
+
+      # After Tilt, as in the other e2e jobs: the minted token lasts about
+      # 15 minutes.
+      - name: Configure the DGXC Go proxy
+        uses: ./.github/actions/setup-dgxc-goproxy
+        with:
+          mode: routed
+          repo-key: dgxc-go-virtual-curated
+
+      - name: Assert the proxy is actually in front
+        run: ./hack/check-goproxy.sh
+
+      - name: Run NVSentinel NIC E2E (${{ matrix.gpu-profile }})
+        env:
+          E2E_PROFILES: ${{ matrix.gpu-profile }}
+          E2E_KUBE_CONTEXT: kind-mokka
+          E2E_CLUSTER_NAME: mokka
+        run: make e2e-nvsentinel
+
+      - name: Print diagnostics on failure
+        if: failure()
+        run: |
+          echo "=== e2e-nvsentinel diagnostics (${{ matrix.gpu-profile }}) ==="
+          kubectl --context kind-mokka get nodes -o wide || true
+          kubectl --context kind-mokka -n nvsentinel get pods -o wide || true
+          kubectl --context kind-mokka -n nvsentinel logs -l app.kubernetes.io/name=nic-health-monitor --all-containers --tail=200 --prefix || true
+          # A container that exits before it logs (mongod) shows why only in
+          # its runtime spec, which holds what NRI added, and its runtime log.
+          # Percona's entrypoint pipes `mongod --version` into head and awk, so
+          # a mongod that fails there exits 1 with its error swallowed: run it
+          # again on the node, as the container's user, with its output kept.
+          for node in $(kind get nodes --name mokka); do
+            for id in $(docker exec "$node" crictl ps -a --name '^mongod$' -q 2>/dev/null | head -1); do
+              echo "----- $node: crictl inspect $id -----"
+              docker exec "$node" crictl inspect "$id" || true
+              echo "----- $node: crictl logs $id -----"
+              docker exec "$node" crictl logs "$id" 2>&1 | tail -50 || true
+              img=$(docker exec "$node" crictl inspect -o go-template --template '{{.status.image.image}}' "$id" 2>/dev/null || true)
+              echo "----- $node: mongod --version in ${img} as 1001 -----"
+              docker exec "$node" ctr -n k8s.io run --rm --user 1001:0 \
+                --env GLIBC_TUNABLES=glibc.pthread.rseq=0 "${img}" mongod-version-check \
+                mongod --version 2>&1 | tail -40 || true
+              echo "exit ${PIPESTATUS[0]}"
+            done
+          done
+          if [ -d "$E2E_ARTIFACTS" ]; then
+            find "$E2E_ARTIFACTS" -type f | while read -r f; do
+              echo "----- $f -----"; cat "$f"; echo;
+            done
+          else
+            echo "no diagnostics written"
+          fi
+
+      - name: Remove the proxy credential
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/dgxc-goauth"

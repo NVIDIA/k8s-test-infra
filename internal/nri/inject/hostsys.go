@@ -221,17 +221,15 @@ func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
 			zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Error(err))
 		return
 	}
-	var dests []string
-	for _, m := range hostSysMounts(cfg, container) {
-		dest := filepath.Clean(m.Destination)
-		if sharedWithNode(m) {
-			zap.L().Warn("not merging /sys into a mount shared with the node; the container reads the node's own",
-				zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.String("destination", dest))
-			continue
-		}
-		dests = append(dests, dest)
-	}
+	dests := mergeDests(cfg, container)
 	if len(dests) == 0 {
+		return
+	}
+	gpus, ok := "", true
+	if overlapsGPUSpecSys(dests) {
+		gpus, ok = retargetRuntimeGPUs(cfg, container)
+	}
+	if !ok {
 		return
 	}
 	binds, err := rdmaDeviceFiles(cfg, container)
@@ -253,8 +251,28 @@ func mergeHostSys(cfg Config, container Container, adjustment *Adjustment) {
 		adjustment.Mounts = append(adjustment.Mounts, plan.classMounts(dest)...)
 	}
 	adjustment.Mounts = append(adjustment.Mounts, binds...)
+	if gpus != "" {
+		adjustment.Env = append(adjustment.Env, gpus)
+	}
 	zap.L().Debug("serving the merged /sys to a node daemon",
 		zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.Int("ports", len(plan.ports)))
+}
+
+// mergeDests are the destinations of the container's hostPath /sys mounts
+// that mergeHostSys can merge into: a mount shared with the node is left as
+// the node's, since a mount under it would show on the node too.
+func mergeDests(cfg Config, container Container) []string {
+	var dests []string
+	for _, m := range hostSysMounts(cfg, container) {
+		dest := filepath.Clean(m.Destination)
+		if sharedWithNode(m) {
+			zap.L().Warn("not merging /sys into a mount shared with the node; the container reads the node's own",
+				zap.String("namespace", container.Namespace), zap.String("container", container.Name), zap.String("destination", dest))
+			continue
+		}
+		dests = append(dests, dest)
+	}
+	return dests
 }
 
 // sysMerge is what mergeHostSys stacks over each hostPath /sys of a

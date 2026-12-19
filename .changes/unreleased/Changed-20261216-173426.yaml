@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  guides: the NVSentinel guide installs NVSentinel v1.36.0 with its NIC health monitor on, selects its pods for the merged `/sys` in `mokka-values.yaml`, and shows how to fail a NIC port, counter or device with `nvml-mock-ctl nic`; see [Fail a NIC](docs/guides/nv-sentinel/README.md#fail-a-nic).
+time: 2026-12-17T00:34:26Z
+custom:
+  Issue: "1460"
