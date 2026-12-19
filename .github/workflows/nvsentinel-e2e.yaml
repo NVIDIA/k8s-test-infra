@@ -93,8 +93,23 @@ jobs:
       # starts; the adapter's Ethernet side stays.
       - name: Remove the runner's own RDMA devices
         run: |
+          # The kernel's RDMA character-device classes (infiniband_verbs,
+          # infiniband_mad) reach selected containers through Mokka's /sys
+          # overlay, which then can't take a device's character devices away:
+          # unload the modules that register them once no device needs them.
+          unload_rdma_user_modules() {
+            for m in rdma_ucm ib_umad ib_uverbs; do
+              if [ -e "/sys/module/${m}/refcnt" ]; then sudo modprobe -r "${m}" || true; fi
+            done
+            for c in infiniband_verbs infiniband_mad; do
+              if [ -e "/sys/class/${c}" ]; then
+                echo "::warning::/sys/class/${c} remains; NVSentinel's character-device spec can't pass on this runner"
+              fi
+            done
+          }
           if [ -z "$(ls -A /sys/class/infiniband 2>/dev/null)" ]; then
             echo "no RDMA device on this runner"
+            unload_rdma_user_modules
             exit 0
           fi
           # An RDMA device's parent is the adapter's PCI function, whose driver
@@ -123,6 +138,7 @@ jobs:
             echo "::error::RDMA device files remain after unloading${mods}: ${left}"
             exit 1
           fi
+          unload_rdma_user_modules
           echo "removed; /sys/class/infiniband now: $(ls /sys/class/infiniband 2>/dev/null | tr '\n' ' ')"
 
       - name: Install binaries and create Kind cluster
