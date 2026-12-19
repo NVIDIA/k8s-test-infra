@@ -96,7 +96,8 @@ jobs:
           # The kernel's RDMA character-device classes (infiniband_verbs,
           # infiniband_mad) reach selected containers through Mokka's /sys
           # overlay, which then can't take a device's character devices away:
-          # unload the modules that register them once no device needs them.
+          # unload the modules that register them once no device needs them
+          # (the Helm values below keep the node agent from loading them again).
           unload_rdma_user_modules() {
             for m in rdma_ucm ib_umad ib_uverbs; do
               if [ -e "/sys/module/${m}/refcnt" ]; then sudo modprobe -r "${m}" || true; fi
@@ -147,8 +148,15 @@ jobs:
       - name: Load nvml-mock image into Kind
         run: kind load docker-image "$E2E_IMAGE" --name mokka
 
+      # The node agent loads ib_uverbs and ib_umad on a node whose kernel has
+      # them but lacks their classes, as the runner's does once the step
+      # above unloads them. With those classes on the node, a character
+      # device fault can't take a device's entries away, so keep the
+      # runner's RDMA modules out, as on a kernel without them.
       - name: Stage CI Helm values for Tilt
-        run: cp tests/e2e/ci/nvml-mock.values.yaml local/nvml-mock.values.local.yaml
+        run: |
+          cp tests/e2e/ci/nvml-mock.values.yaml local/nvml-mock.values.local.yaml
+          printf 'nodeAgent:\n  rdmaModules:\n    load: false\n' >> local/nvml-mock.values.local.yaml
 
       - name: Roll out nvml-mock via Tilt (${{ matrix.gpu-profile }})
         # No consumer flag: the scenario selects NVSentinel's node daemons
