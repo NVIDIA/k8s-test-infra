@@ -35,6 +35,7 @@ import (
 var (
 	configCache     *Config
 	configCachePath string
+	errConfigCache  error
 	configCacheMu   sync.Mutex
 )
 
@@ -54,6 +55,7 @@ func ClearConfigCache() {
 	defer configCacheMu.Unlock()
 	configCache = nil
 	configCachePath = ""
+	errConfigCache = nil
 }
 
 // Config holds configuration for the mock engine
@@ -77,16 +79,19 @@ func DefaultConfig() *Config {
 // Results are cached - subsequent calls with the same config path return cached config.
 //
 // The config path comes from resolveConfigPath; without one, env vars and
-// defaults apply.
-func LoadConfig() *Config {
+// defaults apply. A resolved path that cannot be read, parsed, or validated
+// is an error: answering as the built-in default would report different
+// hardware with a successful nvmlInit.
+func LoadConfig() (*Config, error) {
 	configPath := resolveConfigPath()
 
 	configCacheMu.Lock()
 	defer configCacheMu.Unlock()
 
-	// Return cached config if path matches
+	// Return cached config if path matches. A failed load is cached too, so a
+	// later call cannot succeed with the built-in default for the same path.
 	if configCache != nil && configCachePath == configPath {
-		return configCache
+		return configCache, errConfigCache
 	}
 
 	config := DefaultConfig()
@@ -96,10 +101,15 @@ func LoadConfig() *Config {
 		yamlConfig, err := LoadYAMLConfig(configPath)
 		if err == nil {
 			applyYAMLConfig(config, yamlConfig, configPath)
-			return config
+			errConfigCache = nil
+			return config, nil
 		}
-		// Log visible warning since user explicitly requested this config file
-		warnLog("Failed to load YAML config from %s: %v, falling back to defaults\n", configPath, err)
+		err = fmt.Errorf("loading YAML config from %s: %w", configPath, err)
+		warnLog("%v\n", err)
+		configCache = config
+		configCachePath = configPath
+		errConfigCache = err
+		return config, err
 	}
 
 	// Fall back to environment variable overrides
@@ -118,13 +128,14 @@ func LoadConfig() *Config {
 	// Cache the config
 	configCache = config
 	configCachePath = configPath
-	return config
+	errConfigCache = nil
+	return config, nil
 }
 
 // applyYAMLConfig populates config from a successfully-loaded YAMLConfig and
 // primes the LoadConfig cache. Callers only reach this once LoadYAMLConfig
-// returned nil error, so the YAML values are trusted here — the fall-back /
-// env-var branches stay in LoadConfig itself.
+// returned nil error, so the YAML values are trusted here — the env-var
+// branch stays in LoadConfig itself.
 func applyYAMLConfig(config *Config, yamlConfig *YAMLConfig, configPath string) {
 	config.YAMLConfig = yamlConfig
 	// Apply system-level config from YAML
@@ -300,11 +311,9 @@ func LoadYAMLConfig(path string) (*YAMLConfig, error) {
 // callers that hold a decoded config rather than a path.
 //
 // The node agent is why this is exported: it stages the document this library
-// later loads, and a profile it accepts that LoadYAMLConfig then rejects does
-// not surface as an error, because LoadConfig answers a rejected profile with
-// DefaultConfig. The node would simulate eight A100s while the devices,
-// capability nodes and CDI entries staged beside the config describe the board
-// the profile named.
+// later loads, and a profile it accepts that LoadYAMLConfig then rejects
+// would fail nvmlInit on the node while the devices, capability nodes and CDI
+// entries staged beside the config describe the board the profile named.
 func ValidateConfig(config *YAMLConfig) error {
 	return validateYAMLConfig(config)
 }
@@ -1078,16 +1087,18 @@ func ValidateUniqueBDFs(config *YAMLConfig) error {
 		return nil
 	}
 
-	// Lowercased, because profiles write BDFs in either case and the renderer
-	// lowercases before using one as a path component.
+	// Canonical form, because profiles write BDFs in either case and with
+	// either domain width, and 0000:01:00.0 and 00000000:01:00.0 name the
+	// same function. The renderer lowercases before using one as a path
+	// component; uniqueness has to treat those spellings as one address too.
 	claimedBy := make(map[string]string, len(config.Devices))
 	claim := func(bdf, owner string) error {
 		if bdf == "" {
 			return nil
 		}
-		key := strings.ToLower(bdf)
+		key := canonicalPCIBusID(bdf)
 		if other, dup := claimedBy[key]; dup {
-			return fmt.Errorf("duplicate pci bus id: %s (%s and %s)", key, other, owner)
+			return fmt.Errorf("duplicate pci bus id: %s (%s and %s)", strings.ToLower(bdf), other, owner)
 		}
 		claimedBy[key] = owner
 
