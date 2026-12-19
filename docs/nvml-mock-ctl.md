@@ -732,6 +732,15 @@ removed entry readable; there the entries stay, `nic status` shows the fault
 `not applied`, and the `nic-faults` component of `/readyz` names the
 class.
 
+This is a known limitation on any node whose own kernel has loaded
+`ib_uverbs` or `ib_umad`, which rdma-core's udev rules typically do once the
+host has an RDMA device of its own, such as a cloud VM with an RDMA-capable
+virtual function. On such a node the fault can't be applied. To use it there,
+unload the host's RDMA modules before creating the Kind cluster: the driver's
+RDMA module (for example `mlx5_ib`), then `rdma_ucm`, `ib_umad` and
+`ib_uverbs`. The node then has no `/sys/class/infiniband_verbs` or
+`/sys/class/infiniband_mad`, and the fault applies.
+
 A document with a missing character device fault is version 3 of
 `nic-faults.yaml`, and goes back to the lowest version that holds its other
 faults when the fault clears.
