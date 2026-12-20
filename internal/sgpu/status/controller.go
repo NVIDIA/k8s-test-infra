@@ -474,6 +474,9 @@ func ComputeRack(input RackInput, now metav1.Time) mokkav1alpha1.SGPURackStatus 
 	projectionByBinding := indexProjection(input.Projection)
 	releases := activeReleases(input, projectionByBinding)
 	result := mokkav1alpha1.SGPURackStatus{ObservedGeneration: rack.Generation, Published: published(input, releases)}
+	if result.Published == nil {
+		result.UnpublishedReleases = releases
+	}
 	liveNodes := make(map[types.UID]*corev1.Node, len(input.Nodes))
 	for _, node := range input.Nodes {
 		if node != nil && node.UID != "" {
@@ -574,7 +577,7 @@ func activeReleases(input RackInput, outcomes map[projectionKey]sgpuprojection.O
 			continue
 		}
 		pending := outcomes[projectionKeyForBinding(input.Rack, slot)]
-		if input.Rack.Status.Published.Releasing(ref) || input.Assignments[ref.UID].Released(ref.UID, ref.AssignmentGeneration) ||
+		if input.Rack.Status.Releasing(ref) || input.Assignments[ref.UID].Released(ref.UID, ref.AssignmentGeneration) ||
 			(pending.ReleaseReason != "" && pending.AssignmentGeneration == ref.AssignmentGeneration) {
 			if releases == nil {
 				releases = make(map[types.UID]int64)

@@ -1826,6 +1826,13 @@ func (in *SGPURackStatus) DeepCopyInto(out *SGPURackStatus) {
 		*out = new(SGPURackPublication)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.UnpublishedReleases != nil {
+		in, out := &in.UnpublishedReleases, &out.UnpublishedReleases
+		*out = make(map[types.UID]int64, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]v1.Condition, len(*in))

@@ -195,7 +195,7 @@ func (v *rackViews) allocationSlots(rack *api.SGPURack) ([]nodeAllocationPlan, b
 	for i := range rack.Spec.Nodes {
 		node := &rack.Spec.Nodes[i]
 		ref := node.NodeRef
-		if ref == nil || rack.Status.Published.Releasing(ref) {
+		if ref == nil || rack.Status.Releasing(ref) {
 			continue
 		}
 		plan, keep := v.planBinding(item, rack.Spec.Identity, node)

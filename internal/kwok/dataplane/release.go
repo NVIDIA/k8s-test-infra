@@ -23,7 +23,7 @@ import (
 func (a *rackAllocator) releaseSlots(ctx context.Context, rack *api.SGPURack) error {
 	var pending []api.SGPURackNode
 	for _, slot := range rack.Spec.Nodes {
-		if rack.Status.Published.Releasing(slot.NodeRef) {
+		if rack.Status.Releasing(slot.NodeRef) {
 			pending = append(pending, slot)
 		}
 	}
