@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -471,7 +472,9 @@ func ComputeRack(input RackInput, now metav1.Time) mokkav1alpha1.SGPURackStatus 
 	rack := input.Rack
 	result := mokkav1alpha1.SGPURackStatus{ObservedGeneration: rack.Generation, Published: published(input)}
 	if result.Published == nil {
-		result.UnpublishedReleases = activeReleases(rack)
+		// A status retry can still have an older rack spec. Keep the live
+		// markers until a publication confirms which bindings remain.
+		result.UnpublishedReleases = maps.Clone(rack.Status.UnpublishedReleases)
 	}
 	liveNodes := make(map[types.UID]*corev1.Node, len(input.Nodes))
 	for _, node := range input.Nodes {
