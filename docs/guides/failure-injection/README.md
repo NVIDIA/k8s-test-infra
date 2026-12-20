@@ -208,6 +208,10 @@ lifetime — matching real NVML semantics. Real consumers see it via:
   wait. Drop those calls and the wait blocks out its timeout forever, no
   matter what `failure.xid` is configured.
 
+  An Xid listed under the device's `events` needs no such calls, and can
+  name a MIG instance; field 230 stays `NOT_SUPPORTED` until a test sets a
+  recovery action. See [NVML Events and Recovery Action](https://github.com/NVIDIA/k8s-test-infra/blob/main/pkg/gpu/mocknvml/README.md#nvml-events-and-recovery-action-optional).
+
 ### The injector counter is per-process, and per-device within it
 
 Each `kubectl exec ... -- nvidia-smi` is a fresh process with a fresh
