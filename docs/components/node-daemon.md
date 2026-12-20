@@ -317,11 +317,26 @@ other slot takes the device, and the device is a Mellanox network controller
   lists and reads the host NIC's functions, their VPD and their RDMA devices
   beside the simulated GPUs. Nothing below such a link is ever written or
   removed.
+- shows the slot's NUMA node, the `numaNode` the profile declares for the
+  slot's network device, as each host function's `numa_node` in the merged
+  `/sys` and the PCI discovery view. The agent stages the value under
+  `sys-numa/<bdf>/numa_node` beside the sysfs layer, with the function's
+  directory as the node's `/sys` shows it. The NRI plugin binds the value
+  read-only over that one file when the container is created, so a container
+  that started earlier keeps the kernel's value until it restarts. For a PCI
+  discovery container, which reads a `/sys` of its own, the plugin's own
+  `/sys` must show the function too.
+  A VM with one NUMA node reports `-1`, which DRA drivers such as dranet
+  publish as no NUMA node at all; with the slot's node, a claim that aligns a
+  GPU and a NIC with `matchAttribute: resource.kubernetes.io/numaNode` can
+  allocate. A slot that declares no NUMA node leaves the kernel's value, and so
+  does a kernel without `numa_node` files. The PCI root (`pcieRoot`) stays the
+  host's.
 
 Slots no binding names render nothing on a node that binds any, and declared
 domains only the bound devices used no longer move. A binding the node can't
 honor leaves its slot empty and the others bound. The `host-nics` component
-of `/readyz` lists each bound slot with its RDMA devices and each failure, and
+of `/readyz` lists each bound slot with its RDMA devices and NUMA node, and each failure, and
 never fails the probe:
 
 | Event | Type | When |
