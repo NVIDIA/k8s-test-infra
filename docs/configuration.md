@@ -17,7 +17,7 @@ YAML configuration takes precedence when `MOCK_NVML_CONFIG` is set.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `MOCK_NVML_CONFIG` | Path to YAML configuration file | (none) — the library then tries, in order, `config/config.yaml` in the driver root it was loaded from, the CDI mount `/etc/nvml-mock/config.yaml` and the NRI mount `/opt/nvml-mock/driver/config/config.yaml` |
+| `MOCK_NVML_CONFIG` | Path to YAML configuration file. A resolved path that cannot be loaded fails `nvmlInit`; see [Validation](#validation) | (none) — the library then tries, in order, `config/config.yaml` in the driver root it was loaded from, the CDI mount `/etc/nvml-mock/config.yaml` and the NRI mount `/opt/nvml-mock/driver/config/config.yaml` |
 | `MOCK_MIG_PROFILES_CONFIG` | Path to the board's [MIG profile table](mig.md#declaring-the-profile-table), which lives in a document of its own | (none) — a sibling of `MOCK_NVML_CONFIG` is tried instead |
 | `MOCK_NVML_NUM_DEVICES` | Number of GPUs to simulate | 8 |
 | `MOCK_NVML_DRIVER_VERSION` | NVIDIA driver version string | 550.163.01 |
@@ -2142,15 +2142,14 @@ To move any of these explicitly, use `nvml-mock-ctl set`.
 
 ## Validation
 
-The configuration is validated on load:
+The library resolves a config path from `MOCK_NVML_CONFIG`, then from
+`config/config.yaml` beside the loaded library, then from the CDI and NRI
+mounts. When a path is resolved, the file must be readable, valid YAML, and
+pass every load rule — required `version` and `system.driver_version`, unique
+device indices, unique PCI addresses, unique UUIDs, minor numbers, MIG,
+board IDs, fabric cliques, and the other load-time checks. A failure prints
+the reason on stderr and `nvmlInit` returns an error, so `nvidia-smi` exits
+non-zero.
 
-- `version` field is required
-- `system.driver_version` is required
-- Device indices must be unique
-- Invalid YAML syntax causes fallback to defaults
-
-Enable debug mode to see validation errors:
-
-```bash
-MOCK_NVML_DEBUG=1 LD_LIBRARY_PATH=. nvidia-smi
-```
+The built-in default — 8 GPUs, driver `550.163.01` — is used only when no
+config path is resolved.
