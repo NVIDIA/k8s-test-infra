@@ -659,9 +659,11 @@ The CRD validation adds the following rules and defaults for groups with `node.s
 
 - `placement.nodeSelector` uses `matchLabels` only, so the provisioner can put those labels on its Nodes.
 - `node.template.labels` can't set a key that `placement` sets, or keys under `mokka.nvidia.com/`, `nvidia.com/` or `feature.node.kubernetes.io/`, which Mokka writes.
-- `node.template.taints` defaults to KWOK's `kwok.x-k8s.io/node=fake:NoSchedule`, so only Pods that tolerate it land on the virtual Nodes and get faked Running. An explicit empty list leaves the Nodes untainted.
+- `node.template.taints` defaults to KWOK's `kwok.x-k8s.io/node=fake:NoSchedule`, so only Pods that tolerate it land on the virtual Nodes and get faked Running. An explicit empty list leaves the Nodes untainted. A template has at most 64 taints, each with the effect `NoSchedule`, `PreferNoSchedule` or `NoExecute`.
 - `node.template.capacity` can't set `cpu` or `memory`, which come from the profile, or keys under `nvidia.com/`, which the data plane publishes. Its `pods` is at least 1 and defaults to 110, the kubelet's default.
 - The inventory name and the group ID have at most 56 characters together, so a Node name fits the 63-character limit of the `kubernetes.io/hostname` label.
+
+The other checks that Kubernetes applies to a Node, such as label syntax, taint keys and values, and capacity quantities, cost too much for CEL rules at the oldest supported Kubernetes. The control plane applies them when it validates the inventory, as it does for `placement`, and doesn't accept an inventory whose template a Node can't carry. The provisioner acts only on accepted inventories, so it never creates a Node that the API server refuses.
 
 The provisioner runs one active replica under leader election and creates Nodes at a rate the Helm chart sets. It watches `SGPUInventory` (much cheaper to watch than `SGPURacks`) and `SGPURackProfile` objects and the metadata of the Nodes it created. It reads no racks, shard Leases or rack state.
 
