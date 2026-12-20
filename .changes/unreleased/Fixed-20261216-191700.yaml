@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  nvml-mock-ctl: --gpu refuses the UUID of a GPU past the profile's system.num_devices, as it refuses such an index, instead of writing an override no served GPU reads
+time: 2026-12-16T18:17:00Z

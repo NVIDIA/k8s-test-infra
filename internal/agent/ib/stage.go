@@ -21,7 +21,8 @@ import (
 )
 
 // Source paths inside the container image. Package vars so tests can exercise
-// both the present and absent branches without depending on the host.
+// both the present and absent branches without depending on the host. All but
+// verbsConfDir are read under the host's payload root.
 var (
 	// Built by bundle-ib-tools.sh, whose RPATHs make the tree relocatable.
 	toolBundleRoot = "/usr/local/nvml-mock-ib"
@@ -109,12 +110,13 @@ func buildIB(n agent.NetworkShape) ibconfig.Infiniband {
 func stageIBTools(h *host.Host) error {
 	binDir := h.RootPath("driver/usr/bin")
 	libDir := h.RootPath("driver/usr/lib64")
+	bundle := h.PayloadPath(toolBundleRoot)
 
-	staged, err := copyTree(filepath.Join(toolBundleRoot, "bin"), binDir)
+	staged, err := copyTree(filepath.Join(bundle, "bin"), binDir)
 	if err != nil {
 		return err
 	}
-	if _, err := copyTree(filepath.Join(toolBundleRoot, "lib64"), libDir); err != nil {
+	if _, err := copyTree(filepath.Join(bundle, "lib64"), libDir); err != nil {
 		return err
 	}
 
@@ -139,7 +141,7 @@ func stageIBTools(h *host.Host) error {
 // stageIBShims installs the LD_PRELOAD shims that forward UMAD and verbs traffic
 // to the mock-ib daemon and redirect sysfs reads into ibRoot.
 func stageIBShims(h *host.Host) error {
-	return copyGlob(shimGlob, h.RootPath("driver/usr/local/lib"))
+	return copyGlob(h.PayloadPath(shimGlob), h.RootPath("driver/usr/local/lib"))
 }
 
 // stageVerbsConfig carries the ibverbs provider set alongside the tools it
@@ -157,11 +159,12 @@ func stageVerbsConfig(h *host.Host) error {
 // TODO: check-fabric is an NVML fabric consumer rather than an IB tool, so it
 // belongs in gpudriver or nvlink rather than here.
 func stageCheckFabric(h *host.Host) error {
-	if _, err := os.Stat(checkFabric); err != nil {
+	src := h.PayloadPath(checkFabric)
+	if _, err := os.Stat(src); err != nil {
 		return nil
 	}
 
-	return fsutil.Copy(checkFabric, h.RootPath("driver/usr/bin/check-fabric"), 0o755)
+	return fsutil.Copy(src, h.RootPath("driver/usr/bin/check-fabric"), 0o755)
 }
 
 // copyTree copies srcDir's regular files into dstDir, returning the base names

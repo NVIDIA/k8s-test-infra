@@ -18,7 +18,10 @@ variable; the flag wins when both are set.
 | `--feature-gates` | `MOKKA_FEATURE_GATES` | empty | Comma-separated `Name=true\|false` pairs. See [Feature Gates](../feature-gates.md) |
 | `--config` | `MOKKA_AGENT_CONFIG` | none | Path to the mock NVML YAML profile. Required — an unset value fails startup with `--config is required` |
 | `--topology` | `MOKKA_AGENT_TOPOLOGY` | empty | Path to the cluster ComputeDomain topology document |
+| `--mode` | `MOKKA_AGENT_MODE` | `node` | Where the agent runs: `node`, in a pod on a Kubernetes node, or `standalone`, as a service on a host without Kubernetes. `standalone` changes defaults only: `--host-root` and `--host-fs` default to `/`, `--nfd-features` to `false`, and the `NodeNetworkSurfaces` feature gate to off. A flag or environment variable you set keeps its value, and so does a gate named in `--feature-gates`. `AllBeta=true` names no single gate, so it does not keep `NodeNetworkSurfaces` on. Any other value, empty included, fails startup with `unknown --mode "<value>" (node or standalone)` |
 | `--host-root` | `MOKKA_AGENT_HOST_ROOT` | `/host` | Where the host filesystem is mounted in this process's namespace |
+| `--payload-root` | `MOKKA_AGENT_PAYLOAD_ROOT` | `/` | Directory the image artifacts the agent stages resolve under, such as the mock libraries, the bundled nvidia-smi and the shims. `/` takes them from the node agent's image; a host without the image sets the directory a release tarball is unpacked into. Not rooted at `--host-root`. Must be absolute: any other value, empty included, fails startup with `--payload-root must be absolute, got "<value>"` |
+| `--nfd-features` | `MOKKA_AGENT_NFD_FEATURES` | `true` | Write the NFD local-source feature file `<host-root>/etc/kubernetes/node-feature-discovery/features.d/nvml-mock.features`, from which NFD labels the node `feature.node.kubernetes.io/pci-10de.present=true`. See [Node Labels](../helm-chart.md#node-labels). `false` writes none, and the agent still removes the file when it stops. `--mode=standalone` defaults it to `false` |
 | `--health-addr` | `MOKKA_AGENT_HEALTH_ADDR` | `:9090` | Address for `/healthz`, `/readyz`, `/stagedz` and `/startedz`; empty disables all four. `/stagedz` passes once the latest Stage wave has written the driver tree; the NRI plugin gates on it. `/startedz` also waits for the first Apply wave to return; the chart's startup probe reads it |
 | `--shutdown-timeout` | `MOKKA_AGENT_SHUTDOWN_TIMEOUT` | `30s` | Budget for teardown on SIGINT/SIGTERM |
 | `--resync-interval` | `MOKKA_AGENT_RESYNC_INTERVAL` | `1m` | Re-read `--config` and `--topology` this often regardless of filesystem events; `0` relies on events alone |
@@ -70,11 +73,22 @@ simulator, so no flag shadows them. The chart sets them — see
   because a nil document would retract the topology already staged on the node.
 - A read error on either document keeps the cached state, so a briefly
   unreadable ConfigMap does not tear the node's mock GPUs down.
-- Before the first reconcile, the runtime overrides `nvml-mock-ctl` writes are
-  cleared at both locations the mock NVML engine resolves:
+- Before the first reconcile, the agent clears the runtime overrides
+  `nvml-mock-ctl` writes at both locations the mock NVML engine resolves,
   `<host-root>/var/lib/nvml-mock/config/overrides.yaml` and
-  `<host-root>/var/lib/nvml-mock/driver/config/overrides.yaml`. Restarting the
-  pod is therefore the way back to the pristine profile.
+  `<host-root>/var/lib/nvml-mock/driver/config/overrides.yaml`, as often as its
+  mode calls for:
+    - `--mode=node` clears them on every start. Restarting the pod is
+      therefore the way back to the pristine profile.
+    - `--mode=standalone` keeps them across agent restarts, together with the
+      Xids already announced on `--kernel-log`, which it records in
+      `<host-root>/var/lib/nvml-mock/kernellog/announced.json` so a restarted
+      agent does not print them again. It clears both after a host reboot (a
+      new boot ID in `<host-root>/proc/sys/kernel/random/boot_id`) or a
+      change to the `--config` profile. To tell, it records the boot ID and
+      the profile's SHA-256 in
+      `<host-root>/var/lib/nvml-mock/standalone/boot`. A boot ID it cannot
+      read counts as a new boot.
 
 ## Usage
 

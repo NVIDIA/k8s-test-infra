@@ -180,8 +180,9 @@ NVML. Point GFD at Mokka's machine-type file, as the GPU Operator guide does.
   ```
 
   Run `nvml-mock-ctl <command> --help` before using a flag you have not
-  confirmed in the docs. `--gpu` takes an index, `all`, or a UUID; a UUID
-  works only for devices whose profile declares a `uuid:`.
+  confirmed in the docs. `--gpu` takes an index, `all`, a UUID,
+  `serial:<serial>` or `bdf:<bus id>`; a UUID works only for devices whose
+  profile declares a `uuid:`.
   DCGM latches Xid and ECC faults until its host engine restarts, while
   temperature, power and other gauges clear on the next poll. A test that
   expects recovery after `fail --mode healthy` or `reset` must restart the
