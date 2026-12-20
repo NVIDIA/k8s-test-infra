@@ -136,10 +136,15 @@ func TestSGPURackCRDObservedStatus(t *testing.T) {
 
 	schema := loadSGPURackCRD(t).Spec.Versions[0].Schema.OpenAPIV3Schema
 	status := schemaProperty(t, schema, "status")
-	require.Len(t, status.Properties, 4)
+	require.Len(t, status.Properties, 5)
 	require.Contains(t, status.Properties, "observedGeneration")
 	require.Contains(t, status.Properties, "assignedNodes")
 	require.Contains(t, status.Properties, "published")
+	releases := schemaProperty(t, status, "unpublishedReleases")
+	require.Equal(t, "object", releases.Type)
+	require.NotNil(t, releases.AdditionalProperties)
+	require.NotNil(t, releases.AdditionalProperties.Schema)
+	require.Equal(t, "int64", releases.AdditionalProperties.Schema.Format)
 	require.Empty(t, status.Required, "racks without published state stay valid")
 
 	conditions := schemaProperty(t, status, "conditions")
