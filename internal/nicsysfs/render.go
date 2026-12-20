@@ -16,6 +16,7 @@ import (
 
 	"github.com/NVIDIA/k8s-test-infra/internal/fsutil"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
 )
 
 // Options is one rendering pass.
@@ -162,11 +163,17 @@ func retractLink(root string, k Kind, de fs.DirEntry, want map[string]Entry, byD
 	if e, ok := want[rel]; ok && target == e.ClassTarget() {
 		return nil
 	}
+	// The directory the link named, if it is an entry directory.
+	dir := filepath.Clean(filepath.Join(filepath.Dir(rel), target))
+	if pcisysfs.InLinkedRoot(root, dir) {
+		// A host device the tree shows through a link to the node's own
+		// root complex (pcisysfs.HostLink): not the renderer's, and removing
+		// below it would remove from the node's sysfs.
+		return nil
+	}
 	if err := os.Remove(full); err != nil {
 		return err
 	}
-	// The directory the link named, if it is an entry directory.
-	dir := filepath.Clean(filepath.Join(filepath.Dir(rel), target))
 	if strings.HasPrefix(dir, "sys/devices/") && filepath.Base(filepath.Dir(dir)) == k.subdir() && !byDir[dir] {
 		err := os.RemoveAll(filepath.Join(root, dir))
 		removeIfEmpty(filepath.Join(root, filepath.Dir(dir)))
@@ -182,10 +189,16 @@ func removeIfEmpty(dir string) {
 }
 
 // retractOrphans removes the entry directories in dirs' functions that have
-// no class link.
+// no class link. A function below a linked root is the node's own, even
+// where dirs still place a simulated one there: a render retracts before
+// pcisysfs replaces a stale host link, and removing below one would remove
+// from the node's sysfs.
 func retractOrphans(root string, dirs map[string]string, byDir map[string]bool) error {
 	var errs []error
 	for _, fn := range dirs {
+		if pcisysfs.InLinkedRoot(root, fn) {
+			continue
+		}
 		for _, k := range kinds {
 			sub := filepath.Join(fn, k.subdir())
 			entries, err := os.ReadDir(filepath.Join(root, sub))
@@ -350,8 +363,10 @@ func Clear(root string) error {
 		errs = append(errs, Retract(root, nil, nil))
 	}
 	for _, k := range kinds {
-		// Retract keeps the class directories for a render to fill; nothing
-		// will now.
+		// Retract keeps the class directories for a render to fill, and the
+		// links to host devices (pcisysfs.HostLink); nothing will now. A
+		// link goes by itself, never what it names.
+		errs = append(errs, unlinkHostEntries(root, k))
 		if err := os.Remove(filepath.Join(root, k.classDir())); err != nil && !os.IsNotExist(err) {
 			errs = append(errs, err)
 		}
@@ -360,6 +375,26 @@ func Clear(root string) error {
 	if err := os.Remove(filepath.Join(root, filepath.Dir(ClassNet))); err != nil &&
 		!os.IsNotExist(err) && !errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, syscall.EEXIST) {
 		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// unlinkHostEntries removes the class links of kind k that name a host
+// device through a linked root complex.
+func unlinkHostEntries(root string, k Kind) error {
+	entries, err := os.ReadDir(filepath.Join(root, k.classDir()))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, de := range entries {
+		rel := filepath.Join(k.classDir(), de.Name())
+		if de.Type()&fs.ModeSymlink != 0 && pcisysfs.LinksIntoHost(root, rel) {
+			errs = append(errs, os.Remove(filepath.Join(root, rel)))
+		}
 	}
 	return errors.Join(errs...)
 }
