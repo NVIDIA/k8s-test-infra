@@ -25,7 +25,9 @@ import (
 	sgpumetadata "github.com/NVIDIA/k8s-test-infra/internal/sgpu/metadata"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/nodecatalog"
 	sgpuprojection "github.com/NVIDIA/k8s-test-infra/internal/sgpu/projection"
+	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/release"
 	sgpustatus "github.com/NVIDIA/k8s-test-infra/internal/sgpu/status"
+	mokkaclient "github.com/NVIDIA/k8s-test-infra/pkg/generated/clientset/versioned/typed/api/v1alpha1"
 	mokkalisters "github.com/NVIDIA/k8s-test-infra/pkg/generated/listers/api/v1alpha1"
 )
 
@@ -430,4 +432,19 @@ func reconcileRackStatus(
 	}
 	_, err = reconciler.ReconcileRack(ctx, input)
 	return err
+}
+
+// The data plane acknowledges the exact slot only after allocations and Node resources are gone.
+func checkKWOKCleanup(ctx context.Context, records mokkaclient.SGPURackAllocationInterface, rack *mokkav1alpha1.SGPURack, needed release.Cleanup) error {
+	record, err := records.Get(ctx, rack.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return release.ErrCleanupPending
+	}
+	if err != nil {
+		return err
+	}
+	if !record.OwnedByRack(rack) || !record.SlotReleased(needed.Binding.Coordinate.NodeIndex, needed.Binding.Node.UID, needed.AssignmentGeneration+1) {
+		return release.ErrCleanupPending
+	}
+	return nil
 }

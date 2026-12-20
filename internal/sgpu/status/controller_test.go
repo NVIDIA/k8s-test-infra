@@ -555,6 +555,26 @@ func TestRackStatusUpdateKeepsPublishedRecord(t *testing.T) {
 		"a status update that dropped the record would let the published generation restart")
 }
 
+func TestFirstPublicationCarriesOnlyCurrentKWOKReleases(t *testing.T) {
+	t.Parallel()
+	input := singleProjectedRackInput(t)
+	ref := input.Rack.Spec.Nodes[0].NodeRef
+	input.Rack.Status = mokkav1alpha1.SGPURackStatus{
+		UnpublishedReleases: map[types.UID]int64{ref.UID: ref.AssignmentGeneration + 1, "old-node": 5},
+	}
+
+	now := metav1.Now()
+	input.Rack.Status = ComputeRack(input, now)
+	require.Nil(t, input.Rack.Status.Published)
+	require.True(t, input.Rack.Status.Releasing(ref))
+
+	manifest := testManifest(input.Rack)
+	input.Manifest = &manifest
+	status := ComputeRack(input, now)
+	require.Empty(t, status.UnpublishedReleases)
+	require.Equal(t, map[types.UID]int64{ref.UID: ref.AssignmentGeneration + 1}, status.Published.ReleasingNodes)
+}
+
 func TestRackStatusPublishesAChangedManifestUnderTheNextGeneration(t *testing.T) {
 	now := metav1.NewTime(time.Unix(200, 0))
 	input := singleProjectedRackInput(t)

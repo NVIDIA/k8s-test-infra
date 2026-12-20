@@ -116,9 +116,10 @@ type NodePatcher interface {
 
 // Controller applies projections and tracks exact cleanup acknowledgements.
 type Controller struct {
-	cache   Cache
-	patcher NodePatcher
-	kwok    *kwokRelease
+	cache              Cache
+	patcher            NodePatcher
+	kwok               *kwokRelease
+	WaitForKWOKCleanup func(context.Context, *mokkav1alpha1.SGPURack, sgpurelease.Cleanup) error
 
 	mu                  sync.RWMutex
 	outcomes            map[bindingKey]Outcome
@@ -336,13 +337,13 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 	}
 	node, err := getNode(ctx, needed.Binding.Node.Name)
 	if apierrors.IsNotFound(err) {
-		return c.completeCleanup(needed, outcome, ReasonExactNodeAbsent, exactBindingPresent), nil
+		return c.finishAbsentNode(ctx, rack, needed, outcome)
 	}
 	if err != nil {
 		return c.failCleanup(outcome, fmt.Errorf("get Node %q: %w", needed.Binding.Node.Name, err), exactBindingPresent)
 	}
 	if node.UID != needed.Binding.Node.UID {
-		return c.completeCleanup(needed, outcome, ReasonExactNodeAbsent, exactBindingPresent), nil
+		return c.finishAbsentNode(ctx, rack, needed, outcome)
 	}
 	if fields, blocked := c.blockedCleanup(needed, node); blocked {
 		outcome, conflict := conflictOutcome(outcome, node.Name, fields)
@@ -435,7 +436,7 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 		), exactBindingPresent)
 	}
 	if response.UID != node.UID {
-		return c.completeCleanup(needed, outcome, ReasonExactNodeAbsent, exactBindingPresent), nil
+		return c.finishAbsentNode(ctx, rack, needed, outcome)
 	}
 	retained := retainedCleanupFields(response, encoded)
 	if len(held) == 0 && response.Annotations[sgpumetadata.AssignmentAnnotation] != tombstone {

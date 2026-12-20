@@ -16,6 +16,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mokkav1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
+	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/assignment"
+	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/metadata"
 	"github.com/NVIDIA/k8s-test-infra/tests/e2e/go/framework/config"
 )
 
@@ -93,10 +95,13 @@ var _ = Describe("KWOK rack binding", Label("kwok"), func() {
 			Expect(err).NotTo(HaveOccurred(), out)
 		}
 		DeferCleanup(restore)
-		out, err := h.Kube.KubectlCombined(ctx, "scale", dataPlane, "-n", nvmlMockNamespace, "--replicas=0")
-		Expect(err).NotTo(HaveOccurred(), out)
-		out, err = h.Kube.KubectlCombined(ctx, "wait", "--for=delete", "pod/mokka-kwok-data-plane-0", "-n", nvmlMockNamespace, "--timeout=2m")
-		Expect(err).NotTo(HaveOccurred(), out)
+		stop := func(ctx SpecContext) {
+			out, err := h.Kube.KubectlCombined(ctx, "scale", dataPlane, "-n", nvmlMockNamespace, "--replicas=0")
+			Expect(err).NotTo(HaveOccurred(), out)
+			out, err = h.Kube.KubectlCombined(ctx, "wait", "--for=delete", "pod/mokka-kwok-data-plane-0", "-n", nvmlMockNamespace, "--timeout=2m")
+			Expect(err).NotTo(HaveOccurred(), out)
+		}
+		stop(ctx)
 
 		By("scheduling a one-GPU Pod while the data plane is stopped")
 		probe := []byte(`apiVersion: v1
@@ -219,21 +224,9 @@ spec:
 		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
 
 		By("stopping the KWOK data plane before releasing its Node")
-		const dataPlaneName = "mokka-kwok-data-plane"
-		scale := func(ctx SpecContext, replicas string) {
-			_, err := h.Kube.KubectlCombined(ctx, "scale", "statefulset", dataPlaneName, "-n", nvmlMockNamespace, "--replicas="+replicas)
-			Expect(err).NotTo(HaveOccurred())
-		}
-		scale(ctx, "0")
-		DeferCleanup(func(ctx SpecContext) { scale(ctx, "1") })
-		Eventually(func(g Gomega) {
-			var pods corev1.PodList
-			g.Expect(h.Kube.GetJSON(ctx, &pods, "pods", "-n", nvmlMockNamespace, "--field-selector", "metadata.name="+dataPlaneName+"-0")).To(Succeed())
-			g.Expect(pods.Items).To(BeEmpty())
-		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
-
+		stop(ctx)
 		By("releasing the virtual Node by removing it from the rack's placement selector")
-		_, err = h.Kube.KubectlCombined(ctx, "label", "node", virtualName, "mokka.nvidia.com/pool-")
+		_, err := h.Kube.KubectlCombined(ctx, "label", "node", virtualName, "mokka.nvidia.com/pool-")
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func(ctx SpecContext) {
 			_, err := h.Kube.KubectlCombined(ctx, "label", "node", virtualName, "mokka.nvidia.com/pool=binding-e2e", "--overwrite")
@@ -254,7 +247,7 @@ spec:
 			g.Expect(pending).To(BeTrue())
 		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
 		By("starting the replica and waiting for cleanup of the exact Node")
-		scale(ctx, "1")
+		restore(ctx)
 
 		Eventually(func(g Gomega) {
 			var released corev1.Node
@@ -265,5 +258,60 @@ spec:
 			g.Expect(released.Labels).NotTo(HaveKey("nvidia.com/gpu.count"))
 			g.Expect(released.Labels).To(HaveKeyWithValue("nvidia.com/gpu.mode", "compute"))
 		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
+
+		_, err = h.Kube.KubectlCombined(ctx, "label", "node", virtualName, "mokka.nvidia.com/pool=binding-e2e", "--overwrite")
+		Expect(err).NotTo(HaveOccurred())
+
+		By("deleting the inventory while a live Pod still holds a GPU and the data plane is down")
+		Expect(h.Kube.Apply(ctx, probe)).To(Succeed())
+		Eventually(func(g Gomega) {
+			var record mokkav1.SGPURackAllocation
+			g.Expect(h.Kube.GetJSON(ctx, &record, "sgpurackallocation", virtualRack.Name)).To(Succeed())
+			g.Expect(record.Nodes).To(HaveLen(1))
+			g.Expect(record.Nodes[0].Pods).To(HaveLen(1))
+		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
+
+		stop(ctx)
+		out, err := h.Kube.KubectlCombined(ctx, "delete", "sgpuinventory/binding-e2e", "--wait=false")
+		Expect(err).NotTo(HaveOccurred(), out)
+		checkHeld := func(g Gomega) {
+			var rack mokkav1.SGPURack
+			var node corev1.Node
+			var record mokkav1.SGPURackAllocation
+			g.Expect(h.Kube.GetJSON(ctx, &rack, "sgpurack", virtualRack.Name)).To(Succeed())
+			g.Expect(rack.Spec.Nodes[0].BoundTo(virtualName, kwokNode.UID)).To(BeTrue())
+			g.Expect(rack.Status.Published.Releasing(rack.Spec.Nodes[0].NodeRef)).To(BeTrue())
+			g.Expect(h.Kube.GetJSON(ctx, &record, "sgpurackallocation", virtualRack.Name)).To(Succeed())
+			g.Expect(record.Nodes).To(HaveLen(1))
+			g.Expect(h.Kube.GetJSON(ctx, &node, "node", virtualName)).To(Succeed())
+			tombstone, err := assignment.DecodeAssignment(node.Annotations[metadata.AssignmentAnnotation])
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(tombstone.Tombstone()).To(BeTrue())
+			g.Expect(tombstone.Generation).To(Equal(rack.Spec.Nodes[0].NodeRef.AssignmentGeneration + 1))
+			g.Expect(node.Labels).NotTo(HaveKey("mokka.nvidia.com/sgpu-assigned"))
+			g.Expect(node.Status.Allocatable).To(HaveKey(corev1.ResourceName("nvidia.com/gpu")))
+		}
+		Eventually(checkHeld).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
+		Consistently(checkHeld).WithContext(ctx).WithTimeout(3 * time.Second).WithPolling(250 * time.Millisecond).Should(Succeed())
+
+		By("resuming cleanup and keeping the source Node after the inventory disappears")
+		restore(ctx)
+		for _, object := range []string{"sgpuinventory/binding-e2e", "sgpurack/" + virtualRack.Name, "sgpurackallocation/" + virtualRack.Name} {
+			out, err = h.Kube.KubectlCombined(ctx, "wait", "--for=delete", object, "--timeout=2m")
+			Expect(err).NotTo(HaveOccurred(), out)
+		}
+		var released corev1.Node
+		Expect(h.Kube.GetJSON(ctx, &released, "node", virtualName)).To(Succeed())
+		Expect(released.UID).To(Equal(kwokNode.UID))
+		Expect(released.Status.Capacity).NotTo(HaveKey(corev1.ResourceName("nvidia.com/gpu")))
+		Expect(released.Status.Allocatable).NotTo(HaveKey(corev1.ResourceName("nvidia.com/gpu")))
+		for _, key := range metadata.DiscoveryLabelKeys() {
+			if key == "nvidia.com/gpu.mode" {
+				Expect(released.Labels).To(HaveKeyWithValue(key, "compute"))
+			} else {
+				Expect(released.Labels).NotTo(HaveKey(key))
+			}
+		}
+
 	})
 })

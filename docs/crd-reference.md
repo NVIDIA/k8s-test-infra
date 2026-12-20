@@ -1612,6 +1612,7 @@ _Appears in:_
 | `observedGeneration` _integer_ | ObservedGeneration is the latest spec generation reflected by this status. |  | Minimum: 0 <br />Optional: \{\} <br /> |
 | `assignedNodes` _integer_ | AssignedNodes is the number of logical Nodes with an exact Kubernetes<br />Node binding. |  | Minimum: 0 <br />Optional: \{\} <br /> |
 | `published` _[SGPURackPublication](#sgpurackpublication)_ | Published identifies the rack state that control-plane replicas may<br />serve: its generation and the exact inputs it was computed from. It does<br />not record which node daemons applied that state. It is absent until the<br />control plane first publishes the rack's state. |  | Optional: \{\} <br /> |
+| `unpublishedReleases` _object (keys:[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#uid-types-pkg), values:integer)_ | UnpublishedReleases records KWOK release generations by Node UID while<br />the rack has no publication. The first publication takes over these releases. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#condition-v1-meta) array_ | Conditions report whether the rendered assignment is ready for agents. |  | Optional: \{\} <br /> |
 
 
