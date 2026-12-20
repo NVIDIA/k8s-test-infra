@@ -309,6 +309,8 @@ _Appears in:_
 | `vendor` _string_ | Vendor is the GPU manufacturer name. |  | Optional: \{\} <br /> |
 | `product` _string_ | Product is the vendor's product identifier. |  | Optional: \{\} <br /> |
 | `productName` _string_ | ProductName is the human-readable product name. |  | Optional: \{\} <br /> |
+| `brand` _string_ | Brand is the NVIDIA driver brand string (for example, Nvidia or Tesla). |  | Optional: \{\} <br /> |
+| `addressingMode` _string_ | AddressingMode is the GPU system-memory addressing mode reported by NVML. |  | Enum: [ATS HMM None] <br />Optional: \{\} <br /> |
 | `architecture` _string_ | Architecture is the GPU architecture name. |  | Optional: \{\} <br /> |
 | `computeCapability` _[ComputeCapability](#computecapability)_ | ComputeCapability is the CUDA compute capability version. |  | Optional: \{\} <br /> |
 | `cores` _[GPUCores](#gpucores)_ | Cores contains programmable core counts. |  | Optional: \{\} <br /> |
