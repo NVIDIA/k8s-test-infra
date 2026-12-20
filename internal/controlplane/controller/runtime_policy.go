@@ -80,21 +80,9 @@ func (v *runtimePolicyView) evaluateInventory(
 	inventory *mokkav1alpha1.SGPUInventory,
 	profiles map[string]*mokkav1alpha1.SGPURackProfile,
 ) (*sgpupolicy.Evaluation, error) {
-	objects, err := v.policies.ByIndex(runtimePolicyByTargetIndex, inventoryName)
+	policies, err := v.targeting(inventoryName)
 	if err != nil {
-		return nil, fmt.Errorf("look up runtime policies for inventory %q: %w", inventoryName, err)
-	}
-
-	policies := make([]*mokkav1alpha1.SGPURuntimePolicy, 0, len(objects))
-
-	for _, object := range objects {
-		policy, ok := object.(*mokkav1alpha1.SGPURuntimePolicy)
-
-		if !ok {
-			return nil, fmt.Errorf("runtime policy cache contained %T", object)
-		}
-
-		policies = append(policies, policy)
+		return nil, err
 	}
 
 	evaluation, err := sgpupolicy.Evaluate(inventoryName, inventory, profiles, policies)
@@ -103,6 +91,25 @@ func (v *runtimePolicyView) evaluateInventory(
 	}
 
 	return evaluation, nil
+}
+
+// targeting returns the cached runtime policies that target the named
+// inventory.
+func (v *runtimePolicyView) targeting(inventoryName string) ([]*mokkav1alpha1.SGPURuntimePolicy, error) {
+	objects, err := v.policies.ByIndex(runtimePolicyByTargetIndex, inventoryName)
+	if err != nil {
+		return nil, fmt.Errorf("look up runtime policies for inventory %q: %w", inventoryName, err)
+	}
+
+	policies := make([]*mokkav1alpha1.SGPURuntimePolicy, 0, len(objects))
+	for _, object := range objects {
+		policy, ok := object.(*mokkav1alpha1.SGPURuntimePolicy)
+		if !ok {
+			return nil, fmt.Errorf("runtime policy cache contained %T", object)
+		}
+		policies = append(policies, policy)
+	}
+	return policies, nil
 }
 
 // referencedProfiles returns the cached profiles an inventory's rack groups
@@ -204,7 +211,17 @@ func (v *runtimePolicyView) rackManifest(rack *mokkav1alpha1.SGPURack) (*sgpupub
 		return nil, err
 	}
 
-	manifest, err := sgpupublication.RackManifest(rack, inventory, profiles[rack.Spec.ProfileRef.Name], evaluation)
+	profile := profiles[rack.Spec.ProfileRef.Name]
+	if profile == nil {
+		// A retiring rack keeps a profile that no rack group may reference
+		// any more, and that no policy decision uses.
+		profile, err = v.profiles.Get(rack.Spec.ProfileRef.Name)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("get profile %q from cache: %w", rack.Spec.ProfileRef.Name, err)
+		}
+	}
+
+	manifest, err := sgpupublication.RackManifest(rack, inventory, profile, evaluation)
 	if errors.Is(err, sgpupublication.ErrStaleInputs) {
 		zap.L().Debug("Rack inputs are stale", zap.String("rack", rack.Name), zap.Error(err))
 		return nil, nil

@@ -78,8 +78,10 @@ func RackManifest(
 
 // renderedFrom checks that the inventory and profile are the observations the
 // rack was rendered from. The rack spec names no inventory generation, so the
-// rack group must still exist and name the rack's profile: after an edit that
-// removes or switches it, policy decisions already use the group's new shape.
+// rack group must not name another profile: after an edit that switches it,
+// policy decisions already use the group's new shape. A removed rack group
+// is not refused: its racks never re-render, and they retire with their
+// profile while no policy selects them.
 func renderedFrom(
 	rack *mokkav1alpha1.SGPURack,
 	inventory *mokkav1alpha1.SGPUInventory,
@@ -92,11 +94,12 @@ func renderedFrom(
 	}
 
 	rackGroup := rack.Spec.Identity.RackGroup
-	if !slices.ContainsFunc(inventory.Spec.RackGroups, func(group mokkav1alpha1.RackGroup) bool {
-		return group.ID == rackGroup && group.ProfileRef.Name == profileRef.Name
-	}) {
-		return fmt.Errorf("%w: SGPUInventory %q has no rack group %q with SGPURackProfile %q",
-			ErrStaleInputs, inventoryRef.Name, rackGroup, profileRef.Name)
+	if switched := slices.IndexFunc(inventory.Spec.RackGroups, func(group mokkav1alpha1.RackGroup) bool {
+		return group.ID == rackGroup && group.ProfileRef.Name != profileRef.Name
+	}); switched >= 0 {
+		return fmt.Errorf("%w: SGPUInventory %q switched rack group %q from SGPURackProfile %q to %q",
+			ErrStaleInputs, inventoryRef.Name, rackGroup, profileRef.Name,
+			inventory.Spec.RackGroups[switched].ProfileRef.Name)
 	}
 
 	if profile == nil || profile.Name != profileRef.Name || profile.UID != profileRef.UID ||
