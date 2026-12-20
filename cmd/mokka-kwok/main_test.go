@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v3"
@@ -18,6 +19,8 @@ import (
 func TestConfigFromFlags(t *testing.T) {
 	t.Parallel()
 
+	defaults := dataplane.DefaultConfig()
+	defaults.Shard = "replica-0"
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -26,7 +29,7 @@ func TestConfigFromFlags(t *testing.T) {
 		{
 			name: "defaults align with the data plane defaults",
 			args: []string{"data-plane", "--shard-name=replica-0"},
-			want: dataplane.Config{Shard: "replica-0", Kubernetes: dataplane.DefaultConfig().Kubernetes},
+			want: defaults,
 		},
 		{
 			name: "all config flags overridden",
@@ -36,9 +39,15 @@ func TestConfigFromFlags(t *testing.T) {
 				"--kubeconfig=/tmp/kwok.kubeconfig",
 				"--kube-api-qps=12.5",
 				"--kube-api-burst=23",
+				"--control-plane-url=http://cp:8080/",
+				"--batch-size=4",
+				"--batch-window=3s",
+				"--max-in-flight=5",
 			},
 			want: dataplane.Config{
-				Shard: "replica-0",
+				Shard:           "replica-0",
+				ControlPlaneURL: "http://cp:8080/",
+				Batch:           dataplane.BatchConfig{Size: 4, Window: 3 * time.Second, MaxInFlight: 5},
 				Kubernetes: dataplane.KubernetesConfig{
 					Kubeconfig: "/tmp/kwok.kubeconfig",
 					QPS:        12.5,

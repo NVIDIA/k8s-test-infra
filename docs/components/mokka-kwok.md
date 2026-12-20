@@ -10,7 +10,11 @@ By default, the replica connects to the Kubernetes API with its Pod service
 account. To use a kubeconfig file, pass `--kubeconfig=/path/to/config`.
 
 The process listens on `:8080` by default. Use `--listen-addr` to change the address. `/healthz` reports process
-health. `/readyz` becomes healthy after the rack and Pod watches sync.
+health. Before the first Pod list, the replica waits for a rack-state reply for
+each initially owned rack with a published generation, or for that rack to
+leave the shard. A rejected request also releases this startup wait. A per-rack `NotReady` or `NotFound` reply defers the rack.
+When it becomes available, the replica lists Pods on its newly bound Nodes.
+`/readyz` becomes healthy after the rack, Node metadata, and Pod watches sync.
 
 Use `--kube-api-qps` and `--kube-api-burst` to set the request rate and burst
 limit for each Kubernetes client. The defaults are 50 requests per second and
@@ -20,3 +24,45 @@ Use `--log-level` or `MOKKA_LOG_LEVEL` to set the log level (default `info`).
 Use `--log-format` or `MOKKA_LOG_FORMAT` to select `json` (default) or `plain`.
 Use `--feature-gates` or `MOKKA_FEATURE_GATES` to configure Mokka feature gates.
 Run `mokka-kwok data-plane --help` to list the available gates.
+
+## Rack state
+
+The rack watch supplies the rack UID and its published generation. When a generation
+advances, the replica requests the compiled state from the control-plane Service.
+
+Helm supplies the control-plane Service address. If the Service belongs to
+another release, set `kwok.dataPlane.controlPlane.url` to its URL.
+
+These values set the maximum number of racks per request, how long the replica
+can wait to fill a batch, and the maximum number of concurrent requests. Set the batch size at or below the server limit
+(`controlPlane.rackAPI.maxRacksPerBatch`).
+
+```yaml
+controlPlane:
+  enabled: true
+kwok:
+  enabled: true
+  dataPlane:
+    controlPlane:
+      url: ""
+      maxBatchSize: 100
+      maxBatchWait: 1s
+      maxBatchInFlight: 2
+```
+
+When the server rejects a request as too large (HTTP 413) or invalid (HTTP 422),
+the replica logs the reason and keeps the last accepted state. Each rack waits
+for a newer published generation or a new ownership period. A replica restart
+also clears this wait, for example after you correct the batch size.
+
+The replica retries unavailable racks and HTTP 500 errors with backoff and keeps the last accepted
+state. A new generation preserves the retry deadline. If a rack changes during
+a successful request, the replica applies the reply that satisfies the requested
+generation, then fetches the newer generation. A rack that leaves the shard loses its cached state. A late reply for
+its previous ownership is discarded. For each Node UID, the assignment generation
+takes precedence. Within one assignment generation, the published rack generation orders updates.
+
+When a Node moves, the replica drops its old rack membership. It keeps the
+last accepted version for that live UID so a delayed reply cannot undo the
+move. The replica watches Node metadata to discard that version when the Node
+is deleted or replaced. A late reply for the old UID cannot restore it.
