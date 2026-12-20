@@ -5,9 +5,9 @@ package dataplane
 
 import (
 	"fmt"
-	state "github.com/NVIDIA/k8s-test-infra/internal/sgpu/rackstate"
 	"testing"
 
+	state "github.com/NVIDIA/k8s-test-infra/internal/sgpu/rackstate"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
