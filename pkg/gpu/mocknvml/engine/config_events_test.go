@@ -5,6 +5,7 @@ package engine
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -87,6 +88,11 @@ func TestMergeDeviceConfig_RejectsInvalidEventsAndRecoveryAction(t *testing.T) {
 			want:  `decoding merged config: events[0]: xid_critical_error needs data, the Xid code`,
 		},
 		{
+			name:  "xid code wider than 32 bits",
+			patch: map[string]any{"events": []any{xidEvent("a", 1<<32+79)}},
+			want:  `decoding merged config: events[0]: xid_critical_error data 4294967375 does not fit in 32 bits`,
+		},
+		{
 			name:  "unknown recovery action",
 			patch: map[string]any{"recovery_action": "reboot_now"},
 			want: `decoding merged config: unknown recovery_action "reboot_now" ` +
@@ -100,6 +106,17 @@ func TestMergeDeviceConfig_RejectsInvalidEventsAndRecoveryAction(t *testing.T) {
 			require.EqualError(t, err, tc.want)
 		})
 	}
+}
+
+// The widest code nvmlEventSetWait_v3 can carry is still a valid Xid.
+func TestMergeDeviceConfig_AcceptsTheWidestXidCode(t *testing.T) {
+	t.Parallel()
+
+	merged, err := MergeDeviceConfig(&DeviceConfig{}, map[string]any{
+		"events": []any{xidEvent("widest", math.MaxUint32)},
+	})
+	require.NoError(t, err)
+	require.Equal(t, uint64(math.MaxUint32), merged.Events[0].Data)
 }
 
 // A misspelled or out-of-range event field fails the merge instead of being
