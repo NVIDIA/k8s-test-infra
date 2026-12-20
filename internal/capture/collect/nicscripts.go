@@ -47,7 +47,7 @@ const rdmaSysfsScript = `for h in /sys/class/infiniband/*; do
   echo "files=$(ls $h | tr '\n' ',' | sed 's/,$//')"
   for p in $h/ports/*; do
     echo "-- port $(basename $p)"
-    for f in state phys_state rate lid sm_lid sm_sl lid_mask_count link_layer cap_mask; do echo "$f=$(cat $p/$f 2>&1)"; done
+    for f in state phys_state rate lid sm_lid sm_sl lid_mask_count link_layer cap_mask; do echo "$f=$(cat $p/$f 2>&1 | head -n1)"; done
     echo "pkeys=$(cat $p/pkeys/* 2>/dev/null | grep -v '^0x0000$' | sort -u | tr '\n' ',' | sed 's/,$//')"
     for d in counters hw_counters; do echo "$d=$(ls $p/$d 2>/dev/null | tr '\n' ',' | sed 's/,$//')"; done
     echo "files=$(ls $p | tr '\n' ',' | sed 's/,$//')"
@@ -65,7 +65,7 @@ const rdmaCountersScript = `for h in /sys/class/infiniband/*; do
   p=$h/ports/1
   echo "== $(basename $h) port 1"
   for d in counters hw_counters; do
-    for c in $p/$d/*; do [ -f "$c" ] && echo "$d/$(basename $c)=$(cat $c 2>&1)"; done
+    for c in $p/$d/*; do [ -f "$c" ] && echo "$d/$(basename $c)=$(cat $c 2>&1 | head -n1)"; done
   done
 done
 true
@@ -372,7 +372,7 @@ for i in /sys/class/net/*; do
   [ -e $i/device/physfn ] && continue
   [ "$(cat $i/type 2>/dev/null)" = 1 ] || continue
   case "$(cat $i/phys_port_name 2>/dev/null)" in ""|p[0-9]*) ;; *) continue ;; esac
-  [ "$(cat $i/carrier 2>/dev/null)" = 1 ] || continue
+  [ "$(cat $i/carrier 2>/dev/null | head -n1)" = 1 ] || continue
   ports="$ports ${i##*/}"
 done
 [ -n "$ports" ] || skip "no NIC Ethernet port has a link"
