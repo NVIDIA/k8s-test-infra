@@ -99,6 +99,20 @@ func TestSGPUInventoryCRDNodeTemplateDefaults(t *testing.T) {
 	}
 }
 
+// The KWOK provisioner gives a group without a template the Nodes that the API
+// server's defaults make of an empty one.
+func TestTemplateWithDefaultsMatchesTheCRD(t *testing.T) {
+	t.Parallel()
+	server := newCRDAPIServer(t, inventoryCRDFile)
+
+	inventory := provisionedInventory()
+	inventory.Spec.RackGroups[0].Node.Template = &NodeTemplate{}
+	stored := storedInventory(t, server, inventory).Spec.RackGroups[0].Node.Template
+
+	want := new(RackGroupNode).TemplateWithDefaults()
+	require.Equal(t, templateFields(t, &want), templateFields(t, stored))
+}
+
 func TestSGPUInventoryCRDNodeSourceRules(t *testing.T) {
 	t.Parallel()
 	server := newCRDAPIServer(t, inventoryCRDFile)
@@ -236,6 +250,61 @@ func TestSGPUInventoryCRDNodeSourceRules(t *testing.T) {
 	}
 }
 
+// The KWOK provisioner puts these labels on its Nodes last, so they replace
+// placement and template labels with the same key. In a template such a label
+// would have no effect, and in a placement it would stop the group from
+// binding its own Nodes.
+func TestSGPUInventoryCRDKeepsTheKWOKProvisionersLabels(t *testing.T) {
+	t.Parallel()
+	server := newCRDAPIServer(t, inventoryCRDFile)
+	const (
+		setsProvisionerLabel    = "node template labels cannot set app.kubernetes.io/managed-by, kubernetes.io/hostname, kubernetes.io/os, kubernetes.io/arch, beta.kubernetes.io/os or beta.kubernetes.io/arch, which the KWOK provisioner sets"
+		reservedLabel           = "node template labels cannot use keys under mokka.nvidia.com/, nvidia.com/ or feature.node.kubernetes.io/"
+		selectsProvisionerLabel = "a rack group with node source Mokka cannot select app.kubernetes.io/managed-by, kubernetes.io/hostname, kubernetes.io/os, kubernetes.io/arch, beta.kubernetes.io/os, beta.kubernetes.io/arch, mokka.nvidia.com/inventory, mokka.nvidia.com/rack-group, mokka.nvidia.com/sgpu-node or nvidia.com/gpu.deploy.operands, which the KWOK provisioner sets"
+		selectsNodeType         = "use node.type instead of selecting mokka.nvidia.com/node-type"
+	)
+
+	for key, refusal := range map[string]struct{ template, placement string }{
+		"app.kubernetes.io/managed-by":   {template: setsProvisionerLabel, placement: selectsProvisionerLabel},
+		"kubernetes.io/hostname":         {template: setsProvisionerLabel, placement: selectsProvisionerLabel},
+		"kubernetes.io/os":               {template: setsProvisionerLabel, placement: selectsProvisionerLabel},
+		"kubernetes.io/arch":             {template: setsProvisionerLabel, placement: selectsProvisionerLabel},
+		"beta.kubernetes.io/os":          {template: setsProvisionerLabel, placement: selectsProvisionerLabel},
+		"beta.kubernetes.io/arch":        {template: setsProvisionerLabel, placement: selectsProvisionerLabel},
+		"mokka.nvidia.com/inventory":     {template: reservedLabel, placement: selectsProvisionerLabel},
+		"mokka.nvidia.com/rack-group":    {template: reservedLabel, placement: selectsProvisionerLabel},
+		"mokka.nvidia.com/sgpu-node":     {template: reservedLabel, placement: selectsProvisionerLabel},
+		"mokka.nvidia.com/node-type":     {template: reservedLabel, placement: selectsNodeType},
+		"nvidia.com/gpu.deploy.operands": {template: reservedLabel, placement: selectsProvisionerLabel},
+	} {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+
+			templated := provisionedInventory()
+			templated.Spec.RackGroups[0].Node.Template.Labels[key] = "x"
+			_, err := server.create(t, templated)
+			require.ErrorContains(t, err, refusal.template)
+
+			placed := provisionedInventory()
+			placed.Spec.RackGroups[0].Placement.NodeSelector.MatchLabels[key] = "x"
+			_, err = server.create(t, placed)
+			require.ErrorContains(t, err, refusal.placement)
+
+			// An External group chooses among Nodes that others label.
+			external := provisionedInventory()
+			group := &external.Spec.RackGroups[0]
+			group.Node.Source, group.Node.Template = NodeSourceExternal, nil
+			group.Placement.NodeSelector.MatchLabels[key] = "x"
+			_, err = server.create(t, external)
+			if refusal.placement == selectsNodeType {
+				require.ErrorContains(t, err, selectsNodeType)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
 // TestSGPUInventoryCRDNodeTemplatePodsAsInteger covers pods written as a YAML
 // integer, which reaches the API server as a number rather than a string.
 func TestSGPUInventoryCRDNodeTemplatePodsAsInteger(t *testing.T) {
@@ -336,6 +405,16 @@ func storedInventory(t *testing.T, server *crdAPIServer, inventory *SGPUInventor
 	var stored SGPUInventory
 	require.NoError(t, runtime.DefaultUnstructuredConverter.FromUnstructured(raw, &stored))
 	return &stored
+}
+
+// templateFields returns template as JSON values, which compare quantities by
+// value rather than by how they were built.
+func templateFields(t *testing.T, template *NodeTemplate) map[string]any {
+	t.Helper()
+
+	fields, err := runtime.DefaultUnstructuredConverter.ToUnstructured(template)
+	require.NoError(t, err)
+	return fields
 }
 
 func loadSGPUInventoryCRD(t *testing.T) *apixv1.CustomResourceDefinition {
