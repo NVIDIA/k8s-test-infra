@@ -36,6 +36,13 @@ func TestPathAccessors(t *testing.T) {
 	}
 }
 
+func TestPayloadPath(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "/usr/local/lib/libmockfs.so*", (&Host{}).PayloadPath("/usr/local/lib/libmockfs.so*"))
+	require.Equal(t, "/usr/local/bin/x", (&Host{Payload: "/"}).PayloadPath("/usr/local/bin/x"))
+	require.Equal(t, "/opt/mokka/usr/local/bin/x", (&Host{Payload: "/opt/mokka"}).PayloadPath("/usr/local/bin/x"))
+}
+
 // The accessors must agree with the fields they join under, so a caller can mix
 // both without the two drifting apart.
 func TestPathAccessors_MatchFields(t *testing.T) {

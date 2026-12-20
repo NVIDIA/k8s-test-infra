@@ -147,6 +147,25 @@ func TestServesANodeWithNICSlots(t *testing.T) {
 	require.FileExists(t, f.staged("nvidia-caps/mig-minors"), "the other simulators' entries stay")
 }
 
+// Without a named hook source, an unpacked release's hook under its payload
+// root is the one installed.
+func TestInstallsTheHookFromPayloadRoot(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.host.Payload = t.TempDir()
+	write(t, filepath.Join(f.host.Payload, "usr/local/bin", procfshook.BinaryName), "payload hook")
+	sim := must(New(f.host, Options{
+		Enabled: true, ProcDriver: f.procDriver,
+		PluginLockPath: f.pluginLock, Events: f.events, Board: health.NewBoard(),
+		Poll: time.Millisecond,
+	}))
+
+	require.NoError(t, sim.Stage(t.Context(), nicNode()))
+
+	require.Equal(t, health.OK(), component(sim))
+	require.Equal(t, "payload hook", read(t, procfshook.BinaryPath(f.host.Root)))
+}
+
 // A node that stops serving while the NRI plugin runs withdraws the marker
 // at once, so no new container gets the hook, and keeps the binary for the
 // hooks already handed to the runtime.
