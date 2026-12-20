@@ -145,6 +145,24 @@ func TestNodeSoftwarePublishesAProvidedArchive(t *testing.T) {
 	requireFileContent(t, filepath.Join(n.root, "driver/usr/share/doc/nvidia-imex/third-party-notices.txt"), "notices")
 }
 
+// An unpacked release keeps the image layout under its payload root, so the
+// shim published as nvidia-imex comes from there when no shim path is named.
+func TestNodeSoftwarePublishesTheShimFromPayloadRoot(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	h.Payload = t.TempDir()
+	shim := filepath.Join(h.Payload, "usr/local/bin/nvidia-imex-shim")
+	require.NoError(t, os.MkdirAll(filepath.Dir(shim), 0o755))
+	require.NoError(t, os.WriteFile(shim, []byte("payload shim"), 0o755))
+	archive := testArchive(t, "")
+	sim := New(h, Options{Architecture: "amd64", ProvidedDir: t.TempDir(), Lock: testLock(archive)})
+	provide(t, &sim.nodeSoftware, archive)
+
+	sim.nodeSoftware.stage(t.Context())
+
+	requireFileContent(t, filepath.Join(sim.nodeSoftware.root, "driver/usr/bin/nvidia-imex"), "payload shim")
+}
+
 // Stage re-runs on every resync; republishing an unchanged archive would
 // rewrite the tree, and withdraw IMEX briefly, for nothing.
 func TestNodeSoftwareDoesNotRepublishTheSameArchive(t *testing.T) {

@@ -298,10 +298,11 @@ func retractTools(h *host.Host) error {
 // rather than directories: driver/usr/bin and driver/usr/lib64 are shared with
 // gpudriver, whose nvidia-smi and libnvidia-ml must survive.
 func discardTools(h *host.Host) error {
+	bundle := h.PayloadPath(toolBundleRoot)
 	errs := make([]error, 0, 3+len(fallbackTools))
 	errs = append(errs,
-		removeStaged(h, filepath.Join(toolBundleRoot, "bin"), "driver/usr/bin"),
-		removeStaged(h, filepath.Join(toolBundleRoot, "lib64"), "driver/usr/lib64"),
+		removeStaged(h, filepath.Join(bundle, "bin"), "driver/usr/bin"),
+		removeStaged(h, filepath.Join(bundle, "lib64"), "driver/usr/lib64"),
 		fsutil.Remove(h.RootPath("driver/usr/bin/check-fabric")),
 	)
 	for _, tool := range fallbackTools {
