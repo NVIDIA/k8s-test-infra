@@ -36,6 +36,7 @@ type labelTarget struct {
 }
 
 type nodeResourcePublisher struct {
+	dra      bool
 	nodes    coreclient.NodeInterface
 	views    *rackViews
 	recorder record.EventRecorder
@@ -148,8 +149,21 @@ func matchesBinding(n nodeState, a assignment.Assignment) bool {
 		a.RackGroup == n.rack.Rack.Identity.RackGroup && a.RackIndex == n.rack.Rack.Identity.RackIndex && a.NodeIndex == n.Index && a.Generation == n.NodeRef.AssignmentGeneration
 }
 
+func (p *nodeResourcePublisher) warnDRACapacity(node *corev1.Node) {
+	if q := node.Status.Capacity[gpuResource]; q.Sign() > 0 {
+		p.recorder.Eventf(node, corev1.EventTypeWarning, "GPUCapacityConflict", "Node advertises %s=%s in DRA mode. A GPU can be offered twice", gpuResource, q.String())
+	}
+}
+
 func (p *nodeResourcePublisher) publishResources(ctx context.Context, node *corev1.Node, desired map[string]string) error {
-	updated, err := p.publishCapacity(ctx, node, desired[metadata.GPUCountLabel])
+	capacity := desired[metadata.GPUCountLabel]
+	if p.dra {
+		capacity = ""
+		if desired != nil {
+			p.warnDRACapacity(node)
+		}
+	}
+	updated, err := p.publishCapacity(ctx, node, capacity)
 	if err != nil {
 		return err
 	}
