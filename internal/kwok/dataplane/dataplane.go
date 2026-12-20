@@ -36,14 +36,14 @@ const rackUIDIndex = "rackUID"
 
 // Replica serves the racks the control plane assigns to one shard.
 type Replica struct {
-	shard      string
-	rackEvents cache.ResourceEventHandlerRegistration
-	racks      cache.SharedIndexInformer
-	pods       *shardPods
-	podClient  coreclient.PodInterface
-	podWatch   *cache.Reflector
-	discovery  *labelPublisher
-	fetcher    *rackFetcher
+	shard         string
+	rackEvents    cache.ResourceEventHandlerRegistration
+	racks         cache.SharedIndexInformer
+	pods          *shardPods
+	podClient     coreclient.PodInterface
+	podWatch      *cache.Reflector
+	nodeResources *nodeResourcePublisher
+	fetcher       *rackFetcher
 }
 
 // New validates cfg and builds the replica's clients and caches.
@@ -94,9 +94,9 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 	}
 	pods := newShardPods()
 	podWatch := cache.NewReflectorWithOptions(cache.ToListWatcherWithWatchListSemantics(lw, kube), &corev1.Pod{}, pods, cache.ReflectorOptions{Name: "bound Pods"})
-	discovery := newLabelPublisher(kube, racks)
-	views := newRackViews(pods, discovery.queue.Add)
-	discovery.views = views
+	nodeResources := newNodeResourcePublisher(kube, racks)
+	views := newRackViews(pods, nodeResources.queue.Add)
+	nodeResources.views = views
 	fetcher, err := newRackFetcher(c, views)
 	if err != nil {
 		return nil, err
@@ -111,11 +111,11 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 	}
 	return &Replica{
 		shard: c.Shard, rackEvents: rackEvents, fetcher: fetcher,
-		racks:     racks,
-		pods:      pods,
-		podClient: client,
-		podWatch:  podWatch,
-		discovery: discovery,
+		racks:         racks,
+		pods:          pods,
+		podClient:     client,
+		podWatch:      podWatch,
+		nodeResources: nodeResources,
 	}, nil
 }
 
@@ -123,7 +123,7 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 func (r *Replica) Run(ctx context.Context) error {
 	group, ctx := errgroup.WithContext(ctx)
 
-	group.Go(func() error { return r.discovery.run(ctx) })
+	group.Go(func() error { return r.nodeResources.run(ctx) })
 	group.Go(func() error { return r.fetcher.run(ctx) })
 	group.Go(func() error { r.racks.RunWithContext(ctx); return nil })
 	group.Go(func() error {

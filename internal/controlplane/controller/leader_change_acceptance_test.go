@@ -252,6 +252,9 @@ func TestNextLeaderLeavesAFinishedTransitionAsItIs(t *testing.T) {
 			waitForAssignment(t, plane.nodes, plane.mokka, "node", plane.compute, 1)
 			tt.finish(t, plane)
 			rack := waitForPublishedRack(t, plane.mokka, plane.compute, acceptanceInventory().Generation, tt.bindings...)
+			// The assertion below covers both racks. The spare rack may
+			// still need its first publication when the compute rack is ready.
+			waitForPublishedRack(t, plane.mokka, plane.spare, acceptanceInventory().Generation, "")
 			// The transition ends with the rack status write that follows the
 			// Node write; a leader stopped before it leaves that write to the next.
 			require.Eventually(t, func() bool {

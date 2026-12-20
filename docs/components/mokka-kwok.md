@@ -77,6 +77,18 @@ unavailable. The control plane holds the slot until those labels are released.
 Rack events trigger discovery label publication and release. The data plane
 reads individual Nodes and needs only `get` and `patch` on Nodes.
 
+## GPU capacity
+
+A bound KWOK node advertises the number of GPUs in its rack slot as
+`nvidia.com/gpu` in both `status.capacity` and `status.allocatable`. A Pod
+can request this resource through its container limits. Both totals stay
+fixed as Pods bind and leave. The scheduler tracks the requests against that total.
+
+The data plane patches only the GPU entries. If a node source supplies a
+different GPU total, Mokka keeps the source values and emits a
+`GPUCapacityConflict` Warning Event. On unbinding, it removes GPU entries
+that it alone owns. Per-container GPU selection is a later step.
+
 ## Hardware discovery labels
 
 The data plane sets discovery labels on each bound KWOK Node. Paths in the
