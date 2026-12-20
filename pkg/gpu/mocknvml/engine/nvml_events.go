@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"unsafe"
 )
@@ -54,6 +55,11 @@ func (e NVMLEventConfig) validate() error {
 	case NVMLEventTypeXidCriticalError:
 		if e.Data == 0 {
 			return errors.New("xid_critical_error needs data, the Xid code")
+		}
+		// nvmlEventSetWait_v3 reports the Xid in 32 bits and _v2 in 64, so a
+		// wider code would reach the two waits as different Xids.
+		if e.Data > math.MaxUint32 {
+			return fmt.Errorf("xid_critical_error data %d does not fit in 32 bits", e.Data)
 		}
 	default:
 		return fmt.Errorf("unsupported type %q (supported: %s)", e.Type, NVMLEventTypeXidCriticalError)
