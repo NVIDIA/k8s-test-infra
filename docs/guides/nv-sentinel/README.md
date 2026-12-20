@@ -39,6 +39,11 @@ events, and `fault-quarantine` **uncordons** the node — **no DCGM restart need
 (unlike latched XID/ECC faults, which stay latched until the hostengine is
 restarted).
 
+On a profile with simulated NICs, such as `gb300`, the same install also runs
+NVSentinel's **NIC health monitor**, which reads each NIC's ports, counters
+and character devices; [Fail a NIC](#fail-a-nic) takes a port down with `nvml-mock-ctl nic` and watches
+NVSentinel cordon the node and uncordon it once the port is back.
+
 ## Topology
 
 One control-plane + two workers:
@@ -87,14 +92,16 @@ cd docs/guides/nv-sentinel
 
 The script is idempotent and reuses the cluster; set `FORCE_RECREATE=true` to
 rebuild from scratch. Useful overrides: `GPU_PROFILE`, `HOT_TEMP_C`, `TARGET_GPU`,
-`NVSENTINEL_VERSION`, `GPU_OPERATOR_VERSION`, `CERT_MANAGER_VERSION`.
+`NVSENTINEL_VERSION`, `GPU_OPERATOR_VERSION`, `CERT_MANAGER_VERSION`,
+`NIC_HEALTH_MONITOR`.
 
 ## What the script does
 
 1. **Cluster** — creates the Kind cluster from [`kind.yaml`](kind.yaml) and
    labels both workers `nvml-mock-gpu=true`.
 2. **Mock GPUs** — builds/loads the `nvml-mock` image and installs the chart onto
-   the workers.
+   the workers, with [`mokka-values.yaml`](mokka-values.yaml), which gives
+   NVSentinel's NIC health monitor and metadata collector Mokka's merged `/sys`.
 3. **GPU Operator** — installs it with [`gpu-operator-values.yaml`](gpu-operator-values.yaml),
    which disables the real driver/toolkit (the mock provides them) and **enables
    the standalone DCGM** DaemonSet + Service that NVSentinel polls.
@@ -105,8 +112,9 @@ rebuild from scratch. Useful overrides: `GPU_PROFILE`, `HOT_TEMP_C`, `TARGET_GPU
    installs the chart with [`nvsentinel-values.yaml`](nvsentinel-values.yaml),
    which brings up the MongoDB store via the Percona operator and wires the
    pipeline to the standalone DCGM. This enables the `metadata-collector` (for the
-   slowdown offset) and turns the thermal-margin watch from dry-run into an active,
-   remediating check.
+   slowdown offset and the NIC topology) and, on a profile with NIC slots, the
+   NIC health monitor, and turns the
+   thermal-margin watch from dry-run into an active, remediating check.
 6. **Sample workload** — [`sample-workload.yaml`](sample-workload.yaml), a pod that
    requests one `nvidia.com/gpu` so the drainer has something to evict.
 7. **Phase 1 — detect + remediate** — pins one worker's GPU to a hot temperature
@@ -198,6 +206,13 @@ that file):
   and NVSentinel cordons both workers before any GPU is heated. The default
   `h100` has no `nvidia-imex-ctl`, which DCGM treats as healthy. A real
   multi-node NVLink cluster runs the IMEX daemon and should keep this check.
+- **`global.nicHealthMonitor.enabled: true`**. The NIC health monitor is off by
+  default. It runs on the nodes the labeler marks, reads the NIC topology the
+  metadata collector writes, and checks each NIC with its shipped
+  configuration: port state, error counters and character devices. It exits
+  when the metadata collector finds no NIC, so `run.sh` turns it off for a
+  profile without NIC slots, such as the default `h100`; set
+  `NIC_HEALTH_MONITOR=true` or `false` to override.
 - **`fault-quarantine.circuitBreaker.enabled: false`**. The circuit breaker trips
   when ≥ 50% of GPU nodes are cordoned within a 5-minute window and then halts *all*
   event processing (including the uncordon on recovery). With only two GPU workers a
@@ -208,6 +223,97 @@ that file):
   completes on its own, so it would never be evicted and you would not see it move to
   the healthy worker. `Immediate` makes the drain → reschedule step observable. Real
   clusters typically keep `AllowCompletion`.
+
+## Fail a NIC
+
+NVSentinel's NIC health monitor reads each NIC in the node's `/sys`. On a
+profile with simulated NICs, such as `gb300` (InfiniBand and Ethernet ports)
+or `vrnvl72` (Ethernet ports), Mokka shows them there to the pods
+[`mokka-values.yaml`](mokka-values.yaml) selects, and `nvml-mock-ctl nic`
+injects NIC faults. Run the demo on such a profile:
+
+```bash
+GPU_PROFILE=gb300 ./run.sh
+```
+
+The monitor raises a fault only on a port it has already seen healthy, so
+wait for its first report, an `InfiniBandStateCheck` or `EthernetStateCheck`
+condition on the worker, before you inject one:
+
+```bash
+CTX=kind-nvml-mock-nvsentinel
+NODE=$(kubectl --context $CTX get nodes -l nvml-mock-gpu=true -o jsonpath='{.items[0].metadata.name}')
+MOCK=$(kubectl --context $CTX -n mokka get pod -l app.kubernetes.io/name=nvml-mock \
+  --field-selector spec.nodeName=$NODE -o jsonpath='{.items[0].metadata.name}')
+kubectl --context $CTX get node $NODE \
+  -o jsonpath='{range .status.conditions[*]}{.type}={.status}{"\n"}{end}' | grep StateCheck
+```
+
+Take an InfiniBand port down. NVSentinel fails `InfiniBandStateCheck`, cordons
+the node within a few seconds and drains it; `nic clear` brings the port back,
+and NVSentinel clears the condition and uncordons the node:
+
+```bash
+kubectl --context $CTX -n mokka exec $MOCK -- nvml-mock-ctl nic port --device mlx5_0 --port 1 --state down
+kubectl --context $CTX get node $NODE -o jsonpath='{.spec.unschedulable}'   # true
+kubectl --context $CTX get node $NODE \
+  -o jsonpath='{.status.conditions[?(@.type=="InfiniBandStateCheck")].message}'
+kubectl --context $CTX -n mokka exec $MOCK -- nvml-mock-ctl nic clear
+```
+
+Each NIC check NVSentinel ships has a fault that raises it:
+
+| Fault | Command | NVSentinel |
+|---|---|---|
+| Port down | `nic port --device mlx5_0 --port 1 --state down` | `InfiniBandStateCheck`, or `EthernetStateCheck` on an Ethernet port such as `gb300`'s `mlx5_4`; fatal, cordons |
+| Fatal counter | `nic counter --device mlx5_0 --port 1 --name link_downed --add 1` | The port's degradation check; fatal, cordons until `--reset` |
+| Counter rate | `nic counter --device mlx5_0 --port 1 --name port_rcv_errors --rate 20` | A node Event of the degradation check, above its 10 a second; no cordon |
+| Carrier changes | `nic counter --netdev <interface> --name carrier_changes --add 3`, with the interface `kubectl exec $MOCK -- ls /var/lib/nvml-mock/sys/class/infiniband/mlx5_4/device/net` prints | A node Event of `EthernetDegradationCheck`, above its 2 changes between two polls; Ethernet ports only; no cordon |
+| Missing character devices | `nic chardev --device mlx5_0` | `InfiniBandCharDeviceCheck`, on InfiniBand ports only; fatal, cordons until `--clear` |
+
+`nic clear` clears every fault, and `--reset` returns a counter to 0, as a
+driver reload does; NVSentinel keeps a fatal counter failed until then.
+[NIC faults](../../nvml-mock-ctl.md#nic-faults) lists every command and what
+it changes, and `nvml-mock-ctl nic status` prints the faults in force.
+
+To watch the same faults in node_exporter, install its chart; Mokka already
+selects its pods. A port down reads `node_infiniband_state_id` 1, and an
+Ethernet port's interface `node_network_up` 0:
+
+```bash
+helm --kube-context $CTX upgrade --install node-exporter \
+  oci://ghcr.io/prometheus-community/charts/prometheus-node-exporter --version 4.60.0 \
+  --namespace monitoring --create-namespace --wait
+```
+
+Changing the profile of a running demo changes the node's NICs, which on a
+real node takes a reboot: restart the metadata collector, then the NIC
+health monitor, so they read the new NICs.
+
+### Without the GPU Operator
+
+The NIC health monitor needs no GPU Operator, but two objects it depends on
+come from it on a real cluster: the `nvidia` RuntimeClass the metadata
+collector runs with, and the `nvidia.com/gpu.present` label that GPU Feature
+Discovery puts on GPU nodes and NVSentinel's labeler selects. Mokka plays the
+hardware and the driver, not the operators, so it creates neither. On a
+cluster without the GPU Operator, create both before installing NVSentinel,
+with Mokka's nodes labelled `nvml-mock-gpu=true` as in this demo:
+
+```bash
+kubectl --context $CTX apply -f - <<'RC'
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: nvidia
+handler: nvidia
+RC
+kubectl --context $CTX label node -l nvml-mock-gpu=true nvidia.com/gpu.present=true
+```
+
+The node agent registers the `nvidia` handler on every node it runs on. Turn
+off the GPU health monitor (`global.gpuHealthMonitor.enabled: false`), which
+reads the GPU Operator's DCGM.
 
 ## A note on host resources
 
@@ -240,6 +346,11 @@ The demo then trims the Percona defaults for a laptop-sized Kind cluster: a
 otherwise insists on three) with smaller CPU/memory requests and no metrics
 sidecar. NVSentinel only needs change streams, which a one-member replica set
 provides.
+
+On Linux 6.19 or newer, `mongodb-rs0-0` crash-loops: mongod exits 1 with an
+empty log, because MongoDB 8.0 refuses to start on that kernel
+([SERVER-121912](https://jira.mongodb.org/browse/SERVER-121912)). Run MongoDB 7.0
+instead with `--set mongodb-store.psmdb-db.image.tag=7.0.50-26`.
 
 ## Inspecting the result
 

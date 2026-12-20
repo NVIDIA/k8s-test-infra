@@ -1355,3 +1355,46 @@ jobs:
       - name: Remove the proxy credential
         if: always()
         run: rm -f "${RUNNER_TEMP}/dgxc-goauth"
+
+  # Whether the change touches a path the NVSentinel NIC e2e guards, listed
+  # in hack/nic-paths-changed.sh. A pull request's run diffs against main, a
+  # push to main against the previous tip; a manual run always runs it. The
+  # script fails open: when it can't tell, the e2e runs.
+  nic-paths:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          fetch-depth: 0
+
+      - name: Diff against the base
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          case "$EVENT:$REF" in
+            workflow_dispatch:*) changed=true ;;
+            push:refs/heads/main) changed=$(./hack/nic-paths-changed.sh "${BEFORE:-0}") ;;
+            *) changed=$(./hack/nic-paths-changed.sh origin/main) ;;
+          esac
+          echo "changed=${changed}" >> "$GITHUB_OUTPUT"
+
+  # NVSentinel's NIC health monitor against Mokka's NIC faults, one leg per
+  # profile with NICs, on changes to NIC paths only. A skipped job counts as
+  # success, so ci-pipeline-gate stays green without it; the workflow also
+  # runs nightly on main by its own schedule.
+  e2e-nvsentinel:
+    needs: [build-nvmlmock-image, nic-paths]
+    if: needs.nic-paths.outputs.changed == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/nvsentinel-e2e.yaml
+    with:
+      use_image_artifact: true
+      golang_version: ${{ inputs.golang_version }}
