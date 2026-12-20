@@ -93,7 +93,17 @@ tests:
     asserts:
       - equal:
           path: spec.template.spec.containers[0].args
-          value: [data-plane, "--shard-name=$(POD_NAME)", "--control-plane-url=https://control-plane.example/mokka/", "--batch-size=250", "--batch-window=3s", "--max-in-flight=4"]
+          value:
+            - data-plane
+            - --gpu-publishing=DevicePlugin
+            - --gpu-driver=gpu.nvidia.com
+            - --compute-domains=false
+            - --node-resource-topology=false
+            - --shard-name=$(POD_NAME)
+            - --control-plane-url=https://control-plane.example/mokka/
+            - --batch-size=250
+            - --batch-window=3s
+            - --max-in-flight=4
 
   - it: renders no KWOK resources when an older release has no KWOK settings
     set:
