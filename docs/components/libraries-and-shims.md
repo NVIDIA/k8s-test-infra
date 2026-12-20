@@ -137,6 +137,7 @@ that inherits them without the corresponding configuration sees the real host.
 | `libmockfs` | `LD_PRELOAD` | `lspci`, topology-aware schedulers and Slurm's `AutoDetect=nvidia` see mock GPUs |
 | `libibmock` | `LD_PRELOAD` | `ibstat`, `ibstatus`, `iblinkinfo`, `ibv_devinfo` see mock InfiniBand HCAs |
 | `nvidia-imex-shim` | `execve` wrapper | `nvidia-imex` starts on a machine with no GPU |
+| `libcuda` | driver library | Programs that call the CUDA driver API find the mock GPUs, their contexts and their memory budget |
 
 ### libmockfs
 
@@ -198,6 +199,41 @@ IMEX gets onto a node.
 
 This one is meant to disappear: it exists only until upstream supports passing
 extra arguments ([#304](https://github.com/NVIDIA/k8s-test-infra/issues/304)).
+
+### libcuda
+
+Builds `libcuda.so`, which the node agent stages beside the mock NVML as
+`libcuda.so.1` under the driver root, so it reaches a container the same way
+`libnvidia-ml.so.1` does. It answers the CUDA driver API calls that discover
+devices, manage contexts and account for memory:
+
+| Area | Entry points |
+|---|---|
+| Discovery | `cuInit`, `cuDriverGetVersion`, `cuDeviceGet*`, `cuGetProcAddress` |
+| Contexts | `cuCtx*`, `cuDevicePrimaryCtx*` |
+| Memory | `cuMemAlloc`, `cuMemFree`, `cuMemGetInfo`, `cuMemcpy*` |
+| Errors | `cuGetErrorName`, `cuGetErrorString` |
+
+Device names, UUIDs, PCI addresses, memory sizes and the CUDA version come
+from the mock NVML at load time, so CUDA and `nvidia-smi` report the same
+devices for every profile. `CUDA_VISIBLE_DEVICES` selects and orders them as
+it does on a GPU node, and with no visible device `cuInit` returns
+`CUDA_ERROR_NO_DEVICE`.
+
+Device memory is an address range with nothing behind it. An allocation is
+counted against the device's memory, so it fails with
+`CUDA_ERROR_OUT_OF_MEMORY` once the profile's memory is used up, and a copy is
+checked against the allocation it touches, but no data moves and the node
+spends no RAM on it. Nothing is computed on the device either:
+`cudaLaunchKernel` succeeds without running anything. The current context is
+kept per thread, as the driver does.
+
+!!! warning "Programs that link the CUDA runtime statically still fail"
+    The library serves programs that call the driver API directly. A program
+    linked against the static CUDA runtime, which is nvcc's default and covers
+    the NGC samples and PyTorch, asks `cuGetProcAddress` for entry points the
+    mock does not export, such as `cuGetExportTable`, `cuModuleLoad*` and
+    `cuLaunchKernel`, and stops at its first runtime call.
 
 ### How they reach a process
 
