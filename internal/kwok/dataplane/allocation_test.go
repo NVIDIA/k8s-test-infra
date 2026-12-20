@@ -245,12 +245,23 @@ func TestBatchReleaseConfirmsMissingPodUIDsOncePerNode(t *testing.T) {
 
 func TestReleaseCleansOnlyOldBindingWithoutRackResponse(t *testing.T) {
 	t.Parallel()
+	markers := map[types.UID]int64{"old": 2}
+	t.Run("published", func(t *testing.T) {
+		testKWOKSlotCleanup(t, api.SGPURackStatus{Published: &api.SGPURackPublication{Generation: 2, ReleasingNodes: markers}})
+	})
+	t.Run("unpublished", func(t *testing.T) {
+		testKWOKSlotCleanup(t, api.SGPURackStatus{UnpublishedReleases: markers})
+	})
+}
+
+func testKWOKSlotCleanup(t *testing.T, status api.SGPURackStatus) {
+	t.Helper()
 	saved := []api.NodeAllocation{{Name: "worker"}, {Name: "other"}}
 	f := newAllocationFixture(t, saved, nil)
 	rack := f.rack.DeepCopy()
 	ref := &api.SGPUNodeReference{Name: "worker", UID: "old", AssignmentGeneration: 1}
 	rack.Spec.Nodes = []api.SGPURackNode{{NodeRef: ref}}
-	rack.Status.Published = &api.SGPURackPublication{Generation: 2, ReleasingNodes: map[types.UID]int64{ref.UID: 2}}
+	rack.Status = status
 	_, err := f.allocator.rackAPI.Update(t.Context(), rack, metav1.UpdateOptions{})
 	require.NoError(t, err)
 	require.NoError(t, f.allocator.racks.Update(rack))

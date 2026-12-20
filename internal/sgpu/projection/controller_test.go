@@ -1614,3 +1614,19 @@ func TestKWOKReleaseSurvivesRestartUntilLabelsAreGone(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 10, current.Status.Published.Generation)
 }
+
+func TestKWOKReleaseWakesTheDataPlaneBeforeFirstPublication(t *testing.T) {
+	t.Parallel()
+	rack := testRack()
+	rack.Spec.NodeType = mokkav1alpha1.NodeTypeKWOK
+	rack.Status.Published = nil
+	racks := mokkafake.NewSimpleClientset(rack).MokkaV1alpha1().SGPURacks()
+	needed := cleanupFor(rack)
+	k := kwokRelease{racks: racks}
+	require.NoError(t, k.publishRelease(t.Context(), rack, needed))
+
+	current, err := racks.Get(t.Context(), rack.Name, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Nil(t, current.Status.Published)
+	require.True(t, current.Status.Releasing(rack.Spec.Nodes[0].NodeRef))
+}

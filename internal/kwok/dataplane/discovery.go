@@ -114,7 +114,7 @@ func (p *nodeResourcePublisher) getBoundNode(ctx context.Context, target labelTa
 
 func (p *nodeResourcePublisher) reconcileSlot(ctx context.Context, target labelTarget, rack *mokkav1.SGPURack, ref *mokkav1.SGPUNodeReference) error {
 	// The rack allocator withdraws resources after it drops allocations.
-	if rack.Status.Published.Releasing(ref) {
+	if rack.Status.Releasing(ref) {
 		return nil
 	}
 	node, err := p.getBoundNode(ctx, target, ref.Name)

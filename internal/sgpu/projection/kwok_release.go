@@ -67,7 +67,7 @@ func (c *Controller) finishAbsentNode(ctx context.Context, rack *api.SGPURack, n
 
 func (k *kwokRelease) publishRelease(ctx context.Context, rack *api.SGPURack, needed release.Cleanup) error {
 	uid, generation := needed.Binding.Node.UID, needed.AssignmentGeneration+1
-	if p := rack.Status.Published; p != nil && p.ReleasingNodes[uid] == generation {
+	if rack.Status.Releasing(&api.SGPUNodeReference{UID: uid, AssignmentGeneration: needed.AssignmentGeneration}) {
 		return nil
 	}
 	// Update from the live resourceVersion. A conflicting status or binding
@@ -82,15 +82,18 @@ func (k *kwokRelease) publishRelease(ctx context.Context, rack *api.SGPURack, ne
 	if !needed.MatchesRack(latest) {
 		return nil
 	}
-	p := latest.Status.Published
-	if p == nil || p.ReleasingNodes[uid] == generation {
+	markers := &latest.Status.UnpublishedReleases
+	if p := latest.Status.Published; p != nil {
+		markers = &p.ReleasingNodes
+		p.Generation++
+	}
+	if (*markers)[uid] == generation {
 		return nil
 	}
-	if p.ReleasingNodes == nil {
-		p.ReleasingNodes = make(map[types.UID]int64)
+	if *markers == nil {
+		*markers = make(map[types.UID]int64)
 	}
-	p.ReleasingNodes[uid] = generation
-	p.Generation++
+	(*markers)[uid] = generation
 	_, err = k.racks.UpdateStatus(ctx, latest, metav1.UpdateOptions{})
 	return err
 }

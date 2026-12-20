@@ -470,6 +470,9 @@ func ComputeRack(input RackInput, now metav1.Time) mokkav1alpha1.SGPURackStatus 
 	}
 	rack := input.Rack
 	result := mokkav1alpha1.SGPURackStatus{ObservedGeneration: rack.Generation, Published: published(input)}
+	if result.Published == nil {
+		result.UnpublishedReleases = activeReleases(rack)
+	}
 	liveNodes := make(map[types.UID]*corev1.Node, len(input.Nodes))
 	for _, node := range input.Nodes {
 		if node != nil && node.UID != "" {
@@ -549,16 +552,21 @@ func published(input RackInput) *mokkav1alpha1.SGPURackPublication {
 	next := input.Manifest.Next(previous)
 	// Merge markers from the latest status on every optimistic retry. A release
 	// may have started since the manifest was computed from the informer cache.
-	next.ReleasingNodes = nil
-	for _, slot := range input.Rack.Spec.Nodes {
-		if previous.Releasing(slot.NodeRef) {
-			if next.ReleasingNodes == nil {
-				next.ReleasingNodes = make(map[types.UID]int64)
+	next.ReleasingNodes = activeReleases(input.Rack)
+	return next
+}
+
+func activeReleases(rack *mokkav1alpha1.SGPURack) map[types.UID]int64 {
+	var markers map[types.UID]int64
+	for _, slot := range rack.Spec.Nodes {
+		if rack.Status.Releasing(slot.NodeRef) {
+			if markers == nil {
+				markers = make(map[types.UID]int64)
 			}
-			next.ReleasingNodes[slot.NodeRef.UID] = previous.ReleasingNodes[slot.NodeRef.UID]
+			markers[slot.NodeRef.UID] = slot.NodeRef.AssignmentGeneration + 1
 		}
 	}
-	return next
+	return markers
 }
 
 func manifestBehind(input RackInput) bool {

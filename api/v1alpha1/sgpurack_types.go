@@ -277,6 +277,11 @@ type SGPURackStatus struct {
 	// +optional
 	Published *SGPURackPublication `json:"published,omitempty"`
 
+	// UnpublishedReleases records KWOK release generations by Node UID while
+	// the rack has no publication. The first publication takes over these releases.
+	// +optional
+	UnpublishedReleases map[types.UID]int64 `json:"unpublishedReleases,omitempty"`
+
 	// Conditions report whether the rendered assignment is ready for agents.
 	// +optional
 	// +listType=map
@@ -284,6 +289,11 @@ type SGPURackStatus struct {
 	// +patchStrategy=merge
 	// +patchMergeKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type"`
+}
+
+// Releasing reports whether the rack has a pending release for this binding.
+func (s *SGPURackStatus) Releasing(ref *SGPUNodeReference) bool {
+	return s.Published.Releasing(ref) || ref != nil && s.UnpublishedReleases[ref.UID] == ref.AssignmentGeneration+1
 }
 
 // RackConditionReady reports whether the rack assignment is ready for use.

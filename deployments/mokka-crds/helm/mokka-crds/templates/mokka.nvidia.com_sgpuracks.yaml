@@ -474,6 +474,14 @@ spec:
                 - profileRef
                 - rackSpecGeneration
                 type: object
+              unpublishedReleases:
+                additionalProperties:
+                  format: int64
+                  type: integer
+                description: |-
+                  UnpublishedReleases records KWOK release generations by Node UID while
+                  the rack has no publication. The first publication takes over these releases.
+                type: object
             type: object
         required:
         - spec
