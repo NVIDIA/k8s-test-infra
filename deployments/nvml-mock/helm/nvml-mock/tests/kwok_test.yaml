@@ -109,6 +109,10 @@ tests:
           path: spec.template.spec.containers[0].args
           value:
             - data-plane
+            - --gpu-publishing=DevicePlugin
+            - --gpu-driver=gpu.nvidia.com
+            - --compute-domains=false
+            - --node-resource-topology=false
             - --shard-name=$(POD_NAME)
             - --control-plane-url=https://control-plane.example/mokka/
             - --batch-size=250
