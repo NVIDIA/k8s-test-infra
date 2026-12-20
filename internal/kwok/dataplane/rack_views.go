@@ -44,7 +44,8 @@ func (v nodeVersion) precedes(other nodeVersion) bool {
 
 // nodeState pairs one bound slot with the immutable rack response that supplied it.
 type nodeState struct {
-	rack *state.RackState
+	confirmed bool
+	rack      *state.RackState
 	state.Slot
 }
 
@@ -332,6 +333,7 @@ func (v *rackViews) updateDiscoverySlot(next nodeState, hardwareChanged bool) {
 		v.notify(labelTarget{rack: rackKey(next.rack), index: next.Index, uid: uid})
 	}
 
+	next.confirmed = old.confirmed && sameSlot
 	v.nodes[uid] = next
 }
 
