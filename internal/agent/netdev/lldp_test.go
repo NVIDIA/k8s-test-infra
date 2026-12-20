@@ -198,18 +198,42 @@ func TestLLDPNeighborsMakeTheNodeReady(t *testing.T) {
 	require.Empty(t, ev.list(), "no Event while ready within the grace period")
 }
 
+// fakeClock is a clock that moves only when the test moves it.
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Add(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
 // A port that misses its neighbor past the grace period is reported once,
-// then its recovery.
+// then its recovery. The grace period runs on a clock the test moves, so a
+// slow machine never ends it before lldpd's neighbors are read.
 func TestMissingNeighborsAreReportedAfterTheGracePeriod(t *testing.T) {
 	t.Parallel()
 	s, fake, ev := newSim(t, true)
-	s.timing.grace = 20 * time.Millisecond
+	clock := &fakeClock{now: time.Unix(1, 0)}
+	s.now = clock.Now
 	fake.muted["enp3s0f0np0"] = true
 	require.NoError(t, s.Stage(t.Context(), ethernetState()))
 	stop := startRun(t, s)
 	defer stop()
 
 	const want = "1 of 1 scale-out ports have no LLDP neighbor: enp3s0f0np0"
+	require.Eventually(t, func() bool { return lldpReason(s) == want }, time.Second, time.Millisecond)
+	require.Empty(t, ev.list(), "no Event within the grace period")
+
+	clock.Add(s.timing.grace + time.Millisecond)
 	require.Eventually(t, func() bool { return len(ev.list()) == 1 }, time.Second, time.Millisecond)
 	require.Equal(t, "Warning "+ReasonLLDPNeighborsMissing+": "+want, ev.list()[0])
 	require.Equal(t, want, lldpReason(s))
