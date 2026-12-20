@@ -741,6 +741,24 @@ func TestRackStatusKeepsACachedRecordOfNewerInputsAndRetries(t *testing.T) {
 	require.Zero(t, writer.updates)
 }
 
+func TestStaleRackStatusPreservesNewerUnpublishedReleases(t *testing.T) {
+	t.Parallel()
+	input := singleProjectedRackInput(t)
+	live := input.Rack.DeepCopy()
+	live.Generation++
+	ref := live.Spec.Nodes[0].NodeRef
+	ref.AssignmentGeneration++
+	live.Status.UnpublishedReleases = map[types.UID]int64{ref.UID: ref.AssignmentGeneration + 1}
+	writer := &fakeRackWriter{object: live}
+
+	changed, err := NewReconciler(nil, writer, metav1.Now).ReconcileRack(t.Context(), input)
+	require.NoError(t, err)
+	require.False(t, changed)
+	require.Equal(t, 1, writer.gets)
+	require.Zero(t, writer.updates)
+	require.True(t, writer.object.Status.Releasing(ref))
+}
+
 func TestRackStatusDoesNotPublishARackSpecTheAPIHasMovedPast(t *testing.T) {
 	now := metav1.NewTime(time.Unix(200, 0))
 	input := singleProjectedRackInput(t)
