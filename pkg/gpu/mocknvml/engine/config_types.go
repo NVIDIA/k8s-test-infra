@@ -227,8 +227,10 @@ type DeviceConfig struct {
 	// Topology
 	Topology *TopologyConfig `json:"topology,omitempty"`
 
-	// Processes
-	Processes []ProcessConfig `json:"processes,omitempty"`
+	// Processes are what NVML reports running on the device. An empty list on
+	// a device clears the defaults' processes, and the node agent re-encodes
+	// the profile before staging it, so only a nil list may be omitted.
+	Processes []ProcessConfig `json:"processes,omitzero"`
 
 	// MemoryLimits holds the GPU memory limits set on this device, keyed by the
 	// cgroup path nvmlDeviceSetMemoryLimits_v1 names. A null entry is a cgroup
