@@ -78,6 +78,20 @@ func (f *fakeLinks) Create(name, mac string) error {
 	return nil
 }
 
+func (f *fakeLinks) SetUp(name string, up bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.foreign[name] {
+		return errForeignLink
+	}
+	if l, ok := f.links[name]; !ok || l.Away || f.down[name] == !up {
+		return nil
+	}
+	f.down[name] = !up
+	f.ops = append(f.ops, fmt.Sprintf("up %s %t", name, up))
+	return nil
+}
+
 func (f *fakeLinks) Delete(name string) error {
 	if f.onDelete != nil {
 		f.onDelete(name)
@@ -750,4 +764,23 @@ func TestPortsStayWhileTheFileCantWithdrawThem(t *testing.T) {
 	require.Equal(t, []string{"enp3s0f0np0"}, fake.names())
 	require.True(t, component(s, name).OK)
 	require.Len(t, readPorts(t, s), 1)
+}
+
+// SetUp changes a port's tap only when it differs, leaves a node whose ports
+// were never opened alone, and refuses a link that isn't Mokka's.
+func TestSetUpChangesOnlyATapThatDiffers(t *testing.T) {
+	t.Parallel()
+	s, fake, _ := newSim(t, true)
+	require.NoError(t, s.SetUp("enp3s0f0np0", false), "no ports opened yet")
+	require.NoError(t, s.Stage(t.Context(), ethernetState()))
+	fake.ops = nil
+
+	require.NoError(t, s.SetUp("enp3s0f0np0", false))
+	require.NoError(t, s.SetUp("enp3s0f0np0", false))
+	require.NoError(t, s.SetUp("enp3s0f0np0", true))
+	require.NoError(t, s.SetUp("ibp4s0", false), "an IPoIB netdev has no tap")
+	require.Equal(t, []string{"up enp3s0f0np0 false", "up enp3s0f0np0 true"}, fake.ops)
+
+	fake.foreign["enP22p1s0f0np0"] = true
+	require.ErrorIs(t, s.SetUp("enP22p1s0f0np0", false), errForeignLink)
 }

@@ -1,0 +1,433 @@
+// Copyright 2026 NVIDIA CORPORATION
+// SPDX-License-Identifier: Apache-2.0
+
+// Package nicfaults applies the node's NIC faults (MEP-0020): the faults
+// nvml-mock-ctl writes to the fault document (package internal/nic/faults),
+// shown on every surface the kernel would change.
+//
+// A Source reads the document and publishes a snapshot of the faults in
+// force; the Simulator follows it. A port fault takes the port's RDMA state
+// down (state "1: DOWN", phys_state "3: Disabled") and its interface's link
+// with it: operstate down, carrier 0, one more carrier change, and, for an
+// Ethernet port, its tap down, so netlink consumers get the link event. An
+// interface fault changes the link; on an Ethernet port it also takes the
+// RDMA state down, as mlx5 shows a RoCE port whose interface is down, and on
+// an InfiniBand port it leaves the RDMA state alone. The Simulator owns those
+// files, so every port and interface no fault holds shows the value the
+// renderer seeded, and clearing a fault restores it.
+//
+// Files change in the rendered tree and in the copy the merged /sys serves
+// (nicsysfs.WriteServed), in place and at a fixed size, so a consumer already
+// running sees the change at once and never half of it. The rendered files
+// are run-time values, so a re-render or an agent restart keeps a fault in
+// force; the document lives in the agent's state folder and outlives the
+// agent too.
+//
+// The Simulator never fails the node: a fault it can't apply, a document it
+// can't read, or a node without network surfaces is a reason on its /readyz
+// component, and the rest still applies.
+package nicfaults
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"go.uber.org/zap"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/agent"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
+	"github.com/NVIDIA/k8s-test-infra/internal/nic/faults"
+	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
+	"github.com/NVIDIA/k8s-test-infra/internal/nicsysfs"
+)
+
+// name is also the /readyz component.
+const name = "nic-faults"
+
+var (
+	_ agent.Simulator         = (*Simulator)(nil)
+	_ agent.Daemon            = (*Simulator)(nil)
+	_ agent.StageFinalizer    = (*Simulator)(nil)
+	_ agent.Reasoner          = (*Simulator)(nil)
+	_ agent.NICFaultsChanger  = (*Simulator)(nil)
+	_ agent.NICFaultsFollower = (*Simulator)(nil)
+	_ agent.LivePortsFollower = (*Simulator)(nil)
+)
+
+// What a fault holds a port and an interface at, as the kernel shows a port
+// that is disabled.
+const (
+	downState     = "1: DOWN"
+	downPhysState = "3: Disabled"
+	downOperState = "down"
+	downCarrier   = "0"
+)
+
+// Links sets a port's tap up or down in the node's network namespace. The
+// netdev simulator, which owns the taps, is one.
+type Links interface {
+	// SetUp does nothing when the tap already is up, or down, or isn't in
+	// the node's namespace.
+	SetUp(name string, up bool) error
+}
+
+// Options configures the Simulator.
+type Options struct {
+	// Source is the node's fault source; required.
+	Source *Source
+	// Links changes the Ethernet ports' taps; nil leaves them as they are.
+	Links Links
+	// Interval is how often the source reads the document; zero means
+	// DefaultInterval.
+	Interval time.Duration
+}
+
+// port is one RDMA port of the node and the interface on it, if any.
+type port struct {
+	device string
+	number int
+	netdev string
+}
+
+// Simulator applies the snapshot of the faults in force.
+type Simulator struct {
+	host *host.Host
+	opts Options
+
+	mu sync.Mutex
+	// surfaces is whether the node shows its network surfaces; ports and
+	// netdevs are its RDMA ports and its interfaces, each interface with
+	// whether it is Ethernet, which has a tap.
+	surfaces bool
+	ports    []port
+	netdevs  map[string]bool
+	// heldDown are the taps a fault took down, which come back up when it
+	// clears.
+	heldDown map[string]bool
+	// reason says what the last pass couldn't apply; empty when it applied
+	// everything.
+	reason string
+}
+
+// New returns the Simulator. It fails without a Source.
+func New(h *host.Host, opts Options) (*Simulator, error) {
+	if opts.Source == nil {
+		return nil, errors.New("nic-faults: a fault source is required")
+	}
+	if opts.Interval <= 0 {
+		opts.Interval = DefaultInterval
+	}
+	return &Simulator{host: h, opts: opts, heldDown: map[string]bool{}}, nil
+}
+
+// Name implements agent.Simulator.
+func (s *Simulator) Name() string { return name }
+
+// Ready implements agent.Simulator: faults never fail the node; Reason says
+// what didn't apply.
+func (s *Simulator) Ready() bool { return true }
+
+// Reason implements agent.Reasoner.
+func (s *Simulator) Reason() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reason
+}
+
+// Stage records the node's ports and interfaces and reads the document, so
+// the reconcile applies the faults in force now. It writes nothing: the
+// files it changes are rendered in the same Stage wave.
+func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
+	var (
+		ports   []port
+		netdevs map[string]bool
+	)
+	if state.NetworkSurfaces {
+		ports, netdevs = nodePorts(&state.NICs)
+	}
+	s.mu.Lock()
+	s.surfaces, s.ports, s.netdevs = state.NetworkSurfaces, ports, netdevs
+	s.mu.Unlock()
+	s.opts.Source.Refresh()
+	return nil
+}
+
+// nodePorts are the RDMA ports and the interfaces of nics.
+func nodePorts(nics *nicstate.NICs) ([]port, map[string]bool) {
+	var ports []port
+	for _, d := range nics.Devices {
+		for _, p := range d.Ports {
+			ports = append(ports, port{device: d.Name, number: p.Number, netdev: p.Netdev})
+		}
+	}
+	netdevs := map[string]bool{}
+	for _, n := range nics.Netdevs {
+		netdevs[n.Name] = n.LinkLayer == nicstate.LinkLayerEthernet
+	}
+	return ports, netdevs
+}
+
+// FinishStage applies the faults once the Stage wave has rendered the tree,
+// under the staging lock and before the Apply wave copies the tree to the
+// layer, so neither sees the other half done.
+func (s *Simulator) FinishStage(*agent.State) { s.apply() }
+
+// FollowNICFaults implements agent.NICFaultsFollower.
+func (s *Simulator) FollowNICFaults(context.Context) { s.apply() }
+
+// FollowLivePorts applies the faults again when the live ports change, as
+// they do when netdev makes a port's tap again: the new tap comes up, and a
+// fault must take it down.
+func (s *Simulator) FollowLivePorts(context.Context) { s.apply() }
+
+// NICFaultsChanged implements agent.NICFaultsChanger: the source's changes.
+func (s *Simulator) NICFaultsChanged() <-chan struct{} { return s.opts.Source.Changed() }
+
+// Run reads the document every interval until ctx ends.
+func (s *Simulator) Run(ctx context.Context) error {
+	s.opts.Source.Run(ctx, s.opts.Interval)
+	return nil
+}
+
+// Reload is a no-op: Stage records every State.
+func (s *Simulator) Reload(context.Context, *agent.State) error { return nil }
+
+// Discard leaves every file as it is: a fault outlives the agent, and the
+// renderer keeps the files' values for the next one.
+func (s *Simulator) Discard(context.Context) error { return nil }
+
+// apply shows the snapshot on every port and interface of the node. With no
+// document read yet, it changes nothing.
+func (s *Simulator) apply() {
+	snap := s.opts.Source.Snapshot()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var problems []string
+	if snap.Err != nil {
+		problems = append(problems, snap.Err.Error())
+	}
+	switch {
+	case snap.Doc == nil:
+	case !s.surfaces:
+		if !snap.Doc.Empty() {
+			problems = append(problems, "no NIC fault applies: the node shows no network surfaces "+
+				"(the NodeNetworkSurfaces gate is off, or the profile declares no NIC slots)")
+		}
+	default:
+		problems = append(problems, s.applyDoc(snap.Doc)...)
+	}
+	s.setReason(problems)
+}
+
+// applyDoc shows doc on every port and interface, and returns what it
+// couldn't apply.
+func (s *Simulator) applyDoc(doc *faults.Doc) []string {
+	boot := nicsysfs.LoadBootValues(s.host.Root)
+	ifDown, problems := s.downInterfaces(doc)
+	linkDown, portProblems := s.showPorts(boot, doc, ifDown)
+	problems = append(problems, portProblems...)
+	for _, n := range slices.Sorted(maps.Keys(s.netdevs)) {
+		if err := s.showLink(boot, n, s.netdevs[n], linkDown[n] || ifDown[n]); err != nil {
+			problems = append(problems, err.Error())
+		}
+	}
+	return problems
+}
+
+// downInterfaces are the node's interfaces an interface fault holds down,
+// and the faults that name an interface the node doesn't have.
+func (s *Simulator) downInterfaces(doc *faults.Doc) (map[string]bool, []string) {
+	down := map[string]bool{}
+	var problems []string
+	for _, f := range doc.Netdevs {
+		if _, ok := s.netdevs[f.Name]; !ok {
+			problems = append(problems, f.String()+": no such interface on this node")
+			continue
+		}
+		down[f.Name] = true
+	}
+	return down, problems
+}
+
+// showPorts holds down every port a port fault names, and every Ethernet
+// port whose interface ifDown holds down: mlx5 reports a RoCE port DOWN and
+// Disabled while its interface is down (MEP-0020 D2). An InfiniBand port
+// keeps its state while its IPoIB interface is down. It returns the
+// interfaces of the ports a port fault holds down, which go down with them,
+// and what it couldn't apply.
+func (s *Simulator) showPorts(boot nicsysfs.BootValues, doc *faults.Doc, ifDown map[string]bool) (map[string]bool, []string) {
+	linkDown := map[string]bool{}
+	var problems []string
+	known := map[faults.PortFault]bool{}
+	for _, p := range s.ports {
+		known[faults.PortFault{Device: p.device, Port: p.number}] = true
+		_, down := doc.Port(p.device, p.number)
+		if down && p.netdev != "" {
+			linkDown[p.netdev] = true
+		}
+		// An interface's link layer is its port's, so an Ethernet interface
+		// is on an Ethernet port.
+		down = down || (ifDown[p.netdev] && s.netdevs[p.netdev])
+		if err := s.showPort(boot, p, down); err != nil {
+			problems = append(problems, err.Error())
+		}
+	}
+	for _, f := range doc.Ports {
+		if !known[faults.PortFault{Device: f.Device, Port: f.Port}] {
+			problems = append(problems, f.String()+": no such port on this node")
+		}
+	}
+	return linkDown, problems
+}
+
+// showPort holds an RDMA port down, or gives it back its boot state. A port
+// that isn't rendered, as with the InfiniBand mock tier off, matters only
+// when a fault names it.
+func (s *Simulator) showPort(boot nicsysfs.BootValues, p port, down bool) error {
+	dir := fmt.Sprintf("ports/%d/", p.number)
+	want := map[string]string{"state": downState, "phys_state": downPhysState}
+	var errs []error
+	for _, f := range []string{"state", "phys_state"} {
+		value := want[f]
+		if !down {
+			v, ok := boot.Value(nicsysfs.RDMA, p.device, dir+f)
+			if !ok {
+				continue
+			}
+			value = v
+		}
+		changed, err := s.set(nicsysfs.RDMA, p.device, dir+f, value)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		if changed {
+			zap.L().Info("NIC port state changed", zap.String("device", p.device), zap.Int("port", p.number),
+				zap.String("file", f), zap.String("value", value), zap.Bool("fault", down))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		if !down && errors.Is(err, nicsysfs.ErrNotRendered) {
+			return nil
+		}
+		return fmt.Errorf("%s port %d: %w", p.device, p.number, err)
+	}
+	return nil
+}
+
+// showLink holds an interface's link down, or gives it back its boot
+// state, and counts each change of its carrier as the kernel does. An
+// Ethernet interface's tap follows.
+func (s *Simulator) showLink(boot nicsysfs.BootValues, netdev string, ethernet, down bool) error {
+	operstate, carrier := downOperState, downCarrier
+	if !down {
+		var ok1, ok2 bool
+		operstate, ok1 = boot.Value(nicsysfs.Netdev, netdev, "operstate")
+		carrier, ok2 = boot.Value(nicsysfs.Netdev, netdev, "carrier")
+		if !ok1 || !ok2 {
+			// Not rendered: nothing to restore, and the tap, if any, is
+			// netdev's to make.
+			return s.showTap(netdev, ethernet, down)
+		}
+	}
+	var errs []error
+	_, err := s.set(nicsysfs.Netdev, netdev, "operstate", operstate)
+	errs = append(errs, err)
+	if err == nil {
+		changed, err := s.set(nicsysfs.Netdev, netdev, "carrier", carrier)
+		errs = append(errs, err)
+		if changed {
+			errs = append(errs, s.countCarrierChange(netdev))
+			zap.L().Info("NIC interface link changed", zap.String("netdev", netdev),
+				zap.String("operstate", operstate), zap.Bool("fault", down))
+		}
+	}
+	errs = append(errs, s.showTap(netdev, ethernet, down))
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("interface %s: %w", netdev, err)
+	}
+	return nil
+}
+
+// showTap takes an Ethernet interface's tap down while a fault holds it, and
+// brings back up one a fault took down. A tap no fault took down is left
+// alone, so the applier never fights another owner of the link.
+func (s *Simulator) showTap(netdev string, ethernet, down bool) error {
+	if !ethernet || s.opts.Links == nil {
+		return nil
+	}
+	switch {
+	case down:
+		if !s.heldDown[netdev] {
+			zap.L().Info("taking a faulted port's tap down", zap.String("netdev", netdev))
+		}
+		// Held even when it fails, so clearing the fault brings it back.
+		s.heldDown[netdev] = true
+		if err := s.opts.Links.SetUp(netdev, false); err != nil {
+			return fmt.Errorf("take the tap down: %w", err)
+		}
+	case s.heldDown[netdev]:
+		if err := s.opts.Links.SetUp(netdev, true); err != nil {
+			return fmt.Errorf("bring the tap back up: %w", err)
+		}
+		delete(s.heldDown, netdev)
+		zap.L().Info("bringing a cleared port's tap back up", zap.String("netdev", netdev))
+	}
+	return nil
+}
+
+// set writes a run-time file, rendered and served, and reports whether the
+// rendered file held another value.
+func (s *Simulator) set(k nicsysfs.Kind, entry, rel, value string) (bool, error) {
+	cur, err := nicsysfs.ReadRuntime(s.host.Root, k, entry, rel)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", rel, nicsysfs.ErrNotRendered)
+	}
+	if err := nicsysfs.WriteServed(s.host.Root, k, entry, rel, value); err != nil {
+		return false, fmt.Errorf("%s: %w", rel, err)
+	}
+	return cur != value, nil
+}
+
+// countCarrierChange adds one to an interface's carrier_changes, as the
+// kernel does for each carrier change, either way.
+func (s *Simulator) countCarrierChange(netdev string) error {
+	cur, err := nicsysfs.ReadRuntime(s.host.Root, nicsysfs.Netdev, netdev, "carrier_changes")
+	if err != nil {
+		return fmt.Errorf("carrier_changes: %w", nicsysfs.ErrNotRendered)
+	}
+	n, err := strconv.ParseUint(cur, 10, 64)
+	if err != nil {
+		// Something other than a counter: start counting again from the
+		// boot value, as a driver reload would.
+		zap.L().Warn("carrier_changes is not a counter; counting from 0", zap.String("netdev", netdev), zap.String("value", cur))
+		n = 0
+	}
+	if err := nicsysfs.WriteServed(s.host.Root, nicsysfs.Netdev, netdev, "carrier_changes", strconv.FormatUint(n+1, 10)); err != nil {
+		return fmt.Errorf("carrier_changes: %w", err)
+	}
+	return nil
+}
+
+// setReason records what the last pass couldn't apply, and logs a change.
+func (s *Simulator) setReason(problems []string) {
+	reason := ""
+	if len(problems) > 0 {
+		reason = "NIC faults not fully applied: " + strings.Join(problems, "; ")
+	}
+	if reason == s.reason {
+		return
+	}
+	s.reason = reason
+	if reason != "" {
+		zap.L().Warn("NIC faults not fully applied", zap.Strings("problems", problems))
+	} else {
+		zap.L().Info("NIC faults applied")
+	}
+}

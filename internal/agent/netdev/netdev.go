@@ -743,6 +743,19 @@ func (s *Simulator) createAbsent(existing map[string]link) map[string]string {
 	return failed
 }
 
+// SetUp sets a port's tap up or down, as the NIC fault applier asks, so
+// netlink consumers see the port's link go and come back. A port without a
+// tap in the node's namespace, one away in a pod or not made yet, is left
+// alone, as is every port on a node whose ports were never opened.
+func (s *Simulator) SetUp(name string, up bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.links == nil {
+		return nil
+	}
+	return s.links.SetUp(name, up)
+}
+
 // Reload is a no-op: Stage applies every State.
 func (s *Simulator) Reload(context.Context, *agent.State) error { return nil }
 
