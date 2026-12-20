@@ -429,7 +429,9 @@ devices:
 Both fields work in `device_defaults` too, and at runtime through the override
 document, for example with `nvml-mock-ctl set` (see
 [docs/nvml-mock-ctl.md](../../../docs/nvml-mock-ctl.md#set--set-arbitrary-fields)).
-An `events` list in an override replaces the device's list whole.
+An `events` list in an override replaces the device's list whole. A device
+entry's `events` replaces the `device_defaults` list the same way, so
+`events: []` gives that GPU no events.
 
 Delivery:
 
@@ -482,7 +484,8 @@ on a reset (see [Reset semantics](../../../docs/nvml-mock-ctl.md#reset-semantics
 
 `nvml-mock-ctl set` refuses a change, and writes nothing, when an event has an
 unknown field, lacks `id`, `type` or `data`, has a type other than
-`xid_critical_error`, or repeats an `id` in its list, or when
+`xid_critical_error`, has a `data` that does not fit in 32 bits (the Xid
+field of `nvmlEventSetWait_v3`), or repeats an `id` in its list, or when
 `recovery_action` is not one of the names above. The mock checks a
 hand-written `overrides.yaml` the same way, one GPU at a time: a GPU whose
 entries fail keeps the config it had and logs a `CONFIG-OVERRIDE` warning,
