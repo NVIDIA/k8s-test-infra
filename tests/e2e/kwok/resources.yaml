@@ -10,6 +10,8 @@ metadata:
     mokka.nvidia.com/sgpu-node: "true"
     mokka.nvidia.com/node-type: KWOK
     mokka.nvidia.com/pool: binding-e2e
+    # The release check verifies that the data plane preserves source-owned discovery labels.
+    nvidia.com/gpu.mode: compute
     nvidia.com/gpu.deploy.operands: "false"
 spec:
   taints:

@@ -19,19 +19,18 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
-	"k8s.io/client-go/metadata"
-	"k8s.io/client-go/metadata/metadatainformer"
 	"k8s.io/client-go/tools/cache"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/inventory"
+	sgpumetadata "github.com/NVIDIA/k8s-test-infra/internal/sgpu/metadata"
 	mokkaclient "github.com/NVIDIA/k8s-test-infra/pkg/generated/clientset/versioned"
 	mokkainformers "github.com/NVIDIA/k8s-test-infra/pkg/generated/informers/externalversions/api/v1alpha1"
 )
 
 // FieldManager names the data plane in its API requests. All replicas share it,
 // so a replica that gains a rack can take over the fields another one applied.
-const FieldManager = "mokka-kwok-data-plane"
+const FieldManager = sgpumetadata.KWOKFieldManager
 
 const rackUIDIndex = "rackUID"
 
@@ -40,10 +39,10 @@ type Replica struct {
 	shard      string
 	rackEvents cache.ResourceEventHandlerRegistration
 	racks      cache.SharedIndexInformer
-	nodes      cache.SharedIndexInformer
 	pods       *shardPods
 	podClient  coreclient.PodInterface
 	podWatch   *cache.Reflector
+	discovery  *labelPublisher
 	fetcher    *rackFetcher
 }
 
@@ -68,14 +67,10 @@ func New(cfg Config) (*Replica, error) {
 		return nil, fmt.Errorf("create Kubernetes client: %w", err)
 	}
 
-	nodes, err := metadata.NewForConfig(restConfig)
-	if err != nil {
-		return nil, fmt.Errorf("create Node metadata client: %w", err)
-	}
-	return newReplica(mokka, kube, nodes, cfg)
+	return newReplica(mokka, kube, cfg)
 }
 
-func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, nodes metadata.Interface, c Config) (*Replica, error) {
+func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config) (*Replica, error) {
 	racks := mokkainformers.NewFilteredSGPURackInformer(mokka, 0, cache.Indexers{
 		rackUIDIndex: func(obj any) ([]string, error) {
 			rack, err := meta.Accessor(obj)
@@ -99,26 +94,9 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, nodes me
 	}
 	pods := newShardPods()
 	podWatch := cache.NewReflectorWithOptions(cache.ToListWatcherWithWatchListSemantics(lw, kube), &corev1.Pod{}, pods, cache.ReflectorOptions{Name: "bound Pods"})
-	nodeWatch := metadatainformer.NewFilteredMetadataInformer(nodes, corev1.SchemeGroupVersion.WithResource("nodes"), metav1.NamespaceAll, 0, cache.Indexers{}, nil).Informer()
-	// Only the name and UID are needed to distinguish a replacement Node.
-	if err := nodeWatch.SetTransform(func(obj any) (any, error) {
-		m := obj.(*metav1.PartialObjectMetadata)
-		return &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: m.Name, UID: m.UID, ResourceVersion: m.ResourceVersion}}, nil
-	}); err != nil {
-		return nil, err
-	}
-	views := newRackViews(pods, nodeWatch.GetStore())
-	_, err := nodeWatch.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		UpdateFunc: func(previous, current any) {
-			if previous.(*metav1.PartialObjectMetadata).UID != current.(*metav1.PartialObjectMetadata).UID {
-				views.removeNode(previous)
-			}
-		},
-		DeleteFunc: views.removeNode,
-	})
-	if err != nil {
-		return nil, err
-	}
+	discovery := newLabelPublisher(kube, racks)
+	views := newRackViews(pods, discovery.queue.Add)
+	discovery.views = views
 	fetcher, err := newRackFetcher(c, views)
 	if err != nil {
 		return nil, err
@@ -134,10 +112,10 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, nodes me
 	return &Replica{
 		shard: c.Shard, rackEvents: rackEvents, fetcher: fetcher,
 		racks:     racks,
-		nodes:     nodeWatch,
 		pods:      pods,
 		podClient: client,
 		podWatch:  podWatch,
+		discovery: discovery,
 	}, nil
 }
 
@@ -145,13 +123,8 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, nodes me
 func (r *Replica) Run(ctx context.Context) error {
 	group, ctx := errgroup.WithContext(ctx)
 
-	group.Go(func() error { r.nodes.RunWithContext(ctx); return nil })
-	group.Go(func() error {
-		if !cache.WaitForCacheSync(ctx.Done(), r.nodes.HasSynced) {
-			return nil
-		}
-		return r.fetcher.run(ctx)
-	})
+	group.Go(func() error { return r.discovery.run(ctx) })
+	group.Go(func() error { return r.fetcher.run(ctx) })
 	group.Go(func() error { r.racks.RunWithContext(ctx); return nil })
 	group.Go(func() error {
 		// Populate initial rack membership before the first cluster-wide Pod list.
@@ -181,8 +154,8 @@ func (r *Replica) Run(ctx context.Context) error {
 
 // Readiness reports whether the replica has synced the required caches.
 func (r *Replica) Readiness() health.Probe {
-	if !r.nodes.HasSynced() || !r.rackEvents.HasSynced() || !r.pods.hasSynced() {
-		return health.Unhealthy("waiting for node, rack and pod caches")
+	if !r.rackEvents.HasSynced() || !r.pods.hasSynced() {
+		return health.Unhealthy("waiting for rack and pod caches")
 	}
 	return health.OK()
 }

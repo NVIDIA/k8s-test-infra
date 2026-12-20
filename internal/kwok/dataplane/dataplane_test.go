@@ -19,7 +19,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	kubefake "k8s.io/client-go/kubernetes/fake"
-	metafake "k8s.io/client-go/metadata/fake"
 	clienttesting "k8s.io/client-go/testing"
 
 	mokkav1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
@@ -37,7 +36,14 @@ func TestReplica(t *testing.T) {
 	other.Name = "other"
 	other.UID = "second"
 	other.Labels[inventory.KWOKShardLabel] = "replica-1"
-	rack.Spec.Nodes = []mokkav1.SGPURackNode{{NodeRef: &mokkav1.SGPUNodeReference{Name: "initial-node"}}}
+	for i := range 20 {
+		name := fmt.Sprintf("initial-node-%d", i)
+		uid := types.UID(name)
+		if i == 0 {
+			name, uid = "initial-node", "initial-uid"
+		}
+		rack.Spec.Nodes = append(rack.Spec.Nodes, mokkav1.SGPURackNode{Index: int32(i), NodeRef: &mokkav1.SGPUNodeReference{Name: name, UID: uid, AssignmentGeneration: 1}})
+	}
 	rack.Status.Published = &mokkav1.SGPURackPublication{Generation: 1}
 	mokka := mokkafake.NewSimpleClientset(rack, other)
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: "test"}, Spec: corev1.PodSpec{NodeName: "node-a"}}
@@ -52,20 +58,13 @@ func TestReplica(t *testing.T) {
 	allowReply := make(chan struct{})
 	server := rackDataPlaneServer(t, firstRequest, allowReply)
 	c := Config{Shard: "replica-0", ControlPlaneURL: server.URL, Batch: BatchConfig{100, time.Millisecond, 2}}
-	nodes := metafake.NewSimpleMetadataClient(runtime.NewScheme())
-	for i := range 21 {
-		name := fmt.Sprintf("initial-node-%d", i)
-		uid := types.UID(name)
-		switch i {
-		case 0:
-			name, uid = "initial-node", "initial-uid"
-		case 20:
-			name, uid = "node-a", "uid"
-		}
-		require.NoError(t, nodes.Tracker().Create(corev1.SchemeGroupVersion.WithResource("nodes"),
-			&metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: name, UID: uid}}, ""))
+	for _, slot := range rack.Spec.Nodes {
+		_, err := kube.CoreV1().Nodes().Create(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: slot.NodeRef.Name, UID: slot.NodeRef.UID}}, metav1.CreateOptions{})
+		require.NoError(t, err)
 	}
-	m, err := newReplica(mokka, kube, nodes, c)
+	_, err := kube.CoreV1().Nodes().Create(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "uid"}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	m, err := newReplica(mokka, kube, c)
 	require.NoError(t, err)
 	require.False(t, m.Readiness().OK)
 	runCtx, cancel := context.WithCancel(ctx)
@@ -90,7 +89,7 @@ func TestReplica(t *testing.T) {
 	require.Eventually(t, func() bool { return retainedPods(m.pods).Equal(sets.New("test/initial")) }, 5*time.Second, 10*time.Millisecond)
 	requireSingleInitialPodList(t, kube.Actions())
 	racks := mokka.MokkaV1alpha1().SGPURacks()
-	rack.Spec.Nodes = []mokkav1.SGPURackNode{{NodeRef: &mokkav1.SGPUNodeReference{Name: "node-a"}}}
+	rack.Spec.Nodes = []mokkav1.SGPURackNode{{NodeRef: &mokkav1.SGPUNodeReference{Name: "node-a", UID: "uid", AssignmentGeneration: 2}}}
 	rack.Status.Published = &mokkav1.SGPURackPublication{Generation: 2}
 	_, err = racks.Update(ctx, rack, metav1.UpdateOptions{})
 	require.NoError(t, err)
@@ -106,7 +105,10 @@ func TestReplica(t *testing.T) {
 		return retainedPods(m.pods).Equal(sets.New("test/worker", "test/second"))
 	}, 5*time.Second, 10*time.Millisecond)
 
-	require.NoError(t, nodes.Resource(corev1.SchemeGroupVersion.WithResource("nodes")).Delete(ctx, "node-a", metav1.DeleteOptions{}))
+	// Binding removal arrives on the rack before its next hardware publication.
+	rack.Spec.Nodes = nil
+	_, err = racks.Update(ctx, rack, metav1.UpdateOptions{})
+	require.NoError(t, err)
 	require.Eventually(t, func() bool {
 		m.fetcher.mu.RLock()
 		defer m.fetcher.mu.RUnlock()
@@ -115,10 +117,20 @@ func TestReplica(t *testing.T) {
 		return !floor && !cached && len(retainedPods(m.pods)) == 0
 	}, 5*time.Second, 10*time.Millisecond)
 
+	requireNoNodeListOrWatch(t, kube.Actions())
 	require.NoError(t, racks.Delete(ctx, rack.Name, metav1.DeleteOptions{}))
 	require.Eventually(t, func() bool {
 		return len(m.racks.GetIndexer().ListIndexFuncValues(rackUIDIndex)) == 0 && len(retainedPods(m.pods)) == 0
 	}, 5*time.Second, 10*time.Millisecond)
+}
+
+func requireNoNodeListOrWatch(t *testing.T, actions []clienttesting.Action) {
+	t.Helper()
+	for _, action := range actions {
+		if action.GetResource().Resource == "nodes" {
+			require.NotContains(t, []string{"list", "watch"}, action.GetVerb())
+		}
+	}
 }
 
 // Hold the first response so the test can observe the startup barrier.
