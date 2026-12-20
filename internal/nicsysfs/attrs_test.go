@@ -4,6 +4,8 @@
 package nicsysfs
 
 import (
+	"math"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -72,4 +74,56 @@ func TestVerbsDevIsTheStagedDeviceFilesNumber(t *testing.T) {
 	dev := &nicstate.RDMADevice{Name: "mlx5_3"}
 	require.Equal(t, rdmadev.Verbs(3).String(), valueOf(t, verbsFiles(3, dev), "dev"))
 	require.Equal(t, "mlx5_3", valueOf(t, verbsFiles(3, dev), "ibdev"))
+}
+
+// Every counter a fault can name is a rendered run-time file of the folder
+// the lookup gives, and nothing else is a counter.
+func TestCounterLookupFollowsTheRenderedCounters(t *testing.T) {
+	t.Parallel()
+	port := rdmaFiles(&nicstate.RDMADevice{Ports: []nicstate.Port{{Number: 2}}}, "")
+	for _, c := range RDMACounters() {
+		rel, ok := RDMACounterRel(2, c)
+		require.Truef(t, ok, "%s", c)
+		require.Equal(t, "0", valueOf(t, port, rel))
+		require.True(t, RuntimeOwned(RDMA, rel), rel)
+	}
+	rel, _ := RDMACounterRel(1, "symbol_error")
+	require.Equal(t, "ports/1/counters/symbol_error", rel)
+	rel, _ = RDMACounterRel(1, "rnr_nak_retry_err")
+	require.Equal(t, "ports/1/hw_counters/rnr_nak_retry_err", rel)
+
+	netdev := netdevFiles(&nicstate.Netdev{})
+	for _, c := range NetdevCounters() {
+		rel, ok := NetdevCounterRel(c)
+		require.Truef(t, ok, "%s", c)
+		require.Equal(t, "0", valueOf(t, netdev, rel))
+		require.True(t, RuntimeOwned(Netdev, rel), rel)
+	}
+
+	for _, c := range []string{"", "state", "carrier_changes", "../state"} {
+		_, ok := RDMACounterRel(1, c)
+		require.Falsef(t, ok, "%q is not a port counter", c)
+	}
+	for _, c := range []string{"", "operstate", "symbol_error", "statistics/rx_bytes"} {
+		_, ok := NetdevCounterRel(c)
+		require.Falsef(t, ok, "%q is not an interface counter", c)
+	}
+}
+
+// A port counter the kernel reads from the PMA at a fixed width stops at
+// that width's maximum; every other counter is 64 bits.
+func TestCounterMaxFollowsTheKernelWidths(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, uint64(255), CounterMax(RDMA, "link_downed"))
+	require.Equal(t, 8, CounterBits(RDMA, "link_downed"))
+	require.Equal(t, uint64(15), CounterMax(RDMA, "local_link_integrity_errors"))
+	require.Equal(t, uint64(65535), CounterMax(RDMA, "symbol_error"))
+	require.Equal(t, uint64(math.MaxUint32), CounterMax(RDMA, "port_xmit_wait"))
+	require.Equal(t, uint64(math.MaxUint64), CounterMax(RDMA, "port_xmit_data"), "extended counters are 64 bits")
+	require.Equal(t, uint64(math.MaxUint64), CounterMax(RDMA, "rnr_nak_retry_err"))
+	require.Equal(t, uint64(math.MaxUint64), CounterMax(Netdev, "rx_missed_errors"))
+	require.Equal(t, uint64(math.MaxUint64), CounterMax(Netdev, "link_downed"), "the widths are a port's")
+	for name := range portCounterBits {
+		require.Truef(t, slices.Contains(portCounters, name), "%s is a rendered port counter", name)
+	}
 }
