@@ -8,7 +8,8 @@ description: >-
   choosing a GPU profile, running the NVIDIA device plugin, DRA driver, GPU
   Operator, HAMi, NFD, DCGM exporter, NVSentinel, Slurm/Slinky or Topograph
   on top, injecting GPU failures and Xid, ECC, temperature or NVLink faults
-  with nvml-mock-ctl, CI lanes on CPU runners, and troubleshooting "no GPUs",
+  with nvml-mock-ctl, CI lanes on CPU runners, a host without Kubernetes (the
+  standalone node agent and its fault API), and troubleshooting "no GPUs",
   "0 allocatable", missing nvidia-smi and NRI injection. Triggers on "Mokka",
   "nvml-mock", "mock GPU", "fake GPU", "simulated GPU", "GPU-free kind
   cluster", "test without GPUs". Not for CUDA execution, NCCL, RDMA or
@@ -180,8 +181,9 @@ NVML. Point GFD at Mokka's machine-type file, as the GPU Operator guide does.
   ```
 
   Run `nvml-mock-ctl <command> --help` before using a flag you have not
-  confirmed in the docs. `--gpu` takes an index, `all`, or a UUID; a UUID
-  works only for devices whose profile declares a `uuid:`.
+  confirmed in the docs. `--gpu` takes an index, `all`, a UUID,
+  `serial:<serial>` or `bdf:<bus id>`; a UUID works only for devices whose
+  profile declares a `uuid:`.
   DCGM latches Xid and ECC faults until its host engine restarts, while
   temperature, power and other gauges clear on the next poll. A test that
   expects recovery after `fail --mode healthy` or `reset` must restart the
@@ -190,9 +192,11 @@ NVML. Point GFD at Mokka's machine-type file, as the GPU Operator guide does.
   `gpu.failureInjection.enabled=true` and `gpu.failureInjection.mode=<mode>`, or
   a custom profile. See the
   [failure injection guide](https://github.com/NVIDIA/k8s-test-infra/blob/main/docs/guides/failure-injection/README.md).
-- **MIG:** use `nvidia-smi mig` on every profile except `l40s` and `t4`. A
-  runtime repartition changes only the NVML view. What Kubernetes can allocate
-  is the layout the node booted with. See
+- **MIG:** in a cluster, use `nvidia-smi mig` on every profile except `l40s`
+  and `t4`. This does not hold on a standalone host, where no MIG profile table
+  is wired, so no profile serves MIG geometry. A runtime repartition changes
+  only the NVML view. What Kubernetes can allocate is the layout the node
+  booted with. See
   [MIG partitioning](https://github.com/NVIDIA/k8s-test-infra/blob/main/docs/guides/mig/README.md).
 - **To match a real node:** `mokka-capture` records a real GPU node, scrubs the
   capture, and writes a mock profile from it. Install that profile as a custom

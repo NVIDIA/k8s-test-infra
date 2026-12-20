@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  node-agent: --mode=standalone runs the agent as a host service: host root /, no NFD feature file, NodeNetworkSurfaces off unless set. --nfd-features controls the NFD file in any mode
+time: 2026-12-15T12:04:16Z

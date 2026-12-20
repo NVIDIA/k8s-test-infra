@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  node-agent: purge removes a standalone install's state under /var/lib/nvml-mock, /run/nvidia and /run/mokka. It refuses while an agent answers on the fault API socket, while a VM attachment exists, or across a mount
+time: 2026-12-16T11:20:31Z
