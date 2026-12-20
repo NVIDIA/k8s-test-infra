@@ -58,6 +58,9 @@ type fixture struct {
 	lock      string
 	// load stands in for modprobe; nil loads no module.
 	load func(module string) error
+	// missing stands in for the NIC fault source's missing character
+	// devices; guarded by mu.
+	missing []string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -91,7 +94,7 @@ func (f *fixture) simulator(enabled bool) *Simulator {
 }
 
 func (f *fixture) newSimulator(enabled bool) *Simulator {
-	sim, err := New(f.host, Options{PCIDiscovery: f.discovery, Enabled: enabled, Events: f.events, Board: health.NewBoard(), ProbeRetry: time.Millisecond, StagingLockPath: f.lock, LoadModule: f.load, Probe: func(layer, node string) error {
+	sim, err := New(f.host, Options{PCIDiscovery: f.discovery, Enabled: enabled, Events: f.events, Board: health.NewBoard(), ProbeRetry: time.Millisecond, StagingLockPath: f.lock, LoadModule: f.load, MissingCharDevices: f.missingCharDevices, Probe: func(layer, node string) error {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.probed++
@@ -101,6 +104,18 @@ func (f *fixture) newSimulator(enabled bool) *Simulator {
 	}})
 	require.NoError(f.t, err)
 	return sim
+}
+
+func (f *fixture) missingCharDevices() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.missing
+}
+
+func (f *fixture) setMissing(devices ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.missing = devices
 }
 
 func (f *fixture) setRefuse(err error) {
