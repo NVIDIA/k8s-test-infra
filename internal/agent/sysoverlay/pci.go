@@ -88,7 +88,7 @@ func (s *Simulator) renderPCI(layer string) (complete bool, err error) {
 		return true, err
 	}
 	if s.pciWanted {
-		if err := markReady(syslayer.PCIReadyPath(s.host.Root), s.host.ProcPath(syslayer.BootIDRelPath)); err != nil {
+		if err := markReady(syslayer.PCIReadyPath(s.host.Root), s.opts.BootIDPath); err != nil {
 			return true, err
 		}
 		s.pciReady = true

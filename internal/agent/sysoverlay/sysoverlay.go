@@ -97,6 +97,12 @@ type Options struct {
 	// LoadModule loads a kernel module on the node, such as ib_core for a
 	// kernel without /sys/class/infiniband. Nil loads none.
 	LoadModule func(module string) error
+	// BootIDPath is the boot ID the readiness markers carry. Empty reads the
+	// agent's own /proc, the file the NRI plugin checks the markers against:
+	// a node that is itself a system container, such as an LXC or Incus
+	// vnode, can bind its own boot ID over the node's /proc, which the
+	// containers on it do not see.
+	BootIDPath string
 }
 
 // rdmaModules are the kernel modules that create each RDMA class directory,
@@ -188,6 +194,9 @@ func New(h *host.Host, opts Options) (*Simulator, error) {
 	}
 	if opts.ProbeRetry <= 0 {
 		opts.ProbeRetry = defaultProbeRetry
+	}
+	if opts.BootIDPath == "" {
+		opts.BootIDPath = filepath.Join("/proc", syslayer.BootIDRelPath)
 	}
 	return &Simulator{host: h, opts: opts, off: "not staged yet", retry: opts.ProbeRetry, loaded: map[string]error{}}, nil
 }
@@ -319,7 +328,7 @@ func (s *Simulator) serve() {
 		s.unserved(err)
 		return
 	}
-	if err := markReady(syslayer.ReadyPath(s.host.Root), s.host.ProcPath(syslayer.BootIDRelPath)); err != nil {
+	if err := markReady(syslayer.ReadyPath(s.host.Root), s.opts.BootIDPath); err != nil {
 		s.unserved(fmt.Errorf("mark the layer ready: %w", err))
 		return
 	}
