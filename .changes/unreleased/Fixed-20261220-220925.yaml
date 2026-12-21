@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  nvml-mock: a GPU whose `devices` entry sets `processes: []` no longer reports the processes listed in `device_defaults`.
+time: 2026-12-20T21:09:25Z

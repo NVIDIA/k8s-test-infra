@@ -294,6 +294,51 @@ func TestWriteEngineConfig_EmptyConfigRawErrors(t *testing.T) {
 	require.Error(t, err)
 }
 
+// `processes: []` on a device clears the defaults' processes, while a device
+// with no processes key inherits them. The agent decodes and re-encodes the
+// profile before staging it, so the empty list has to survive that, or a GPU a
+// test left idle reports the defaults' processes as running on it.
+func TestWriteEngineConfig_KeepsADevicesEmptyProcessList(t *testing.T) {
+	t.Parallel()
+
+	var profile map[string]any
+	require.NoError(t, yaml.Unmarshal(testState(t).ConfigRaw, &profile))
+	defaults, ok := profile["device_defaults"].(map[string]any)
+	require.True(t, ok, "the a100 profile has device_defaults")
+	defaults["processes"] = []any{map[string]any{"pid": 4242, "name": "train"}}
+	devices, ok := profile["devices"].([]any)
+	require.True(t, ok, "the a100 profile lists devices")
+	gpu0, ok := devices[0].(map[string]any)
+	require.True(t, ok)
+	require.EqualValues(t, 0, gpu0["index"])
+	gpu0["processes"] = []any{}
+	raw, err := yaml.Marshal(profile)
+	require.NoError(t, err)
+	var unstaged engine.YAMLConfig
+	require.NoError(t, yaml.Unmarshal(raw, &unstaged))
+	require.Empty(t, (&engine.Config{YAMLConfig: &unstaged}).GetDeviceConfig(0).Processes,
+		"before staging, GPU 0 clears the defaults' processes")
+
+	h := testHost(t)
+	state := &agent.State{
+		Devices:   []agent.DeviceSpec{{Index: 0, MinorNumber: 0}, {Index: 1, MinorNumber: 1}},
+		ConfigRaw: raw,
+	}
+	require.NoError(t, writeEngineConfig(t.Context(), h, state))
+
+	for _, rel := range []string{"config/config.yaml", "driver/config/config.yaml"} {
+		staged, err := os.ReadFile(h.RootPath(rel))
+		require.NoError(t, err)
+		var yc engine.YAMLConfig
+		require.NoError(t, yaml.Unmarshal(staged, &yc), rel)
+		cfg := &engine.Config{YAMLConfig: &yc}
+
+		require.Empty(t, cfg.GetDeviceConfig(0).Processes, "%s: GPU 0 runs no processes", rel)
+		require.Equal(t, []engine.ProcessConfig{{PID: 4242, Name: "train"}},
+			cfg.GetDeviceConfig(1).Processes, "%s: GPU 1 keeps the defaults' processes", rel)
+	}
+}
+
 // migProfileTable is the partition table shipped beside a board's config.
 func migProfileTable(t *testing.T, board string) []byte {
 	t.Helper()
