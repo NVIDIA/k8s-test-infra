@@ -128,6 +128,8 @@ Kubernetes: `>= 1.28.0-0`
 | nri.cdiSpecDir | string | `"/var/run/cdi"` | Host directory containing staged CDI specifications. |
 | nri.deviceAnnotation | string | `"nvml-mock.nvidia.com/devices"` | Pod annotation enabling mock GPU device injection. |
 | nri.deviceInjectionMode | string | `"raw"` | Device injection mode: raw nodes or CDI references. |
+| nri.driverManager.enabled | bool | `false` | Serve the GPU Operator driver manager the simulated kernel modules. |
+| nri.driverManager.modulesHostPath | string | `"/run/nvidia/simulated-modules"` | Host directory, laid out as /sys/module, holding the loaded modules. |
 | nri.enabled | bool | `true` | Enable node-wide container injection through the NRI plugin. Serve GPU allocations, annotated workloads and selected sysfs consumers. Needs containerd NRI enabled on the node, which nodeAgent.containerRuntime turns on. Without it, containerd 2.x enables NRI by default and 1.7 does not: set false where it is off, or the node pod stays NotReady. |
 | nri.excludedNamespaces | list | `[]` | Namespaces excluded from NRI injection. |
 | nri.healthPort | int | `8080` | NRI plugin health and readiness port. |

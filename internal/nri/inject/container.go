@@ -59,6 +59,16 @@ type Adjustment struct {
 	Hooks []Hook
 	// Annotations are added to the container's own.
 	Annotations map[string]string
+	// SeccompNotify replaces the container's seccomp policy.
+	SeccompNotify *SeccompNotify
+}
+
+// SeccompNotify hands the named syscalls to a listener; others are allowed.
+type SeccompNotify struct {
+	ListenerPath string
+	// Metadata is passed to the listener.
+	Metadata string
+	Syscalls []string
 }
 
 // Mount describes a bind mount in a runtime-neutral form.

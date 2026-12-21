@@ -72,6 +72,9 @@ func build(cfg Config, container Container, sel selection) Adjustment {
 	if sel.imex {
 		attachIMEXChannels(cfg, &adjustment)
 	}
+	if sel.modules {
+		adjustDriverModules(cfg, container, &adjustment)
+	}
 	if sel.hostSys {
 		mergeHostSys(cfg, container, &adjustment)
 		attachProcfsHook(cfg, container, &adjustment)
@@ -129,6 +132,8 @@ type selection struct {
 	// for RDMA, so device paths are not evidence of a request.
 	infiniband bool
 	imex       bool
+	// modules: the simulated /sys/module, see wantsDriverModules.
+	modules bool
 	// hostSys: a node daemon that reads the node through a hostPath /sys and
 	// opted in to the simulated node there. See hostSysSelected.
 	hostSys      bool
@@ -149,7 +154,7 @@ func decide(cfg Config, container Container) (sel selection, reason string, skip
 		return selection{}, reason, true
 	}
 	for i := range specializedWorkloads {
-		if specializedWorkloads[i].matches(container) {
+		if specializedWorkloads[i].matches(cfg, container) {
 			return selection{workload: &specializedWorkloads[i]}, "", false
 		}
 	}
@@ -159,6 +164,7 @@ func decide(cfg Config, container Container) (sel selection, reason string, skip
 		management: container.annotated(cfg.DeviceAnnotation, "true") && !allocated,
 		infiniband: container.annotated(cfg.InfiniBandAnnotation, "true"),
 		imex:       container.annotated(cfg.ImexChannelAnnotation, "true"),
+		modules:    wantsDriverModules(cfg, container),
 		hostSys:    hostSysSelected(cfg, container),
 	}
 	sel.pciDiscovery = !sel.hostSys && pciDiscoverySelected(cfg, container)

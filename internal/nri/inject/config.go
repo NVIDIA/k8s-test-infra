@@ -119,6 +119,12 @@ type Config struct {
 	NodeName              string
 	TopologyHostPath      string
 	TopologyContainerPath string
+
+	// Driver manager — the simulated modules (a /sys/module tree) bound into the
+	// GPU Operator's driver pod, with delete_module answered at
+	// ModuleUnloadListenerPath. Empty DriverModulesHostPath disables it.
+	DriverModulesHostPath    string
+	ModuleUnloadListenerPath string
 }
 
 // DefaultConfig returns the overlay contract described by the NRI design.
@@ -157,6 +163,9 @@ func DefaultConfig() Config {
 		HostSysLabel: "nvml-mock.nvidia.com/host-sys",
 		BootIDPath:   filepath.Join("/proc", syslayer.BootIDRelPath),
 		OwnSysfsPath: "/sys",
+
+		// Beside the NRI socket, a directory shared with the node.
+		ModuleUnloadListenerPath: "/var/run/nri/nvml-mock-module-unload.sock",
 	}
 }
 
@@ -177,6 +186,7 @@ func withDefaults(cfg Config) Config {
 	cfg.BootIDPath = orDefault(cfg.BootIDPath, defaults.BootIDPath)
 	cfg.OwnSysfsPath = orDefault(cfg.OwnSysfsPath, defaults.OwnSysfsPath)
 	cfg.HostOverlayPath = filepath.Clean(cfg.HostOverlayPath)
+	cfg.ModuleUnloadListenerPath = orDefault(cfg.ModuleUnloadListenerPath, defaults.ModuleUnloadListenerPath)
 
 	// Derived from the overlay roots, so they resolve against whatever those
 	// ended up being rather than against the packaged defaults.
