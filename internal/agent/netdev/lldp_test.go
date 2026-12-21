@@ -38,9 +38,21 @@ type fakeLLDPD struct {
 	failSet   error
 	// wedged makes a running lldpd leave every read unanswered.
 	wedged bool
+	// hold, when set, keeps Start waiting until it is closed.
+	hold <-chan struct{}
 }
 
-func (l *fakeLLDPD) Start(_ context.Context, ifaces []string) (<-chan error, error) {
+func (l *fakeLLDPD) Start(ctx context.Context, ifaces []string) (<-chan error, error) {
+	l.mu.Lock()
+	hold := l.hold
+	l.mu.Unlock()
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.starts = append(l.starts, slices.Clone(ifaces))
@@ -103,6 +115,13 @@ func (l *fakeLLDPD) setWedged(w bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.wedged = w
+}
+
+// holdStarts keeps every later start waiting until release is closed.
+func (l *fakeLLDPD) holdStarts(release <-chan struct{}) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.hold = release
 }
 
 // crash ends the running lldpd as if it exited by itself.
@@ -198,18 +217,42 @@ func TestLLDPNeighborsMakeTheNodeReady(t *testing.T) {
 	require.Empty(t, ev.list(), "no Event while ready within the grace period")
 }
 
+// fakeClock is a clock that moves only when the test moves it.
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Add(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
 // A port that misses its neighbor past the grace period is reported once,
-// then its recovery.
+// then its recovery. The grace period runs on a clock the test moves, so a
+// slow machine never ends it before lldpd's neighbors are read.
 func TestMissingNeighborsAreReportedAfterTheGracePeriod(t *testing.T) {
 	t.Parallel()
 	s, fake, ev := newSim(t, true)
-	s.timing.grace = 20 * time.Millisecond
+	clock := &fakeClock{now: time.Unix(1, 0)}
+	s.now = clock.Now
 	fake.muted["enp3s0f0np0"] = true
 	require.NoError(t, s.Stage(t.Context(), ethernetState()))
 	stop := startRun(t, s)
 	defer stop()
 
 	const want = "1 of 1 scale-out ports have no LLDP neighbor: enp3s0f0np0"
+	require.Eventually(t, func() bool { return lldpReason(s) == want }, time.Second, time.Millisecond)
+	require.Empty(t, ev.list(), "no Event within the grace period")
+
+	clock.Add(s.timing.grace + time.Millisecond)
 	require.Eventually(t, func() bool { return len(ev.list()) == 1 }, time.Second, time.Millisecond)
 	require.Equal(t, "Warning "+ReasonLLDPNeighborsMissing+": "+want, ev.list()[0])
 	require.Equal(t, want, lldpReason(s))
@@ -231,12 +274,12 @@ func TestMissingNeighborsAreReportedAfterTheGracePeriod(t *testing.T) {
 }
 
 // lldpd that exits is reported, started again and read at once; one that
-// can't start is retried.
+// can't start is retried. The restart waits until the test has seen the exit
+// reported, so a slow machine never hides it.
 func TestLLDPDIsStartedAgain(t *testing.T) {
 	t.Parallel()
 	s, _, _ := newSim(t, true)
 	fakeD := s.lldpd.(*fakeLLDPD)
-	s.timing.restartMin, s.timing.restartMax = 50*time.Millisecond, 50*time.Millisecond
 	// Ready, the node is checked rarely; a restarted lldpd is read at once.
 	s.timing.checkReady = time.Hour
 	require.NoError(t, s.Stage(t.Context(), ethernetState()))
@@ -244,10 +287,13 @@ func TestLLDPDIsStartedAgain(t *testing.T) {
 	defer stop()
 	require.Eventually(t, func() bool { return component(s, lldpName).OK }, time.Second, time.Millisecond)
 
+	release := make(chan struct{})
+	fakeD.holdStarts(release)
 	fakeD.crash()
 	require.Eventually(t, func() bool {
 		return strings.HasPrefix(lldpReason(s), "lldpd isn't running: lldpd exited: signal: segmentation fault")
 	}, time.Second, time.Millisecond)
+	close(release)
 	require.Eventually(t, func() bool { return component(s, lldpName).OK }, time.Second, time.Millisecond)
 	require.Len(t, fakeD.startList(), 2)
 }
