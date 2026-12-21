@@ -2,8 +2,9 @@
 # SPDX-FileCopyrightText: Copyright (c) NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
-# Copy of the driver startup probe from GPU Operator v26.7.0, assets/state-driver/0400_configmap.yaml,
-# under the GPU Operator's license, the same as this repository's.
+# Copy of the driver startup probe from GPU Operator main at NVIDIA/gpu-operator 45deccb0 or later
+# (chart 0.0.0-main-20261217), assets/state-driver/0400_configmap.yaml, under the GPU Operator's
+# license, the same as this repository's.
 set -eu
 
 VALIDATIONS_DIR="/run/nvidia/validations"
@@ -25,10 +26,23 @@ if [ -f "$DAEMONS_STATUS_FILE" ]; then
   fi
 fi
 
+if ! mkdir -p /dev/char; then
+  echo "Failed to create /dev/char"
+  exit 1
+fi
+
 if ! nvidia-smi; then
   echo "nvidia-smi failed"
   exit 1
 fi
+
+# A successful nvidia-smi can leave required control devices missing.
+for device_node in /dev/nvidiactl /dev/nvidia-uvm /dev/nvidia-uvm-tools; do
+  if [ ! -c "$device_node" ]; then
+    echo "NVIDIA driver is not ready: missing character device $device_node"
+    exit 1
+  fi
+done
 
 GPU_DIRECT_RDMA_ENABLED="${GPU_DIRECT_RDMA_ENABLED:-false}"
 GDS_ENABLED="${GDS_ENABLED:-false}"

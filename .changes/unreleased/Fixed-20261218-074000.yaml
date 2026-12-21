@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  driver-stub: the stand-in creates `/dev/nvidiactl`, `/dev/nvidia-uvm` and `/dev/nvidia-uvm-tools` as the real driver container does, so it passes the GPU Operator's startup probe, which requires them since NVIDIA/gpu-operator 45deccb0.
+time: 2026-12-18T07:40:00Z

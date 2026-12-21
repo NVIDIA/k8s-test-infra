@@ -59,6 +59,13 @@ bind "$STUB_PROC_MODULES" /proc/modules
 load_module nvidia_uvm
 load_module nvidia_modeset
 load_module nvidia nvidia_uvm nvidia_modeset
+# The control nodes the real init creates (nvidia-modprobe -c 255 -u), with the numbers Mokka's node
+# agent stages; the operator's startup probe requires them since NVIDIA/gpu-operator 45deccb0.
+# The container's own /dev, so nothing to remove on stop.
+make_node() { [ -c "$1" ] || mknod -m 666 "$1" c "$2" "$3"; }
+make_node /dev/nvidiactl 195 255
+make_node /dev/nvidia-uvm 510 0
+make_node /dev/nvidia-uvm-tools 510 1
 log "driver $DRIVER_VERSION installed"
 
 sleep infinity &
