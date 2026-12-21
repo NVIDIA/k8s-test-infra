@@ -195,8 +195,10 @@ func TestNvle_AlidsDoNotOverlapAcrossGPUCounts(t *testing.T) {
 	first, ret := narrow[0].GetMockNvlinkRemapTableInfo()
 	require.Equal(t, nvml.SUCCESS, ret)
 
-	require.Less(t, last.Alid, first.Alid, "the second node's ALIDs follow the first node's")
-	require.Equal(t, last.Size, first.Size, "both nodes report the same table")
+	require.Equal(t, uint32(7), last.Alid, "last GPU of the 8-GPU node")
+	require.Equal(t, uint32(8), first.Alid, "first GPU of the 2-GPU node follows the first node's block")
+	require.Equal(t, uint32(16), last.Size, "the first node's table spans both nodes")
+	require.Equal(t, uint32(16), first.Size, "the second node's table spans both nodes")
 }
 
 func TestNvle_LockRemapTablePersists(t *testing.T) {
