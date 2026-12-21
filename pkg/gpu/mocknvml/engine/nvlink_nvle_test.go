@@ -5,6 +5,8 @@ package engine
 
 import (
 	"encoding/binary"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -337,4 +339,137 @@ func TestNvle_StaleSnapshotDoesNotRewindReady(t *testing.T) {
 	_, ready, ret := dev.GetMockNvLinkInfoV3()
 	require.Equal(t, nvml.SUCCESS, ret)
 	require.False(t, ready, "stale snapshot must not restore ready=true")
+}
+
+// NVLE domain placement is gated on nvlink.multi_node, independent of whether
+// the profile carries device_defaults.fabric.
+func TestNvle_TopologyPlacementFollowsMultiNode(t *testing.T) {
+	const topologyYAML = `
+version: 1
+domains:
+  - uuid: "00000000-0000-0000-0000-0000000000ab"
+    cliques:
+      - id: 5
+        nodes: [nodeA, nodeB]
+`
+	loadNode := func(t *testing.T, configPath, topoPath, nodeName string) (*Config, *ConfigurableDevice) {
+		t.Helper()
+		ClearConfigCache()
+		t.Cleanup(ClearConfigCache)
+		t.Setenv("MOCK_NVML_CONFIG", configPath)
+		t.Setenv("MOCK_TOPOLOGY_CONFIG", topoPath)
+		t.Setenv("NODE_NAME", nodeName)
+
+		cfg := LoadConfig()
+		e := NewEngine(cfg)
+		require.Equal(t, nvml.SUCCESS, e.Init(), "engine init for %s", nodeName)
+		t.Cleanup(func() { _ = e.Shutdown() })
+
+		handle, ret := e.DeviceGetHandleByIndex(0)
+		require.Equal(t, nvml.SUCCESS, ret)
+		dev := e.LookupConfigurableDevice(handle)
+		require.NotNil(t, dev)
+		return cfg, dev
+	}
+
+	t.Run("multi_node true without fabric defaults", func(t *testing.T) {
+		persistSetterWrites(t)
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.yaml")
+		topoPath := filepath.Join(dir, "topology.yaml")
+		require.NoError(t, os.WriteFile(topoPath, []byte(topologyYAML), 0o644))
+		require.NoError(t, os.WriteFile(cfgPath, []byte(`
+version: "1.0"
+system:
+  driver_version: "620.10"
+  num_devices: 2
+device_defaults:
+  architecture: blackwell
+nvlink:
+  version: 5
+  links_per_gpu: 18
+  multi_node: true
+  nvle_enabled: true
+confidential_compute:
+  mode: "on"
+  multi_gpu_mode: nvle
+`), 0o644))
+
+		cfgA, devA := loadNode(t, cfgPath, topoPath, "nodeA")
+		require.Nil(t, cfgA.YAMLConfig.DeviceDefaults.Fabric, "fabric defaults must not be synthesized")
+		tableA, ret := devA.GetMockNvlinkRemapTableInfo()
+		require.Equal(t, nvml.SUCCESS, ret)
+		require.Equal(t, uint32(0), tableA.Alid)
+		require.Equal(t, uint32(16), tableA.Size)
+		privA, ret := devA.GetMockNvlinkNvlePrivateInfo()
+		require.Equal(t, nvml.SUCCESS, ret)
+
+		cfgB, devB := loadNode(t, cfgPath, topoPath, "nodeB")
+		require.Nil(t, cfgB.YAMLConfig.DeviceDefaults.Fabric, "fabric defaults must not be synthesized")
+		tableB, ret := devB.GetMockNvlinkRemapTableInfo()
+		require.Equal(t, nvml.SUCCESS, ret)
+		require.Equal(t, uint32(8), tableB.Alid)
+		require.Equal(t, uint32(16), tableB.Size)
+		privB, ret := devB.GetMockNvlinkNvlePrivateInfo()
+		require.Equal(t, nvml.SUCCESS, ret)
+
+		require.Equal(t, nvml.SUCCESS, devA.SetupMockNvlinkNvleEncryptionKey(NvlinkNvleKeySetup{
+			LocalAlid:     0,
+			RemoteAlid:    8,
+			LocalPrivate:  privA,
+			RemotePrivate: privB,
+		}), "cross-node key setup succeeds across distinct ALIDs")
+	})
+
+	t.Run("multi_node false with fabric defaults", func(t *testing.T) {
+		persistSetterWrites(t)
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.yaml")
+		topoPath := filepath.Join(dir, "topology.yaml")
+		require.NoError(t, os.WriteFile(topoPath, []byte(topologyYAML), 0o644))
+		require.NoError(t, os.WriteFile(cfgPath, []byte(`
+version: "1.0"
+system:
+  driver_version: "620.10"
+  num_devices: 2
+device_defaults:
+  architecture: blackwell
+  fabric:
+    cluster_uuid: "00000000-0000-0000-0000-000000000000"
+    clique_id: 0
+nvlink:
+  version: 5
+  links_per_gpu: 18
+  multi_node: false
+  nvle_enabled: true
+confidential_compute:
+  mode: "on"
+  multi_gpu_mode: nvle
+`), 0o644))
+
+		cfgA, devA := loadNode(t, cfgPath, topoPath, "nodeA")
+		require.Equal(t, uint32(5), cfgA.YAMLConfig.DeviceDefaults.Fabric.CliqueID)
+		tableA, ret := devA.GetMockNvlinkRemapTableInfo()
+		require.Equal(t, nvml.SUCCESS, ret)
+		require.Equal(t, uint32(0), tableA.Alid)
+		require.Equal(t, uint32(8), tableA.Size)
+		privA, ret := devA.GetMockNvlinkNvlePrivateInfo()
+		require.Equal(t, nvml.SUCCESS, ret)
+
+		cfgB, devB := loadNode(t, cfgPath, topoPath, "nodeB")
+		require.Equal(t, uint32(5), cfgB.YAMLConfig.DeviceDefaults.Fabric.CliqueID)
+		tableB, ret := devB.GetMockNvlinkRemapTableInfo()
+		require.Equal(t, nvml.SUCCESS, ret)
+		require.Equal(t, uint32(0), tableB.Alid)
+		require.Equal(t, uint32(8), tableB.Size)
+
+		remoteBlob := make([]byte, len(privA))
+		binary.BigEndian.PutUint32(remoteBlob, 8)
+		require.Equal(t, nvml.ERROR_INVALID_ARGUMENT, devA.SetupMockNvlinkNvleEncryptionKey(NvlinkNvleKeySetup{
+			LocalAlid:     0,
+			RemoteAlid:    8,
+			LocalPrivate:  privA,
+			RemotePrivate: remoteBlob,
+		}), "cross-node key setup must fail on a single-node NVLink board")
+	})
 }

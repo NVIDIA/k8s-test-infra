@@ -1428,8 +1428,8 @@ All six calls need a configured driver of `620` or newer; below it they answer
 `driverVersion` or the profile's `system.driver_version`.
 
 The NVLink domain is the node's clique: every node the
-[topology](#default-and-admin-created-partitions) lists in the same clique, or
-the node alone when no topology names it. Each node gets a block of 8 ALIDs, in
+[topology](#default-and-admin-created-partitions) lists in the same clique on a
+`multi_node` board (`nvlink.multi_node: true`), or the node alone otherwise. Each node gets a block of 8 ALIDs, in
 the order the clique lists its nodes, and a GPU's ALID is its node's first ALID
 plus its GPU index. Every node derives the same ALIDs without asking the others,
 even when nodes carry different GPU counts; a node with fewer than 8 GPUs leaves

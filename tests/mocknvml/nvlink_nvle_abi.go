@@ -73,8 +73,10 @@ func nvlinkNvleTests(_ int) []testResult {
 	results = append(results,
 		expectReturn(name+"/info_v3/after", ret, nvml.SUCCESS),
 		expectEqual(name+"/info_v3/ready", info.IsNvleReady, uint32(1)))
-	info, _ = remote.GetNvLinkInfo_v3()
-	return append(results, expectEqual(name+"/info_v3/remote_not_ready", info.IsNvleReady, uint32(0)))
+	info, ret = remote.GetNvLinkInfo_v3()
+	return append(results,
+		expectReturn(name+"/info_v3/remote", ret, nvml.SUCCESS),
+		expectEqual(name+"/info_v3/remote_not_ready", info.IsNvleReady, uint32(0)))
 }
 
 // checkRemapTable checks the table has one distinct entry per GPU and nothing

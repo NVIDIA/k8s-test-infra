@@ -106,6 +106,7 @@ domains:
 			ClusterUUID: "ZERO",
 			CliqueID:    0,
 		}},
+		NVLink: &NVLinkConfig{MultiNode: true},
 	}
 	placement := applyTopologyOverlay(cfg, "")
 	require.Equal(t, uint32(5), cfg.DeviceDefaults.Fabric.CliqueID, "CliqueID")
