@@ -42,11 +42,16 @@ allocating GPUs or adding device files.
 | Mounts the node's `/sys` through a `hostPath` and is labeled `nvml-mock.nvidia.com/host-sys: "true"` or matches `nri.hostSys.podSelectors`, on a node whose profile declares NIC slots | The simulated PCI tree merged into that `/sys`, and the simulated GPUs under `/proc/driver/nvidia`, and nothing else. See [Node daemons that read the node](#node-daemons-that-read-the-node) |
 | Matches a [PCI discovery selector](#pci-discovery) and has no conflicting mounts | PCI links and their targets merged into the container’s own `/sys` |
 | The DRA driver's `compute-domain-daemon` container, in a pod labeled `resource.nvidia.com/computeDomain` | `nvidia-imex.real`, only while staged, and nothing else |
+| The GPU Operator's `k8s-driver-manager`, in a pod labeled `app.kubernetes.io/component=nvidia-driver`, with `nri.driverManager.enabled` | The simulated modules read-only over `/sys/module`, and `delete_module` answered by the plugin |
+| The GPU Operator's `nvidia-driver-ctr` in the same pod, with `nri.driverManager.enabled` | The simulated modules writable over `/sys/module`, where the [driver stand-in](driver-stub.md) loads them |
+| Any other container whose `NVIDIA_VISIBLE_DEVICES` (last value) is set and not `void` or `none`, with `nri.driverManager.enabled` | The simulated modules read-only over `/sys/module`, unless it already has a mount there |
 | Anything else | Nothing |
 
 A container that matches several rows gets each of their surfaces, except
-the ComputeDomain daemon, which gets only its own row. The full node daemon view
-takes precedence when both sysfs rules match.
+the ComputeDomain daemon and the GPU Operator's driver pod containers, which get
+only their own row. The full node daemon view takes precedence when both sysfs
+rules match. Conditions and node requirements for the driver pod rows:
+[GPU Operator driver manager](../helm-chart.md#gpu-operator-driver-manager).
 
 The DRA driver delivers the daemon's driver footprint through its own CDI
 edits, `nvidia-imex` included, so the plugin adds only what a mock node needs

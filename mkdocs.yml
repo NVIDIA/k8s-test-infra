@@ -128,6 +128,7 @@ nav:
           - procfs Hook: components/mokka-procfs-hook.md
           - Libraries and Shims: components/libraries-and-shims.md
           - NRI Plugin: components/nri-plugin.md
+          - Driver Stand-in: components/driver-stub.md
       - Reference:
           - Configuration: configuration.md
           - Feature Gates: feature-gates.md
