@@ -63,6 +63,20 @@ type Config struct {
 
 	// YAMLConfig holds the parsed YAML configuration (nil if not using YAML)
 	YAMLConfig *YAMLConfig
+
+	// NVLinkDomain is where the topology document places this node in its
+	// NVLink clique. The zero value is a node alone in its domain.
+	NVLinkDomain NVLinkDomainPlacement
+}
+
+// NVLinkDomainPlacement is this node's place among the nodes of its NVLink
+// clique: the GPUs that reach each other over NVLink, which is what the NVLE
+// remap table and the GPUs' ALIDs cover.
+type NVLinkDomainPlacement struct {
+	// Nodes is how many nodes the clique holds; zero counts as one.
+	Nodes int
+	// Position is this node's zero-based index among them.
+	Position int
 }
 
 // DefaultConfig returns the default configuration
@@ -138,7 +152,7 @@ func applyYAMLConfig(config *Config, yamlConfig *YAMLConfig, configPath string) 
 	// the correct ComputeDomain identity. Nodes not present in the
 	// topology fall through to the YAML-default fabric config (or
 	// to NOT_SUPPORTED when none is set, matching non-GB200 GPUs).
-	applyTopologyOverlay(yamlConfig, configPath)
+	config.NVLinkDomain = applyTopologyOverlay(yamlConfig, configPath)
 
 	debugLog("[CONFIG] Loaded YAML config: %d devices, driver %s\n", config.NumDevices, config.DriverVersion)
 
@@ -1527,49 +1541,78 @@ func mergePlatformOverride(base *DeviceConfig, override *PlatformConfig) {
 //     driver tree. A process that finds the library and its config through
 //     the driver root, as the DRA driver's kubelet plugin does, needs nothing
 //     else to see the node's clique.
-func applyTopologyOverlay(yamlConfig *YAMLConfig, configPath string) {
+//
+// It returns where the topology places the node within its NVLink clique on a
+// multi-node NVLink board (nvlink.multi_node), which sizes the NVLE remap
+// table; single-node boards and nodes the topology does not place are alone.
+func applyTopologyOverlay(yamlConfig *YAMLConfig, configPath string) NVLinkDomainPlacement {
 	nodeName := os.Getenv("NODE_NAME")
 	if nodeName == "" {
-		return
+		return NVLinkDomainPlacement{}
 	}
+	hasFabric := yamlConfig.DeviceDefaults.Fabric != nil
+	multiNode := yamlConfig.NVLink != nil && yamlConfig.NVLink.MultiNode
+	if !hasFabric && !multiNode {
+		debugLog("[CONFIG] Topology overlay: profile has no fabric defaults or multi-node NVLink, skipping overlay for node=%s\n", nodeName)
+		return NVLinkDomainPlacement{}
+	}
+	topo, ok := loadTopologyDocument(configPath)
+	if !ok {
+		return NVLinkDomainPlacement{}
+	}
+
+	clusterUUID, cliqueID, placement, found := findTopologyNode(topo, nodeName)
+	if !found {
+		debugLog("[CONFIG] Topology overlay: node=%s not in topology, leaving fabric defaults\n", nodeName)
+		return NVLinkDomainPlacement{}
+	}
+	// Only overwrite fabric identity on profiles that already carry fabric
+	// defaults, so non-fabric boards (e.g. A100) do not start reporting
+	// GB200-style fabric info.
+	if hasFabric {
+		overrideFabric(yamlConfig, clusterUUID, cliqueID)
+	}
+	debugLog("[CONFIG] Topology overlay: node=%s domain=%s clique=%d position=%d/%d\n",
+		nodeName, clusterUUID, cliqueID, placement.Position, placement.Nodes)
+	if !multiNode {
+		return NVLinkDomainPlacement{}
+	}
+	return placement
+}
+
+func loadTopologyDocument(configPath string) (*TopologyDocument, bool) {
 	topoPath := topologyPath(configPath)
 	if topoPath == "" {
 		// No topology mounted — leave fabric config untouched.
-		return
+		return nil, false
 	}
 	data, err := os.ReadFile(topoPath)
 	if err != nil {
 		warnLog("Failed to read topology %s: %v\n", topoPath, err)
-		return
+		return nil, false
 	}
 	var topo TopologyDocument
 	if err := yaml.Unmarshal(data, &topo); err != nil {
 		warnLog("Failed to parse topology %s: %v\n", topoPath, err)
-		return
+		return nil, false
 	}
-	// The profile is the gate: if the loaded YAML has no fabric block on
-	// its DeviceDefaults, the GPU type modelled by this profile is not
-	// fabric-attached (e.g. A100). Synthesising a FabricConfig here would
-	// silently start reporting GB200-style fabric info on every device,
-	// which is exactly what real NVML does *not* do on those GPUs.
-	if yamlConfig.DeviceDefaults.Fabric == nil {
-		debugLog("[CONFIG] Topology overlay: profile has no fabric defaults, skipping overlay for node=%s\n", nodeName)
-		return
-	}
+	return &topo, true
+}
+
+func findTopologyNode(topo *TopologyDocument, nodeName string) (string, uint32, NVLinkDomainPlacement, bool) {
 	for _, domain := range topo.Domains {
 		for _, clique := range domain.Cliques {
-			for _, n := range clique.Nodes {
-				if n != nodeName {
-					continue
+			for position, n := range clique.Nodes {
+				if n == nodeName {
+					return domain.UUID, clique.ID, NVLinkDomainPlacement{
+						Nodes:    len(clique.Nodes),
+						Position: position,
+					}, true
 				}
-				overrideFabric(yamlConfig, domain.UUID, clique.ID)
-				debugLog("[CONFIG] Topology overlay: node=%s domain=%s clique=%d\n",
-					nodeName, domain.UUID, clique.ID)
-				return
 			}
 		}
 	}
-	debugLog("[CONFIG] Topology overlay: node=%s not in topology, leaving fabric defaults\n", nodeName)
+	return "", 0, NVLinkDomainPlacement{}, false
 }
 
 // overrideFabric pins the supplied cluster UUID / clique ID onto the

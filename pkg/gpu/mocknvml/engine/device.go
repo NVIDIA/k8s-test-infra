@@ -92,6 +92,10 @@ type ConfigurableDevice struct {
 	// parent. See migIdentity for why MIG devices reuse this type.
 	mig *migIdentity
 
+	// nodeUUIDs holds the UUID of every GPU on the node, by index, so the
+	// NVLE key setup can check a peer's private info. See linkNodeUUIDs.
+	nodeUUIDs []string
+
 	// hostname holds the value nvmlDeviceSetHostname_v1 recorded, nil until
 	// something sets one. Atomic because the bridge's exports run on whichever
 	// thread the consumer calls from.
@@ -277,7 +281,7 @@ func (d *ConfigurableDevice) refresh() {
 	// can be out of step with a document that never changed; reconcileMIG
 	// clears it. Costing the hot path one atomic load keeps that case from
 	// needing a second refresh entry point of its own.
-	if d.appliedGen.Load() == gen && !d.migDirty.Load() {
+	if d.hasApplied(gen) {
 		return
 	}
 	// TryLock rather than Lock: reconcileMIG rebuilds the partitioning through
@@ -300,7 +304,37 @@ func (d *ConfigurableDevice) refresh() {
 		return
 	}
 	defer d.refreshMu.Unlock()
-	if d.appliedGen.Load() == gen && !d.migDirty.Load() {
+	d.refreshLocked(gen, doc)
+}
+
+// hasApplied reports whether this device has already moved past gen, or is at
+// gen with no MIG drift to reconcile. Generations only increase, so a caller
+// holding a snapshot from before a newer write was applied must not overwrite
+// the newer config or rewind appliedGen.
+func (d *ConfigurableDevice) hasApplied(gen uint64) bool {
+	applied := d.appliedGen.Load()
+	return applied > gen || (applied == gen && !d.migDirty.Load())
+}
+
+// applyOwnWrite applies the override document a setter has just written
+// before the setter returns, so the setter's own thread reads the write back.
+// A plain refresh is not enough: while another thread holds the refresh lock
+// applying the document as it was before the write, refresh returns at once
+// and the caller would read the previous config.
+//
+// It blocks on the refresh lock, so it must only run at the top of an NVML
+// call, never from a reconciler that refresh itself runs.
+func (d *ConfigurableDevice) applyOwnWrite() {
+	d.refreshMu.Lock()
+	defer d.refreshMu.Unlock()
+	gen, doc := configOverrides.snapshot()
+	d.refreshLocked(gen, doc)
+}
+
+// refreshLocked applies the document at gen unless the device already has.
+// The caller holds refreshMu.
+func (d *ConfigurableDevice) refreshLocked(gen uint64, doc *ConfigOverrideDoc) {
+	if d.hasApplied(gen) {
 		return
 	}
 
