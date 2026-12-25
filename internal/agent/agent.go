@@ -31,6 +31,8 @@ type Agent struct {
 	log             *zap.Logger
 	shutdownTimeout time.Duration
 	stagingLockPath string
+	owner           string
+	ownerPath       string
 	board           *health.Board
 	// enrichRetryFirst is the first delay before a failed enrichment is retried.
 	enrichRetryFirst time.Duration
@@ -59,6 +61,11 @@ type Config struct {
 	Log             *zap.Logger
 	ShutdownTimeout time.Duration
 	StagingLockPath string
+	// Owner identifies the agent's pod in the marker at OwnerPath, so that an
+	// agent whose node another pod has staged since leaves that setup in place
+	// when it stops. Empty disables the marker.
+	Owner     string
+	OwnerPath string
 	// Events records what an operator should see on the node agent's pod.
 	// Nil records nothing.
 	Events Events
@@ -110,6 +117,8 @@ func New(cfg Config) *Agent {
 		log:              cfg.Log,
 		shutdownTimeout:  cfg.ShutdownTimeout,
 		stagingLockPath:  cfg.StagingLockPath,
+		owner:            cfg.Owner,
+		ownerPath:        cfg.OwnerPath,
 		enrichRetryFirst: enrichRetryFirst,
 		events:           cfg.Events,
 		board:            cfg.Board,
@@ -181,7 +190,8 @@ func (a *Agent) Readiness() health.Probe {
 }
 
 // Run starts the agent and blocks until ctx is cancelled or a required component
-// fails. On return it executes a best-effort Revoke → Discard teardown.
+// fails. On return it executes a best-effort Revoke → Discard teardown, unless
+// another pod has staged the node since.
 func (a *Agent) Run(ctx context.Context) error {
 	g, gctx := errgroup.WithContext(ctx)
 
@@ -205,8 +215,17 @@ func (a *Agent) Run(ctx context.Context) error {
 	teardownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.shutdownTimeout)
 	defer cancel()
 	teardown := func() error {
+		if a.replaced() {
+			return nil
+		}
 		a.revoke(teardownCtx)
+		// Revoke can wait on the container runtime, long enough for a new pod
+		// to stage meanwhile.
+		if a.replaced() {
+			return nil
+		}
 		a.discard(teardownCtx)
+		a.releaseNode()
 		return nil
 	}
 	// In-flight NRI decisions get at most half the budget, so teardown keeps
@@ -404,6 +423,12 @@ func (a *Agent) withStagingLock(ctx context.Context, fn func() error) (err error
 // fails liveness, so kubelet restarts the agent into a fresh reconcile.
 func (a *Agent) stage(ctx context.Context, state *State) error {
 	a.staged.Store(false)
+	// Claimed before the first write, so a pod stopping meanwhile keeps its
+	// hands off what this wave stages.
+	if err := a.claimNode(); err != nil {
+		a.setLive(health.Unhealthy("claim node failed"))
+		return err
+	}
 	for _, sim := range a.simulators {
 		prep, ok := sim.(StagePreparer)
 		if !ok {
