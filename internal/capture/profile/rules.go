@@ -121,6 +121,7 @@ func (g *generator) deviceDefaultRules(s *section) {
 	// the board.
 	pcie := s.sub("pcie")
 	pcie.prop("max_link_gen", getter("GetMaxPcieLinkGeneration"))
+	pcie.prop("host_max_link_gen", smi("pci/pci_gpu_link_info/pcie_gen/max_host_link_gen").as(number))
 	pcie.reading("current_link_gen", getter("GetCurrPcieLinkGeneration"))
 	pcie.prop("max_link_width", getter("GetMaxPcieLinkWidth"))
 	pcie.reading("current_link_width", getter("GetCurrPcieLinkWidth"))

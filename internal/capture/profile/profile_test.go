@@ -298,6 +298,21 @@ func TestUnsupportedGetterIsNotedNotInvented(t *testing.T) {
 	require.Contains(t, profile, "# target_speed_percent: left out, GetTargetFanSpeed(0) = not recorded")
 }
 
+// NVML has no getter for the host side's maximum, so it comes from smi-q.xml.
+func TestHostMaxLinkGenComesFromNvidiaSMI(t *testing.T) {
+	generateWith := func(hostMax string) (*engine.Config, string) {
+		return loadInEngine(t, writeCapture(t, []map[string]any{{"GetMaxPcieLinkGeneration": ok(6)}}, map[string]string{
+			smiXMLFile: "<nvidia_smi_log><gpu><pci><pci_gpu_link_info><pcie_gen><max_host_link_gen>" + hostMax +
+				"</max_host_link_gen></pcie_gen></pci_gpu_link_info></pci></gpu></nvidia_smi_log>",
+		}))
+	}
+	cfg, _ := generateWith("4")
+	require.Equal(t, 4, cfg.GetDeviceConfig(0).PCIe.HostMaxLinkGen)
+
+	_, profile := generateWith("N/A")
+	require.Contains(t, profile, "# host_max_link_gen: left out, smi-q.xml pci/pci_gpu_link_info/pcie_gen/max_host_link_gen = N/A")
+}
+
 // fabricV4 is a GetGpuFabricInfo_v4 answer: the cliques, then the unused
 // entries of the fixed-size array the driver leaves zeroed.
 func fabricV4(cliques ...map[string]any) map[string]any {

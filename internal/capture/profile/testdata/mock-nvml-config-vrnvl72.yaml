@@ -69,6 +69,7 @@ device_defaults:
     subsystem_id: 0x221A10DE        # GetPciInfo.PciSubSystemId = 572133598
   pcie:
     max_link_gen: 6                 # GetMaxPcieLinkGeneration
+    host_max_link_gen: 6            # smi-q.xml pci/pci_gpu_link_info/pcie_gen/max_host_link_gen
     current_link_gen: 6             # GetCurrPcieLinkGeneration, idle reading
     max_link_width: 16              # GetMaxPcieLinkWidth
     current_link_width: 2           # GetCurrPcieLinkWidth, idle reading

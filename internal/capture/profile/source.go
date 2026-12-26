@@ -360,6 +360,14 @@ func quotedNumber(raw any) (string, bool) {
 	return strconv.Quote(strconv.FormatInt(n, 10)), ok
 }
 
+// number writes nvidia-smi's "6" unquoted, for keys the profile holds as a
+// number.
+func number(raw any) (string, bool) {
+	s, ok := raw.(string)
+	_, err := strconv.Atoi(s)
+	return s, ok && err == nil
+}
+
 // celsius reads nvidia-smi's "85 C".
 func celsius(raw any) (string, bool) {
 	s, ok := raw.(string)

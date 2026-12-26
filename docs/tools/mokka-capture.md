@@ -398,7 +398,7 @@ The NVML dump supplies most values. The other files fill what it cannot record:
 
 | File | Gives |
 | --- | --- |
-| `smi-q.xml` | the supported clock table (the getters take a buffer size), NVLink-C2C, target temperature |
+| `smi-q.xml` | the supported clock table (the getters take a buffer size), NVLink-C2C, target temperature, the host's maximum PCIe link generation |
 | `smi-nvlink-s.txt` | per-link NVLink bandwidth |
 | `smi-mig-lgip.txt`, `smi-mig-lgipp.txt` | MIG profile names and placements |
 | `host-dmi.txt` | the system product name |
