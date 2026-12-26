@@ -91,6 +91,16 @@ jobs:
     - name: Run mockfs integration tests
       run: make test-mockfs
 
+    # The Artifactory token lives 15 minutes, and the steps above can outlast it.
+    # The bridge build below downloads modules into an empty cache, so it gets a
+    # fresh one; the action overwrites the helper file and sets the same values.
+    - name: Renew the DGXC Go proxy credential
+      if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+      uses: ./.github/actions/setup-dgxc-goproxy
+      with:
+        mode: routed
+        repo-key: dgxc-go-virtual-curated
+
     # The unit run above never links the shared object, so a missing export
     # passes it. This drives the real .so via go-nvml and dlsym.
     - name: Run mock NVML bridge integration tests
