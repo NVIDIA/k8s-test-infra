@@ -26,7 +26,6 @@ const (
 	modeStandalone agentMode = "standalone"
 )
 
-// parseMode parses --mode.
 func parseMode(s string) (agentMode, error) {
 	switch m := agentMode(s); m {
 	case modeNode, modeStandalone:

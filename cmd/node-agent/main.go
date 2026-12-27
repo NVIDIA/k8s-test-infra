@@ -74,7 +74,6 @@ func startCommand() *cli.Command {
 	}
 }
 
-// startFlags returns the start command's flags.
 func startFlags() []cli.Flag {
 	return []cli.Flag{
 		features.CLIFlag(),
@@ -501,7 +500,6 @@ func servePlaceholders(ctx context.Context, addr string, makePlaceholders func([
 // simulatorDeps are what the simulators take from the agent's setup beyond
 // the command line.
 type simulatorDeps struct {
-	// mode is --mode as runStart parsed it.
 	mode       agentMode
 	events     agent.Events
 	pluginLock string
