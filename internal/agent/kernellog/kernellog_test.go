@@ -260,6 +260,28 @@ func TestSimulator_ForgetsRenumberedDevices(t *testing.T) {
 		kernelLog(t, kmsg), "the new device announces its own fault")
 }
 
+// A standalone agent removes the overrides before it stages another profile,
+// which can keep a device's address. The same Xid injected on that device
+// before the next poll is a new fault, as it is to an agent that starts after
+// the reset, so the staging forgets what the overrides no longer hold.
+func TestSimulator_StagingForgetsWhatAResetCleared(t *testing.T) {
+	t.Parallel()
+
+	h, state, kmsg := node(t, gpus("0000:1A:00.0")...)
+	s := staged(t, h, state, kmsg)
+
+	inject(t, h, mockctl.Target{Index: 0}, engine.FailureModeLost, 79)
+	s.Poll(t.Context())
+
+	require.NoError(t, mockctl.ResetOverrides(h.RootPath("driver/config/overrides.yaml")))
+	require.NoError(t, s.Stage(t.Context(), state))
+	inject(t, h, mockctl.Target{Index: 0}, engine.FailureModeLost, 79)
+	s.Poll(t.Context())
+
+	require.Equal(t, "kernel: NVRM: Xid (PCI:0000:1a:00): 79\nkernel: NVRM: Xid (PCI:0000:1a:00): 79\n",
+		kernelLog(t, kmsg), "the fault injected after the reset")
+}
+
 // A profile that declares no pci.bus_id still serves an address through NVML,
 // and the kernel line has to name the device the mock names.
 func TestSimulator_NamesDevicesTheProfileLeavesAddressless(t *testing.T) {

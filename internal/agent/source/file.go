@@ -240,6 +240,7 @@ func (f *FileSource) reload(ctx context.Context, ch chan<- agent.Update, lastHas
 		return
 	}
 	state.ConfigRaw = data
+	state.ConfigSum = sha256.Sum256(data)
 	if derive != nil {
 		// The staged engine config is built from ConfigRaw, so it carries the
 		// derived identities. gpudriver parses it into the same YAMLConfig, so

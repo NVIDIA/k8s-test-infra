@@ -4,6 +4,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -25,6 +26,10 @@ import (
 // h100SHA256 is the SHA-256 of the profile standaloneHost writes, from
 // `printf 'profile: h100\n' | sha256sum`.
 const h100SHA256 = "4bc786ee96f1f442c7943b8828d5adfbcac8e08391899d41fcad50718a72ef2e"
+
+// gb200SHA256 is the SHA-256 of the profile a test switches to, from
+// `printf 'profile: gb200\n' | sha256sum`.
+const gb200SHA256 = "b9ef4fe91de5f28a07dcf7edffe991c631cd44f14a5440f01e48254815df6a09"
 
 // standaloneHost returns a host booted as b1 and a profile file, the two
 // things standalone mode keys its runtime state on.
@@ -69,12 +74,36 @@ func faultXid(t *testing.T, h *host.Host) uint64 {
 	return doc.FailureXid(2)
 }
 
+// markAnnounced writes what the kernel log simulator keeps once it announced
+// GPU 2's Xid 79, and returns its path.
+func markAnnounced(t *testing.T, h *host.Host) string {
+	t.Helper()
+
+	announced := h.RootPath(kernellog.StateRelPath)
+	require.NoError(t, os.MkdirAll(filepath.Dir(announced), 0o755))
+	require.NoError(t, os.WriteFile(announced, []byte(`{"2":79}`), 0o600))
+
+	return announced
+}
+
+// prepareStage runs the preparers a standalone start hands the agent, as the
+// agent does before each Stage wave, on a State read from a profile holding
+// data.
+func prepareStage(t *testing.T, preparers []agent.StagePreparer, data string) {
+	t.Helper()
+
+	state := &agent.State{ConfigSum: sha256.Sum256([]byte(data))}
+	for _, p := range preparers {
+		require.NoError(t, p.PrepareStage(t.Context(), state))
+	}
+}
+
 // restart runs what a standalone start runs before it stages anything, and
 // reports whether that reset the runtime state.
 func restart(t *testing.T, h *host.Host, profile string) bool {
 	t.Helper()
 
-	reset, err := resetOnNewBoot(h, profile, zap.NewNop())
+	_, reset, err := resetOnNewBoot(h, profile, zap.NewNop())
 	require.NoError(t, err)
 
 	return reset
@@ -101,11 +130,7 @@ func TestResetOnNewBootClearsAfterReboot(t *testing.T) {
 	require.True(t, restart(t, h, profile))
 	injectFault(t, h)
 	require.False(t, restart(t, h, profile))
-
-	// What the kernel log simulator keeps once it announced the Xid.
-	announced := h.RootPath(kernellog.StateRelPath)
-	require.NoError(t, os.MkdirAll(filepath.Dir(announced), 0o755))
-	require.NoError(t, os.WriteFile(announced, []byte(`{"2":79}`), 0o600))
+	announced := markAnnounced(t, h)
 
 	bootAs(t, h, "b2")
 	require.True(t, restart(t, h, profile))
@@ -145,7 +170,7 @@ func TestResetOnNewBootWithoutBootIDResets(t *testing.T) {
 	for range 2 {
 		injectFault(t, h)
 
-		reset, err := resetOnNewBoot(h, profile, zap.New(core))
+		_, reset, err := resetOnNewBoot(h, profile, zap.New(core))
 		require.NoError(t, err)
 		require.True(t, reset)
 		require.Zero(t, faultXid(t, h))
@@ -162,7 +187,7 @@ func TestResetOnNewBootUnreadableConfig(t *testing.T) {
 	h, _ := standaloneHost(t)
 	injectFault(t, h)
 
-	_, err := resetOnNewBoot(h, filepath.Join(t.TempDir(), "missing.yaml"), zap.NewNop())
+	_, _, err := resetOnNewBoot(h, filepath.Join(t.TempDir(), "missing.yaml"), zap.NewNop())
 	require.ErrorIs(t, err, fs.ErrNotExist)
 	require.Equal(t, uint64(79), faultXid(t, h), "a start that fails resets nothing")
 }
@@ -173,10 +198,12 @@ func TestResetForModeNodeAlwaysResets(t *testing.T) {
 	t.Parallel()
 
 	h, profile := standaloneHost(t)
-	require.NoError(t, resetForMode(h, modeStandalone, profile, zap.NewNop()))
+	_, err := resetForMode(h, modeStandalone, profile, zap.NewNop())
+	require.NoError(t, err)
 	injectFault(t, h)
 
-	require.NoError(t, resetForMode(h, modeNode, profile, zap.NewNop()))
+	_, err = resetForMode(h, modeNode, profile, zap.NewNop())
+	require.NoError(t, err)
 	require.Zero(t, faultXid(t, h))
 }
 
@@ -185,11 +212,104 @@ func TestResetForModeStandaloneKeepsFaultWithinBoot(t *testing.T) {
 	t.Parallel()
 
 	h, profile := standaloneHost(t)
-	require.NoError(t, resetForMode(h, modeStandalone, profile, zap.NewNop()))
+	_, err := resetForMode(h, modeStandalone, profile, zap.NewNop())
+	require.NoError(t, err)
 	injectFault(t, h)
 
-	require.NoError(t, resetForMode(h, modeStandalone, profile, zap.NewNop()))
+	_, err = resetForMode(h, modeStandalone, profile, zap.NewNop())
+	require.NoError(t, err)
 	require.Equal(t, uint64(79), faultXid(t, h))
+}
+
+// The file source reloads the profile while a standalone agent runs. A restage
+// of the same profile, as a topology edit causes, keeps the fault; another
+// profile clears it and the Xids announced for it, as a start on that profile
+// would, since index 2 of the new profile is another GPU. The file still holds
+// the old profile, so only the State can tell the preparer which one it stages.
+func TestStandalonePreparerFollowsTheStagedProfile(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name      string
+		staged    string
+		xid       uint64
+		announced bool
+		key       string
+	}{
+		{name: "same profile keeps the fault", staged: "profile: h100\n", xid: 79, announced: true, key: "b1 " + h100SHA256 + "\n"},
+		{name: "another profile clears the fault", staged: "profile: gb200\n", key: "b1 " + gb200SHA256 + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h, profile := standaloneHost(t)
+			preparers, err := resetForMode(h, modeStandalone, profile, zap.NewNop())
+			require.NoError(t, err)
+			injectFault(t, h)
+			announced := markAnnounced(t, h)
+
+			prepareStage(t, preparers, tc.staged)
+
+			require.Equal(t, tc.xid, faultXid(t, h))
+			if tc.announced {
+				require.FileExists(t, announced)
+			} else {
+				require.NoFileExists(t, announced)
+			}
+			key, err := os.ReadFile(h.RootPath("standalone/boot"))
+			require.NoError(t, err)
+			require.Equal(t, tc.key, string(key))
+		})
+	}
+}
+
+// A fault injected after the agent picked up a new profile survives a restage
+// of that profile and an agent restart, as one injected under the profile the
+// agent started on does.
+func TestStandaloneKeepsFaultInjectedAfterAProfileChange(t *testing.T) {
+	t.Parallel()
+
+	h, profile := standaloneHost(t)
+	preparers, err := resetForMode(h, modeStandalone, profile, zap.NewNop())
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(profile, []byte("profile: gb200\n"), 0o600))
+	prepareStage(t, preparers, "profile: gb200\n")
+	injectFault(t, h)
+
+	prepareStage(t, preparers, "profile: gb200\n")
+	require.Equal(t, uint64(79), faultXid(t, h), "a restage of the new profile")
+
+	require.False(t, restart(t, h, profile), "the start finds the profile the agent recorded")
+	require.Equal(t, uint64(79), faultXid(t, h))
+}
+
+// A live reset that cannot record the new profile fails the stage and keeps
+// the old key, so the next restage of that profile resets and records again
+// instead of taking the profile as recorded.
+func TestStandalonePreparerRetriesAFailedReset(t *testing.T) {
+	t.Parallel()
+
+	h, profile := standaloneHost(t)
+	preparers, err := resetForMode(h, modeStandalone, profile, zap.NewNop())
+	require.NoError(t, err)
+	require.Len(t, preparers, 1)
+
+	// A directory where the record goes fails the write, for root too.
+	record := h.RootPath("standalone/boot")
+	require.NoError(t, os.Remove(record))
+	require.NoError(t, os.MkdirAll(filepath.Join(record, "in-the-way"), 0o755))
+	state := &agent.State{ConfigSum: sha256.Sum256([]byte("profile: gb200\n"))}
+	require.ErrorContains(t, preparers[0].PrepareStage(t.Context(), state), "record the boot and profile")
+
+	require.NoError(t, os.RemoveAll(record))
+	injectFault(t, h)
+	require.NoError(t, preparers[0].PrepareStage(t.Context(), state))
+
+	require.Zero(t, faultXid(t, h), "the retry resets again")
+	key, err := os.ReadFile(record)
+	require.NoError(t, err)
+	require.Equal(t, "b1 "+gb200SHA256+"\n", string(key))
 }
 
 // Standalone keeps the announced Xids on disk, so an agent that restarts with

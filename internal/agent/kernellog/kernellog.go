@@ -193,6 +193,10 @@ func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 	// GPU must not inherit what the old one announced, or the new device's
 	// first Xid is read as a fault already reported.
 	s.forgetRenumbered(previous)
+	// A standalone agent removes the overrides before it stages another
+	// profile, and the same Xid injected again before the next poll must read
+	// as a new fault, as it does to an agent that starts after the reset.
+	s.forgetRecovered()
 
 	s.staged.Store(true)
 	// Says how many devices can be named, which is what a silent kernel log
@@ -215,6 +219,22 @@ func (s *Simulator) forgetRenumbered(previous []device) {
 		if current[was.index] != was.busID {
 			delete(s.announced, was.index)
 			delete(s.warned, was.index)
+		}
+	}
+}
+
+// forgetRecovered drops what was announced for any device the overrides no
+// longer fault, as Poll does on each tick. A document it cannot read changes
+// nothing here: Poll reports it.
+func (s *Simulator) forgetRecovered() {
+	doc, err := mockctl.Load(s.overrides)
+	if err != nil {
+		return
+	}
+	for _, d := range s.devices {
+		if doc.FailureXid(d.index) == 0 {
+			delete(s.announced, d.index)
+			delete(s.warned, d.index)
 		}
 	}
 }

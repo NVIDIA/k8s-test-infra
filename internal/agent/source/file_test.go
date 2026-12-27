@@ -5,6 +5,7 @@ package source
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1335,6 +1336,26 @@ func TestFileSource_NodeIdentityReachesStateAndStagedConfig(t *testing.T) {
 			require.EqualValues(t, 11, staged.DeviceDefaults.Platform.TrayIndex)
 		}
 	}
+}
+
+// Standalone mode records the hash of the --config file at start and compares
+// ConfigSum with it while the agent runs, so ConfigSum has to hash the file as
+// read even where identity derivation rewrites ConfigRaw.
+func TestFileSource_ConfigSumHashesTheProfileAsRead(t *testing.T) {
+	t.Parallel()
+
+	data, err := os.ReadFile("../../../deployments/nvml-mock/helm/nvml-mock/profiles/gb200.yaml")
+	require.NoError(t, err)
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(cfgPath, data, 0o644))
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	u := <-NewFileSource(cfgPath, "", 0, zap.NewNop()).WithNodeIdentity("worker-1").Watch(ctx)
+	require.NoError(t, u.Err)
+
+	require.NotEqual(t, data, u.State.ConfigRaw, "identity derivation rewrote ConfigRaw")
+	require.Equal(t, sha256.Sum256(data), u.State.ConfigSum)
 }
 
 func TestFileSource_IdentityUntouchedByDefault(t *testing.T) {

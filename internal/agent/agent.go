@@ -27,6 +27,7 @@ import (
 type Agent struct {
 	simulators      []Simulator
 	enrichers       []Enricher
+	preparers       []StagePreparer
 	source          StateSource
 	log             *zap.Logger
 	shutdownTimeout time.Duration
@@ -54,7 +55,11 @@ type Agent struct {
 type Config struct {
 	Simulators []Simulator
 	// Enrichers run in this order on each new State, before Stage.
-	Enrichers       []Enricher
+	Enrichers []Enricher
+	// Preparers run in this order before each Stage wave, under the staging
+	// lock and ahead of the simulators' own StagePreparer calls, for a host
+	// transition no simulator owns.
+	Preparers       []StagePreparer
 	Source          StateSource
 	Log             *zap.Logger
 	ShutdownTimeout time.Duration
@@ -106,6 +111,7 @@ func New(cfg Config) *Agent {
 	a := &Agent{
 		simulators:       cfg.Simulators,
 		enrichers:        cfg.Enrichers,
+		preparers:        cfg.Preparers,
 		source:           cfg.Source,
 		log:              cfg.Log,
 		shutdownTimeout:  cfg.ShutdownTimeout,
@@ -404,15 +410,8 @@ func (a *Agent) withStagingLock(ctx context.Context, fn func() error) (err error
 // fails liveness, so kubelet restarts the agent into a fresh reconcile.
 func (a *Agent) stage(ctx context.Context, state *State) error {
 	a.staged.Store(false)
-	for _, sim := range a.simulators {
-		prep, ok := sim.(StagePreparer)
-		if !ok {
-			continue
-		}
-		if err := prep.PrepareStage(ctx, state); err != nil {
-			a.setLive(health.Unhealthy("prepare stage failed: %s", sim.Name()))
-			return fmt.Errorf("prepare stage %s: %w", sim.Name(), err)
-		}
+	if err := a.prepareStage(ctx, state); err != nil {
+		return err
 	}
 	// Stage wave: all simulators run concurrently and are fully isolated from
 	// each other — a failure never cancels sibling goroutines. All errors are
@@ -450,6 +449,29 @@ func (a *Agent) stage(ctx context.Context, state *State) error {
 		}
 	}
 	a.setLive(health.OK())
+	return nil
+}
+
+// prepareStage runs the agent's own preparers before any simulator's, so a
+// simulator prepares against the host they leave, such as runtime overrides a
+// profile change has reset.
+func (a *Agent) prepareStage(ctx context.Context, state *State) error {
+	for _, prep := range a.preparers {
+		if err := prep.PrepareStage(ctx, state); err != nil {
+			a.setLive(health.Unhealthy("prepare stage failed"))
+			return fmt.Errorf("prepare stage: %w", err)
+		}
+	}
+	for _, sim := range a.simulators {
+		prep, ok := sim.(StagePreparer)
+		if !ok {
+			continue
+		}
+		if err := prep.PrepareStage(ctx, state); err != nil {
+			a.setLive(health.Unhealthy("prepare stage failed: %s", sim.Name()))
+			return fmt.Errorf("prepare stage %s: %w", sim.Name(), err)
+		}
+	}
 	return nil
 }
 

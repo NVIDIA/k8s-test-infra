@@ -580,6 +580,8 @@ healthy ones reported success through the no-write path above.
 | DaemonSet pod restart | the node daemon deletes `overrides.yaml` at startup | **all** overrides wiped; back to pristine profile |
 | Consumer pod restart | none — the config override lives on the node, not in the consumer | consumer re-reads and picks up the *current* config override (does **not** reset it) |
 | `helm upgrade` (profile/values change) | rolls the DaemonSet pod (config checksum + `RollingUpdate`), so the node daemon wipes `overrides.yaml` on the new pod | **all** overrides reset to the new pristine config; only an upgrade that does not recreate the nvml-mock pod leaves an config override in place |
+| Agent restart under `--mode=standalone` | none: the agent keeps `overrides.yaml` and the Xids it announced | overrides stay; see the [node agent](tools/node-agent.md#behaviour-the-flag-list-does-not-show) |
+| Host reboot, or a `--config` profile change, under `--mode=standalone` | the agent deletes `overrides.yaml` at its next start or, for a profile change it picks up while it runs, before it stages the new profile | **all** overrides wiped; back to pristine profile |
 
 ## Worked examples
 

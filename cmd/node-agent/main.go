@@ -328,10 +328,12 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	// Node mode clears the runtime state on every start, standalone mode only
-	// on a new boot or a profile change (resetForMode).
+	// on a new boot or a profile change, including one it picks up while it
+	// runs (resetForMode).
 	// TODO: in node mode, consider keeping that state in the container's own
 	// filesystem, so a container restart resets it without this call.
-	if err := resetForMode(h, m, configPath, log); err != nil {
+	preparers, err := resetForMode(h, m, configPath, log)
+	if err != nil {
 		return err
 	}
 
@@ -403,6 +405,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		Board:           board,
 		Simulators:      simulators,
 		Enrichers:       enrichers,
+		Preparers:       preparers,
 		Source:          fileSource,
 		Log:             log,
 		ShutdownTimeout: shutdownTimeout,
