@@ -282,6 +282,36 @@ func TestSimulator_StagingForgetsWhatAResetCleared(t *testing.T) {
 		kernelLog(t, kmsg), "the fault injected after the reset")
 }
 
+// A standalone agent removes the state file with the overrides before it
+// stages another profile, while this simulator still takes the file to hold
+// what it announced. The staging that forgets the cleared Xids writes the file
+// back, so the same Xid announced again before the next poll is recorded, and
+// the next agent stays quiet about it.
+func TestSimulator_StagingSavesWhatAResetCleared(t *testing.T) {
+	t.Parallel()
+
+	h, state, kmsg := node(t, gpus("0000:1A:00.0")...)
+	stateFile := h.RootPath(StateRelPath)
+	xid := "kernel: NVRM: Xid (PCI:0000:1a:00): 79\n"
+
+	first := New(h, Options{Path: kmsg, StateFile: stateFile})
+	require.NoError(t, first.Stage(t.Context(), state))
+	inject(t, h, mockctl.Target{Index: 0}, engine.FailureModeLost, 79)
+	first.Poll(t.Context())
+	require.NoError(t, mockctl.ResetOverrides(h.RootPath("driver/config/overrides.yaml")))
+	require.NoError(t, os.Remove(stateFile))
+	require.NoError(t, first.Stage(t.Context(), state))
+	inject(t, h, mockctl.Target{Index: 0}, engine.FailureModeLost, 79)
+	first.Poll(t.Context())
+	require.NoError(t, first.Discard(t.Context()))
+
+	second := New(h, Options{Path: kmsg, StateFile: stateFile})
+	require.NoError(t, second.Stage(t.Context(), state))
+	second.Poll(t.Context())
+
+	require.Equal(t, xid+xid, kernelLog(t, kmsg), "one line per injection, none from the next agent")
+}
+
 // A profile that declares no pci.bus_id still serves an address through NVML,
 // and the kernel line has to name the device the mock names.
 func TestSimulator_NamesDevicesTheProfileLeavesAddressless(t *testing.T) {

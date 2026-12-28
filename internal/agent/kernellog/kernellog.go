@@ -83,10 +83,10 @@ type Options struct {
 	// default aligned with the engine's own polling.
 	Interval time.Duration
 	// StateFile is where the announced Xids outlive the agent: New reads them
-	// back from it, a missing file holding none, and Poll rewrites it after
-	// each change, so a restarted agent does not print a standing fault's Xid
-	// a second time. Empty keeps them in memory only, and the next agent
-	// announces a standing fault again.
+	// back from it, a missing file holding none, and Stage and Poll rewrite it
+	// after each change, so a restarted agent does not print a standing
+	// fault's Xid a second time. Empty keeps them in memory only, and the next
+	// agent announces a standing fault again.
 	StateFile string
 }
 
@@ -150,8 +150,9 @@ func (s *Simulator) Name() string { return name }
 func (s *Simulator) Ready() bool { return s.staged.Load() }
 
 // Stage records where the injections arrive and which address each device
-// answers to, so a kernel line names the device the way NVML does. It writes
-// nothing: the artifact this simulator produces is an event, not a file.
+// answers to, so a kernel line names the device the way NVML does. It stages
+// no file, since what this simulator produces is an event; it only brings the
+// state file in line with what it forgets.
 func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 	zap.L().Info("staging simulator", zap.String("simulator", name))
 
@@ -197,6 +198,11 @@ func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 	// profile, and the same Xid injected again before the next poll must read
 	// as a new fault, as it does to an agent that starts after the reset.
 	s.forgetRecovered()
+	// Saved here, not at the next poll. That agent also removes the state file
+	// with the overrides, and until this write the simulator still takes the
+	// file to hold the Xids it just forgot: the same Xid announced again would
+	// match that, skip its write, and leave the next agent no record of it.
+	s.saveAnnounced()
 
 	s.staged.Store(true)
 	// Says how many devices can be named, which is what a silent kernel log
@@ -334,10 +340,11 @@ func (s *Simulator) Poll(_ context.Context) {
 }
 
 // saveAnnounced rewrites the state file when what is announced differs from
-// what the file holds, whichever call changed it: this poll, or a staging that
-// forgot a renumbered device. A failed write is logged and not retried before
-// the next change, so a lasting failure warns once per change rather than on
-// every tick; the next agent may then announce a standing fault again.
+// what it last read from the file or tried to write to it. A failed write is
+// logged and not retried before the next change, so a lasting failure warns
+// once per change rather than on every tick. The next agent then reads back
+// what the file held before: it may announce a standing fault again, or miss
+// one re-armed after a recovery the file never recorded.
 func (s *Simulator) saveAnnounced() {
 	if s.stateFile == "" || maps.Equal(s.announced, s.saved) {
 		return

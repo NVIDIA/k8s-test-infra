@@ -284,6 +284,107 @@ func TestStandaloneKeepsFaultInjectedAfterAProfileChange(t *testing.T) {
 	require.Equal(t, uint64(79), faultXid(t, h))
 }
 
+// The same fault injected again right after a live profile change, before the
+// agent's next poll, is a new kernel line, and the next agent prints no third
+// one for it. Both profiles keep GPU 2 at one address, so only the reset tells
+// the two faults apart.
+func TestStandaloneAnnouncesAFaultReinjectedAfterAProfileChangeOnce(t *testing.T) {
+	t.Parallel()
+
+	h, profile := standaloneHost(t)
+	preparers, err := resetForMode(h, modeStandalone, profile, zap.NewNop())
+	require.NoError(t, err)
+	kmsg := filepath.Join(t.TempDir(), "kmsg")
+	require.NoError(t, os.WriteFile(kmsg, nil, 0o600))
+	opts := kernellog.Options{Path: kmsg, StateFile: h.RootPath(kernellog.StateRelPath)}
+	devices := []agent.DeviceSpec{{Index: 2, PCIBusID: "0000:3C:00.0"}}
+	h100 := &agent.State{Devices: devices, ConfigSum: sha256.Sum256([]byte("profile: h100\n"))}
+	gb200 := &agent.State{Devices: devices, ConfigSum: sha256.Sum256([]byte("profile: gb200\n"))}
+
+	klog := kernellog.New(h, opts)
+	require.NoError(t, klog.Stage(t.Context(), h100))
+	injectFault(t, h)
+	klog.Poll(t.Context())
+
+	require.NoError(t, os.WriteFile(profile, []byte("profile: gb200\n"), 0o600))
+	for _, p := range preparers {
+		require.NoError(t, p.PrepareStage(t.Context(), gb200))
+	}
+	require.NoError(t, klog.Stage(t.Context(), gb200))
+	injectFault(t, h)
+	klog.Poll(t.Context())
+	require.NoError(t, klog.Discard(t.Context()))
+
+	require.False(t, restart(t, h, profile), "the start finds the profile the agent recorded")
+	next := kernellog.New(h, opts)
+	require.NoError(t, next.Stage(t.Context(), gb200))
+	next.Poll(t.Context())
+
+	got, err := os.ReadFile(kmsg)
+	require.NoError(t, err)
+	require.Equal(t, strings.Repeat("kernel: NVRM: Xid (PCI:0000:3c:00): 79\n", 2), string(got),
+		"one line per injection, none from the restart")
+}
+
+// The live reset removes the announced Xids with the overrides, before it
+// records the new profile. That matters when the same Xid comes back before the
+// kernel log simulator stages the new profile: the running simulator takes it
+// for the one it announced, as it takes a clear and re-arm between two polls,
+// and an agent can stop before the simulator stages at all. Unless a later
+// change has the running simulator write the file again first, the next agent
+// announces it, since a line printed late costs less than one never printed.
+func TestStandaloneAnnouncesAFaultRearmedBeforeTheSimulatorStages(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		stages bool
+	}{
+		{name: "rearmed while the agent runs", stages: true},
+		{name: "rearmed after the agent stopped", stages: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h, profile := standaloneHost(t)
+			preparers, err := resetForMode(h, modeStandalone, profile, zap.NewNop())
+			require.NoError(t, err)
+			kmsg := filepath.Join(t.TempDir(), "kmsg")
+			require.NoError(t, os.WriteFile(kmsg, nil, 0o600))
+			opts := kernellog.Options{Path: kmsg, StateFile: h.RootPath(kernellog.StateRelPath)}
+			devices := []agent.DeviceSpec{{Index: 2, PCIBusID: "0000:3C:00.0"}}
+			h100 := &agent.State{Devices: devices, ConfigSum: sha256.Sum256([]byte("profile: h100\n"))}
+			gb200 := &agent.State{Devices: devices, ConfigSum: sha256.Sum256([]byte("profile: gb200\n"))}
+
+			klog := kernellog.New(h, opts)
+			require.NoError(t, klog.Stage(t.Context(), h100))
+			injectFault(t, h)
+			klog.Poll(t.Context())
+
+			require.NoError(t, os.WriteFile(profile, []byte("profile: gb200\n"), 0o600))
+			for _, p := range preparers {
+				require.NoError(t, p.PrepareStage(t.Context(), gb200))
+			}
+			injectFault(t, h)
+			if tc.stages {
+				require.NoError(t, klog.Stage(t.Context(), gb200))
+				klog.Poll(t.Context())
+				require.NoError(t, klog.Discard(t.Context()))
+			}
+
+			require.False(t, restart(t, h, profile), "the start finds the profile the agent recorded")
+			next := kernellog.New(h, opts)
+			require.NoError(t, next.Stage(t.Context(), gb200))
+			next.Poll(t.Context())
+
+			got, err := os.ReadFile(kmsg)
+			require.NoError(t, err)
+			require.Equal(t, strings.Repeat("kernel: NVRM: Xid (PCI:0000:3c:00): 79\n", 2), string(got),
+				"the fault from before the change, then the one after it")
+		})
+	}
+}
+
 // A live reset that cannot record the new profile fails the stage and keeps
 // the old key, so the next restage of that profile resets and records again
 // instead of taking the profile as recorded.
