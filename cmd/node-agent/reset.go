@@ -103,13 +103,15 @@ func (p *profileReset) PrepareStage(_ context.Context, state *agent.State) error
 		return nil
 	}
 
-	p.log.Info("the profile changed; resetting runtime overrides",
-		zap.String("recorded", hex.EncodeToString(p.key.profile[:])),
-		zap.String("staged", hex.EncodeToString(state.ConfigSum[:])))
 	key := bootKey{boot: p.key.boot, profile: state.ConfigSum}
 	if err := resetAndRecord(p.host, key, p.log); err != nil {
 		return err
 	}
+	// Only now: the guide has users inject a fault after this line, and one
+	// injected before the reset is cleared with the rest.
+	p.log.Info("the profile changed; reset runtime overrides",
+		zap.String("previous", hex.EncodeToString(p.key.profile[:])),
+		zap.String("staged", hex.EncodeToString(state.ConfigSum[:])))
 	p.key = key
 
 	return nil

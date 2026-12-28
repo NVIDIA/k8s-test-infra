@@ -385,6 +385,38 @@ func TestStandaloneAnnouncesAFaultRearmedBeforeTheSimulatorStages(t *testing.T) 
 	}
 }
 
+// The guide has users inject a fault after the agent logs the profile change,
+// so the line comes once the overrides are cleared and the new profile is
+// recorded: a fault injected right after it stays.
+func TestStandalonePreparerLogsTheProfileChangeOnceReset(t *testing.T) {
+	t.Parallel()
+
+	h, profile := standaloneHost(t)
+	var (
+		message string
+		xid     uint64
+		key     []byte
+	)
+	core, _ := observer.New(zapcore.InfoLevel)
+	log := zap.New(core, zap.Hooks(func(e zapcore.Entry) error {
+		if strings.HasPrefix(e.Message, "the profile changed") {
+			message, xid = e.Message, faultXid(t, h)
+			key, _ = os.ReadFile(h.RootPath("standalone/boot"))
+		}
+		return nil
+	}))
+	preparers, err := resetForMode(h, modeStandalone, profile, log)
+	require.NoError(t, err)
+	injectFault(t, h)
+
+	prepareStage(t, preparers, "profile: gb200\n")
+
+	require.NotEmpty(t, message, "the preparer logs the profile change")
+	require.Zero(t, xid, "the overrides are cleared before the line")
+	require.Equal(t, "b1 "+gb200SHA256+"\n", string(key), "the new profile is recorded before the line")
+	require.Equal(t, "the profile changed; reset runtime overrides", message, "the line the guide names")
+}
+
 // A live reset that cannot record the new profile fails the stage and keeps
 // the old key, so the next restage of that profile resets and records again
 // instead of taking the profile as recorded.

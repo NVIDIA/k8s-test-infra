@@ -93,8 +93,11 @@ simulator, so no flag shadows them. The chart sets them — see
       boot ID it cannot read counts as a new boot. A fault injected between a
       profile edit and the agent picking the edit up is cleared with the
       rest, so inject after the agent logs
-      `the profile changed; resetting runtime overrides`, whose `staged` field
-      is the new profile's `sha256sum`.
+      `the profile changed; reset runtime overrides`, whose `staged` field is
+      the new profile's `sha256sum`. The kernel log simulator notices the
+      reset at its next poll, within a second, so the same Xid injected again
+      on the same GPU before then reads as the fault it announced before the
+      change and prints no new line.
 
 ## Usage
 
