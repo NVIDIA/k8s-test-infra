@@ -23,6 +23,7 @@ const (
 	CudaErrorMemoryAllocation       CudaError = 2
 	CudaErrorInitializationError    CudaError = 3
 	CudaErrorInvalidDevice          CudaError = 10
+	CudaErrorNoDevice               CudaError = 100
 	CudaErrorInvalidMemcpyDirection CudaError = 21
 	CudaErrorNotReady               CudaError = 34
 	CudaErrorUnknown                CudaError = 999
@@ -45,6 +46,8 @@ type AllocationInfo struct {
 	Ptr      uintptr
 	Size     uint64
 	DeviceID int
+	// Ctx is the context bound when the memory was allocated, 0 for none.
+	Ctx uintptr
 }
 
 // errorStrings maps CUDA error codes to human-readable strings.
@@ -54,6 +57,7 @@ var errorStrings = map[CudaError]string{
 	CudaErrorMemoryAllocation:       "out of memory",
 	CudaErrorInitializationError:    "initialization error",
 	CudaErrorInvalidDevice:          "invalid device ordinal",
+	CudaErrorNoDevice:               "no CUDA device is available",
 	CudaErrorInvalidMemcpyDirection: "invalid memcpy direction",
 	CudaErrorNotReady:               "device not ready",
 	CudaErrorUnknown:                "unknown error",

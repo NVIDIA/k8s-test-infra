@@ -29,11 +29,17 @@ typedef enum cudaError_enum {
     cudaErrorUnknown                = 999
 } cudaError_t;
 
-/* TODO: CUresult (driver API) and cudaError_t (runtime API) are distinct enums
- * in real CUDA with diverging values at higher codes. For now we alias them
- * since we only use low error codes. If consumers check driver API constants
- * (e.g. CUDA_ERROR_INVALID_VALUE), split into a separate enum. */
-typedef cudaError_t CUresult;
+/*
+ * Driver API types. CUresult codes diverge from cudaError_t above 3, so the
+ * two stay separate; the engine defines the values the mock returns.
+ */
+typedef int CUresult;
+typedef int CUdevice;
+typedef int CUdevice_attribute;
+typedef unsigned long long CUdeviceptr;
+typedef unsigned long long cuuint64_t;
+typedef struct CUctx_st* CUcontext;
+typedef struct { char bytes[16]; } CUuuid;
 
 /*
  * Memory copy direction
