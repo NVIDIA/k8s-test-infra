@@ -110,23 +110,27 @@ func TestNewNodeDefaultsWhatTheTemplateLeavesOut(t *testing.T) {
 	}
 }
 
-func TestNewNodeNeedsACompleteHost(t *testing.T) {
+func TestNewNodeNeedsAValidHost(t *testing.T) {
 	t.Parallel()
 	cpu := &mokkav1alpha1.HostCPU{Architecture: "arm64", Cores: 144}
 	memory := &mokkav1alpha1.HostMemory{Capacity: resource.MustParse("960Gi")}
 
 	for name, tc := range map[string]struct {
-		host        *mokkav1alpha1.SGPUHost
-		wantMissing string
+		host    *mokkav1alpha1.SGPUHost
+		wantErr string
 	}{
-		"no host":             {host: nil, wantMissing: "node.host.cpu.architecture or node.host.cpu.cores or node.host.memory"},
-		"no CPU":              {host: &mokkav1alpha1.SGPUHost{Memory: memory}, wantMissing: "node.host.cpu.architecture or node.host.cpu.cores"},
-		"no CPU architecture": {host: &mokkav1alpha1.SGPUHost{CPU: &mokkav1alpha1.HostCPU{Product: "Grace", Cores: 144}, Memory: memory}, wantMissing: "node.host.cpu.architecture"},
-		"no CPU cores":        {host: &mokkav1alpha1.SGPUHost{CPU: &mokkav1alpha1.HostCPU{Architecture: "arm64"}, Memory: memory}, wantMissing: "node.host.cpu.cores"},
-		"negative CPU cores":  {host: &mokkav1alpha1.SGPUHost{CPU: &mokkav1alpha1.HostCPU{Architecture: "arm64", Cores: -1}, Memory: memory}, wantMissing: "node.host.cpu.cores"},
-		"no memory":           {host: &mokkav1alpha1.SGPUHost{CPU: cpu}, wantMissing: "node.host.memory"},
-		"zero memory":         {host: &mokkav1alpha1.SGPUHost{CPU: cpu, Memory: &mokkav1alpha1.HostMemory{Capacity: resource.MustParse("0")}}, wantMissing: "node.host.memory"},
-		"negative memory":     {host: &mokkav1alpha1.SGPUHost{CPU: cpu, Memory: &mokkav1alpha1.HostMemory{Capacity: resource.MustParse("-1Gi")}}, wantMissing: "node.host.memory"},
+		"no host":             {host: nil, wantErr: "sets no node.host.cpu.architecture or node.host.cpu.cores or node.host.memory: "},
+		"no CPU":              {host: &mokkav1alpha1.SGPUHost{Memory: memory}, wantErr: "sets no node.host.cpu.architecture or node.host.cpu.cores: "},
+		"no CPU architecture": {host: &mokkav1alpha1.SGPUHost{CPU: &mokkav1alpha1.HostCPU{Product: "Grace", Cores: 144}, Memory: memory}, wantErr: "sets no node.host.cpu.architecture: "},
+		"a CPU architecture that no label can hold": {
+			host:    &mokkav1alpha1.SGPUHost{CPU: &mokkav1alpha1.HostCPU{Architecture: "arm64 ", Cores: 144}, Memory: memory},
+			wantErr: `sets node.host.cpu.architecture to "arm64 ", which can't be a Node's kubernetes.io/arch label: `,
+		},
+		"no CPU cores":       {host: &mokkav1alpha1.SGPUHost{CPU: &mokkav1alpha1.HostCPU{Architecture: "arm64"}, Memory: memory}, wantErr: "sets no node.host.cpu.cores: "},
+		"negative CPU cores": {host: &mokkav1alpha1.SGPUHost{CPU: &mokkav1alpha1.HostCPU{Architecture: "arm64", Cores: -1}, Memory: memory}, wantErr: "sets no node.host.cpu.cores: "},
+		"no memory":          {host: &mokkav1alpha1.SGPUHost{CPU: cpu}, wantErr: "sets no node.host.memory: "},
+		"zero memory":        {host: &mokkav1alpha1.SGPUHost{CPU: cpu, Memory: &mokkav1alpha1.HostMemory{Capacity: resource.MustParse("0")}}, wantErr: "sets no node.host.memory: "},
+		"negative memory":    {host: &mokkav1alpha1.SGPUHost{CPU: cpu, Memory: &mokkav1alpha1.HostMemory{Capacity: resource.MustParse("-1Gi")}}, wantErr: "sets no node.host.memory: "},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -136,8 +140,8 @@ func TestNewNodeNeedsACompleteHost(t *testing.T) {
 			inv := loadTestInventory()
 
 			node, err := NewNode(inv, &inv.Spec.RackGroups[0], profile, "x7k2p")
-			require.ErrorIs(t, err, ErrIncompleteHost)
-			require.ErrorContains(t, err, "rack profile gb300-nvl72 sets no "+tc.wantMissing+":")
+			require.ErrorIs(t, err, ErrInvalidHost)
+			require.ErrorContains(t, err, "rack profile gb300-nvl72 "+tc.wantErr)
 			require.Nil(t, node)
 		})
 	}

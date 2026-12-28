@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	kubeletapis "k8s.io/kubelet/pkg/apis"
 
 	mokkav1alpha1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
@@ -40,9 +41,10 @@ const (
 	kubeletVersion = "fake"
 )
 
-// ErrIncompleteHost reports a rack profile whose node.host lacks the CPU
-// architecture, the CPU cores or the memory of a KWOK Node.
-var ErrIncompleteHost = errors.New("the KWOK provisioner takes a Node's CPU architecture, CPU cores and memory from the rack profile's node.host")
+// ErrInvalidHost reports a rack profile whose node.host can't shape a KWOK
+// Node: it lacks the CPU architecture, the CPU cores or the memory, or its
+// architecture isn't a valid label value.
+var ErrInvalidHost = errors.New("the KWOK provisioner takes a Node's CPU architecture, CPU cores and memory from the rack profile's node.host")
 
 // NewNode returns the Node that the KWOK provisioner creates for group, a rack
 // group of inv whose node source is Mokka and whose racks use profile. The
@@ -128,7 +130,11 @@ func nodeShape(profile *mokkav1alpha1.SGPURackProfile) (corev1.ResourceList, str
 		missing = append(missing, "node.host.memory")
 	}
 	if len(missing) > 0 {
-		return nil, "", fmt.Errorf("rack profile %s sets no %s: %w", profile.Name, strings.Join(missing, " or "), ErrIncompleteHost)
+		return nil, "", fmt.Errorf("rack profile %s sets no %s: %w", profile.Name, strings.Join(missing, " or "), ErrInvalidHost)
+	}
+	if msgs := validation.IsValidLabelValue(cpu.Architecture); len(msgs) > 0 {
+		return nil, "", fmt.Errorf("rack profile %s sets node.host.cpu.architecture to %q, which can't be a Node's %s label: %s: %w",
+			profile.Name, cpu.Architecture, corev1.LabelArchStable, strings.Join(msgs, "; "), ErrInvalidHost)
 	}
 
 	capacity := corev1.ResourceList{
