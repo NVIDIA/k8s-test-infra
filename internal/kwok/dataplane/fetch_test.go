@@ -77,9 +77,7 @@ func testFetcher(t *testing.T, opts BatchConfig) (*rackFetcher, <-chan batchCall
 	t.Cleanup(server.Close)
 	pods := newShardPods()
 	t.Cleanup(pods.backfills.ShutDown)
-	nodes := cache.NewStore(cache.MetaNamespaceKeyFunc)
-	require.NoError(t, nodes.Add(&metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "worker-uid"}}))
-	f, err := newRackFetcher(Config{ControlPlaneURL: server.URL + "/mokka/", Batch: opts}, newRackViews(pods, nodes))
+	f, err := newRackFetcher(Config{ControlPlaneURL: server.URL + "/mokka/", Batch: opts}, newRackViews(pods))
 	require.NoError(t, err)
 	f.retries = workqueue.NewTypedItemExponentialFailureRateLimiter[*trackedRack](20*time.Millisecond, 100*time.Millisecond)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -92,6 +90,7 @@ func testFetcher(t *testing.T, opts BatchConfig) (*rackFetcher, <-chan batchCall
 func watchedRack(name string, generation int64) *api.SGPURack {
 	rack := &api.SGPURack{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name + "-uid")}}
 	rack.Spec.NodeType = api.NodeTypeKWOK
+	rack.Spec.Nodes = []api.SGPURackNode{{NodeRef: &api.SGPUNodeReference{Name: "worker", UID: "worker-uid", AssignmentGeneration: 1}}}
 	rack.Status.Published = &api.SGPURackPublication{Generation: generation}
 	return rack
 }
@@ -209,8 +208,8 @@ func TestFetchRetryPreservesAppliedState(t *testing.T) {
 		require.EqualValues(t, 1, n.rack.Rack.PublishedGeneration)
 	}
 	c = nextBatch(t, calls)
-	c.reply <- batchReply{results: []state.BatchEntry{rackResult(c.racks[0], 2)}}
-	require.Eventually(t, func() bool { n, ok := f.node("worker-uid"); return ok && n.NodeRef.AssignmentGeneration == 2 }, time.Second, time.Millisecond)
+	c.reply <- batchReply{results: []state.BatchEntry{rackResult(c.racks[0], 1)}}
+	require.Eventually(t, func() bool { n, ok := f.node("worker-uid"); return ok && n.rack.Rack.PublishedGeneration == 2 }, time.Second, time.Millisecond)
 }
 
 func TestInitialReadCanDeferOrDropARack(t *testing.T) {
@@ -247,6 +246,7 @@ func TestInitialReadCanDeferOrDropARack(t *testing.T) {
 func TestFetchDiscardsSupersededOwnershipAndRevision(t *testing.T) {
 	f, calls := testFetcher(t, BatchConfig{1, time.Second, 2})
 	rack := watchedRack("rack", 7)
+	rack.Spec.Nodes[0].NodeRef.AssignmentGeneration = 3
 	f.observe(rack)
 	old := nextBatch(t, calls)
 	f.remove(cache.DeletedFinalStateUnknown{Key: rack.Name, Obj: rack})
@@ -256,6 +256,7 @@ func TestFetchDiscardsSupersededOwnershipAndRevision(t *testing.T) {
 	require.Eventually(t, func() bool { n, ok := f.node("worker-uid"); return ok && n.NodeRef.AssignmentGeneration == 3 }, time.Second, time.Millisecond)
 	old.reply <- batchReply{results: []state.BatchEntry{rackResult(old.racks[0], 99)}}
 	other := watchedRack("replacement", 1)
+	other.Spec.Nodes[0].NodeRef.AssignmentGeneration = 4
 	f.observe(other)
 	moved := nextBatch(t, calls)
 	moved.reply <- batchReply{results: []state.BatchEntry{rackResult(moved.racks[0], 4)}}
@@ -264,6 +265,7 @@ func TestFetchDiscardsSupersededOwnershipAndRevision(t *testing.T) {
 		return ok && n.NodeRef.AssignmentGeneration == 4 && n.rack.Rack.PublishedGeneration == 1
 	}, time.Second, time.Millisecond)
 	rack = watchedRack("rack", 8)
+	rack.Spec.Nodes[0].NodeRef.AssignmentGeneration = 3
 	f.observe(rack)
 	delayed := nextBatch(t, calls)
 	delayed.reply <- batchReply{results: []state.BatchEntry{rackResult(delayed.racks[0], 3)}}
@@ -279,37 +281,57 @@ func TestFetchDiscardsSupersededOwnershipAndRevision(t *testing.T) {
 	require.EqualValues(t, 4, n.NodeRef.AssignmentGeneration)
 }
 
-func TestLateRackReplyAfterNodeReplacement(t *testing.T) {
+func TestLateReplyAfterRackBindingChanges(t *testing.T) {
 	t.Parallel()
 	f, calls := testFetcher(t, BatchConfig{1, time.Millisecond, 1})
 	rack := watchedRack("rack", 1)
 	f.observe(rack)
 	call := nextBatch(t, calls)
-	call.reply <- batchReply{results: []state.BatchEntry{rackResult(call.racks[0], 3)}}
+	call.reply <- batchReply{results: []state.BatchEntry{rackResult(call.racks[0], 1)}}
 	require.Eventually(t, func() bool { _, ok := f.node("worker-uid"); return ok }, time.Second, time.Millisecond)
-
 	f.observe(watchedRack("rack", 2))
 	delayed := nextBatch(t, calls)
-	old := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "worker-uid"}}
-	replacement := old.DeepCopy()
-	replacement.UID = "replacement"
-	require.NoError(t, f.liveNodes.Update(replacement))
-	f.removeNode(cache.DeletedFinalStateUnknown{Key: old.Name, Obj: old})
-	delayed.reply <- batchReply{results: []state.BatchEntry{rackResult(delayed.racks[0], 4)}}
-	retry := nextBatch(t, calls)
-	f.mu.RLock()
-	_, cached := f.nodes[old.UID]
-	_, floor := f.floors[old.UID]
-	_, member := f.owned[rack.Name].members[old.UID]
-	f.mu.RUnlock()
+	// The rack watch reports a replacement while the old batch is in flight.
+	replacement := watchedRack("rack", 2)
+	replacement.Spec.Nodes[0].NodeRef.UID = "replacement"
+	f.observe(replacement)
+	_, cached := f.node("worker-uid")
 	require.False(t, cached)
-	require.False(t, floor)
-	require.False(t, member)
-
+	delayed.reply <- batchReply{results: []state.BatchEntry{rackResult(delayed.racks[0], 1)}}
+	require.Eventually(t, func() bool {
+		f.mu.RLock()
+		defer f.mu.RUnlock()
+		_, cached := f.nodes["worker-uid"]
+		return f.owned[rack.Name].applied == 2 && !cached
+	}, time.Second, time.Millisecond)
+	replacement.Status.Published.Generation = 3
+	f.observe(replacement)
+	retry := nextBatch(t, calls)
 	result := rackResult(retry.racks[0], 1)
-	result.State.Nodes[0].NodeRef.UID = replacement.UID
+	result.State.Nodes[0].NodeRef.UID = "replacement"
 	retry.reply <- batchReply{results: []state.BatchEntry{result}}
-	require.Eventually(t, func() bool { _, ok := f.node(replacement.UID); return ok }, time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { _, ok := f.node("replacement"); return ok }, time.Second, time.Millisecond)
+}
+
+func TestReplyAheadOfRackWatch(t *testing.T) {
+	t.Parallel()
+	f, calls := testFetcher(t, BatchConfig{1, time.Millisecond, 1})
+	f.observe(watchedRack("rack", 1))
+	call := nextBatch(t, calls)
+	newer := rackResult(call.racks[0], 2)
+	newer.State.Rack.PublishedGeneration = 2
+	call.reply <- batchReply{results: []state.BatchEntry{newer}}
+
+	// A retry must still be pending when the watch catches up.
+	retry := nextBatch(t, calls)
+	rack := watchedRack("rack", 2)
+	rack.Spec.Nodes[0].NodeRef.AssignmentGeneration = 2
+	f.observe(rack)
+	retry.reply <- batchReply{results: []state.BatchEntry{newer}}
+	require.Eventually(t, func() bool {
+		node, ok := f.node("worker-uid")
+		return ok && node.NodeRef.AssignmentGeneration == 2
+	}, time.Second, time.Millisecond)
 }
 
 func TestRejectedBatchWaitsForNewInput(t *testing.T) {

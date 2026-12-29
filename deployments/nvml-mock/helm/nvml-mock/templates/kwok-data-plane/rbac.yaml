@@ -11,7 +11,7 @@ rules:
     resources: ["sgpuracks"]
     verbs: ["list", "watch"]
   - apiGroups: [""]
-    resources: ["pods", "nodes"]
+    resources: ["pods"]
     verbs: ["list", "watch"]
   - apiGroups: ["", "events.k8s.io"]
     resources: ["events"]
