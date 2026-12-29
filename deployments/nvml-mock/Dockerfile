@@ -100,7 +100,7 @@ RUN set -eux; \
 # on the workload image's glibc (build/bundle-ib-tools.sh). The tag is signed
 # by the rdma-core maintainers; the checksum pins the release tarball. No
 # pyverbs, man pages or static libraries.
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS rdma-core
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS rdma-core
 ARG RDMA_CORE_VERSION=55.0
 ARG RDMA_CORE_SHA256=6f8b97267807cdae54845f542ee3d75de80fdc24fe2632f5db1573ecef132d0f
 RUN set -eux; \
@@ -130,7 +130,7 @@ RUN set -eux; \
 # nvidia-smi always comes with its driver, and the NVML field ids and NVLink
 # count it reads changed between branches, so the node agent stages the one
 # matching the profile's driver (internal/agent/gpudriver/nvidia_smi.go).
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS nvidia-smi
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS nvidia-smi
 ARG TARGETARCH
 # 580 from NVIDIA's CUDA repository (Ubuntu 22.04: glibc 2.35, runs on
 # bookworm). It renders the full GB200/GB300 NVLink5 surface (`nvlink
@@ -184,7 +184,7 @@ RUN set -eux; \
 
 # The nvml-mock image. The last stage below is the same image, so a build
 # without --target still produces it.
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 ARG TARGETARCH
 COPY --from=nvidia-smi /out/ /usr/local/libexec/nvml-mock/nvidia-smi/
 COPY --from=container-toolkit \
