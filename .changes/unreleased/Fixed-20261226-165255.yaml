@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  mokka-capture: a generated profile keeps the captured host maximum PCIe link generation, so `nvidia-smi` on the mock shows it as Host Max instead of `N/A`.
+time: 2026-12-26T21:52:55Z
+custom:
+  Issue: "1230"
