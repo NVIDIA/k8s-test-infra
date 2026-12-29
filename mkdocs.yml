@@ -29,10 +29,11 @@ hooks:
 watch:
   - enhancements/meps
 
-# Internal design notes and working plans live under docs/ but are not part of
+# Internal design notes, working plans and agent configuration live under docs/ but are not part of
 # the published site. Listing them here drops them from the build entirely, so
 # --strict does not then fail them for being absent from the nav.
 exclude_docs: |
+  agents/
   plans/
   superpowers/
 
