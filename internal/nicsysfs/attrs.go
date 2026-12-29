@@ -6,6 +6,7 @@ package nicsysfs
 import (
 	"fmt"
 	"maps"
+	"math"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -52,7 +53,91 @@ var (
 		"implied_nak_seq_err", "local_ack_timeout_err", "out_of_sequence",
 		"packet_seq_err", "rnr_nak_retry_err", "roce_slow_restart",
 	}
+	netdevStatistics = []string{
+		"rx_bytes", "rx_packets", "rx_errors", "rx_dropped", "rx_crc_errors", "rx_missed_errors",
+		"tx_bytes", "tx_packets", "tx_errors", "tx_dropped", "tx_carrier_errors",
+	}
 )
+
+// carrierChanges is the interface's count of carrier changes, a counter
+// outside statistics/.
+const carrierChanges = "carrier_changes"
+
+// RDMACounterRel is the file of counter name of an RDMA device's port,
+// relative to the device's directory, from the lists the renderer renders:
+// ports/<port>/counters/<name> or ports/<port>/hw_counters/<name>. ok is
+// false for a counter the renderer doesn't render.
+func RDMACounterRel(port int, name string) (rel string, ok bool) {
+	dir := filepath.Join("ports", strconv.Itoa(port))
+	switch {
+	case slices.Contains(portCounters, name):
+		return filepath.Join(dir, "counters", name), true
+	case slices.Contains(hwCounters, name):
+		return filepath.Join(dir, "hw_counters", name), true
+	}
+	return "", false
+}
+
+// NetdevCounterRel is the file of counter name of an interface, relative to
+// its directory: carrier_changes, or statistics/<name>. ok is false for a
+// counter the renderer doesn't render.
+func NetdevCounterRel(name string) (rel string, ok bool) {
+	switch {
+	case name == carrierChanges:
+		return name, true
+	case slices.Contains(netdevStatistics, name):
+		return filepath.Join("statistics", name), true
+	}
+	return "", false
+}
+
+// portCounterBits are the widths the kernel reads the port counters at
+// from the PMA's PortCounters attribute (drivers/infiniband/core/sysfs.c,
+// PORT_PMA_ATTR(name, counter, width, offset)): link_downed is
+// PORT_PMA_ATTR(link_downed, 2, 8, 56), so it never shows more than 255.
+// The data and packet counters aren't here: on a port whose PMA has
+// extended counters, as mlx5's has, the kernel reads them at 64 bits
+// (PORT_PMA_ATTR_EXT). IBA counters stop at their maximum rather than wrap.
+var portCounterBits = map[string]int{
+	"symbol_error":                    16,
+	"link_error_recovery":             8,
+	"link_downed":                     8,
+	"port_rcv_errors":                 16,
+	"port_rcv_remote_physical_errors": 16,
+	"port_rcv_switch_relay_errors":    16,
+	"port_xmit_discards":              16,
+	"port_xmit_constraint_errors":     8,
+	"port_rcv_constraint_errors":      8,
+	"local_link_integrity_errors":     4,
+	"excessive_buffer_overrun_errors": 4,
+	"VL15_dropped":                    16,
+	"port_xmit_wait":                  32,
+}
+
+// CounterBits is the width the node's file shows counter name of kind at:
+// a port counter's from the kernel's PMA table, 64 for every other
+// counter.
+func CounterBits(kind Kind, name string) int {
+	if b, ok := portCounterBits[name]; ok && kind == RDMA {
+		return b
+	}
+	return 64
+}
+
+// CounterMax is the largest value counter name of kind shows; a counter
+// stops there, as the hardware's does.
+func CounterMax(kind Kind, name string) uint64 {
+	if b := CounterBits(kind, name); b < 64 {
+		return 1<<b - 1
+	}
+	return math.MaxUint64
+}
+
+// RDMACounters are the counters the renderer renders for each RDMA port.
+func RDMACounters() []string { return slices.Concat(portCounters, hwCounters) }
+
+// NetdevCounters are the counters the renderer renders for each interface.
+func NetdevCounters() []string { return slices.Concat([]string{carrierChanges}, netdevStatistics) }
 
 // verbsFiles are the attributes of verbs device n, which serves d: its RDMA
 // device, the uverbs ABI, and the character device's number, which
@@ -149,7 +234,7 @@ func netdevFiles(n *nicstate.Netdev) []file {
 		{rel: "speed", value: strconv.Itoa(int(portGbps(int(n.Width), n.LaneSpeed) * 1000))},
 		{rel: "operstate", value: "up"},
 		{rel: "carrier", value: "1"},
-		{rel: "carrier_changes", value: "0"},
+		{rel: carrierChanges, value: "0"},
 	}
 	if n.PhysPortName != "" {
 		files = append(files, file{rel: "phys_port_name", value: n.PhysPortName})
@@ -157,10 +242,7 @@ func netdevFiles(n *nicstate.Netdev) []file {
 	if n.SwitchID != "" {
 		files = append(files, file{rel: "phys_switch_id", value: n.SwitchID})
 	}
-	for _, c := range []string{
-		"rx_bytes", "rx_packets", "rx_errors", "rx_dropped", "rx_crc_errors", "rx_missed_errors",
-		"tx_bytes", "tx_packets", "tx_errors", "tx_dropped", "tx_carrier_errors",
-	} {
+	for _, c := range netdevStatistics {
 		files = append(files, file{rel: "statistics/" + c, value: "0"})
 	}
 	return files

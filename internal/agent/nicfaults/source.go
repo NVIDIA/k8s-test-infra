@@ -5,7 +5,6 @@ package nicfaults
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -50,7 +49,7 @@ type Snapshot struct {
 }
 
 // NewSource returns a source for the document at path. It reads nothing
-// until Refresh or Run.
+// until Refresh.
 func NewSource(path string) *Source {
 	return &Source{path: path, changed: make(chan struct{}, 1)}
 }
@@ -64,20 +63,6 @@ func (s *Source) Snapshot() Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.snap
-}
-
-// Run refreshes the snapshot every interval until ctx ends.
-func (s *Source) Run(ctx context.Context, interval time.Duration) {
-	t := time.NewTicker(interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			s.Refresh()
-		}
-	}
 }
 
 // Refresh reads the document and reports whether the snapshot changed. A
@@ -104,7 +89,8 @@ func (s *Source) Refresh() bool {
 		zap.L().Warn("NIC fault document not applied", zap.Error(next.Err))
 	} else {
 		zap.L().Info("NIC fault document read", zap.String("path", s.path),
-			zap.Int("ports", len(next.Doc.Ports)), zap.Int("netdevs", len(next.Doc.Netdevs)))
+			zap.Int("ports", len(next.Doc.Ports)), zap.Int("netdevs", len(next.Doc.Netdevs)),
+			zap.Int("counters", len(next.Doc.Counters)))
 	}
 	select {
 	case s.changed <- struct{}{}:
@@ -135,5 +121,13 @@ func sameSnapshot(a, b Snapshot) bool {
 	if a.Doc == nil || b.Doc == nil {
 		return a.Doc == b.Doc
 	}
-	return slices.Equal(a.Doc.Ports, b.Doc.Ports) && slices.Equal(a.Doc.Netdevs, b.Doc.Netdevs)
+	return slices.Equal(a.Doc.Ports, b.Doc.Ports) && slices.Equal(a.Doc.Netdevs, b.Doc.Netdevs) &&
+		slices.EqualFunc(a.Doc.Counters, b.Doc.Counters, sameCounter)
+}
+
+// sameCounter compares Since as an instant, which == on time.Time doesn't.
+func sameCounter(a, b faults.CounterFault) bool {
+	since := a.Since.Equal(b.Since)
+	a.Since, b.Since = time.Time{}, time.Time{}
+	return since && a == b
 }

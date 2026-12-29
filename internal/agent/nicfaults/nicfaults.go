@@ -16,6 +16,15 @@
 // files, so every port and interface no fault holds shows the value the
 // renderer seeded, and clearing a fault restores it.
 //
+// A counter fault holds one counter at its value, and grows it on every
+// interval from the time the fault was set, so the count follows the clock
+// across an agent restart. While it holds an interface's carrier_changes,
+// the fault alone counts: a link change adds nothing, so the counter never
+// goes down. A counter goes back to its seeded value, 0, only when its fault
+// is removed, as a driver reload would. The Simulator records the counters
+// it holds in its state folder (HeldRelPath), so a fault removed while the
+// agent was down still resets its counter.
+//
 // Files change in the rendered tree and in the copy the merged /sys serves
 // (nicsysfs.WriteServed), in place and at a fixed size, so a consumer already
 // running sees the change at once and never half of it. The rendered files
@@ -29,10 +38,14 @@
 package nicfaults
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,6 +56,7 @@ import (
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
+	"github.com/NVIDIA/k8s-test-infra/internal/fsutil"
 	"github.com/NVIDIA/k8s-test-infra/internal/nic/faults"
 	nicstate "github.com/NVIDIA/k8s-test-infra/internal/nic/state"
 	"github.com/NVIDIA/k8s-test-infra/internal/nicsysfs"
@@ -84,9 +98,32 @@ type Options struct {
 	Source *Source
 	// Links changes the Ethernet ports' taps; nil leaves them as they are.
 	Links Links
-	// Interval is how often the source reads the document; zero means
-	// DefaultInterval.
+	// Interval is how often the source reads the document, and a growing
+	// counter grows; zero means DefaultInterval.
 	Interval time.Duration
+	// Now is the clock counters grow by; nil means time.Now.
+	Now func() time.Time
+}
+
+// HeldRelPath is the record, below the agent's host path, of the counters a
+// counter fault last held, so the Simulator resets a counter whose fault
+// was removed while the agent was down.
+const HeldRelPath = "state/nic-counters-held.json"
+
+// counterFile is one counter's run-time file: of an RDMA device or of an
+// interface, relative to its directory.
+type counterFile struct {
+	Device string `json:"device,omitempty"`
+	Netdev string `json:"netdev,omitempty"`
+	Rel    string `json:"file"`
+}
+
+// entry is the file's entry and its kind.
+func (f counterFile) entry() (nicsysfs.Kind, string) {
+	if f.Netdev != "" {
+		return nicsysfs.Netdev, f.Netdev
+	}
+	return nicsysfs.RDMA, f.Device
 }
 
 // port is one RDMA port of the node and the interface on it, if any.
@@ -111,6 +148,12 @@ type Simulator struct {
 	// heldDown are the taps a fault took down, which come back up when it
 	// clears.
 	heldDown map[string]bool
+	// held are the counters a counter fault holds, as HeldRelPath records
+	// them; nil until read.
+	held map[counterFile]bool
+	// changed signals a change to the faults in force, or that a counter
+	// grew.
+	changed chan struct{}
 	// reason says what the last pass couldn't apply; empty when it applied
 	// everything.
 	reason string
@@ -124,7 +167,10 @@ func New(h *host.Host, opts Options) (*Simulator, error) {
 	if opts.Interval <= 0 {
 		opts.Interval = DefaultInterval
 	}
-	return &Simulator{host: h, opts: opts, heldDown: map[string]bool{}}, nil
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	return &Simulator{host: h, opts: opts, heldDown: map[string]bool{}, changed: make(chan struct{}, 1)}, nil
 }
 
 // Name implements agent.Simulator.
@@ -187,13 +233,40 @@ func (s *Simulator) FollowNICFaults(context.Context) { s.apply() }
 // fault must take it down.
 func (s *Simulator) FollowLivePorts(context.Context) { s.apply() }
 
-// NICFaultsChanged implements agent.NICFaultsChanger: the source's changes.
-func (s *Simulator) NICFaultsChanged() <-chan struct{} { return s.opts.Source.Changed() }
+// NICFaultsChanged implements agent.NICFaultsChanger: the source's changes,
+// and each interval while a counter grows.
+func (s *Simulator) NICFaultsChanged() <-chan struct{} { return s.changed }
 
-// Run reads the document every interval until ctx ends.
+// Run reads the document every interval until ctx ends, and signals a
+// change on each interval a counter grows.
 func (s *Simulator) Run(ctx context.Context) error {
-	s.opts.Source.Run(ctx, s.opts.Interval)
-	return nil
+	t := time.NewTicker(s.opts.Interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-s.opts.Source.Changed():
+			s.notify()
+		case <-t.C:
+			s.opts.Source.Refresh()
+			if growing(s.opts.Source.Snapshot().Doc) {
+				s.notify()
+			}
+		}
+	}
+}
+
+func (s *Simulator) notify() {
+	select {
+	case s.changed <- struct{}{}:
+	default:
+	}
+}
+
+// growing reports whether a counter fault in doc grows.
+func growing(doc *faults.Doc) bool {
+	return doc != nil && slices.ContainsFunc(doc.Counters, faults.CounterFault.Growing)
 }
 
 // Reload is a no-op: Stage records every State.
@@ -230,15 +303,16 @@ func (s *Simulator) apply() {
 // couldn't apply.
 func (s *Simulator) applyDoc(doc *faults.Doc) []string {
 	boot := nicsysfs.LoadBootValues(s.host.Root)
+	counted := carrierCounted(doc)
 	ifDown, problems := s.downInterfaces(doc)
 	linkDown, portProblems := s.showPorts(boot, doc, ifDown)
 	problems = append(problems, portProblems...)
 	for _, n := range slices.Sorted(maps.Keys(s.netdevs)) {
-		if err := s.showLink(boot, n, s.netdevs[n], linkDown[n] || ifDown[n]); err != nil {
+		if err := s.showLink(boot, n, s.netdevs[n], linkDown[n] || ifDown[n], !counted[n]); err != nil {
 			problems = append(problems, err.Error())
 		}
 	}
-	return problems
+	return append(problems, s.showCounters(boot, doc)...)
 }
 
 // downInterfaces are the node's interfaces an interface fault holds down,
@@ -287,6 +361,157 @@ func (s *Simulator) showPorts(boot nicsysfs.BootValues, doc *faults.Doc, ifDown 
 	return linkDown, problems
 }
 
+const carrierChanges = "carrier_changes"
+
+// carrierCounted is the interfaces whose carrier_changes a counter fault
+// holds: the fault counts their carrier changes itself, so a link change
+// adds nothing. Without this, showLink would count the change and
+// showCounters take it back in the same pass, and a reader could see the
+// counter go up and then down.
+func carrierCounted(doc *faults.Doc) map[string]bool {
+	counted := map[string]bool{}
+	for _, c := range doc.Counters {
+		if c.Netdev != "" && c.Name == carrierChanges {
+			counted[c.Netdev] = true
+		}
+	}
+	return counted
+}
+
+// showCounters holds every counter a fault names at its value now, and
+// gives a counter whose fault was removed back its boot value.
+func (s *Simulator) showCounters(boot nicsysfs.BootValues, doc *faults.Doc) []string {
+	var problems []string
+	if s.held == nil {
+		held, err := loadHeld(s.host.RootPath(HeldRelPath))
+		if err != nil {
+			// Without the record, only counters a fault names now are
+			// known; a counter whose fault was removed while the agent
+			// was down keeps its value.
+			problems = append(problems, err.Error())
+		}
+		s.held = held
+	}
+	before := maps.Clone(s.held)
+	holds, held := s.holdCounters(doc)
+	problems = append(problems, held...)
+	problems = append(problems, s.resetCounters(boot, holds)...)
+	if !maps.Equal(before, s.held) {
+		if err := saveHeld(s.host.RootPath(HeldRelPath), s.held); err != nil {
+			problems = append(problems, fmt.Sprintf("record the counters faults hold: %v", err))
+		}
+	}
+	return problems
+}
+
+// holdCounters shows every counter a fault names at its value now, up to
+// the largest value its file shows, and returns the files it holds and
+// what it couldn't apply.
+func (s *Simulator) holdCounters(doc *faults.Doc) (map[counterFile]bool, []string) {
+	var problems []string
+	now := s.opts.Now()
+	holds := map[counterFile]bool{}
+	for _, c := range doc.Counters {
+		f, ok := fileOf(c)
+		if !ok {
+			problems = append(problems, c.String()+": not a counter this node renders")
+			continue
+		}
+		k, entry := f.entry()
+		value := strconv.FormatUint(c.At(now, nicsysfs.CounterMax(k, c.Name)), 10)
+		changed, err := s.set(k, entry, f.Rel, value)
+		switch {
+		case errors.Is(err, nicsysfs.ErrNotRendered):
+			problems = append(problems, c.String()+": no such counter on this node")
+			continue
+		case err != nil:
+			problems = append(problems, fmt.Sprintf("%s: %v", c, err))
+		case changed:
+			zap.L().Debug("NIC counter set", zap.Stringer("counter", c), zap.String("value", value))
+		}
+		holds[f] = true
+		s.held[f] = true
+	}
+	return holds, problems
+}
+
+// resetCounters gives every counter a fault held before, and no fault
+// holds now, its boot value, and returns what it couldn't reset.
+func (s *Simulator) resetCounters(boot nicsysfs.BootValues, holds map[counterFile]bool) []string {
+	var problems []string
+	for _, f := range slices.SortedFunc(maps.Keys(s.held), compareCounterFiles) {
+		if holds[f] {
+			continue
+		}
+		k, entry := f.entry()
+		value, ok := boot.Value(k, entry, f.Rel)
+		if !ok {
+			// Not rendered now: reset it once it is, since a re-render
+			// gives a counter back the value it kept.
+			continue
+		}
+		if _, err := s.set(k, entry, f.Rel, value); err != nil {
+			problems = append(problems, fmt.Sprintf("reset %s/%s: %v", entry, f.Rel, err))
+			continue
+		}
+		delete(s.held, f)
+		zap.L().Info("NIC counter fault removed; counter reset to its boot value",
+			zap.String("entry", entry), zap.String("file", f.Rel), zap.String("value", value))
+	}
+	return problems
+}
+
+// fileOf is the run-time file of the counter c names, from the renderer's
+// lists.
+func fileOf(c faults.CounterFault) (counterFile, bool) {
+	if c.Netdev != "" {
+		rel, ok := nicsysfs.NetdevCounterRel(c.Name)
+		return counterFile{Netdev: c.Netdev, Rel: rel}, ok
+	}
+	rel, ok := nicsysfs.RDMACounterRel(c.Port, c.Name)
+	return counterFile{Device: c.Device, Rel: rel}, ok
+}
+
+func compareCounterFiles(a, b counterFile) int {
+	return cmp.Or(cmp.Compare(a.Netdev, b.Netdev), cmp.Compare(a.Device, b.Device), cmp.Compare(a.Rel, b.Rel))
+}
+
+// loadHeld reads the record of held counters; a missing record holds none.
+func loadHeld(path string) (map[counterFile]bool, error) {
+	held := map[counterFile]bool{}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return held, nil
+	}
+	var files []counterFile
+	if err == nil {
+		err = json.Unmarshal(data, &files)
+	}
+	if err != nil {
+		return held, fmt.Errorf("read the counters NIC faults held: %w", err)
+	}
+	for _, f := range files {
+		held[f] = true
+	}
+	return held, nil
+}
+
+// saveHeld writes the record of held counters, or removes it when none are
+// held.
+func saveHeld(path string, held map[counterFile]bool) error {
+	if len(held) == 0 {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	data, err := json.Marshal(slices.SortedFunc(maps.Keys(held), compareCounterFiles))
+	if err != nil {
+		return err
+	}
+	return fsutil.Write(path, data, 0o644)
+}
+
 // showPort holds an RDMA port down, or gives it back its boot state. A port
 // that isn't rendered, as with the InfiniBand mock tier off, matters only
 // when a fault names it.
@@ -322,9 +547,9 @@ func (s *Simulator) showPort(boot nicsysfs.BootValues, p port, down bool) error 
 }
 
 // showLink holds an interface's link down, or gives it back its boot
-// state, and counts each change of its carrier as the kernel does. An
-// Ethernet interface's tap follows.
-func (s *Simulator) showLink(boot nicsysfs.BootValues, netdev string, ethernet, down bool) error {
+// state, and, when count is set, counts each change of its carrier as the
+// kernel does. An Ethernet interface's tap follows.
+func (s *Simulator) showLink(boot nicsysfs.BootValues, netdev string, ethernet, down, count bool) error {
 	operstate, carrier := downOperState, downCarrier
 	if !down {
 		var ok1, ok2 bool
@@ -342,8 +567,10 @@ func (s *Simulator) showLink(boot nicsysfs.BootValues, netdev string, ethernet, 
 	if err == nil {
 		changed, err := s.set(nicsysfs.Netdev, netdev, "carrier", carrier)
 		errs = append(errs, err)
-		if changed {
+		if changed && count {
 			errs = append(errs, s.countCarrierChange(netdev))
+		}
+		if changed {
 			zap.L().Info("NIC interface link changed", zap.String("netdev", netdev),
 				zap.String("operstate", operstate), zap.Bool("fault", down))
 		}
