@@ -78,7 +78,7 @@ func newCLI(stdout, stderr io.Writer) *cli.Command {
 			},
 			&cli.StringFlag{
 				Name:    "config",
-				Usage:   "config path for UUID resolution and validation",
+				Usage:   "config path for UUID, serial: and bdf: targets, the --gpu bounds check and validation",
 				Value:   defaultConfig,
 				Sources: cli.EnvVars("MOCK_NVML_CONFIG"),
 			},

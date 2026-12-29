@@ -23,12 +23,8 @@ import (
 )
 
 // The commands that pin one reported reading. Each parses its own positional
-// value and leaves the schema patch to pkg/gpu/mockctl.
-
-// maxPowerWatts bounds the `power` command. Real GPUs top out around ~1.5kW;
-// this generous cap keeps watts*1000 far under the uint32 milliwatt ceiling
-// (~4.29e6 W) so the schema-field conversion can never overflow.
-const maxPowerWatts = 100000
+// value, bounded by the range pkg/gpu/mockctl declares for that reading, and
+// leaves the schema patch to pkg/gpu/mockctl.
 
 func temperatureCommand() *cli.Command {
 	return &cli.Command{
@@ -38,7 +34,7 @@ func temperatureCommand() *cli.Command {
 		Flags:     []cli.Flag{gpuFlag()},
 		Arguments: []cli.Argument{requiredIntArg("celsius")},
 		Action: func(_ context.Context, cmd *cli.Command) error {
-			celsius, err := intArg(cmd, "celsius", 0, 200)
+			celsius, err := intArg(cmd, "celsius", 0, mockctl.MaxTemperatureC)
 			if err != nil {
 				return err
 			}
@@ -54,7 +50,7 @@ func powerCommand() *cli.Command {
 		Flags:     []cli.Flag{gpuFlag()},
 		Arguments: []cli.Argument{requiredFloatArg("watts")},
 		Action: func(_ context.Context, cmd *cli.Command) error {
-			watts, err := floatArg(cmd, "watts", 0, maxPowerWatts)
+			watts, err := floatArg(cmd, "watts", 0, mockctl.MaxPowerW)
 			if err != nil {
 				return err
 			}
@@ -72,12 +68,12 @@ func fanCommand() *cli.Command {
 		Flags:     []cli.Flag{gpuFlag()},
 		Arguments: []cli.Argument{requiredIntArg("percent")},
 		Action: func(_ context.Context, cmd *cli.Command) error {
-			percent, err := intArg(cmd, "percent", 0, 100)
+			percent, err := intArg(cmd, "percent", 0, mockctl.MaxPercent)
 			if err != nil {
 				return err
 			}
 			return applyPatch(cmd, func(base *engine.DeviceConfig) map[string]any {
-				return mockctl.FanPatch(percent, baseFanCount(base))
+				return mockctl.FanPatch(percent, mockctl.BaseFanCount(base))
 			})
 		},
 	}
@@ -91,7 +87,7 @@ func utilizationCommand() *cli.Command {
 		Flags:     []cli.Flag{gpuFlag()},
 		Arguments: []cli.Argument{requiredIntArg("percent")},
 		Action: func(_ context.Context, cmd *cli.Command) error {
-			percent, err := intArg(cmd, "percent", 0, 100)
+			percent, err := intArg(cmd, "percent", 0, mockctl.MaxPercent)
 			if err != nil {
 				return err
 			}
@@ -107,7 +103,7 @@ func clocksCommand() *cli.Command {
 		Flags:     []cli.Flag{gpuFlag()},
 		Arguments: []cli.Argument{requiredIntArg("mhz")},
 		Action: func(_ context.Context, cmd *cli.Command) error {
-			mhz, err := intArg(cmd, "mhz", 0, 100000)
+			mhz, err := intArg(cmd, "mhz", 0, mockctl.MaxClockMHz)
 			if err != nil {
 				return err
 			}
@@ -139,7 +135,7 @@ func pstateCommand() *cli.Command {
 		Flags:     []cli.Flag{gpuFlag()},
 		Arguments: []cli.Argument{requiredIntArg("pstate")},
 		Action: func(_ context.Context, cmd *cli.Command) error {
-			n, err := intArg(cmd, "pstate", 0, 15)
+			n, err := intArg(cmd, "pstate", 0, mockctl.MaxPState)
 			if err != nil {
 				return err
 			}
