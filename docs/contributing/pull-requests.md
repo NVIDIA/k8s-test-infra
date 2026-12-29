@@ -1,5 +1,13 @@
 # Pull Requests
 
+AI-written code is welcome in Mokka. A human verifies it, and the author stays
+accountable for it. You are the first reviewer of your own change: understand it
+well enough that the reviewer does not have to rebuild it from the diff.
+
+The pull request description is the contract with the reviewer. If you cannot
+fill it in, you do not understand the change yet, and it is not ready for
+someone else's time.
+
 ## Commits
 
 Mokka uses [Conventional Commits](https://www.conventionalcommits.org/):
@@ -33,6 +41,9 @@ git commit -s
 ```
 
 ## Before you open the PR
+
+Read and run the change yourself, including any part an agent wrote. Do not ask
+for review on code you have not read and run.
 
 ```bash
 make lint-fix
@@ -81,12 +92,38 @@ exempt through the `dependencies` label.
 
 ## Opening it
 
-Say what the change does and why. Link the issue it closes. If the change is
-substantial enough to need a design first, it needs a
-[MEP](enhancements.md) rather than a large pull request.
+Fill in every section of the pull request template. Each one answers a question
+the reviewer would otherwise ask in a comment:
 
-Keep them small. A single reviewer covers this repository, so three focused
-pull requests land faster than one that touches everything.
+| Section | What it gives the reviewer |
+|---|---|
+| What this PR does, Why | The change and the issue or MEP it implements |
+| Review depth | How closely to read it. See [Review depth](#review-depth) |
+| Where to look first | The two or three files or functions that hold the real logic |
+| Review focus | One or two questions you want a human to answer |
+| Risk | What could break, and for whom |
+| Evidence | The commands you ran and what they showed, and what you could not run and why |
+| AI assistance | The tool and model, and any files that are largely AI-generated |
+| Stack | The layers of a stacked change, in merge order |
+
+If a section is hard to fill in, the pull request is not ready. A reviewer may
+send it back without reading the diff.
+
+**Clear the automated review first.** Resolve or answer every finding from the
+automated reviewer before you ask a human to review.
+
+**Keep it under 500 changed lines.** That is where the `size/L` label starts. A
+`size/XL` pull request, over 1,000 changed lines not counting fixtures or
+generated files, needs a one-line reason in the description. A feature that big
+starts with a [MEP](enhancements.md) or a one-page design.
+
+**Stack big work.** Split it into pull requests that each build on the one
+before. The first one lists every layer, one line each, in merge order. Later
+ones link back to it. Ask one reviewer for the whole stack.
+
+**Say how to regenerate what nobody reads line by line.** For generated code and
+hardware-capture fixtures, give the command that regenerates them in
+**Evidence**.
 
 !!! note "E2E runs on a mirrored branch"
     Unit, lint and chart checks run on the pull request itself. The E2E suite
@@ -94,15 +131,54 @@ pull requests land faster than one that touches everything.
     under a separate run rather than on the PR event. Nothing is wrong if you do
     not see it immediately.
 
+## Review depth
+
+Every pull request needs at least one human approval. The review depth decides
+how long that approval should take and when to ask for a second reviewer.
+
+Depth is not size. The `size/S` to `size/XL` labels count changed lines; depth
+is about how much could break. A 20-line CRD change is `size/S` but Deep. A
+2,000-line fixture update is `size/XL` but Skim.
+
+| Depth | Typical changes | The reviewer checks | Approvals |
+|---|---|---|---|
+| Skim | Docs, tests only, fixtures, generated code, routine dependency bumps | CI is green, the scope matches the title, nothing unexpected slipped in | 1 |
+| Normal | Features and fixes inside one component | Behaviour, error handling, tests that fail on a regression | 1 |
+| Deep | API or CRD fields, Helm values, concurrency, security | Compatibility, failure scenarios, the upgrade path | 1, and the reviewer adds `/hold` to ask for a second |
+| Supply chain | `go.mod`, `.github/workflows/**`, `.github/actions/**`, Dockerfiles, release config, `CODEOWNERS`, `AGENTS.md`, `.claude/`, `.greptile/` | Deep, plus why the change is needed and that the source is the intended one | 1, and the reviewer adds `/hold` to ask for a second |
+| External contributor | Any pull request from someone outside the Mokka team | The checks for the change's own depth | 2 |
+
+The author ticks Skim, Normal or Deep in the template. Supply chain and external
+contributor follow from the paths and the author, so nobody ticks them. A
+reviewer who thinks the depth is too low raises it and says why.
+
+Dependabot pull requests are Skim and still need one human approval.
+
 ## Review
 
-Reviewers look for the same things the linters cannot check: whether the change
-does what its message claims, whether the tests would fail if the behaviour
-regressed, and whether comments explain intent rather than restate the code.
+Spend review time where only a human adds value: intent, design and how the
+change fails. An approval is a human judgment. It means you know what the change
+does and why, and you would defend it. Agent findings are input to that
+judgment, not a substitute for it.
 
-An automated reviewer also comments on pull requests. Treat its findings as
-suggestions — it is configured to stay out of territory the linters already
-cover, but it is not authoritative.
+- **Start with the description.** Read **Where to look first** and **Review
+  focus**, then the code they point to.
+- **Send back an empty contract.** If the template is empty or the evidence is
+  missing, ask for it before reading the diff.
+- **Review at the depth asked for,** or raise it.
+- **Skip what tools already catch.** Lint, formatting and test style belong to
+  `golangci-lint` and the automated reviewer. Look for wrong behaviour, API and
+  CRD shape, how the change fails, and whether the tests would fail if the
+  behaviour regressed.
+- **Mark non-blockers as nits and approve with nits.** Do not hold a pull
+  request for something you would not stop a merge for.
+- **One reviewer owns a stack.** Whoever has worked on that area, or a
+  volunteer, takes the whole stack and reviews it in one sitting against the
+  stack map. Suggest a 15-minute walkthrough with the author when async review
+  goes past two rounds.
+
+The automated reviewer is configured to stay out of territory the linters
+already cover. Treat its findings as suggestions; it is not authoritative.
 
 ## Rebase only on a conflict
 
