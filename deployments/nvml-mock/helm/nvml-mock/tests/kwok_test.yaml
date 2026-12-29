@@ -83,6 +83,40 @@ tests:
           path: spec.template.spec.containers[0].args
           value: [data-plane, "--shard-name=$(POD_NAME)", "--control-plane-url=https://control-plane.example/mokka/", "--batch-size=250", "--batch-window=3s", "--max-in-flight=4"]
 
+  - it: allows a smaller batch than the control plane limit
+    set:
+      kwok.enabled: true
+      controlPlane.enabled: true
+      controlPlane.rackAPI.maxRacksPerBatch: 50
+      kwok.dataPlane.controlPlane.maxBatchSize: 25
+    template: templates/kwok-data-plane/statefulset.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --batch-size=25
+
+  - it: rejects a batch larger than the configured control plane limit
+    set:
+      kwok.enabled: true
+      controlPlane.enabled: true
+      controlPlane.rackAPI.maxRacksPerBatch: 50
+      kwok.dataPlane.controlPlane.maxBatchSize: 51
+    template: templates/kwok-data-plane/statefulset.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: kwok.dataPlane.controlPlane.maxBatchSize (51) must not exceed controlPlane.rackAPI.maxRacksPerBatch (50)
+
+  - it: uses the control plane default when an older release has no rack API settings
+    set:
+      kwok.enabled: true
+      controlPlane.enabled: true
+      controlPlane.rackAPI: null
+      kwok.dataPlane.controlPlane.maxBatchSize: 101
+    template: templates/kwok-data-plane/statefulset.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: kwok.dataPlane.controlPlane.maxBatchSize (101) must not exceed controlPlane.rackAPI.maxRacksPerBatch (100)
+
   - it: renders no KWOK resources when an older release has no KWOK settings
     set:
       kwok: null

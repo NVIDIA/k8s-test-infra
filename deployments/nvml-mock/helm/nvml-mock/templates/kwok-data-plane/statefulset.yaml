@@ -6,6 +6,11 @@
 {{- $image := merge (deepCopy $settings) (dict "repository" "ghcr.io/nvidia/mokka-kwok") }}
 {{- $dp := .Values.kwok.dataPlane | default dict }}
 {{- $client := $dp.controlPlane | default dict }}
+{{- $batchSize := dig "maxBatchSize" 100 $client | int }}
+{{- $batchLimit := dig "maxRacksPerBatch" 100 (.Values.controlPlane.rackAPI | default dict) | int }}
+{{- if gt $batchSize $batchLimit }}
+{{- fail (printf "kwok.dataPlane.controlPlane.maxBatchSize (%d) must not exceed controlPlane.rackAPI.maxRacksPerBatch (%d)" $batchSize $batchLimit) }}
+{{- end }}
 {{- $name := include "nvml-mock.kwokDataPlaneName" . }}
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 NVIDIA CORPORATION
@@ -66,7 +71,7 @@ spec:
             - data-plane
             - --shard-name=$(POD_NAME)
             - --control-plane-url={{ include "nvml-mock.kwokControlPlaneURL" . }}
-            - --batch-size={{ dig "maxBatchSize" 100 $client }}
+            - --batch-size={{ $batchSize }}
             - --batch-window={{ $client.maxBatchWait | default "1s" }}
             - --max-in-flight={{ dig "maxBatchInFlight" 2 $client }}
           env:
