@@ -43,8 +43,32 @@ func ConfigureFromCLI(cmd *cli.Command, logger *zap.Logger) error {
 	return configure(gate, cmd.String(FlagName), logger)
 }
 
+// DisableUnlessSet turns the named gate off in this process unless
+// --feature-gates set it, so a caller changes the gate's default without
+// overriding the operator. Call it after ConfigureFromCLI.
+func DisableUnlessSet(name featuregate.Feature) error {
+	return disableUnlessSet(gate, name)
+}
+
+// disableUnlessSet takes the gate as an argument for the same reason configure
+// does.
+func disableUnlessSet(g mutableGate, name featuregate.Feature) error {
+	if g.ExplicitlySet(name) {
+		return nil
+	}
+
+	// Discard component-base's klog output, as configure does.
+	if err := g.SetWithLogger(klog.Logger{}, string(name)+"=false"); err != nil {
+		return fmt.Errorf("turn off feature gate %s: %w", name, err)
+	}
+	// ConfigureFromCLI logged the state before this change.
+	zap.L().Info("feature gate turned off; --feature-gates overrides it", zap.String("gate", string(name)))
+
+	return nil
+}
+
 // mutableGate is the part of component-base's feature gate that configure
-// uses.
+// and disableUnlessSet use.
 type mutableGate interface {
 	SetWithLogger(logger klog.Logger, value string) error
 	GetAll() map[featuregate.Feature]featuregate.FeatureSpec

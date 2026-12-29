@@ -17,13 +17,15 @@ package mockctl
 // dispatcher to hang it off. nvml-mock-ctl reaches Doc.Reset through its generic
 // load-mutate-validate-write flow; the mock NVML library serves
 // `nvidia-smi --gpu-reset` from a CGo callback with no such flow around it, and
-// the node agent clears the file before any of that exists.
+// the node agent clears the file before any of that exists or, in standalone
+// mode, when the profile changes under it.
 //
 // The two differ in what "reset" means. ResetDevice clears one device's bucket
 // and rewrites the document, so a concurrent injection on another device
-// survives. ResetOverrides removes the document outright, which is only correct
-// at process start, where nothing has been injected yet and a document left
-// corrupt by a killed writer must not be parsed.
+// survives. ResetOverrides removes the document outright. That is correct at
+// process start, where nothing has been injected yet and a document left
+// corrupt by a killed writer must not be parsed, and when the profile changes,
+// since every override names a GPU of the old profile by its index.
 
 import (
 	"fmt"

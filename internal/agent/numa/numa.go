@@ -24,6 +24,8 @@ import (
 
 const name = "numa"
 
+// helperSource is the kubelet helper in the node agent's image, read under the
+// host's payload root.
 const helperSource = "/usr/local/bin/mokka-kubelet-helper"
 
 // After a failed host transition, the retry delay starts at applyRetryFirst and doubles
@@ -74,7 +76,7 @@ func newSimulator(h *host.Host, opts Options, ops hostOperations) (*Simulator, e
 	sim := &Simulator{
 		host:         h,
 		opts:         opts,
-		helperSource: helperSource,
+		helperSource: h.PayloadPath(helperSource),
 		setup:        newHostSetup(h, ops),
 		requeue:      make(chan struct{}, 1),
 		retryFirst:   applyRetryFirst,

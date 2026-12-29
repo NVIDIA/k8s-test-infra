@@ -15,6 +15,10 @@ package kernellog
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,11 +28,16 @@ import (
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
+	"github.com/NVIDIA/k8s-test-infra/internal/fsutil"
 	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mockctl"
 	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/engine"
 )
 
 const name = "kernellog"
+
+// StateRelPath is the path below the host's Root that an agent keeping its
+// announced Xids across restarts passes as Options.StateFile.
+const StateRelPath = "kernellog/announced.json"
 
 // defaultInterval matches the TTL of the engine's own override cache, so the
 // kernel line and the NVML event follow an injection within the same second.
@@ -41,15 +50,17 @@ var (
 
 // Simulator announces newly injected Xids on the node's kernel log.
 type Simulator struct {
-	host     *host.Host
-	path     string // kernel log to write; empty announces nowhere
-	interval time.Duration
-	staged   atomic.Bool
+	host      *host.Host
+	path      string // kernel log to write; empty announces nowhere
+	stateFile string // where announced outlives the agent; empty keeps it in memory only
+	interval  time.Duration
+	staged    atomic.Bool
 
 	mu        sync.Mutex
 	overrides string         // runtime override document to watch
 	devices   []device       // in device order, so a fault on several prints in it
 	announced map[int]uint64 // device index -> Xid already on the kernel log
+	saved     map[int]uint64 // announced as last read from or written to the state file
 	warned    map[int]uint64 // device index -> Xid we already failed to write
 	lastErr   string         // deduplicates a persistent read failure
 }
@@ -71,6 +82,12 @@ type Options struct {
 	// Interval is how often the override document is re-read. Zero picks a
 	// default aligned with the engine's own polling.
 	Interval time.Duration
+	// StateFile is where the announced Xids outlive the agent: New reads them
+	// back from it, a missing file holding none, and Stage and Poll rewrite it
+	// after each change, so a restarted agent does not print a standing
+	// fault's Xid a second time. Empty keeps them in memory only, and the next
+	// agent announces a standing fault again.
+	StateFile string
 }
 
 // New returns a kernel log Simulator.
@@ -80,13 +97,50 @@ func New(h *host.Host, opts Options) *Simulator {
 		interval = defaultInterval
 	}
 
+	announced := loadAnnounced(opts.StateFile)
+
 	return &Simulator{
 		host:      h,
 		path:      opts.Path,
+		stateFile: opts.StateFile,
 		interval:  interval,
-		announced: map[int]uint64{},
+		announced: announced,
+		saved:     maps.Clone(announced),
 		warned:    map[int]uint64{},
 	}
+}
+
+// loadAnnounced reads back from path the Xids an earlier agent announced. No
+// path or no file holds none. A file that cannot be read is logged and holds
+// none too: the cost is a standing fault announced again, where trusting part
+// of the file could leave an Xid never announced.
+func loadAnnounced(path string) map[int]uint64 {
+	announced := map[int]uint64{}
+	if path == "" {
+		return announced
+	}
+
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return announced
+	}
+
+	var read map[int]uint64
+	if err == nil {
+		err = json.Unmarshal(data, &read)
+	}
+	if err != nil {
+		zap.L().Warn("cannot read the Xids an earlier agent announced; a standing fault may be announced again",
+			zap.String("simulator", name), zap.String("path", path), zap.Error(err))
+
+		return announced
+	}
+
+	// Copied into a map of our own, because a file holding null decodes as a
+	// nil map.
+	maps.Copy(announced, read)
+
+	return announced
 }
 
 // Name returns the simulator's stable identifier.
@@ -96,8 +150,9 @@ func (s *Simulator) Name() string { return name }
 func (s *Simulator) Ready() bool { return s.staged.Load() }
 
 // Stage records where the injections arrive and which address each device
-// answers to, so a kernel line names the device the way NVML does. It writes
-// nothing: the artifact this simulator produces is an event, not a file.
+// answers to, so a kernel line names the device the way NVML does. It stages
+// no file, since what this simulator produces is an event; it only brings the
+// state file in line with what it forgets.
 func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 	zap.L().Info("staging simulator", zap.String("simulator", name))
 
@@ -139,6 +194,15 @@ func (s *Simulator) Stage(_ context.Context, state *agent.State) error {
 	// GPU must not inherit what the old one announced, or the new device's
 	// first Xid is read as a fault already reported.
 	s.forgetRenumbered(previous)
+	// A standalone agent removes the overrides before it stages another
+	// profile, and the same Xid injected again before the next poll must read
+	// as a new fault, as it does to an agent that starts after the reset.
+	s.forgetRecovered()
+	// Saved here, not at the next poll. That agent also removes the state file
+	// with the overrides, and until this write the simulator still takes the
+	// file to hold the Xids it just forgot: the same Xid announced again would
+	// match that, skip its write, and leave the next agent no record of it.
+	s.saveAnnounced()
 
 	s.staged.Store(true)
 	// Says how many devices can be named, which is what a silent kernel log
@@ -161,6 +225,22 @@ func (s *Simulator) forgetRenumbered(previous []device) {
 		if current[was.index] != was.busID {
 			delete(s.announced, was.index)
 			delete(s.warned, was.index)
+		}
+	}
+}
+
+// forgetRecovered drops what was announced for any device the overrides no
+// longer fault, as Poll does on each tick. A document it cannot read changes
+// nothing here: Poll reports it.
+func (s *Simulator) forgetRecovered() {
+	doc, err := mockctl.Load(s.overrides)
+	if err != nil {
+		return
+	}
+	for _, d := range s.devices {
+		if doc.FailureXid(d.index) == 0 {
+			delete(s.announced, d.index)
+			delete(s.warned, d.index)
 		}
 	}
 }
@@ -188,9 +268,10 @@ func (s *Simulator) Run(ctx context.Context) error {
 // Reload is a no-op: Stage already delivers every revision.
 func (s *Simulator) Reload(_ context.Context, _ *agent.State) error { return nil }
 
-// Discard stops the announcements. It retracts nothing — a kernel log never
-// takes an Xid back — and forgets what it announced, so the next agent may
-// report a fault that outlives this one.
+// Discard stops the announcements. It retracts nothing, since a kernel log
+// never takes an Xid back, and forgets what it announced in memory only. With
+// a state file the next agent reads that back and stays quiet about a fault
+// that outlives this one; without one it announces that fault again.
 func (s *Simulator) Discard(_ context.Context) error {
 	zap.L().Info("discarding simulator", zap.String("simulator", name))
 	s.staged.Store(false)
@@ -203,8 +284,9 @@ func (s *Simulator) Discard(_ context.Context) error {
 	return nil
 }
 
-// Poll announces every Xid that has appeared since the last call. It is the
-// unit of work Run repeats, exported so a caller can drive it directly.
+// Poll announces every Xid that has appeared since the last call, and records
+// what is announced in the state file, if there is one. It is the unit of work
+// Run repeats, exported so a caller can drive it directly.
 //
 // Nothing here fails the agent: the fault has already been injected into NVML,
 // and a node whose kernel log cannot be written is worse off but not broken.
@@ -252,6 +334,30 @@ func (s *Simulator) Poll(_ context.Context) {
 		}
 
 		s.emit(d, code)
+	}
+
+	s.saveAnnounced()
+}
+
+// saveAnnounced rewrites the state file when what is announced differs from
+// what it last read from the file or tried to write to it. A failed write is
+// logged and not retried before the next change, so a lasting failure warns
+// once per change rather than on every tick. The next agent then reads back
+// what the file held before: it may announce a standing fault again, or miss
+// one re-armed after a recovery the file never recorded.
+func (s *Simulator) saveAnnounced() {
+	if s.stateFile == "" || maps.Equal(s.announced, s.saved) {
+		return
+	}
+	s.saved = maps.Clone(s.announced)
+
+	data, err := json.Marshal(s.announced)
+	if err == nil {
+		err = fsutil.Write(s.stateFile, data, 0o644)
+	}
+	if err != nil {
+		zap.L().Warn("cannot record the announced Xids; a restarted agent may announce them again",
+			zap.String("simulator", name), zap.String("path", s.stateFile), zap.Error(err))
 	}
 }
 

@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  node-agent: --payload-root stages the mock libraries, nvidia-smi and shims from an unpacked release tarball instead of the image layout
+time: 2026-12-14T20:28:13Z

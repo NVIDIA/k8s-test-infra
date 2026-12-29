@@ -230,6 +230,33 @@ func TestApply_WritesNFDFeatureFile(t *testing.T) {
 	require.Equal(t, "pci-10de.present=true\n", string(data))
 }
 
+// A host without NFD gets no feature file and is still ready; by default Apply
+// writes the file.
+func TestApplySkipNFD(t *testing.T) {
+	t.Parallel()
+
+	t.Run("skipped", func(t *testing.T) {
+		t.Parallel()
+		h := testHost(t)
+		sim := New(h, Options{SkipNFD: true})
+
+		require.NoError(t, sim.Apply(t.Context(), nil))
+		require.True(t, sim.Ready(), "the PCI surfaces are published without the file")
+		require.NoFileExists(t, h.EtcPath(nfdFeatureFile))
+	})
+
+	t.Run("written", func(t *testing.T) {
+		t.Parallel()
+		h := testHost(t)
+		sim := New(h, Options{SkipNFD: false})
+
+		require.NoError(t, sim.Apply(t.Context(), nil))
+		data, err := os.ReadFile(h.EtcPath(nfdFeatureFile))
+		require.NoError(t, err)
+		require.Contains(t, string(data), "pci-10de.present=true")
+	})
+}
+
 func TestRevoke_RemovesNFDFile(t *testing.T) {
 	h := testHost(t)
 	sim := New(h, Options{})

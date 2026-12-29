@@ -71,6 +71,13 @@ type State struct {
 	// the static hardware model, Runtime carries operational overrides (GPU_COUNT,
 	// faults, fabric) written by GPU_COUNT env, MEP-0001 CP, and nvml-mock-ctl.
 	ConfigRaw []byte
+	// ConfigSum is the SHA-256 of the profile as the source read it, before
+	// identity derivation and the PCI domain move rewrite ConfigRaw. A
+	// standalone agent records it with the faults it keeps across restarts,
+	// so that a restage can tell another profile from the one they were
+	// injected under. A source must set it: a standalone agent takes a zero
+	// sum for another profile and resets its faults.
+	ConfigSum [32]byte
 	// TopologyRaw holds the cluster ComputeDomain topology document verbatim.
 	// It stays raw because the document describes every node and the mock NVML
 	// engine picks this node's entry by NODE_NAME at load time, so there is no
