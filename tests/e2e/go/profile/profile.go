@@ -1076,13 +1076,12 @@ func (p Profile) ExpectedNvlinkFirmware() []NvlinkFirmwareRow { return p.nvlinkF
 
 // ReportsNvlinkEncryption is true when `nvidia-smi nvlink --info` prints the
 // NVLE row on this profile. Two axes have to hold: the driver must expose
-// nvmlDeviceGetNvLinkInfo, and the board must have NVLink, since nvidia-smi
-// prints no per-device section for a GPU without it. There is no architecture
-// axis — the header states no requirement, and a Hopper H100 on a 580 driver
-// prints the row with NVLE off and no firmware table.
+// nvmlDeviceGetNvLinkInfo, and the board must declare NVLink ports
+// (links_per_gpu > 0, even without switches as on standalone b200), since
+// nvidia-smi prints no per-device section when field 91 is 0.
 func (p Profile) ReportsNvlinkEncryption() bool {
 	return p.DriverMajor() >= nvlinkInfoMinDriver &&
-		p.ExpectedNV() > 0
+		p.linksPerGPU > 0
 }
 
 // ReportsNvlinkLowPowerThreshold is true when `nvidia-smi nvlink

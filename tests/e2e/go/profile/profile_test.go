@@ -488,9 +488,10 @@ func TestDetailedSramECCIsAmpereAndLater(t *testing.T) {
 // The two NVLink predicates answer on different axes, and pinning both per
 // profile is what keeps one from collapsing into the other: the bandwidth mode
 // is node-wide and answers on Hopper alone, so only h100 reports it, while the
-// NVLE row needs a 580 driver and NVLink links, which a100, h100, gb200,
-// gb300 and vrnvl72 declare. a100 and the superchip boards report NVLE without the bandwidth mode,
-// and a100 prints NVLE yet refuses the Hopper-and-later low-power threshold.
+// NVLE row needs a 580 driver and board NVLink ports (links_per_gpu > 0), which
+// a100, h100, b200, gb200, gb300 and vrnvl72 declare. b200 has no switches, so
+// it prints NVLE: disabled while still refusing -sLowPwrThres; a100 prints
+// NVLE yet refuses the Hopper-and-later low-power threshold.
 // Driven from KnownProfiles so a newly added profile has to declare which side
 // it belongs on.
 func TestNvlinkDerivations(t *testing.T) {
@@ -499,7 +500,7 @@ func TestNvlinkDerivations(t *testing.T) {
 		"l40s":    {false, false, false},
 		"a100":    {false, true, false},
 		"h100":    {true, true, true},
-		"b200":    {false, false, false},
+		"b200":    {false, true, false},
 		"gb200":   {false, true, true},
 		"gb300":   {false, true, true},
 		"vrnvl72": {false, true, true},

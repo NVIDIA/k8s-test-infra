@@ -99,6 +99,12 @@ func nvmlDeviceGetFieldValues(device C.nvmlDevice_t, valuesCount C.int, values *
 			vt, val, ret = dev.GetFieldValue(servedID, scopeID)
 		}
 		if ret != nvml.SUCCESS {
+			// 580.65.06 nvidia-smi nvlink -sLowPwrThres scans field 165 past
+			// field 91 until nvmlDeviceGetFieldValues itself returns
+			// INVALID_ARGUMENT when no active link exists.
+			if valuesCount == 1 && ret == nvml.ERROR_INVALID_ARGUMENT {
+				return toReturn(ret)
+			}
 			// Named explicitly because a declined field is otherwise invisible:
 			// the overall call still succeeds, the consumer renders the entry as
 			// a blank or N/A, and no unimplemented-symbol stub is reached. That
