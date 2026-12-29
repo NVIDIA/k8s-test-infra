@@ -16,6 +16,7 @@ on:
       - "Tiltfile"
       - "local/kwok/**"
       - "local/nvml_mock.tiltfile"
+      - "third_party/tilt-extensions/**"
       - "api/**"
       - "cmd/mokka-kwok/**"
       - "internal/kwok/**"

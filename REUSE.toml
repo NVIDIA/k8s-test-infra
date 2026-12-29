@@ -31,3 +31,9 @@ SPDX-License-Identifier = "Apache-2.0"
 path = ["internal/sgpu/rackstate/testdata/*.json"]
 SPDX-FileCopyrightText = "Copyright 2026 NVIDIA CORPORATION"
 SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = ["third_party/tilt-extensions/LICENSE", "third_party/tilt-extensions/helm_resource/**", "third_party/tilt-extensions/k8s_attach/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "Copyright The Tilt Dev Authors"
+SPDX-License-Identifier = "Apache-2.0"

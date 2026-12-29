@@ -12,6 +12,12 @@
 #   - Chart versions are pinned, so an upstream release cannot reach CI without a
 #     commit. Bump deliberately.
 
+# ext:// loads come from the copy in third_party/tilt-extensions, so Tilt never
+# clones tilt-extensions from GitHub. It must come before the first ext:// load.
+v1alpha1.extension_repo(
+    name='default',
+    url='file://' + os.path.join(config.main_dir, 'third_party', 'tilt-extensions'))
+
 load('ext://helm_resource', 'helm_repo')
 load('./local/nvml_mock.tiltfile',
      'build_nvml_mock_image',
