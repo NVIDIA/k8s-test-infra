@@ -68,3 +68,62 @@ a slot loses its binding or names a replacement UID, the replica drops the old
 Node and its cached Pods. It checks each batch reply against the current rack
 bindings, so a late reply cannot restore a retired UID. If the reply is newer
 than the latest rack event, the replica retries until the watch catches up.
+
+If a read of a specific Node detects a deletion or replacement before the rack
+watch reports it, the replica drops the old UID immediately.
+
+When the control plane starts releasing a KWOK Node, it records the release
+generation under the Node UID in `status.published.releasingNodes` on its rack.
+The rack's published generation advances. The owning replica reads that Node
+and verifies its UID and release annotation before it removes its labels.
+It can finish a pending release after a restart, even if the rack profile is
+unavailable. The control plane holds the slot until those labels are released.
+Rack events trigger discovery label publication and release. The data plane
+reads individual Nodes and needs only `get` and `patch` on Nodes.
+
+## Hardware discovery labels
+
+The data plane sets discovery labels on each bound KWOK Node. Paths in the
+table start at the root of the `SGPURackProfile` resource.
+
+| Node label | Source | Example |
+| --- | --- | --- |
+| `nvidia.com/gpu.product`, `nvidia.com/gpu.machine` | `.spec.node.gpus.model.productName`. GFD removes unsupported characters and joins words with hyphens. | `NVIDIA-A100-SXM4-40GB` |
+| `nvidia.com/gpu.count` | Number of GPU devices in the assigned rack slot. The profile configures this count with `.spec.node.gpus.count`. | `8` |
+| `nvidia.com/gpu.memory` | `.spec.node.gpus.memory.capacity` of one GPU, converted to MiB | `40960` for `40Gi` |
+| `feature.node.kubernetes.io/pci-10de.present` | `.spec.node.gpus.pci.vendorID` identifies NVIDIA, or that ID is absent and `.spec.node.gpus.model.vendor` is NVIDIA | `true` |
+| `nvidia.com/gpu.family` | With a known compute capability, Mokka uses `.spec.node.gpus.model.architecture`. If the architecture is unknown, Mokka derives the family from the compute capability. | `ampere` |
+| `nvidia.com/gpu.compute.major`, `nvidia.com/gpu.compute.minor` | `.spec.node.gpus.model.computeCapability.major` and `.spec.node.gpus.model.computeCapability.minor` | `8`, `0` |
+| `nvidia.com/gpu.mode`, `nvidia.com/gpu.replicas`, `nvidia.com/gpu.sharing-strategy` | Fixed whole-GPU settings | `compute`, `1`, `none` |
+| `nvidia.com/mig.capable` | `.spec.node.gpus.capabilities.mig.supported`. Defaults to false when absent. | `true` |
+| `nvidia.com/mps.capable`, `nvidia.com/vgpu.present` | Fixed whole-GPU settings | `false`, `false` |
+| `nvidia.com/cuda.driver.{major,minor,rev}`, `nvidia.com/cuda.driver-version.{major,minor,revision,full}` | `.spec.software.driverVersion` | `580.65.06` |
+| `nvidia.com/cuda.runtime.{major,minor}`, `nvidia.com/cuda.runtime-version.{major,minor,full}` | `.spec.software.cudaVersion` | `13.0` |
+
+Each suffix in braces identifies a separate label. Mokka omits optional hardware
+and software labels when the rack has no corresponding value. With the whole-GPU
+strategy, GFD and Mokka both omit `nvidia.com/mig.strategy`, including on
+MIG-capable hardware.
+
+Use these labels in workload selectors. Use independent placement labels for
+the rack group. An empty product name leaves the product label unset.
+
+If the node source supplies a different value, Mokka keeps it, emits a
+`DiscoveryLabelConflict` Warning Event, and publishes the other labels.
+When the binding ends, Mokka gives up its fields. Kubernetes removes labels
+that only Mokka owned.
+
+### Clusters with the NVIDIA GPU Operator
+
+The Operator can detect a KWOK node from the NVIDIA PCI label. Set the OS
+release labels in the virtual Node template so the Operator can read the OS
+identity. Use the values for the OS you simulate. This example uses Debian 12.
+The first label keeps the Operator's node components off the virtual node.
+
+```yaml
+metadata:
+  labels:
+    nvidia.com/gpu.deploy.operands: "false"
+    feature.node.kubernetes.io/system-os_release.ID: debian
+    feature.node.kubernetes.io/system-os_release.VERSION_ID: "12"
+```

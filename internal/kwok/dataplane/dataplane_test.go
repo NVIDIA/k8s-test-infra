@@ -58,6 +58,12 @@ func TestReplica(t *testing.T) {
 	allowReply := make(chan struct{})
 	server := rackDataPlaneServer(t, firstRequest, allowReply)
 	c := Config{Shard: "replica-0", ControlPlaneURL: server.URL, Batch: BatchConfig{100, time.Millisecond, 2}}
+	for _, slot := range rack.Spec.Nodes {
+		_, err := kube.CoreV1().Nodes().Create(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: slot.NodeRef.Name, UID: slot.NodeRef.UID}}, metav1.CreateOptions{})
+		require.NoError(t, err)
+	}
+	_, err := kube.CoreV1().Nodes().Create(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "uid"}}, metav1.CreateOptions{})
+	require.NoError(t, err)
 	m, err := newReplica(mokka, kube, c)
 	require.NoError(t, err)
 	require.False(t, m.Readiness().OK)

@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"go.uber.org/zap"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/tools/cache"
@@ -25,6 +26,7 @@ type trackedRack struct {
 	members         map[types.UID]string
 	firstRead       chan struct{}
 	bindings        map[types.UID]rackBinding
+	lastState       *state.RackState
 }
 
 // A batch slot must still match the binding in the most recent rack event.
@@ -56,16 +58,21 @@ type rackViews struct {
 	nodes      map[types.UID]nodeState
 	floors     map[types.UID]nodeVersion
 	references map[types.UID]int
-	pods       *shardPods
+	gone       sets.Set[types.UID]
+
+	notify func(labelTarget)
+	pods   *shardPods
 }
 
-func newRackViews(pods *shardPods) *rackViews {
+func newRackViews(pods *shardPods, notify func(labelTarget)) *rackViews {
 	return &rackViews{
 		owned:      make(map[string]*trackedRack),
 		nodes:      make(map[types.UID]nodeState),
 		floors:     make(map[types.UID]nodeVersion),
 		references: make(map[types.UID]int),
+		gone:       sets.New[types.UID](),
 		pods:       pods,
+		notify:     notify,
 	}
 }
 
@@ -87,6 +94,7 @@ func (f *rackFetcher) observe(obj any) {
 	}
 	f.observeBindings(item, rack.Spec.Nodes)
 	if d := rack.Status.Published; d != nil && d.Generation > item.wanted {
+		f.queueReleases(rack, item.ref)
 		// A pending item already has a queued request, an in-flight request,
 		// or a retry timer. Only the transition from current to pending needs Add.
 		wasCurrent := !item.pending()
@@ -130,8 +138,19 @@ func (v *rackViews) retireBinding(item *trackedRack, uid types.UID, retained boo
 	}
 	v.references[uid]--
 	if v.references[uid] == 0 {
+		v.gone.Delete(uid)
 		delete(v.references, uid)
 		delete(v.floors, uid)
+	}
+}
+
+func (f *rackFetcher) queueReleases(rack *api.SGPURack, ref state.RackKey) {
+	// Release needs only the durable marker and binding. Profile or policy
+	// deletion must not hold cleanup behind an unavailable batch response.
+	for _, slot := range rack.Spec.Nodes {
+		if rack.Status.Published.Releasing(slot.NodeRef) {
+			f.notify(labelTarget{rack: ref, index: slot.Index, uid: slot.NodeRef.UID})
+		}
 	}
 }
 
@@ -251,6 +270,7 @@ func (v *rackViews) accept(item *trackedRack, requested int64, result state.Batc
 
 // apply replaces the cached slots while the caller holds the view lock.
 func (v *rackViews) apply(item *trackedRack, r *state.RackState) {
+	hardwareChanged := discoveryHardwareChanged(item.lastState, r)
 	members := make(map[types.UID]string, len(r.Nodes))
 	var moved []nodeState
 	names := sets.New[string]()
@@ -258,7 +278,7 @@ func (v *rackViews) apply(item *trackedRack, r *state.RackState) {
 		if slot.NodeRef == nil {
 			continue
 		}
-		if !item.acceptsSlot(slot) {
+		if v.gone.Has(slot.NodeRef.UID) || !item.acceptsSlot(slot) {
 			continue
 		}
 		ver := nodeVersion{slot.NodeRef.AssignmentGeneration, r.Rack.PublishedGeneration}
@@ -269,13 +289,14 @@ func (v *rackViews) apply(item *trackedRack, r *state.RackState) {
 			moved = append(moved, old)
 		}
 		uid := slot.NodeRef.UID
-		v.nodes[uid] = nodeState{rack: r, Slot: slot}
+		v.updateDiscoverySlot(nodeState{rack: r, Slot: slot}, hardwareChanged)
 		delete(item.members, uid)
 		v.floors[uid] = ver
 		members[uid] = slot.NodeRef.Name
 		names.Insert(slot.NodeRef.Name)
 	}
 	v.clearNodes(item) // Only members absent from the accepted publication remain.
+	item.lastState = r
 	item.members = members
 	item.applied = r.Rack.PublishedGeneration
 	v.pods.setRack(item.ref.Name, names)
@@ -300,6 +321,29 @@ func (item *trackedRack) acceptsSlot(slot state.Slot) bool {
 	return ref.AssignmentGeneration == generation
 }
 
+func discoveryHardwareChanged(previous, current *state.RackState) bool {
+	return previous == nil || !apiequality.Semantic.DeepEqual(previous.Node.GPUs, current.Node.GPUs) ||
+		!apiequality.Semantic.DeepEqual(previous.Software, current.Software)
+}
+
+func (v *rackViews) updateDiscoverySlot(next nodeState, hardwareChanged bool) {
+	uid := next.NodeRef.UID
+	old, found := v.nodes[uid]
+	sameSlot := found && sameDiscoverySlot(old, next)
+	if hardwareChanged || !sameSlot {
+		v.notify(labelTarget{rack: rackKey(next.rack), index: next.Index, uid: uid})
+	}
+
+	v.nodes[uid] = next
+}
+
+func sameDiscoverySlot(a, b nodeState) bool {
+	return rackKey(a.rack) == rackKey(b.rack) &&
+		a.rack.Rack.Identity.RackGroup == b.rack.Rack.Identity.RackGroup &&
+		a.rack.Rack.Identity.RackIndex == b.rack.Rack.Identity.RackIndex &&
+		*a.NodeRef == *b.NodeRef && a.Index == b.Index && a.Releasing == b.Releasing && len(a.GPUs) == len(b.GPUs)
+}
+
 // Preserve a newer accepted slot if the server offers an older revision for this rack.
 func (v *rackViews) regresses(r *state.RackState) bool {
 	for _, slot := range r.Nodes {
@@ -320,6 +364,27 @@ func (v *rackViews) node(uid types.UID) (nodeState, bool) {
 	defer v.mu.RUnlock()
 	n, ok := v.nodes[uid]
 	return n, ok
+}
+
+// A missing or replaced UID can never become live again. Fence late rack
+// replies until the control plane removes this binding from the rack.
+func (v *rackViews) nodeGone(target labelTarget) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	item := v.owned[target.rack.Name]
+	if item == nil || item.ref != target.rack {
+		return
+	}
+	binding, ok := item.bindings[target.uid]
+	if !ok || binding.index != target.index {
+		return
+	}
+	v.gone.Insert(target.uid)
+	if n, ok := v.nodes[target.uid]; ok {
+		v.detachNode(n)
+		delete(v.nodes, target.uid)
+	}
+	delete(v.floors, target.uid)
 }
 
 // detachNode drops the old rack's Pod interest even when its next read is delayed.
