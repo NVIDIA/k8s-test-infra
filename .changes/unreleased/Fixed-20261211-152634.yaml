@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  nvml-mock: NVML_FI_DEV_NVLINK_LINK_COUNT now reports the board's total NVLink port count even when links are declared inactive, instead of omitting down ports from the count.
+time: 2026-12-11T15:26:34Z
+custom:
+  Issue: "1605"
