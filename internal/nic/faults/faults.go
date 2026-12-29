@@ -14,11 +14,12 @@
 // rollback never leaves a fault nobody can clear.
 //
 // A fault names a port by its RDMA device and port number, or an interface
-// by its name, as the node's sysfs shows them.
+// by its name, as the node's sysfs shows them; a missing character device
+// fault names an RDMA device.
 //
 // Each kind of fault a Mokka release adds is a new list, and the version
 // that adds it: version 1 holds port and interface faults, version 2 adds
-// counter faults. A writer stamps the lowest version that holds every list
+// counter faults, version 3 missing character devices. A writer stamps the lowest version that holds every list
 // the document has, so an older reader applies every document it can apply
 // in full, and refuses by its version one that holds a fault it doesn't
 // know, rather than read it as no fault. A reader parses each version
@@ -48,12 +49,13 @@ const RelPath = "state/nic-faults.yaml"
 
 // Version is the newest document version this package reads and writes.
 // Save stamps the lowest version that holds the document's faults.
-const Version = 2
+const Version = 3
 
 // The version each list first appears in.
 const (
 	versionPortsNetdevs = 1
 	versionCounters     = 2
+	versionCharDevices  = 3
 )
 
 // ErrNewerVersion is returned for a document of a version this package
@@ -73,7 +75,21 @@ type Doc struct {
 	// Counters are counter faults: each sets one counter of a port or an
 	// interface, and grows it at a rate. Version 2.
 	Counters []CounterFault `json:"counters,omitempty"`
+	// MissingCharDevices are RDMA devices whose character devices are gone:
+	// their umad, issm and uverbs class entries, as on a node where ib_umad
+	// or ib_uverbs didn't register the device, while the device and its
+	// ports stay up. Version 3.
+	MissingCharDevices []CharDeviceFault `json:"missingCharDevices,omitempty"`
 }
+
+// CharDeviceFault takes one RDMA device's character devices away.
+type CharDeviceFault struct {
+	// Device is the RDMA device, such as mlx5_0.
+	Device string `json:"device"`
+}
+
+// String names the device's character devices.
+func (c CharDeviceFault) String() string { return c.Device + " character devices" }
 
 // PortState is the state a port fault holds a port in.
 type PortState string
@@ -174,10 +190,22 @@ func New() *Doc { return &Doc{Version: versionPortsNetdevs} }
 
 // needVersion is the lowest version that holds every list d has.
 func (d *Doc) needVersion() int {
-	if len(d.Counters) > 0 {
+	switch {
+	case len(d.MissingCharDevices) > 0:
+		return versionCharDevices
+	case len(d.Counters) > 0:
 		return versionCounters
 	}
 	return versionPortsNetdevs
+}
+
+// newestList names the newest kind of fault d holds, for an error about
+// the version it needs.
+func (d *Doc) newestList() string {
+	if len(d.MissingCharDevices) > 0 {
+		return "missing character device faults"
+	}
+	return "counter faults"
 }
 
 // Parse reads a document. Empty data is a document with no faults. A
@@ -272,7 +300,10 @@ func (d *Doc) Validate() error {
 	if err := validateNetdevs(d.Netdevs); err != nil {
 		return err
 	}
-	return d.validateCounters()
+	if err := d.validateCounters(); err != nil {
+		return err
+	}
+	return d.validateCharDevices()
 }
 
 // validatePorts reports the first port fault that can't be applied.
@@ -320,7 +351,7 @@ func (d *Doc) validateVersion() error {
 	case d.Version < versionPortsNetdevs || d.Version > Version:
 		return fmt.Errorf("version %d: this Mokka writes versions %d to %d", d.Version, versionPortsNetdevs, Version)
 	case d.Version < need:
-		return fmt.Errorf("version %d: counter faults need version %d", d.Version, need)
+		return fmt.Errorf("version %d: %s need version %d", d.Version, d.newestList(), need)
 	}
 	return nil
 }
@@ -337,6 +368,22 @@ func (d *Doc) validateCounters() error {
 			return fmt.Errorf("counters: %s is listed twice", c)
 		}
 		counters[c.key()] = true
+	}
+	return nil
+}
+
+// validateCharDevices reports the first missing character device entry with
+// an impossible device name or a device listed twice.
+func (d *Doc) validateCharDevices() error {
+	chardevs := map[string]bool{}
+	for _, c := range d.MissingCharDevices {
+		switch {
+		case !validName(c.Device, maxDeviceName):
+			return fmt.Errorf("missingCharDevices: device %q is not an RDMA device name", c.Device)
+		case chardevs[c.Device]:
+			return fmt.Errorf("missingCharDevices: %s is listed twice", c.Device)
+		}
+		chardevs[c.Device] = true
 	}
 	return nil
 }
@@ -420,7 +467,9 @@ func validName(name string, maxLen int) bool {
 }
 
 // Empty reports whether no fault is in force.
-func (d *Doc) Empty() bool { return len(d.Ports) == 0 && len(d.Netdevs) == 0 && len(d.Counters) == 0 }
+func (d *Doc) Empty() bool {
+	return len(d.Ports) == 0 && len(d.Netdevs) == 0 && len(d.Counters) == 0 && len(d.MissingCharDevices) == 0
+}
 
 // Port returns the fault on a port, if there is one.
 func (d *Doc) Port(device string, port int) (PortFault, bool) {
@@ -495,6 +544,37 @@ func (d *Doc) ClearCounter(c CounterFault) bool {
 	return len(d.Counters) != n
 }
 
+// CharDevicesMissing reports whether a fault takes device's character
+// devices away.
+func (d *Doc) CharDevicesMissing(device string) bool {
+	return slices.ContainsFunc(d.MissingCharDevices, func(c CharDeviceFault) bool { return c.Device == device })
+}
+
+// MissingCharDeviceNames are the RDMA devices whose character devices a
+// fault takes away, sorted.
+func (d *Doc) MissingCharDeviceNames() []string {
+	names := make([]string, 0, len(d.MissingCharDevices))
+	for _, c := range d.MissingCharDevices {
+		names = append(names, c.Device)
+	}
+	return names
+}
+
+// SetCharDevicesMissing records that device's character devices are gone.
+func (d *Doc) SetCharDevicesMissing(device string) {
+	d.ClearCharDevicesMissing(device)
+	d.MissingCharDevices = append(d.MissingCharDevices, CharDeviceFault{Device: device})
+	d.sort()
+}
+
+// ClearCharDevicesMissing gives device its character devices back and
+// reports whether a fault had taken them.
+func (d *Doc) ClearCharDevicesMissing(device string) bool {
+	n := len(d.MissingCharDevices)
+	d.MissingCharDevices = slices.DeleteFunc(d.MissingCharDevices, func(c CharDeviceFault) bool { return c.Device == device })
+	return len(d.MissingCharDevices) != n
+}
+
 func (d *Doc) sort() {
 	slices.SortFunc(d.Ports, func(a, b PortFault) int {
 		return cmp.Or(cmp.Compare(a.Device, b.Device), cmp.Compare(a.Port, b.Port))
@@ -504,4 +584,5 @@ func (d *Doc) sort() {
 		return cmp.Or(cmp.Compare(a.Netdev, b.Netdev), cmp.Compare(a.Device, b.Device),
 			cmp.Compare(a.Port, b.Port), cmp.Compare(a.Name, b.Name))
 	})
+	slices.SortFunc(d.MissingCharDevices, func(a, b CharDeviceFault) int { return cmp.Compare(a.Device, b.Device) })
 }

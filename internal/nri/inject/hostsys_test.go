@@ -498,8 +498,10 @@ func TestTheRDMAClassOverTheNodesOwn(t *testing.T) {
 // the layer's class directory goes over /sys/class itself. Each of the
 // node's own classes is bound back as it is, so none of its entries goes
 // stale behind the overlay, and a class with an overlay of its own, such as
-// class/net, gets that instead of a bind. Without a listing of the node's
-// classes, the container gets no overlay of /sys/class at all.
+// class/net, gets that instead of a bind. The RDMA class the node lacks is
+// bound from the layer above the overlay, so entries the agent removes and
+// puts back show as they are. Without a listing of the node's classes, the
+// container gets no overlay of /sys/class at all.
 func TestTheWholeClassWhereTheNodeLacksAnRDMAClass(t *testing.T) {
 	t.Parallel()
 	cfg := mergedSysConfig(t)
@@ -520,6 +522,8 @@ func TestTheWholeClassWhereTheNodeLacksAnRDMAClass(t *testing.T) {
 		{Source: "overlay", Destination: "/host/sys/class", Type: "overlay",
 			Options: append(append([]string(nil), ro...), "lowerdir="+filepath.Join(layer, syslayer.ClassRelPath)+":/sys/class")},
 		bind("block"), bind("net"),
+		{Source: filepath.Join(layer, syslayer.ClassInfinibandVerbsRelPath), Destination: "/host/sys/class/infiniband_verbs", Type: "bind",
+			Options: []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"}},
 		{Source: "overlay", Destination: "/host/sys/class/infiniband", Type: "overlay",
 			Options: append(append([]string(nil), ro...), "lowerdir="+filepath.Join(layer, syslayer.ClassInfinibandRelPath)+":/sys/class/infiniband")},
 	}, classMounts(t, cfg))
@@ -528,6 +532,56 @@ func TestTheWholeClassWhereTheNodeLacksAnRDMAClass(t *testing.T) {
 	for _, m := range classMounts(t, cfg) {
 		require.NotEqual(t, "/host/sys/class", m.Destination, "once the node has every class, each is stacked on its own")
 	}
+}
+
+// A missing character device fault can empty a class the node lacks, as when
+// it takes the only device's uverbs entry. The class stays bound while another
+// class keeps the overlay of /sys/class, so a container created during the
+// fault sees the entry once the fault clears.
+func TestAnRDMAClassTheNodeLacksStaysBoundWhileEmpty(t *testing.T) {
+	t.Parallel()
+	cfg := mergedSysConfig(t)
+	layer := syslayer.Dir(cfg.HostOverlayPath)
+	nodeClass(t, cfg, "net")
+	simulatedClass(t, cfg, syslayer.ClassInfinibandRelPath, "mlx5_0", "../../devices/pci0003:00/0003:03:00.0/infiniband/mlx5_0")
+	require.NoError(t, os.MkdirAll(filepath.Join(layer, syslayer.ClassInfinibandVerbsRelPath), 0o755))
+
+	mounts := classMounts(t, cfg)
+	dests := make([]string, 0, len(mounts))
+	for _, m := range mounts {
+		dests = append(dests, m.Destination)
+		if m.Destination == "/host/sys/class/infiniband_verbs" {
+			require.Equal(t, filepath.Join(layer, syslayer.ClassInfinibandVerbsRelPath), m.Source)
+			require.Equal(t, "bind", m.Type)
+		}
+	}
+	require.Equal(t, []string{"/host/sys/class", "/host/sys/class/net", "/host/sys/class/infiniband", "/host/sys/class/infiniband_verbs"}, dests)
+
+	require.NoError(t, os.Remove(filepath.Join(layer, syslayer.ClassInfinibandRelPath, "mlx5_0")))
+	require.Empty(t, classMounts(t, cfg), "with no simulated entry in any class the node lacks, nothing is mounted")
+}
+
+// A class the node has keeps the node's own bind when the layer's copy of it
+// is empty, as infiniband_mad is on a node with ib_umad but not ib_uverbs and
+// a profile with umad off: the layer's empty directory is never bound on top,
+// which would hide the node's own entries.
+func TestAnRDMAClassTheNodeHasIsNeverBoundFromAnEmptyLayer(t *testing.T) {
+	t.Parallel()
+	cfg := mergedSysConfig(t)
+	layer := syslayer.Dir(cfg.HostOverlayPath)
+	nodeClass(t, cfg, syslayer.ClassInfinibandRelPath, syslayer.ClassInfinibandMADRelPath)
+	simulatedClass(t, cfg, syslayer.ClassInfinibandRelPath, "mlx5_0", "../../devices/pci0003:00/0003:03:00.0/infiniband/mlx5_0")
+	simulatedClass(t, cfg, syslayer.ClassInfinibandVerbsRelPath, "uverbs0", "../../devices/pci0003:00/0003:03:00.0/infiniband_verbs/uverbs0")
+	require.NoError(t, os.MkdirAll(filepath.Join(layer, syslayer.ClassInfinibandMADRelPath), 0o755))
+
+	var mad []Mount
+	for _, m := range classMounts(t, cfg) {
+		if m.Destination == "/host/sys/class/infiniband_mad" {
+			mad = append(mad, m)
+		}
+	}
+	require.Equal(t, []Mount{{Source: "/sys/class/infiniband_mad", Destination: "/host/sys/class/infiniband_mad", Type: "bind",
+		Options: []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"}}}, mad)
 }
 
 // classMounts are the mounts a selected container gets under its /sys/class.
@@ -915,7 +969,7 @@ func TestNoMergedSysWhereTheContainerKeepsTheNodesRDMADeviceFiles(t *testing.T) 
 		}
 		return classes, bound, devices
 	}
-	allClasses := []string{"/host/sys/class", "/host/sys/class/infiniband", "/host/sys/class/infiniband_verbs"}
+	allClasses := []string{"/host/sys/class", "/host/sys/class/infiniband_mad", "/host/sys/class/infiniband", "/host/sys/class/infiniband_verbs"}
 	nodeUverbs := RuntimeDevice{Path: "/dev/infiniband/uverbs0", Type: "c", Major: 231, Minor: 192}
 
 	t.Run("bound", func(t *testing.T) {

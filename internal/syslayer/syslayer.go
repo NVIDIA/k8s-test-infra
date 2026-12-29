@@ -24,7 +24,8 @@
 //	                             over /sys/class/infiniband_mad where the node has one
 //	class/                       over /sys/class itself where the node lacks an RDMA
 //	                             class the layer has entries in, with each of the
-//	                             node's own classes bound back
+//	                             node's own classes bound back, and each RDMA class
+//	                             the node lacks bound from the layer above it
 //	class/net/<port>             each simulated port's class link into its NIC
 //	                             function's net/<port>, over /sys/class/net
 //	pci-ready                    the boot ID for PCI discovery independently of network mounts
@@ -49,6 +50,10 @@ import (
 const (
 	// RelPath is the layer directory below the agent's host path.
 	RelPath = "sys-layer"
+	// StagingRelPath, below the agent's host path and on the layer's
+	// filesystem, is where the agent builds a directory before it moves it
+	// into the layer whole.
+	StagingRelPath = "state/sys-layer-staging"
 	// ReadyName is the marker below the layer directory.
 	ReadyName = "ready"
 	// DevicesRelPath is stacked over /sys/devices.
