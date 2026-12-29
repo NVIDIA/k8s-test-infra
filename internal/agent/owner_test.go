@@ -98,3 +98,60 @@ func TestAgentReplacedDuringRevokeDoesNotDiscard(t *testing.T) {
 	stopNew()
 	require.NoFileExists(t, filepath.Join(root, "staged"))
 }
+
+// newOwner returns the agent of pod uid on the node at root, not yet running.
+func newOwner(root, uid string) *Agent {
+	return New(Config{
+		Simulators: []Simulator{&fileSim{
+			staged:  filepath.Join(root, "staged"),
+			applied: filepath.Join(root, "applied"),
+		}},
+		Log:       zap.NewNop(),
+		Owner:     uid,
+		OwnerPath: filepath.Join(root, OwnerRelPath),
+	})
+}
+
+func requireOwner(t *testing.T, root, uid string) {
+	t.Helper()
+
+	owner, err := os.ReadFile(filepath.Join(root, OwnerRelPath))
+	require.NoError(t, err)
+	require.Equal(t, uid, string(owner))
+}
+
+func TestStoppingAgentDoesNotTakeTheNodeBack(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	older, newer := newOwner(root, "old"), newOwner(root, "new")
+	require.NoError(t, older.reconcile(t.Context(), &State{}))
+	require.NoError(t, newer.reconcile(t.Context(), &State{}))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, older.reconcile(ctx, &State{}), context.Canceled)
+	requireOwner(t, root, "new")
+}
+
+func TestReplacedAgentDoesNotRestage(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	older, newer := newOwner(root, "old"), newOwner(root, "new")
+	require.NoError(t, older.reconcile(t.Context(), &State{}))
+	require.NoError(t, newer.reconcile(t.Context(), &State{}))
+
+	staged := filepath.Join(root, "staged")
+	require.NoError(t, os.WriteFile(staged, []byte("new pod"), 0o600))
+	require.NoError(t, older.reconcile(t.Context(), &State{}))
+	requireOwner(t, root, "new")
+	content, err := os.ReadFile(staged)
+	require.NoError(t, err)
+	require.Equal(t, "new pod", string(content), "a replaced agent must not overwrite the new pod's files")
+
+	// The new pod leaves first and releases the node.
+	newer.releaseNode()
+	require.NoError(t, older.reconcile(t.Context(), &State{}))
+	requireOwner(t, root, "old")
+}

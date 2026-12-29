@@ -28,6 +28,7 @@ func (a *Agent) claimNode() error {
 	if err := fsutil.Write(a.ownerPath, []byte(a.owner), 0o644); err != nil {
 		return fmt.Errorf("claim node: %w", err)
 	}
+	a.claimed = true
 	return nil
 }
 

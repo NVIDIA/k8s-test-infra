@@ -33,7 +33,10 @@ type Agent struct {
 	stagingLockPath string
 	owner           string
 	ownerPath       string
-	board           *health.Board
+	// claimed is set once this agent has named its pod in the owner marker. It
+	// needs no mutex, as started doesn't.
+	claimed bool
+	board   *health.Board
 	// enrichRetryFirst is the first delay before a failed enrichment is retried.
 	enrichRetryFirst time.Duration
 	live             atomic.Pointer[health.Probe]   // last Stage wave outcome, served on /healthz
@@ -357,10 +360,24 @@ func (a *Agent) reconcile(ctx context.Context, state *State) error {
 	a.reportNICs(state)
 	a.reportPCIDomains(state)
 	a.reportRDMASource(state)
+	var replaced bool
 	if err := a.withStagingLock(ctx, func() error {
+		// The loop can pick up a queued request after ctx is cancelled, and a
+		// stopping agent must not take the node back from its replacement.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// Restaging would overwrite the other pod's files. If that pod leaves
+		// first, it removes the marker, and the next wave stages again.
+		if replaced = a.claimed && a.replaced(); replaced {
+			return nil
+		}
 		return a.stage(ctx, state)
 	}); err != nil {
 		return err
+	}
+	if replaced {
+		return nil
 	}
 	// Open the gate only after the lock is released, so NRI can always take its
 	// shared side once /stagedz passes. Apply publishes nothing NRI needs: the
