@@ -15,8 +15,6 @@ import (
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
-
-	mokkav1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 )
 
 // The API can select all bound Pods, but cannot select a set of node names.
@@ -45,35 +43,12 @@ func newShardPods() *shardPods {
 	}
 }
 
-func (s *shardPods) observeRack(obj any) {
-	rack := obj.(*mokkav1.SGPURack)
-	nodes := sets.New[string]()
-	for _, slot := range rack.Spec.Nodes {
-		if slot.NodeRef != nil {
-			nodes.Insert(slot.NodeRef.Name)
-		}
-	}
-	s.setRack(rack.Name, nodes)
-}
-
-func (s *shardPods) removeRack(obj any) {
-	key, err := cache.DeletionHandlingMetaNamespaceKeyFunc(obj)
-	if err != nil {
-		zap.L().Error("Get deleted rack name", zap.Error(err))
-		return
-	}
-	s.setRack(key, nil)
-}
-
 func (s *shardPods) setRack(rack string, nodes sets.Set[string]) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	previous := s.racks[rack]
 	for name := range previous.Difference(nodes) {
-		s.nodes[name].owners--
-		if s.nodes[name].owners == 0 {
-			delete(s.nodes, name)
-		}
+		s.dropOwner(name)
 	}
 	for name := range nodes.Difference(previous) {
 		node := s.nodes[name]
@@ -90,6 +65,27 @@ func (s *shardPods) setRack(rack string, nodes sets.Set[string]) {
 		delete(s.racks, rack)
 	} else {
 		s.racks[rack] = nodes
+	}
+}
+
+func (s *shardPods) removeRackNode(rack, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	members := s.racks[rack]
+	if members.Has(name) {
+		members.Delete(name)
+		s.dropOwner(name)
+		if len(members) == 0 {
+			delete(s.racks, rack)
+		}
+	}
+}
+
+func (s *shardPods) dropOwner(name string) {
+	node := s.nodes[name]
+	node.owners--
+	if node.owners == 0 {
+		delete(s.nodes, name)
 	}
 }
 
