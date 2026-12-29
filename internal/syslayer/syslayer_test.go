@@ -75,3 +75,17 @@ func TestCheckReadyNeedsAMarkerFromThisBoot(t *testing.T) {
 	require.NoError(t, os.WriteFile(ReadyPath(root), []byte("sysfs accepted as an overlay lower layer\n"), 0o644))
 	require.ErrorIs(t, CheckReady(root, boot), ErrStaleMarker, "the marker an older agent wrote")
 }
+
+// The layer holds the rendered tree's sys/devices under its own devices/, and
+// nothing outside it.
+func TestServedPath(t *testing.T) {
+	t.Parallel()
+	got, ok := ServedPath("/r", "sys/devices/pci0000:00/0000:00:01.0/infiniband/mlx5_0/ports/1/state")
+	require.True(t, ok)
+	require.Equal(t, "/r/sys-layer/devices/pci0000:00/0000:00:01.0/infiniband/mlx5_0/ports/1/state", got)
+
+	for _, rel := range []string{"sys/class/net/eth0/operstate", "sys/devices/../class/x", "state/nic-faults.yaml", "sys/devices"} {
+		_, ok := ServedPath("/r", rel)
+		require.Falsef(t, ok, "%s is served", rel)
+	}
+}

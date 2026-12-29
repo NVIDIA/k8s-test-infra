@@ -8,7 +8,7 @@ description: >-
   choosing a GPU profile, running the NVIDIA device plugin, DRA driver, GPU
   Operator, HAMi, NFD, DCGM exporter, NVSentinel, Slurm/Slinky or Topograph
   on top, injecting GPU failures and Xid, ECC, temperature or NVLink faults
-  with nvml-mock-ctl, CI lanes on CPU runners, and troubleshooting "no GPUs",
+  or NIC port and link-down faults with nvml-mock-ctl, CI lanes on CPU runners, and troubleshooting "no GPUs",
   "0 allocatable", missing nvidia-smi and NRI injection. Triggers on "Mokka",
   "nvml-mock", "mock GPU", "fake GPU", "simulated GPU", "GPU-free kind
   cluster", "test without GPUs". Not for CUDA execution, NCCL, RDMA or
@@ -94,8 +94,11 @@ repository docs are the source of truth, and this skill points into them.
   `enhancements/` describe planned work. Only what the docs for the installed
   version describe is available.
 - **Before a `helm upgrade`, confirm with the user if overrides are active.**
-  An upgrade that rolls the DaemonSet wipes every `nvml-mock-ctl` override on
-  the node, and so does a pod restart.
+  An upgrade that rolls the DaemonSet wipes every GPU override `nvml-mock-ctl`
+  set on the node, and so does a pod restart. NIC faults (`nvml-mock-ctl nic`)
+  stay in force across both and name ports by device name, so after a profile
+  change they apply to the new profile's port of that name; run
+  `nvml-mock-ctl nic clear` first.
 
 ## Workflow
 
@@ -179,6 +182,11 @@ NVML. Point GFD at Mokka's machine-type file, as the GPU Operator guide does.
   kubectl -n mokka exec "$POD" -- nvml-mock-ctl reset
   ```
 
+  On a profile with NIC slots, `nvml-mock-ctl nic port --device mlx5_0
+  --port 1 --state down` takes a NIC port down: its RDMA state, its
+  interface's link and its tap, as node daemons on the merged `/sys` and
+  `ip link` see them. `--state up` or `nic clear` brings it back; `nic status`
+  lists the faults in force.
   Run `nvml-mock-ctl <command> --help` before using a flag you have not
   confirmed in the docs. `--gpu` takes an index, `all`, or a UUID; a UUID
   works only for devices whose profile declares a `uuid:`.

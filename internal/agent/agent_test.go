@@ -773,6 +773,79 @@ func TestLivePortsChangeFollowsWithoutRestaging(t *testing.T) {
 	require.NoError(t, <-done)
 }
 
+var (
+	_ NICFaultsChanger  = (*faultsSim)(nil)
+	_ NICFaultsFollower = (*faultsSim)(nil)
+)
+
+// faultsSim is portsSim for the NIC faults.
+type faultsSim struct {
+	portsSim
+	faultsChanged  chan struct{}
+	faultsFollowed chan struct{}
+}
+
+func (s *faultsSim) NICFaultsChanged() <-chan struct{} { return s.faultsChanged }
+func (s *faultsSim) FollowNICFaults(context.Context)   { s.faultsFollowed <- struct{}{} }
+
+// A change to the NIC faults in force is followed between reconciles, as a
+// live-ports change is: no restage, no Apply wave, no staging lock.
+func TestNICFaultsChangeFollowsWithoutRestaging(t *testing.T) {
+	t.Parallel()
+
+	sim := &faultsSim{
+		portsSim: portsSim{
+			readySim: readySim{name: "nic-faults", ready: true},
+			changed:  make(chan struct{}),
+			staged:   make(chan struct{}, 4),
+			applied:  make(chan struct{}, 4),
+			followed: make(chan struct{}, 4),
+		},
+		faultsChanged:  make(chan struct{}),
+		faultsFollowed: make(chan struct{}, 4),
+	}
+	lockPath := filepath.Join(t.TempDir(), staginggate.FileName)
+	updates := make(chan Update, 2)
+	a := New(Config{
+		Simulators:      []Simulator{sim},
+		Source:          &chanSource{ch: updates},
+		Log:             zap.NewNop(),
+		StagingLockPath: lockPath,
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+
+	updates <- Update{State: &State{Generation: 1}}
+	<-sim.staged
+	<-sim.applied
+
+	lock, err := staginggate.Exclusive(ctx, lockPath)
+	require.NoError(t, err)
+	sim.faultsChanged <- struct{}{}
+	select {
+	case <-sim.faultsFollowed:
+	case <-ctx.Done():
+		t.Fatal("the followers did not follow the NIC faults")
+	}
+	require.NoError(t, lock.Close())
+	require.Empty(t, sim.staged, "a fault change restaged the tree")
+	require.Empty(t, sim.applied, "a fault change ran the whole Apply wave")
+	require.Empty(t, sim.followed, "a fault change followed the live ports")
+
+	sim.fail.Store(true)
+	updates <- Update{State: &State{Generation: 2}}
+	<-sim.staged
+	require.Eventually(t, func() bool { return !a.staged.Load() }, time.Second, time.Millisecond)
+	sim.faultsChanged <- struct{}{}
+	require.Never(t, func() bool { return len(sim.faultsFollowed) != 0 }, 50*time.Millisecond, time.Millisecond,
+		"followed the faults over a failed Stage wave")
+
+	cancel()
+	require.NoError(t, <-done)
+}
+
 // A NIC declaration the source couldn't resolve degrades the node: readiness
 // stays up, because the GPUs still serve, and says what the node does instead.
 // The change is recorded as an Event once, not on every reconcile, and the

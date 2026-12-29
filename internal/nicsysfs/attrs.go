@@ -94,7 +94,8 @@ func rdmaFiles(d *nicstate.RDMADevice, host string) []file {
 			file{rel: at("link_layer"), value: layer},
 			file{rel: at("rate"), value: fmt.Sprintf("%s Gb/sec (%dX %s)", strconv.FormatFloat(portGbps(int(p.Width), p.LaneSpeed), 'f', -1, 64), p.Width, p.LaneSpeed)},
 			file{rel: at("cap_mask"), value: p.CapMask},
-			// Initial port state; M4 (#1457) makes these run-time values.
+			// The port as the driver brings it up; NIC faults change
+			// both at run time.
 			file{rel: at("state"), value: "4: ACTIVE"},
 			file{rel: at("phys_state"), value: "5: LinkUp"},
 			file{rel: at("pkeys/0"), value: "0xffff"},

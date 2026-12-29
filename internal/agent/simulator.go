@@ -95,3 +95,21 @@ type LivePortsChanger interface {
 type LivePortsFollower interface {
 	FollowLivePorts(ctx context.Context)
 }
+
+// NICFaultsChanger is implemented by the simulator that owns the node's NIC
+// fault source (MEP-0020), which reads the fault document and signals each
+// change to the faults in force on NICFaultsChanged. Each value has every
+// NICFaultsFollower follow the change without a reconcile, for the same
+// reason a live-ports change does: a reconcile restages the whole tree under
+// the exclusive staging lock.
+type NICFaultsChanger interface {
+	NICFaultsChanged() <-chan struct{}
+}
+
+// NICFaultsFollower is implemented by a simulator that shows the NIC faults
+// in force, such as the fault applier. FollowNICFaults reads the source's
+// latest snapshot and redoes what depends on it. The agent calls it between
+// reconciles, and only once the last Stage wave succeeded.
+type NICFaultsFollower interface {
+	FollowNICFaults(ctx context.Context)
+}

@@ -354,7 +354,7 @@ func TestCLI_HelpListsEveryCommand(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run([]string{"--help"}, &out, &errb)
 	require.Equalf(t, 0, code, "--help exited %d: %s", code, errb.String())
-	for _, want := range []string{"fail", "temp", "sram-ecc", "fabric-health", "status", "reset", "watch-allocations"} {
+	for _, want := range []string{"fail", "temp", "sram-ecc", "fabric-health", "status", "reset", "watch-allocations", "nic"} {
 		require.Containsf(t, out.String(), want, "help output missing %q", want)
 	}
 }

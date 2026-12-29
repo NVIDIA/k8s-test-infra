@@ -17,6 +17,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/imex"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/migcaps"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/netdev"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/nicfaults"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/numa"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/numatopology"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/nvlink"
@@ -43,6 +44,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/features"
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
 	"github.com/NVIDIA/k8s-test-infra/internal/logging"
+	"github.com/NVIDIA/k8s-test-infra/internal/nic/faults"
 	"github.com/NVIDIA/k8s-test-infra/internal/rdmadev"
 	"github.com/NVIDIA/k8s-test-infra/internal/staginggate"
 	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mockctl"
@@ -442,7 +444,7 @@ type simulatorDeps struct {
 	pluginLock string
 	ib         *ib.Simulator
 	cri        crisim.Options
-	netdev     agent.Simulator
+	netdev     *netdev.Simulator
 }
 
 func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps simulatorDeps) ([]agent.Simulator, error) {
@@ -454,6 +456,16 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 		MemoryManagerPolicy:  cmd.String("numa-memory-manager-policy"),
 		SystemReservedMemory: cmd.String("numa-system-reserved-memory"),
 		SystemReservedCPU:    cmd.String("numa-system-reserved-cpu"),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// One reader of the NIC fault document; the applier follows it and sets
+	// the faulted ports' taps through netdev, which owns them.
+	nicFaults, err := nicfaults.New(h, nicfaults.Options{
+		Source: nicfaults.NewSource(h.RootPath(faults.RelPath)),
+		Links:  deps.netdev,
 	})
 	if err != nil {
 		return nil, err
@@ -488,6 +500,7 @@ func buildSimulators(cmd *cli.Command, h *host.Host, board *health.Board, deps s
 			InitDelay: cmd.Duration("fabricmanager-init-delay"),
 		}),
 		deps.ib,
+		nicFaults,
 	}, surfaces...), nil
 }
 

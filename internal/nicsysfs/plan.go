@@ -11,9 +11,10 @@
 //
 // The PCI functions themselves are pcisysfs's; this package takes their
 // directories from pcisysfs.DeviceDirs. The rest of the RDMA stack's device
-// classes (infiniband_mad, /dev/infiniband) and every runtime value are the
-// ib simulator's: it writes runtime values into files rendered here, through
-// WriteRuntime, and Render keeps them across re-renders.
+// classes (infiniband_mad, /dev/infiniband) are the ib simulator's. Run-time
+// values belong to their writers, the ib simulator's subnet manager and the
+// NIC fault applier, which write them into files rendered here through
+// WriteRuntime or WriteServed; Render keeps them across re-renders.
 package nicsysfs
 
 import (
