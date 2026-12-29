@@ -1552,6 +1552,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `generation` _integer_ | Generation grows whenever a binding in the rack or an input in its<br />manifest changes. Readers order a Node's rack state by the Node's<br />assignment generation first and by this generation second. If this<br />published state is lost, the generation starts again at 1. |  | Minimum: 1 <br /> |
+| `releasingNodes` _object (keys:[UID](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#uid-types-pkg), values:integer)_ | ReleasingNodes records the release generation of each KWOK Node whose<br />slot is being released, keyed by Node UID. Its slot retains the name and<br />binding generation until the data plane has withdrawn its labels. |  | Optional: \{\} <br /> |
 | `rackSpecGeneration` _integer_ | RackSpecGeneration is the rack metadata.generation the state was<br />computed from. |  | Minimum: 1 <br /> |
 | `inventoryRef` _[SGPURackDependency](#sgpurackdependency)_ | InventoryRef is the inventory revision the state was computed from. |  |  |
 | `profileRef` _[SGPURackProfileDependency](#sgpurackprofiledependency)_ | ProfileRef is the profile revision the state was computed from. |  |  |

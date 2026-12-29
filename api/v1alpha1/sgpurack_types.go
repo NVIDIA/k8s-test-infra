@@ -300,6 +300,12 @@ type SGPURackPublication struct {
 	// +kubebuilder:validation:Minimum=1
 	Generation int64 `json:"generation"`
 
+	// ReleasingNodes records the release generation of each KWOK Node whose
+	// slot is being released, keyed by Node UID. Its slot retains the name and
+	// binding generation until the data plane has withdrawn its labels.
+	// +optional
+	ReleasingNodes map[types.UID]int64 `json:"releasingNodes,omitempty"`
+
 	// RackSpecGeneration is the rack metadata.generation the state was
 	// computed from.
 	// +kubebuilder:validation:Minimum=1
@@ -318,6 +324,11 @@ type SGPURackPublication struct {
 	// +listType=map
 	// +listMapKey=uid
 	AcceptedPolicies []SGPURackDependency `json:"acceptedPolicies,omitempty"`
+}
+
+// Releasing reports whether this publication releases the exact slot binding.
+func (p *SGPURackPublication) Releasing(ref *SGPUNodeReference) bool {
+	return p != nil && ref != nil && p.ReleasingNodes[ref.UID] == ref.AssignmentGeneration+1
 }
 
 // SGPURackDependency pins an input of a rack's published state to an exact

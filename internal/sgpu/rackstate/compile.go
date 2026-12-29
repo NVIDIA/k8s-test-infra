@@ -42,8 +42,8 @@ type Input struct {
 	// Assignments are the assignment annotations of the rack's bound Nodes,
 	// decoded and keyed by Node UID. Only a release's tombstone changes the
 	// state. They must include a Node that lost the mokka.nvidia.com/sgpu-node
-	// label: it stays bound until its release ends, and only its annotation
-	// shows the release.
+	// label: it stays bound until its release ends. A KWOK rack can also
+	// record the release when its Node is no longer visible.
 	Assignments map[types.UID]sgpuassignment.Assignment
 }
 
@@ -138,7 +138,7 @@ func checkReleased(
 		if ref == nil {
 			continue
 		}
-		if _, releasing := releaseGeneration(ref, assignments); !releasing {
+		if _, releasing := releaseGeneration(ref, rack.Status.Published, assignments); !releasing {
 			return fmt.Errorf("%w: SGPUInventory %q no longer declares rack %q, and Node %q does not show its release",
 				ErrNotPublished, inventory.Name, rack.Name, ref.Name)
 		}
@@ -197,10 +197,9 @@ func compileNodes(
 	for i := range rack.Spec.Nodes {
 		node := &rack.Spec.Nodes[i]
 		slot := Slot{Index: node.Index, NodeRef: node.NodeRef.DeepCopy()}
-		if generation, releasing := releaseGeneration(node.NodeRef, assignments); releasing {
-			// The release's first write changes neither the binding nor the
-			// rack's published generation, so only the tombstone's generation
-			// orders this state after the bound state it ends.
+		if generation, releasing := releaseGeneration(node.NodeRef, rack.Status.Published, assignments); releasing {
+			// The release generation fences the old binding even if the
+			// reader has not observed a change to the Node.
 			slot.NodeRef.AssignmentGeneration = generation
 			slot.Releasing = true
 			slots = append(slots, slot)
@@ -243,23 +242,23 @@ func compileGPUs(
 	return gpus, nil
 }
 
-// releaseGeneration returns the generation of the release's tombstone while a
-// binding is being released: the release's first write already left the
-// tombstone on the Node, above the binding's generation, and the rack still
-// binds the Node. A tombstone at the binding's own generation is a rebind that
-// reused it from a lagging cache, not a release.
+// releaseGeneration reads a newer Node tombstone or the rack's release marker
+// for the exact binding. A tombstone at the binding's own generation can be
+// from a previous release.
 func releaseGeneration(
 	ref *mokkav1alpha1.SGPUNodeReference,
+	published *mokkav1alpha1.SGPURackPublication,
 	assignments map[types.UID]sgpuassignment.Assignment,
 ) (int64, bool) {
 	if ref == nil || ref.AssignmentGeneration < 1 {
 		return 0, false
 	}
 	recorded, found := assignments[ref.UID]
-	if !found || recorded.NodeUID != ref.UID || !recorded.Tombstone() ||
-		recorded.Generation <= ref.AssignmentGeneration {
-		return 0, false
+	if found && recorded.NodeUID == ref.UID && recorded.Tombstone() && recorded.Generation > ref.AssignmentGeneration {
+		return recorded.Generation, true
 	}
-
-	return recorded.Generation, true
+	if published.Releasing(ref) {
+		return published.ReleasingNodes[ref.UID], true
+	}
+	return 0, false
 }
