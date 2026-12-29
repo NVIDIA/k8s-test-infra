@@ -229,7 +229,7 @@ func renderEntry(root string, e Entry, nodeDesc string, base, kept, next seeds) 
 			// where the seed itself didn't change.
 			last, known := base[rel]
 			next[rel] = identity(e, f.rel) + "\x1f" + f.value
-			errs = append(errs, mergeRuntime(full, last, known, next[rel], f.value, kept[rel]))
+			errs = append(errs, mergeRuntime(full, last, known, next[rel], runtimeContents(e.Kind, f.rel, f.value), kept[rel], isFixedSize(e.Kind, f.rel)))
 			continue
 		}
 		errs = append(errs, writeIfChanged(full, f.value+"\n"))

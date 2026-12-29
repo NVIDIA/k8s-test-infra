@@ -4,6 +4,7 @@
 package assertions
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -35,6 +36,22 @@ func TestParseHCAFilesGroupsAttributesByHCA(t *testing.T) {
 		{name: "mlx5_0", vendor: "0x15b3", numa: "0", slot: "0000:08:00.0", xmitWait: "0", rnrNakRetry: "0"},
 		{name: "mlx5_1", vendor: "0x15b3", numa: "1", slot: "0000:88:00.0", xmitWait: "0", rnrNakRetry: "0"},
 	}, parseHCAFiles(hcaFilesTwoSockets))
+}
+
+// grep -H prints a padded counter, "0\n" and spaces with no final newline, as
+// two lines; the value is the first.
+func TestParseHCAFilesTakesTheFirstLineOfAPaddedCounter(t *testing.T) {
+	t.Parallel()
+	pad := strings.Repeat(" ", 30)
+	out := strings.NewReplacer(
+		"port_xmit_wait:0\n", "port_xmit_wait:0\ninfiniband/mlx5_0/ports/1/counters/port_xmit_wait:"+pad+"\n",
+		"rnr_nak_retry_err:0\n", "rnr_nak_retry_err:0\ninfiniband/mlx5_0/ports/1/hw_counters/rnr_nak_retry_err:"+pad+"\n",
+	).Replace(hcaFilesTwoSockets)
+
+	nics := parseHCAFiles(out)
+	require.Equal(t, "0", nics[0].xmitWait)
+	require.Equal(t, "0", nics[0].rnrNakRetry)
+	require.Empty(t, nicSysfsProblems(nics, 2, twoSocketGPUNUMA, twoSocketPCI))
 }
 
 func TestNICSysfsProblemsAcceptsAHealthyTree(t *testing.T) {
