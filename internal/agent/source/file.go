@@ -386,12 +386,12 @@ func inputsHash(config, topology, migTable []byte) [32]byte {
 
 // parseProfile decodes a profile and holds it to the same rules the mock
 // library applies when it loads one. The agent stages the document the library
-// later reads, and the library answers a profile it rejects by falling back to
-// its built-in defaults rather than failing, so a profile the agent waved
-// through would leave the node simulating hardware that the character devices,
-// PCI tree, capability nodes and CDI entries staged beside it do not describe.
-// Colliding minors and PCI addresses are among those rules, and matter here
-// before anywhere else: the agent renders from them first.
+// later reads, and a profile the library rejects fails nvmlInit, so a profile
+// the agent waved through would leave the node unable to answer NVML while
+// the character devices, PCI tree, capability nodes and CDI entries staged
+// beside it describe the board the profile named. Colliding minors and PCI
+// addresses are among those rules, and matter here before anywhere else: the
+// agent renders from them first.
 func parseProfile(data []byte, configPath string, derive func(*engine.YAMLConfig) error) (engine.YAMLConfig, error) {
 	var cfg engine.YAMLConfig
 	if err := yaml.Unmarshal(data, &cfg); err != nil {

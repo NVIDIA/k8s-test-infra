@@ -99,7 +99,7 @@ section).
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `MOCK_NVML_CONFIG` | Path to YAML configuration file | (none - uses defaults) |
+| `MOCK_NVML_CONFIG` | Path to YAML configuration file | (none - uses defaults). A set path that cannot be loaded fails `nvmlInit` |
 | `MOCK_NVML_NUM_DEVICES` | Number of GPUs to simulate (if no YAML, max 8) | 8 |
 | `MOCK_NVML_DRIVER_VERSION` | Driver version string (if no YAML) | 550.163.01 |
 | `MOCK_NVML_DEBUG` | Enable debug logging to stderr | (disabled) |

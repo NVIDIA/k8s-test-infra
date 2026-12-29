@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  **Breaking:** nvml-mock: a resolved profile that cannot be loaded now fails nvmlInit instead of reporting the built-in 8-GPU default; fix the YAML or leave MOCK_NVML_CONFIG unset.
+time: 2026-12-19T04:27:13Z
+custom:
+  Issue: "1624"
