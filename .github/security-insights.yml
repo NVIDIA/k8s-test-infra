@@ -80,7 +80,10 @@ repository:
     automated-pipeline: true
     distribution-points:
       - uri: https://github.com/NVIDIA/k8s-test-infra/releases
-        comment: Release notes. GitHub releases carry no file assets.
+        comment: |
+          Release notes. From v0.9.0 on, each release also carries the SPDX
+          SBOM of every image it published, checksums.txt over them, and
+          signed build provenance in provenance.intoto.jsonl.
       - uri: https://github.com/NVIDIA/k8s-test-infra/pkgs/container/nvml-mock
         comment: Container image ghcr.io/nvidia/nvml-mock, signed with cosign.
       - uri: https://github.com/NVIDIA/k8s-test-infra/pkgs/container/mokka-control-plane
@@ -109,6 +112,14 @@ repository:
         comment: |
           SPDX JSON SBOM attached to the published image digest as a keyless
           cosign attestation of type spdxjson.
+      - name: Release asset build provenance
+        location: https://github.com/NVIDIA/k8s-test-infra/releases
+        predicate-uri: https://slsa.dev/provenance/v1
+        comment: |
+          SLSA build provenance for the SBOM files and checksums.txt of each
+          release from v0.9.0 on, signed by the Release Assets workflow and
+          attached as provenance.intoto.jsonl. Check a file with gh
+          attestation verify and the workflow given in RELEASE.md.
   security:
     assessments:
       self:
