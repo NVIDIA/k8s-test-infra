@@ -20,7 +20,7 @@
 #
 # Both default to the public path, so `docker build` with no arguments still
 # works. The publish workflow overrides GOPROXY and mounts the secret.
-FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS builder
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS builder
 ARG GOPROXY=https://proxy.golang.org,direct
 ENV GOPROXY=${GOPROXY} \
     GOSUMDB=sum.golang.org \

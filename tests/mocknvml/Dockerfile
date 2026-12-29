@@ -14,7 +14,7 @@
 # Named by both the build and the runtime stage.
 ARG LIB_VERSION=550.54.15
 ARG GOPROXY=https://proxy.golang.org,direct
-FROM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS lib-builder
+FROM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS lib-builder
 
 ARG GOPROXY
 ENV GOPROXY=${GOPROXY} \
@@ -46,7 +46,7 @@ ARG LIB_VERSION
 RUN make clean && make LIB_VERSION=${LIB_VERSION} BUILD_TAGS=nopadding
 
 # Build the test binary
-FROM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS test-builder
+FROM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS test-builder
 
 ARG GOPROXY
 ENV GOPROXY=${GOPROXY} \
