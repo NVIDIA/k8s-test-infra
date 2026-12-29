@@ -28,7 +28,6 @@ const (
 	GPURecoveryActionSystemReboot      GPURecoveryAction = "system_reboot"
 )
 
-// recoveryActionNames lists the accepted names for an error message.
 const recoveryActionNames = "none, gpu_reset, node_reboot, drain_p2p, drain_and_reset, " +
 	"recover_imex_domain, bus_reset or system_reboot"
 

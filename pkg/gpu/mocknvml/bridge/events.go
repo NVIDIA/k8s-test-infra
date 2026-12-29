@@ -133,7 +133,6 @@ func pollPendingXid(fill func(pendingXid)) bool {
 	return true
 }
 
-// newPendingXid converts a claimed event into the bridge's payload.
 func newPendingXid(event engine.PendingEvent) pendingXid {
 	ev := pendingXid{
 		xid:               event.Data,
