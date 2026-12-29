@@ -190,6 +190,41 @@ func TestStage_CopiesToolsShimsAndConfig(t *testing.T) {
 	require.FileExists(t, h.RootPath("driver/usr/bin/check-fabric"))
 }
 
+// An unpacked release keeps the image layout under its payload root: the tools,
+// their libraries, the shims and check-fabric are staged from there, and
+// discarding reads the same bundle to find what it staged.
+func TestStage_CopiesFromPayloadRoot(t *testing.T) {
+	t.Parallel()
+	h := newTestHost(t)
+	h.Payload = t.TempDir()
+	// ibswitches is no fallback tool, so only the bundle stages or removes it.
+	staged := map[string]string{
+		"usr/local/nvml-mock-ib/bin/ibswitches":      "driver/usr/bin/ibswitches",
+		"usr/local/nvml-mock-ib/lib64/libibmad.so.5": "driver/usr/lib64/libibmad.so.5",
+		"usr/local/lib/libibmockumad.so.1":           "driver/usr/local/lib/libibmockumad.so.1",
+		"usr/local/bin/check-fabric":                 "driver/usr/bin/check-fabric",
+	}
+	for src := range staged {
+		path := filepath.Join(h.Payload, src)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(src), 0o755))
+	}
+
+	require.NoError(t, stageIBTools(h))
+	require.NoError(t, stageIBShims(h))
+	require.NoError(t, stageCheckFabric(h))
+
+	for src, dst := range staged {
+		data, err := os.ReadFile(h.RootPath(dst))
+		require.NoError(t, err, dst)
+		require.Equal(t, src, string(data), dst)
+	}
+
+	require.NoError(t, discardTools(h))
+	require.NoFileExists(t, h.RootPath("driver/usr/bin/ibswitches"))
+	require.NoFileExists(t, h.RootPath("driver/usr/lib64/libibmad.so.5"))
+}
+
 // Absent image sources are not an error: images are built without the IB stack.
 func TestStage_ToleratesMissingImageSources(t *testing.T) {
 	isolateSources(t)

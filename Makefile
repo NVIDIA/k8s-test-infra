@@ -282,6 +282,13 @@ e2e-tools-image: ## Build the e2e tools image and load it into the Kind cluster:
 nvidia-smi-smoke: ## Run every nvidia-smi the image bundles against its mock NVML, no cluster: make nvidia-smi-smoke [MOKKA_IMAGE=repo:tag]
 	./hack/nvidia-smi-smoke.sh "$(MOKKA_IMAGE)"
 
+STANDALONE_ARCH ?= amd64
+STANDALONE_VERSION ?= $(VERSION)
+
+.PHONY: standalone-tarball
+standalone-tarball: ## Cut the standalone host tarball from a Mokka image: make standalone-tarball [MOKKA_IMAGE=repo:tag] [STANDALONE_VERSION=x.y.z]
+	./hack/standalone-tarball.sh "$(MOKKA_IMAGE)" "$(STANDALONE_VERSION)" "$(STANDALONE_ARCH)" dist
+
 .PHONY: mokka-control-plane-publish mokka-control-plane-image-push
 .PHONY: mokka-control-plane-image-sign mokka-control-plane-image-sbom
 .PHONY: mokka-control-plane-image-attest

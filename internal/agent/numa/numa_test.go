@@ -311,6 +311,24 @@ func TestStageRefreshesHostHelper(t *testing.T) {
 	requireFileContent(t, h.RootPath("kubelet/mokka-kubelet-helper"), "updated executable")
 }
 
+// An unpacked release keeps the image layout under its payload root, so the
+// kubelet helper is installed from there.
+func TestStagesTheHelperFromPayloadRoot(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	h.Payload = t.TempDir()
+	helper := filepath.Join(h.Payload, "usr/local/bin/mokka-kubelet-helper")
+	require.NoError(t, os.MkdirAll(filepath.Dir(helper), 0755))
+	require.NoError(t, os.WriteFile(helper, []byte("payload helper"), 0700))
+	ops, _ := fakeHostOperations()
+	sim, err := newSimulator(h, Options{Enabled: true}, ops)
+	require.NoError(t, err)
+
+	require.NoError(t, sim.stageHelper())
+
+	requireFileContent(t, h.RootPath("kubelet/mokka-kubelet-helper"), "payload helper")
+}
+
 func TestLowercaseMemoryPolicyUsesKubeletSpellingInAppliedConfiguration(t *testing.T) {
 	t.Parallel()
 	h := testHost(t)

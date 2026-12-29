@@ -331,3 +331,83 @@ func TestSimulator_DiscardIsQuiet(t *testing.T) {
 	require.False(t, s.Ready())
 	require.Equal(t, "kernel: NVRM: Xid (PCI:0000:1a:00): 79\n", kernelLog(t, kmsg))
 }
+
+// A standalone agent restart within one boot keeps the faults, so it must not
+// print their Xids again. With a state file the next agent reads back what
+// this one announced; without one it announces a standing fault again, as node
+// mode does.
+func TestSimulator_StateFileSuppressesReannounce(t *testing.T) {
+	t.Parallel()
+
+	h, state, kmsg := node(t, gpus("0000:1A:00.0")...)
+	stateFile := h.RootPath(StateRelPath)
+	xid := "kernel: NVRM: Xid (PCI:0000:1a:00): 79\n"
+
+	first := New(h, Options{Path: kmsg, StateFile: stateFile})
+	require.NoError(t, first.Stage(t.Context(), state))
+	inject(t, h, mockctl.Target{Index: 0}, engine.FailureModeLost, 79)
+	first.Poll(t.Context())
+	require.Equal(t, xid, kernelLog(t, kmsg))
+	require.NoError(t, first.Discard(t.Context()))
+
+	second := New(h, Options{Path: kmsg, StateFile: stateFile})
+	require.NoError(t, second.Stage(t.Context(), state))
+	second.Poll(t.Context())
+	require.Equal(t, xid, kernelLog(t, kmsg), "the next agent read what the first announced")
+
+	third := staged(t, h, state, kmsg)
+	third.Poll(t.Context())
+	require.Equal(t, xid+xid, kernelLog(t, kmsg), "without a state file the standing fault is announced again")
+}
+
+// A recovery leaves the state file too, so a fault injected while no agent
+// runs is a new Xid for the next one, even when the code repeats.
+func TestSimulator_StateFileForgetsARecoveredFault(t *testing.T) {
+	t.Parallel()
+
+	h, state, kmsg := node(t, gpus("0000:1A:00.0")...)
+	stateFile := h.RootPath(StateRelPath)
+
+	first := New(h, Options{Path: kmsg, StateFile: stateFile})
+	require.NoError(t, first.Stage(t.Context(), state))
+	inject(t, h, mockctl.Target{Index: 0}, engine.FailureModeLost, 79)
+	first.Poll(t.Context())
+	inject(t, h, mockctl.Target{Index: 0}, engine.FailureModeHealthy, 0)
+	first.Poll(t.Context())
+	require.NoError(t, first.Discard(t.Context()))
+
+	inject(t, h, mockctl.Target{Index: 0}, engine.FailureModeLost, 79)
+	second := New(h, Options{Path: kmsg, StateFile: stateFile})
+	require.NoError(t, second.Stage(t.Context(), state))
+	second.Poll(t.Context())
+
+	require.Equal(t, "kernel: NVRM: Xid (PCI:0000:1a:00): 79\nkernel: NVRM: Xid (PCI:0000:1a:00): 79\n",
+		kernelLog(t, kmsg))
+}
+
+// A state file that does not parse costs at most a repeated Xid, never the
+// agent: the simulator starts as one without a state file does.
+func TestSimulator_UnreadableStateFileAnnouncesAgain(t *testing.T) {
+	t.Parallel()
+
+	for name, content := range map[string]string{
+		"not JSON": "{",
+		"null":     "null",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, state, kmsg := node(t, gpus("0000:1A:00.0")...)
+			stateFile := h.RootPath(StateRelPath)
+			require.NoError(t, os.MkdirAll(filepath.Dir(stateFile), 0o755))
+			require.NoError(t, os.WriteFile(stateFile, []byte(content), 0o600))
+
+			s := New(h, Options{Path: kmsg, StateFile: stateFile})
+			require.NoError(t, s.Stage(t.Context(), state))
+			inject(t, h, mockctl.Target{Index: 0}, engine.FailureModeLost, 79)
+			s.Poll(t.Context())
+
+			require.Equal(t, "kernel: NVRM: Xid (PCI:0000:1a:00): 79\n", kernelLog(t, kmsg))
+		})
+	}
+}

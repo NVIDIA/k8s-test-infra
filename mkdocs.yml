@@ -166,6 +166,7 @@ nav:
       - Network:
           - Simulated NICs by Consumer: guides/nic-surfaces.md
       - Tasks:
+          - Standalone Host: guides/standalone-host.md
           - Set Up NRI Injection: guides/nri-injection.md
           - MIG Partitioning: guides/mig/README.md
           - vGPU Host and Guest: guides/vgpu/README.md

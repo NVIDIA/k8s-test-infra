@@ -103,9 +103,10 @@ func pruneGPUNodes(devRoot string, wanted map[string]bool) error {
 // stageNVMLShim installs the mock libnvidia-ml so that nvidia-smi, the device
 // plugin, and NVML-using workloads can dlopen it without a real kernel driver.
 func stageNVMLShim(ctx context.Context, h *host.Host, state *agent.State) error {
-	matches, _ := filepath.Glob("/usr/local/lib/libnvidia-ml.so.*.*.*")
+	libDir := h.PayloadPath("/usr/local/lib")
+	matches, _ := filepath.Glob(filepath.Join(libDir, "libnvidia-ml.so.*.*.*"))
 	if len(matches) == 0 {
-		return errors.New("libnvidia-ml.so.*.*.* not found in /usr/local/lib")
+		return fmt.Errorf("libnvidia-ml.so.*.*.* not found in %s", libDir)
 	}
 	lib64 := h.RootPath("driver/usr/lib64")
 	if err := os.MkdirAll(lib64, 0o755); err != nil {
@@ -127,10 +128,11 @@ func stageNVMLShim(ctx context.Context, h *host.Host, state *agent.State) error 
 // stageCUDAShim installs the mock libcuda so that CUDA workloads can link and
 // run without a real driver. Absence is non-fatal — not all profiles need it.
 func stageCUDAShim(ctx context.Context, h *host.Host, state *agent.State) error {
-	matches, _ := filepath.Glob("/usr/local/lib/libcuda.so.*.*.*")
+	glob := h.PayloadPath("/usr/local/lib/libcuda.so.*.*.*")
+	matches, _ := filepath.Glob(glob)
 
 	if len(matches) == 0 {
-		zap.L().Debug("no libcuda.so in image; skipping CUDA shim staging")
+		zap.L().Debug("no libcuda.so in image; skipping CUDA shim staging", zap.String("glob", glob))
 		return nil
 	}
 
@@ -170,7 +172,7 @@ func stageCUDAShim(ctx context.Context, h *host.Host, state *agent.State) error 
 // exec nvidia-smi to confirm driver presence. The ELF uses the NVML shim via
 // RPATH; the shell fallback covers environments where the ELF is unavailable.
 func stageNvidiaSMI(ctx context.Context, h *host.Host, state *agent.State) error {
-	return stageNvidiaSMIFrom(ctx, h, state, defaultNvidiaSMIImage)
+	return stageNvidiaSMIFrom(ctx, h, state, nvidiaSMIImageFor(h))
 }
 
 // stageNvidiaSMIFrom stages the nvidia-smi img bundles for the profile's driver

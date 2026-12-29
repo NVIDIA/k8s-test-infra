@@ -14,12 +14,25 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
+	crisim "github.com/NVIDIA/k8s-test-infra/internal/agent/cri"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/pcidomain"
 	"github.com/NVIDIA/k8s-test-infra/internal/cri"
 	"github.com/NVIDIA/k8s-test-infra/internal/cri/containerd"
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
 )
+
+// startWith parses args through the real start command and runs action in
+// place of runStart, so a test reads what the flags produce without starting
+// the agent.
+func startWith(t *testing.T, action cli.ActionFunc, args ...string) error {
+	t.Helper()
+
+	command := newCLI()
+	command.Commands[0].Action = action
+
+	return command.Run(t.Context(), append([]string{"node-agent", "start"}, args...))
+}
 
 // parseStart parses args through the real start command and returns the
 // runtime options they produce, without starting the agent.
@@ -31,17 +44,37 @@ func parseStart(t *testing.T, args ...string) (string, cri.RuntimeOptions, error
 		opts cri.RuntimeOptions
 	)
 
-	command := newCLI()
-	command.Commands[0].Action = func(_ context.Context, cmd *cli.Command) error {
-		var err error
-		name, opts, err = runtimeOptions(cmd)
+	err := startWith(t, func(_ context.Context, cmd *cli.Command) error {
+		h, err := newHost(cmd)
+		if err != nil {
+			return err
+		}
+		name, opts, err = runtimeOptions(cmd, h)
 
 		return err
-	}
-
-	err := command.Run(t.Context(), append([]string{"node-agent", "start"}, args...))
+	}, args...)
 
 	return name, opts, err
+}
+
+// parseCRI parses args through the real start command and returns the cri
+// simulator's options they produce, without starting the agent.
+func parseCRI(t *testing.T, args ...string) (crisim.Options, error) {
+	t.Helper()
+
+	var opts crisim.Options
+
+	err := startWith(t, func(_ context.Context, cmd *cli.Command) error {
+		h, err := newHost(cmd)
+		if err != nil {
+			return err
+		}
+		opts, err = criOptions(cmd, h)
+
+		return err
+	}, args...)
+
+	return opts, err
 }
 
 func TestContainerRuntimeIsLeftAloneByDefault(t *testing.T) {
@@ -99,6 +132,40 @@ func TestContainerRuntimeRejects(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+}
+
+// An unpacked release carries the toolkit under its payload root, so the
+// runtime setup runs that nvidia-ctk and installs that toolkit.
+func TestPayloadRootRelocatesTheToolkit(t *testing.T) {
+	t.Parallel()
+	args := []string{"--container-runtime=containerd", "--payload-root=/opt/mokka"}
+
+	_, opts, err := parseStart(t, args...)
+	require.NoError(t, err)
+	require.Equal(t, "/opt/mokka/usr/local/libexec/nvml-mock/container-toolkit/nvidia-ctk", opts.NvidiaCTK)
+
+	criOpts, err := parseCRI(t, args...)
+	require.NoError(t, err)
+	require.Equal(t, "/opt/mokka/usr/local/libexec/nvml-mock/container-toolkit", criOpts.ToolkitSource)
+}
+
+func TestPayloadRootEnvironment(t *testing.T) {
+	t.Setenv("MOKKA_AGENT_PAYLOAD_ROOT", "/opt/mokka")
+
+	_, opts, err := parseStart(t, "--container-runtime=containerd")
+
+	require.NoError(t, err)
+	require.Equal(t, "/opt/mokka/usr/local/libexec/nvml-mock/container-toolkit/nvidia-ctk", opts.NvidiaCTK)
+}
+
+// A relative payload root would resolve against whatever directory the agent
+// runs in, so start refuses it.
+func TestPayloadRootMustBeAbsolute(t *testing.T) {
+	t.Parallel()
+
+	_, _, err := parseStart(t, "--payload-root=opt/mokka")
+
+	require.EqualError(t, err, `--payload-root must be absolute, got "opt/mokka"`)
 }
 
 func TestNewRuntime(t *testing.T) {

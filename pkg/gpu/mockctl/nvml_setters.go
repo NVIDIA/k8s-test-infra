@@ -33,9 +33,10 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/engine"
 )
 
-// errNoOverrideDocument reports a mock with nowhere to persist to. Unlike a
-// reset, which has nothing to do when no state was ever injected, a setter that
-// cannot record its write has failed and must say so.
+// errNoOverrideDocument reports a writer with nowhere to persist to: a mock
+// without an override document, or a caller that passed Mutate an empty path.
+// Unlike a reset, which has nothing to do when no state was ever injected, a
+// write that cannot be recorded has failed and must say so.
 var errNoOverrideDocument = errors.New("no override document configured")
 
 // SetPowerLimit persists a power cap for one device. The engine still clamps
@@ -606,26 +607,13 @@ func nvlinkTarget(index int, allDevices bool) Target {
 
 // mutateDevice runs mutate against the document under the flock every writer of
 // this file takes, re-reading inside the lock so a concurrent injection cannot
-// interleave. A mutate that returns an error leaves the file untouched.
+// interleave. A mutate that returns an error leaves the file untouched. A
+// failure to lock, load or write matches ErrOverrideIO.
 func mutateDevice(path string, mutate func(*Doc) error) error {
 	if path == "" {
 		return errNoOverrideDocument
 	}
-
-	unlock, err := LockOverride(path)
-	if err != nil {
-		return fmt.Errorf("lock %s: %w", path, err)
-	}
-	defer unlock()
-
-	doc, err := Load(path)
-	if err != nil {
-		return err
-	}
-	if err := mutate(doc); err != nil {
-		return err
-	}
-	return WriteAtomic(path, doc)
+	return readModifyWrite(path, mutate)
 }
 
 // PowerLimitPatch builds an override patch that caps the device at milliwatts,

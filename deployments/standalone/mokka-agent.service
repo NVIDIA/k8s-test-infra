@@ -1,0 +1,16 @@
+[Unit]
+Description=Mokka simulated GPUs (standalone node agent)
+After=local-fs.target
+ConditionPathExists=/opt/mokka/usr/local/bin/node-agent
+
+[Service]
+Type=simple
+Environment=NODE_NAME=%H
+EnvironmentFile=/etc/mokka/agent.env
+ExecStart=/opt/mokka/usr/local/bin/node-agent start --host-root=/ --payload-root=/opt/mokka --mode=standalone
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=45s
+
+[Install]
+WantedBy=multi-user.target

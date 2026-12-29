@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
 	"github.com/NVIDIA/k8s-test-infra/pkg/gpu/mocknvml/engine"
 )
 
@@ -27,10 +28,14 @@ type nvidiaSMIImage struct {
 	podPath string
 }
 
-// defaultNvidiaSMIImage is the layout of the nvml-mock image.
-var defaultNvidiaSMIImage = nvidiaSMIImage{
-	bundledDir: "/usr/local/libexec/nvml-mock/nvidia-smi",
-	podPath:    "/usr/local/bin/nvidia-smi",
+// nvidiaSMIImageFor is the layout of the nvml-mock image under h's payload
+// root. An unpacked release keeps the same layout, its own nvidia-smi in place
+// of the pod's.
+func nvidiaSMIImageFor(h *host.Host) nvidiaSMIImage {
+	return nvidiaSMIImage{
+		bundledDir: h.PayloadPath("/usr/local/libexec/nvml-mock/nvidia-smi"),
+		podPath:    h.PayloadPath("/usr/local/bin/nvidia-smi"),
+	}
 }
 
 // nvidiaSMIName is the binary's file name in every directory that holds one.

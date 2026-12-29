@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  node-agent: fault API (GET /v1/gpus; POST /v1/gpus/{target}/fail, /metrics, /set; DELETE .../overrides; GET /v1/overrides). Unix socket by default in standalone mode; TCP needs TLS and a bearer token
+time: 2026-12-15T20:25:32Z
