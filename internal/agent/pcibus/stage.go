@@ -243,15 +243,16 @@ func entryDirs(topo *pcisysfs.PCIeTopology, ids map[string]pcisysfs.PCI, nics *n
 	return dirs
 }
 
-// shimGlob locates the shim in the container image. A package var so tests can
-// exercise both branches without depending on what the host has installed.
+// shimGlob locates the shim in the container image, under the host's payload
+// root. A package var so tests can exercise both branches without depending on
+// what the host has installed.
 var shimGlob = "/usr/local/lib/libmockfs.so*"
 
 // stagePCIShim copies libmockfs.so* from /usr/local/lib into the driver
 // lib directory so lspci inside a workload can be LD_PRELOAD-ed by the NRI
 // plugin. Non-fatal when the shim is not built into the container image.
 func stagePCIShim(h *host.Host) error {
-	matches, _ := filepath.Glob(shimGlob)
+	matches, _ := filepath.Glob(h.PayloadPath(shimGlob))
 
 	if len(matches) == 0 {
 		zap.L().Debug("no libmockfs shim in image; skipping PCI shim staging")

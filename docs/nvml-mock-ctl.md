@@ -139,11 +139,12 @@ COMMANDS:
 
 GLOBAL OPTIONS:
    --file string    config override path (default: "/var/lib/nvml-mock/driver/config/overrides.yaml") [$MOCK_NVML_OVERRIDES]
-   --config string  config path for UUID resolution and validation (default: "/var/lib/nvml-mock/driver/config/config.yaml") [$MOCK_NVML_CONFIG]
+   --config string  config path for UUID, serial: and bdf: targets, the --gpu bounds check and validation (default: "/var/lib/nvml-mock/driver/config/config.yaml") [$MOCK_NVML_CONFIG]
    --help, -h       show help
 ```
 
-Every mutating command takes `--gpu <idx|all|uuid>`; `reset` applies to every
+Every mutating command takes
+`--gpu <idx|all|uuid|serial:<serial>|bdf:<bus id>>`; `reset` applies to every
 device without it, and `status` reports every override. The global flags are
 accepted on either side of the command, but `--gpu` and the command's own flags
 must follow it.
@@ -167,16 +168,31 @@ nvml-mock-ctl reset [--gpu <t>]
 nvml-mock-ctl watch-allocations [--socket PATH] [--interval D] [--used-fraction F]
 ```
 
-### Targeting: `--gpu <idx|all|uuid>`
+### Targeting: `--gpu <idx|all|uuid|serial:<serial>|bdf:<bus id>>`
 
-- **index** — a device index, e.g. `--gpu 0`.
-- **`all`** — the shared `all` bucket; applies to every device unless a
+- **index**: a device index, e.g. `--gpu 0`.
+- **`all`**: the shared `all` bucket; applies to every device unless a
   per-device override wins.
-- **UUID** — a GPU UUID, e.g. `--gpu GPU-12345678-...`. UUID targeting resolves
+- **UUID**: a GPU UUID, e.g. `--gpu GPU-12345678-...`. UUID targeting resolves
   the UUID to an index using the profile config, so it **only works for devices
   that declare an explicit `uuid:` in the YAML**. Devices whose UUID is
-  auto-generated (no `uuid:` in the profile) cannot be targeted by UUID — use
+  auto-generated (no `uuid:` in the profile) cannot be targeted by UUID; use
   the index instead.
+- **`serial:<serial>`**: the GPU with this serial in the profile, e.g.
+  `--gpu serial:1562821083901`. A serial that several GPUs share fails as
+  ambiguous: the two GPUs of a GB200 superchip report one board serial, so
+  name each of those by its bus ID.
+- **`bdf:<bus id>`**: the GPU whose `pci.bus_id` in the profile is this PCI
+  address, e.g. `--gpu bdf:0000:1b:00.0`. The domain has four hex digits, as in
+  sysfs, or eight, as in NVML, and case does not matter. The short form
+  `BB:DD.F`, e.g. `--gpu bdf:1b:00.0`, means domain `0000`, as it does in a
+  profile. A GPU whose profile declares no `pci.bus_id` answers to the address
+  the mock serves it at, the one `nvidia-smi` shows.
+
+`serial:` and `bdf:` need the profile that `--config` names, and fail without
+it. Every form names only a GPU the node serves: when `system.num_devices` is
+below the profile's device list, an index, UUID, serial or bus ID of a device
+past it names no GPU.
 
 ### `fail` — inject or clear a failure
 

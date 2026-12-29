@@ -39,27 +39,34 @@ var (
 	_ agent.Reasoner  = (*Simulator)(nil)
 )
 
-// Options configures a pcibus Simulator. It has no fields: on a node whose
-// State has NetworkSurfaces, the tree holds the NIC functions of the node's
-// resolved NIC state next to the GPUs, and every function gets the files the
-// kernel adds (modalias, uevent, and the subsystem and driver links); on any
-// other node, GPU-only ones included, it holds neither.
-type Options struct{}
+// Options configures a pcibus Simulator. The NIC functions take no option: on
+// a node whose State has NetworkSurfaces, the tree holds the NIC functions of
+// the node's resolved NIC state next to the GPUs, and every function gets the
+// files the kernel adds (modalias, uevent, and the subsystem and driver
+// links); on any other node, GPU-only ones included, it holds neither.
+type Options struct {
+	// SkipNFD leaves the NFD feature file unwritten, on a host where no NFD
+	// reads it. Revoke still removes the file, so one an earlier run wrote
+	// goes when the agent stops.
+	SkipNFD bool
+}
 
 // Simulator implements agent.Simulator and agent.Applier.
 type Simulator struct {
 	host   *host.Host
+	opts   Options
 	ready  atomic.Bool
 	nicLog nicLog
 }
 
 // New returns a pcibus Simulator.
-func New(h *host.Host, _ Options) *Simulator { return &Simulator{host: h} }
+func New(h *host.Host, opts Options) *Simulator { return &Simulator{host: h, opts: opts} }
 
 // Name returns the simulator's stable identifier.
 func (s *Simulator) Name() string { return name }
 
-// Ready reports whether the PCI surfaces and NFD feature file are published.
+// Ready reports whether the PCI surfaces, and the NFD feature file unless
+// SkipNFD, are published.
 func (s *Simulator) Ready() bool { return s.ready.Load() }
 
 // Reason says why the tree holds the GPUs without the NIC functions, or
@@ -121,12 +128,14 @@ func (s *Simulator) Discard(_ context.Context) error {
 }
 
 // Apply writes the NFD local-source feature file so NFD can derive
-// feature.node.kubernetes.io/pci-10de.present=true from it.
+// feature.node.kubernetes.io/pci-10de.present=true from it, unless SkipNFD.
 func (s *Simulator) Apply(_ context.Context, _ *agent.State) error {
 	s.ready.Store(false)
 
-	if err := nfd.Write(s.host.EtcPath(nfdFeatureFile), nfdFeatures); err != nil {
-		return err
+	if !s.opts.SkipNFD {
+		if err := nfd.Write(s.host.EtcPath(nfdFeatureFile), nfdFeatures); err != nil {
+			return err
+		}
 	}
 
 	s.ready.Store(true)

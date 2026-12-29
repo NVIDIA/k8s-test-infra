@@ -15,6 +15,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 	"k8s.io/apimachinery/pkg/util/version"
 	"k8s.io/component-base/featuregate"
+	"k8s.io/klog/v2"
 )
 
 // testSpecs holds gates at each stage, each declared the way the contributing
@@ -123,6 +124,34 @@ func TestConfigureWithoutGates(t *testing.T) {
 
 	require.NoError(t, configure(featuregate.NewFeatureGate(), "AllAlpha=true,AllBeta=false", zap.New(core)))
 	require.Zero(t, logs.Len())
+}
+
+// A mode turns a gate off only where the operator left it alone: a gate set in
+// --feature-gates keeps its value.
+func TestDisableUnlessSet(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  bool
+	}{
+		{name: "default turns off", want: false},
+		{name: "explicitly on stays on", value: "NodeNetworkSurfaces=true", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			g := featuregate.NewFeatureGate()
+			require.NoError(t, g.Add(map[featuregate.Feature]featuregate.FeatureSpec{
+				NodeNetworkSurfaces: {Default: true, PreRelease: featuregate.Beta},
+			}))
+			require.NoError(t, g.SetWithLogger(klog.Logger{}, tc.value))
+
+			require.NoError(t, disableUnlessSet(g, NodeNetworkSurfaces))
+			require.Equal(t, tc.want, g.Enabled(NodeNetworkSurfaces))
+		})
+	}
 }
 
 // The documented environment variable feeds the flag, and the flag replaces it

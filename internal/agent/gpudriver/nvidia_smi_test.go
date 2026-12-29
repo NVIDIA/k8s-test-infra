@@ -12,8 +12,7 @@ import (
 )
 
 // fakeNvidiaSMIImage lays out an image's bundled nvidia-smi binaries under a
-// temp directory, each one's content naming its version, plus a pod PATH entry
-// that starts out pointing at the oldest, as the Dockerfile leaves it.
+// temp directory, as layOutNvidiaSMIImage does.
 func fakeNvidiaSMIImage(t *testing.T, versions ...string) nvidiaSMIImage {
 	t.Helper()
 	root := t.TempDir()
@@ -21,6 +20,15 @@ func fakeNvidiaSMIImage(t *testing.T, versions ...string) nvidiaSMIImage {
 		bundledDir: filepath.Join(root, "libexec", "nvidia-smi"),
 		podPath:    filepath.Join(root, "bin", nvidiaSMIName),
 	}
+	layOutNvidiaSMIImage(t, img, versions...)
+	return img
+}
+
+// layOutNvidiaSMIImage writes img's bundled nvidia-smi binaries, each one's
+// content naming its version, plus a pod PATH entry that starts out pointing
+// at the oldest, as the Dockerfile leaves it.
+func layOutNvidiaSMIImage(t *testing.T, img nvidiaSMIImage, versions ...string) {
+	t.Helper()
 	for _, v := range versions {
 		path := filepath.Join(img.bundledDir, v, nvidiaSMIName)
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
@@ -30,7 +38,6 @@ func fakeNvidiaSMIImage(t *testing.T, versions ...string) nvidiaSMIImage {
 		require.NoError(t, os.MkdirAll(filepath.Dir(img.podPath), 0o755))
 		require.NoError(t, os.Symlink(filepath.Join(img.bundledDir, versions[0], nvidiaSMIName), img.podPath))
 	}
-	return img
 }
 
 // A node runs the nvidia-smi of its own driver branch where the image has one,
@@ -118,6 +125,33 @@ func TestStageNvidiaSMI_StagesTheDriversBranch(t *testing.T) {
 			require.Equal(t, staged, target)
 		})
 	}
+}
+
+// An unpacked release keeps the image layout under its payload root: staging
+// copies its bundled nvidia-smi and repoints its own nvidia-smi at the copy,
+// so the release's nvidia-smi on the host runs the binary it serves.
+func TestNvidiaSMIStagesFromPayloadRoot(t *testing.T) {
+	t.Parallel()
+	payload := t.TempDir()
+	layOutNvidiaSMIImage(t, nvidiaSMIImage{
+		bundledDir: filepath.Join(payload, "usr/local/libexec/nvml-mock/nvidia-smi"),
+		podPath:    filepath.Join(payload, "usr/local/bin/nvidia-smi"),
+	}, "580.65.06")
+	h := testHost(t)
+	h.Payload = payload
+	state := testState(t)
+	state.Software.DriverVersion = "580.65.06"
+
+	require.NoError(t, stageNvidiaSMI(t.Context(), h, state))
+
+	staged, err := filepath.EvalSymlinks(h.RootPath("driver/usr/bin", nvidiaSMIName))
+	require.NoError(t, err)
+	resolved, err := filepath.EvalSymlinks(filepath.Join(payload, "usr/local/bin/nvidia-smi"))
+	require.NoError(t, err)
+	require.Equal(t, staged, resolved)
+	data, err := os.ReadFile(staged)
+	require.NoError(t, err)
+	require.Equal(t, "580.65.06", string(data), "the payload's bundled binary")
 }
 
 // When the pod's PATH entry cannot be repointed, the pod keeps the nvidia-smi
