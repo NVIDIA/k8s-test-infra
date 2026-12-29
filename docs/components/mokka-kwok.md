@@ -30,12 +30,13 @@ Run `mokka-kwok data-plane --help` to list the available gates.
 The rack watch supplies the rack UID and its published generation. When a generation
 advances, the replica requests the compiled state from the control-plane Service.
 
-Helm supplies the control-plane Service address. If the Service belongs to
-another release, set `kwok.dataPlane.controlPlane.url` to its URL.
+Enable the control plane and KWOK in the same Helm release. Helm uses the
+control-plane Service address by default. To use a custom address, set
+`kwok.dataPlane.controlPlane.url`.
 
-These values set the maximum number of racks per request, how long the replica
-can wait to fill a batch, and the maximum number of concurrent requests. Set the batch size at or below the server limit
-(`controlPlane.rackAPI.maxRacksPerBatch`).
+Set the batch size, the maximum wait for a partial batch, and the maximum
+number of concurrent requests per replica. Helm rejects a `maxBatchSize`
+greater than `controlPlane.rackAPI.maxRacksPerBatch`.
 
 ```yaml
 controlPlane:

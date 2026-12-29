@@ -102,7 +102,7 @@ Kubernetes: `>= 1.28.0-0`
 | kwok.dataPlane.controlPlane.maxBatchInFlight | int | `2` | Maximum simultaneous rack-state requests per replica. |
 | kwok.dataPlane.controlPlane.maxBatchSize | int | `100` | Maximum racks per request. Set this at or below the control plane's rackAPI.maxRacksPerBatch. |
 | kwok.dataPlane.controlPlane.maxBatchWait | string | `"1s"` | Maximum time to collect a partial batch. |
-| kwok.dataPlane.controlPlane.url | string | `""` | Override when the control-plane Service belongs to another release. |
+| kwok.dataPlane.controlPlane.url | string | `""` | Override the control-plane Service URL. KWOK still requires controlPlane.enabled=true in this release. |
 | nics.configurations | list | `[]` | The configuration NIC slots run, as an SGPUInventory's `nicConfigurations` select it: each entry names `slots` and one `configuration` of their profile, and a slot appears in one entry at most. A slot no entry names runs its profile's default. For example `[{slots: [nic0, nic1, nic2, nic3], configuration: eth-multiplane}]` runs GB300's ConnectX-8 NICs on Ethernet. On vrnvl72, `[{slots: [nic0, nic1, nic2, nic3, nic4, nic5, nic6, nic7], configuration: ib-xdr-4plane}]` with `nics.rdma: {umad: true, ipoib: true}` runs the ConnectX-9 NICs on InfiniBand, on an image that loads ib_umad and ib_ipoib. |
 | nics.customProfiles | list | `[]` | SNICProfiles for NIC models the chart doesn't ship, in the schema of the files in profiles/nics/, `apiVersion` included. A name must not repeat a shipped profile's. |
 | nics.gpuParents | object | `{}` | Where each GPU sits for `nics.slots`, by GPU index: a root port or a NIC switch port, for example `{0: "0008:05:00.0"}`. A GPU left out has no parent. |
