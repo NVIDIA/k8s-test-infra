@@ -10,8 +10,8 @@ A Mokka version is `X.Y.Z`:
 | Part | Increases for |
 |---|---|
 | X (major) | From 1.0, a change that breaks the API: the CRDs, configuration files, environment variables, or how Mokka works. |
-| Y (minor) | A release from `main` that is not fixes only, normally the scheduled one cut every second week with whatever has merged. |
-| Z (patch) | A release that carries only security and bug fixes. |
+| Y (minor) | A release from `main` that is not a Z, normally the scheduled one cut every second week with whatever has merged. |
+| Z (patch) | A release in which every change since the last release is a fix, security, dependency, docs, chore, CI or test change. |
 
 Before 1.0, a change that breaks the API ships in the next Y release, with a
 `**Breaking:**` changelog entry that states the action a user takes; from 1.0,
@@ -28,8 +28,9 @@ Only the latest release receives fixes: the
 
 Fixes land on `main` and ship in the next scheduled release. When a fix cannot
 wait, maintainers cut an out-of-cycle release from `main`. It is a Z release
-when every change since the last release is a fix, and the next Y otherwise,
-or from 1.0 the next X when a change breaks the API.
+when the changes since the last release meet the Z rule under
+[Versioning](#versioning), and the next Y otherwise, or from 1.0 the next X
+when a change breaks the API.
 
 There are no release branches and no backports, so an older release gets no
 fixes. To get a fix, upgrade to the latest release.
