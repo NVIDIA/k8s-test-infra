@@ -165,11 +165,11 @@ func TestEngine_TrippedFailureSurvivesShutdownInit(t *testing.T) {
 
 	require.True(t, e.server.configurableDevices[0].failureInjector().Triggered(),
 		"tripped state must survive Shutdown/Init")
-	handle, xid, ok := e.PendingXidEvent()
+	event, ok := e.PendingEvent()
 	require.True(t, ok, "the Xid tripped before shutdown must still be deliverable after re-init")
-	require.Equal(t, uint64(79), xid)
-	require.Same(t, dev, e.LookupDevice(handle))
-	_, _, ok = e.PendingXidEvent()
+	require.Equal(t, uint64(79), event.Data)
+	require.Same(t, dev, e.LookupDevice(event.Handle))
+	_, ok = e.PendingEvent()
 	require.False(t, ok, "each Xid is delivered once")
 }
 

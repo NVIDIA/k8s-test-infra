@@ -86,6 +86,10 @@ const (
 	fiRemappedPending = 144
 	fiRemappedFailure = 145
 
+	// NVML_FI_DEV_GET_GPU_RECOVERY_ACTION: the nvmlDeviceGpuRecoveryAction_t
+	// the driver recommends. It supersedes fields 226 and 227.
+	fiGpuRecoveryAction = 230
+
 	// Bank remapper state (Rubin and later), the field-value view of
 	// nvmlDeviceGetBankRemapperStatus_v1.
 	fiActiveBankRemappings      = 303
@@ -313,6 +317,9 @@ func (d *ConfigurableDevice) getDeviceFieldValue(fieldID, scopeID uint32) (Field
 	case fiActiveBankRemappings, fiInactiveBankRemappings, fiBankRemapperHistogramMax,
 		fiBankRemapperHistogramNone, fiPendingBankRemapping:
 		return d.bankRemapperFieldValue(fieldID)
+
+	case fiGpuRecoveryAction:
+		return d.recoveryActionFieldValue()
 
 	default:
 		return FieldValueUnsupported, 0, nvml.ERROR_NOT_SUPPORTED, false

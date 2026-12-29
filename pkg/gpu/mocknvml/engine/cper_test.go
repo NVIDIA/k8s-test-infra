@@ -336,9 +336,9 @@ func TestEngineCPER_XidTravelsWithTheRecord(t *testing.T) {
 	_, ret = deviceByIndex(t, e, 0).GetTotalEccErrors(nvml.MEMORY_ERROR_TYPE_UNCORRECTED, nvml.VOLATILE_ECC)
 	require.Equal(t, nvml.SUCCESS, ret)
 
-	_, xid, ok := e.PendingXidEvent()
+	event, ok := e.PendingEvent()
 	require.True(t, ok, "reading the RAS log must not consume the event-set delivery")
-	require.Equal(t, uint64(48), xid)
+	require.Equal(t, uint64(48), event.Data)
 }
 
 // TestEngineCPER_DeclaredFaultDoesNotWaitForAGuardedCall covers the client

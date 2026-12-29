@@ -402,6 +402,96 @@ nvidia-smi --query-gpu=ecc.errors.uncorrected.aggregate.dram  --format=csv
 MOCK_NVML_DEBUG=1 nvidia-smi -q -d ECC 2>&1 | grep -E 'failure|GPU_IS_LOST|Xid'
 ```
 
+#### NVML Events and Recovery Action (optional)
+
+A consumer that classifies an Xid, such as the DRA driver's health monitor,
+reads three things: the Xid code, the MIG instance the event names, and the
+recovery action NVML recommends for the GPU
+(`NVML_FI_DEV_GET_GPU_RECOVERY_ACTION`, field 230). `events` sets the first two
+on each event a device raises, and `recovery_action` sets the third. Neither
+needs a failure mode.
+
+```yaml
+devices:
+  - index: 0
+    events:
+      - id: mig-45                # unique in the list
+        type: xid_critical_error  # the only type so far
+        data: 45                  # the Xid code, nvmlEventData_t.eventData
+        gpu_instance_id: 3        # optional; unset reports 0xFFFFFFFF
+        compute_instance_id: 1    # optional; unset reports 0xFFFFFFFF
+      - id: fatal-79
+        type: xid_critical_error
+        data: 79
+    recovery_action: gpu_reset    # field 230; unset keeps NOT_SUPPORTED
+```
+
+Both fields work in `device_defaults` too, and at runtime through the override
+document, for example with `nvml-mock-ctl set` (see
+[docs/nvml-mock-ctl.md](../../../docs/nvml-mock-ctl.md#set--set-arbitrary-fields)).
+An `events` list in an override replaces the device's list whole. A device
+entry's `events` replaces the `device_defaults` list the same way, so
+`events: []` gives that GPU no events.
+
+Delivery:
+
+- Each `nvmlEventSetWait` (unversioned, `_v1`, `_v2` or `_v3`) delivers at most
+  one event. On each device the Xid of a tripped `failure.xid` goes first, then
+  `events` in list order. Devices are visited in index order.
+- Each `id` is delivered once per process. The record of delivered ids outlives
+  `nvmlShutdown` and every rewrite of the list, so rewriting the list never
+  replays an event the process already received. To raise the same Xid again,
+  list it under a new `id`. A process that starts later receives every listed
+  event again, so clear the list once the test has what it needs.
+- Unlike `failure.xid`, a listed event needs no guarded call first: a client
+  that only waits on events receives it within one override TTL.
+- An unset instance id reports `0xFFFFFFFF`, which names the whole GPU. Set
+  both to scope the event to one MIG device. The mock does not check them
+  against the device's MIG layout, so a test can also name an instance that
+  does not exist.
+- The unversioned `nvmlEventSetWait` payload has no instance id fields, so it
+  carries the code only. `nvmlEventSetWait_v3` reports both ids, in the same
+  forms as an injected Xid (see [Supported NVML Functions](#supported-nvml-functions)).
+- Listed events do not reach the node's kernel log. `nvml-mock-ctl fail --xid`
+  does.
+
+Field 230 is opt-in. While no profile, device entry or override sets
+`recovery_action` for a GPU, `nvmlDeviceGetFieldValues` answers that GPU's
+field 230 entry with `NOT_SUPPORTED`, as it did before the field was modeled,
+and `nvidia-smi -q` prints `N/A`. Once set, the entry answers `SUCCESS` and an
+unsigned int on every profile, whatever its driver version:
+
+| `recovery_action`     | value | nvml.h name                                    |
+| --------------------- | ----- | ---------------------------------------------- |
+| `none`                | 0     | `NVML_GPU_RECOVERY_ACTION_NONE`                |
+| `gpu_reset`           | 1     | `NVML_GPU_RECOVERY_ACTION_GPU_RESET`           |
+| `node_reboot`         | 2     | `NVML_GPU_RECOVERY_ACTION_NODE_REBOOT`         |
+| `drain_p2p`           | 3     | `NVML_GPU_RECOVERY_ACTION_DRAIN_P2P`           |
+| `drain_and_reset`     | 4     | `NVML_GPU_RECOVERY_ACTION_DRAIN_AND_RESET`     |
+| `recover_imex_domain` | 5     | `NVML_GPU_RECOVERY_ACTION_RECOVER_IMEX_DOMAIN` |
+| `bus_reset`           | 6     | `NVML_GPU_RECOVERY_ACTION_BUS_RESET`           |
+| `system_reboot`       | 7     | `NVML_GPU_RECOVERY_ACTION_SYSTEM_REBOOT`       |
+
+To model a healthy GPU on a driver that reports the field, set `none`: every
+GPU captured in the tree, on drivers 570 through 615, reports `None`.
+`nvidia-smi -q` prints the action as `GPU Recovery Action`. The 580.65.06
+binary the image ships for 580 profiles names values 0 to 4 and prints `N/A`
+for 5 to 7; 615.71.09 names all eight. With an action set, the query is a
+guarded call, so it advances `after_calls` and `probability`, and a tripped
+`lost` or `fallen_off_bus` device answers it with `ERROR_GPU_IS_LOST`. Unset,
+it is no guarded call. The action holds until the config changes, for example
+on a reset (see [Reset semantics](../../../docs/nvml-mock-ctl.md#reset-semantics)).
+
+`nvml-mock-ctl set` refuses a change, and writes nothing, when an event has an
+unknown field, lacks `id`, `type` or `data`, has a type other than
+`xid_critical_error`, has a `data` that does not fit in 32 bits (the Xid
+field of `nvmlEventSetWait_v3`), or repeats an `id` in its list, or when
+`recovery_action` is not one of the names above. The mock checks a
+hand-written `overrides.yaml` the same way, one GPU at a time: a GPU whose
+entries fail keeps the config it had and logs a `CONFIG-OVERRIDE` warning,
+and the other GPUs apply theirs. A misspelled field fails loudly instead of
+turning a MIG-scoped event into a whole-GPU one.
+
 #### Runtime control (`nvml-mock-ctl`)
 
 The `failure:` block above (and every other config field) is **boot-time**
@@ -617,8 +707,8 @@ covering the surfaces nvidia-smi and the GPU stack exercise:
   `nvmlDeviceCreateGpuInstance`, `nvmlGpuInstanceCreateComputeInstance`, the
   `Destroy`, `GetInfo`, profile and placement calls behind them, and the MIG
   device handles `nvmlDeviceGetMigDeviceHandleByIndex` enumerates
-- **Events**: `nvmlEventSetCreate`, `nvmlEventSetWait` and its `_v1`/`_v2` revisions (EventSetCreate returns `SUCCESS`; the waits deliver an injected Xid, return `ERROR_GPU_IS_LOST` immediately once a lost/`fallen_off_bus` device has tripped, otherwise block for the caller's timeout and return `TIMEOUT`)
-- **Structured GPU Operational Events** (driver 615+): `nvmlEventSetRegisterGpuOperationalEvents_v1`, `nvmlEventSetWait_v3`, `nvmlEventSetGetContextCount_v1`, `nvmlEventSetGetContextInfo_v1`, `nvmlEventSetGetContextData_v1`, `nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1` (the same injected Xid, as a structured event with one legacy-Xid context record for a subscribed GPU and as the classic event bit otherwise; see [Failure Injection](../../../docs/helm-chart.md#failure-injection))
+- **Events**: `nvmlEventSetCreate`, `nvmlEventSetWait` and its `_v1`/`_v2` revisions (EventSetCreate returns `SUCCESS`; the waits deliver an injected or [configured](#nvml-events-and-recovery-action-optional) Xid, return `ERROR_GPU_IS_LOST` immediately once a lost/`fallen_off_bus` device has tripped, otherwise block for the caller's timeout and return `TIMEOUT`)
+- **Structured GPU Operational Events** (driver 615+): `nvmlEventSetRegisterGpuOperationalEvents_v1`, `nvmlEventSetWait_v3`, `nvmlEventSetGetContextCount_v1`, `nvmlEventSetGetContextInfo_v1`, `nvmlEventSetGetContextData_v1`, `nvmlEventSetGetGpuOperationalEventContextLegacyXid_v1` (the same injected or configured Xid, as a structured event with one legacy-Xid context record for a subscribed GPU and as the classic event bit otherwise; see [Failure Injection](../../../docs/helm-chart.md#failure-injection))
 
 The remaining 228 exports are generated stubs returning
 `NVML_ERROR_NOT_SUPPORTED`, so the library links against any consumer.

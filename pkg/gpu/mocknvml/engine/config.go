@@ -1390,6 +1390,12 @@ func mergeDeviceOverride(base *DeviceConfig, override *DeviceOverride) {
 	if override.Failure != nil {
 		base.Failure = override.Failure
 	}
+	if override.Events != nil {
+		base.Events = override.Events
+	}
+	if override.RecoveryAction != "" {
+		base.RecoveryAction = override.RecoveryAction
+	}
 	if override.Fabric != nil {
 		base.Fabric = override.Fabric
 	}

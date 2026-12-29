@@ -286,6 +286,51 @@ func TestWriteEngineConfig_LimitsCPUAffinityToTheHostsCPUs(t *testing.T) {
 		"the NUMA layout decides, so NVML agrees with the zones kubelet sees")
 }
 
+// `events: []` on a device opts it out of the defaults' events, while a device
+// with no events key inherits them. The agent decodes and re-encodes the
+// profile before staging it, so the empty list has to survive that, or the GPU
+// a test kept quiet raises the defaults' Xid as well.
+func TestWriteEngineConfig_KeepsADevicesEmptyEventList(t *testing.T) {
+	t.Parallel()
+
+	var profile map[string]any
+	require.NoError(t, yaml.Unmarshal(testState(t).ConfigRaw, &profile))
+	defaults, ok := profile["device_defaults"].(map[string]any)
+	require.True(t, ok, "the a100 profile has device_defaults")
+	defaults["events"] = []any{map[string]any{"id": "xid-79", "type": "xid_critical_error", "data": 79}}
+	devices, ok := profile["devices"].([]any)
+	require.True(t, ok, "the a100 profile lists devices")
+	gpu0, ok := devices[0].(map[string]any)
+	require.True(t, ok)
+	require.EqualValues(t, 0, gpu0["index"])
+	gpu0["events"] = []any{}
+	raw, err := yaml.Marshal(profile)
+	require.NoError(t, err)
+	var unstaged engine.YAMLConfig
+	require.NoError(t, yaml.Unmarshal(raw, &unstaged))
+	require.Empty(t, (&engine.Config{YAMLConfig: &unstaged}).GetDeviceConfig(0).Events,
+		"before staging, GPU 0 is opted out")
+
+	h := testHost(t)
+	state := &agent.State{
+		Devices:   []agent.DeviceSpec{{Index: 0, MinorNumber: 0}, {Index: 1, MinorNumber: 1}},
+		ConfigRaw: raw,
+	}
+	require.NoError(t, writeEngineConfig(t.Context(), h, state))
+
+	for _, rel := range []string{"config/config.yaml", "driver/config/config.yaml"} {
+		staged, err := os.ReadFile(h.RootPath(rel))
+		require.NoError(t, err)
+		var yc engine.YAMLConfig
+		require.NoError(t, yaml.Unmarshal(staged, &yc), rel)
+		cfg := &engine.Config{YAMLConfig: &yc}
+
+		require.Empty(t, cfg.GetDeviceConfig(0).Events, "%s: GPU 0 opted out of the defaults' events", rel)
+		require.Equal(t, engine.NVMLEventList{{ID: "xid-79", Type: engine.NVMLEventTypeXidCriticalError, Data: 79}},
+			cfg.GetDeviceConfig(1).Events, "%s: GPU 1 keeps the defaults' events", rel)
+	}
+}
+
 func TestWriteEngineConfig_EmptyConfigRawErrors(t *testing.T) {
 	h := testHost(t)
 	state := &agent.State{}
