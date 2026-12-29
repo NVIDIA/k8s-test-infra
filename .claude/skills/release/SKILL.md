@@ -1,6 +1,6 @@
 ---
 name: release
-description: Run a Mokka (NVIDIA/k8s-test-infra) release end to end. Covers the release-prep PR (changelog fold), merge, signed tag, publish pipeline checks, `make verify-release`, the GitHub release notes, the stacked chart bump to the next -dev version, and the Slack announcement draft. Use this whenever the user wants to cut, prepare, tag, publish, verify or announce a Mokka release, says "release 0.7.0", "prepare v0.7.0", "fold the changelog for the release", "push the tag", "create the GitHub release", "bump the charts after the release" or "draft the release announcement", or picks up a release that is already partway done. Also use it for an out-of-cycle patch release (vX.Y.Z) and for a security release that fixes a CVE, GHSA or Go vulnerability ("cut a security release", "ship the fix for GHSA-…").
+description: Run a Mokka (NVIDIA/k8s-test-infra) release end to end. Covers the release-prep PR (changelog fold), merge, signed tag, publish pipeline checks, `make verify-release`, the GitHub release notes, the chart bump to the next -dev version, and the Slack announcement draft. Use this whenever the user wants to cut, prepare, tag, publish, verify or announce a Mokka release, says "release 0.7.0", "prepare v0.7.0", "fold the changelog for the release", "push the tag", "create the GitHub release", "bump the charts after the release" or "draft the release announcement", or picks up a release that is already partway done. Also use it for an out-of-cycle patch release (vX.Y.Z) and for a security release that fixes a CVE, GHSA or Go vulnerability ("cut a security release", "ship the fix for GHSA-…").
 ---
 
 # Mokka release
@@ -31,9 +31,11 @@ from earlier releases (see `references/gotchas.md`).
 - **Sign everything.** Use `git commit -s -S`, `git rebase --signoff -S` and
   `git tag -s`. If signing fails, stop and report it. Never fall back to
   unsigned.
-- **Remotes.** `upstream` is `NVIDIA/k8s-test-infra` and `origin` is the
-  user's fork. The local `main` is usually stale, so always base work on
-  `upstream/main` after `git fetch upstream --tags`.
+- **Remotes.** This skill calls the remote for `NVIDIA/k8s-test-infra`
+  `upstream`. Check `git remote -v` first: in many checkouts that remote is
+  `origin` and the fork has another name. Use the real names in every command.
+  The local `main` is usually stale, so always base work on `upstream/main`
+  after `git fetch upstream --tags`.
 - **Use a dedicated worktree** for the release branch, so the user's other
   checkouts are untouched.
 - Write version numbers without the `v` for images, charts, CHANGELOG headings
@@ -120,9 +122,9 @@ Branch from `upstream/main` in a new worktree.
 6. Squash into one commit, `chore(release): prepare vX.Y.Z`, unless the user
    wants the steps as separate commits.
 
-## Phase 2: Chart bump, stacked on the prep PR
+## Phase 2: Chart bump
 
-On a branch on top of the prep branch, bump both charts
+On a branch from `upstream/main`, bump both charts
 (`deployments/nvml-mock/helm/nvml-mock/Chart.yaml` and
 `deployments/mokka-crds/helm/mokka-crds/Chart.yaml`) `version` and
 `appVersion` to the next minor's `-dev` (`0.8.0-dev` after `v0.7.0`). Also
@@ -135,19 +137,12 @@ leave them alone.
 
 Run `make helm-tests`, `make helm-crds-tests` and `go test ./tests/hack/...`.
 
-**Open both PRs as a GitHub stack** with gh-stack. The branches must be in
-`upstream`, because a stack bases each PR on the branch below it:
-
-```bash
-gh stack init --base main <prep-branch> <bump-branch>
-GH_STACK_NO_UPDATE_NOTIFIER=1 gh stack submit --auto --remote upstream </dev/null
-```
-
-`--auto` creates drafts with generated titles. Afterwards, set each PR's title,
-body and the `skip-changelog` label with `gh pr edit`. `gh stack init`
-attaches any existing PR whose head branch has the same name, fork PRs
-included. If that happens, run `gh stack unstack --local`, rename the branches,
-and init again. Later pushes go through `gh stack push --remote upstream`.
+**Open two plain PRs against `main`**, both with `skip-changelog`. The two
+changes touch different files, so neither needs the other. Don't use a GitHub
+stack: the merge bot merges through auto-merge, which a stack blocks. Comment
+`/hold` on the bump PR when you open it, so the bot doesn't merge it on
+approval. If it merges before the tag anyway, nothing breaks: the tag, not
+`Chart.yaml`, sets the published chart version.
 
 Write the PR bodies with `.github/PULL_REQUEST_TEMPLATE.md`. The prep PR's body
 covers the fragment corrections with reasons, the fold counts, gate results, and
@@ -160,25 +155,34 @@ PR says it merges after the tag.
    confirms. Don't rebase it just because `main` moved: every push dismisses
    approvals, and a PR that is behind `main` still merges. Rebase only when it
    gets the `needs-rebase` label (`git rebase --signoff -S upstream/main`),
-   then rebase the bump branch onto the new prep head, check that every commit
-   is still signed (`git cat-file -p <sha> | grep -q '^gpgsig'`) and
-   `gh stack push --remote upstream`. Fragments that merged after the fold
+   check that every commit is still signed
+   (`git cat-file -p <sha> | grep -q '^gpgsig'`) and force-push. Fragments that merged after the fold
    stay out of the prep PR: step 3 lists them and Phase 5 moves them into the
    changelog.
 2. **CI must be green on the prep merge commit** before tagging:
    `gh run list --workflow "CI Pipeline" --commit <merge-sha>`. Watch it with
-   `gh run watch <id> --exit-status` in the background. If the user wants to
+   `gh run watch <id> --exit-status` in the background. A failed watch can
+   be GitHub's API rate limit, not the run (`references/gotchas.md`,
+   "GitHub API"). If the run failed on a flaky test, check whether an open PR
+   already fixes it, then rerun the failed job. If the user wants to
    tag before CI finishes, say what that risks and let them decide.
+   **Tagging a later commit.** Tag a later `main` commit instead when the
+   prep merge can't be built (v0.9.0: Ubuntu dropped a package the image
+   needed), or when the user wants fixes that merged after it (v0.10.0 took
+   a fix and a publish-run retry). Run `git log --oneline <merge-sha>..<sha>`
+   and go through it with the user. Pick a commit whose CI Pipeline is green,
+   and put it in place of the prep merge commit in every command below. Record
+   which commit and why in the issue.
 3. **List the fragments that merged after the base commit**:
-   `git diff --name-only --diff-filter=A <base> <merge-sha> -- .changes/unreleased`.
+   `git diff --name-only --diff-filter=A <base> <tag-sha> -- .changes/unreleased`.
    Paste the list in the issue, even when it is empty.
-4. **Tag** the merge commit, given explicitly, with a signed annotated tag. The
+4. **Tag** the tag commit, given explicitly, with a signed annotated tag. The
    message has a one-paragraph headline and the breaking changes with their
    actions:
 
    ```bash
-   git tag -s -F <message-file> vX.Y.Z <merge-sha>
-   git cat-file -p vX.Y.Z | head -5   # check: object is <merge-sha>, type commit
+   git tag -s -F <message-file> vX.Y.Z <tag-sha>
+   git cat-file -p vX.Y.Z | head -5   # check: object is <tag-sha>, type commit
    git push upstream vX.Y.Z
    ```
 
@@ -199,7 +203,8 @@ make verify-release RELEASE_VERSION=X.Y.Z
 It checks the runs, platforms, `X.Y` and `latest` tags, chart versions, every
 cosign signature and every SBOM attestation. The `mokka-kwok` image is checked
 only when the tag has `mokka-kwok-publish.yaml`, and v0.8.0 and earlier do
-not. Every line must be `ok:`. Keep the output for the issue.
+not. Every line must be `ok:`. Keep the output for the issue. On macOS, read
+`references/gotchas.md` ("verify-release on macOS") first.
 
 If a publish run failed, read its log (`gh run view <id> --log-failed`)
 before acting. `references/gotchas.md` has the known failures. Before rerunning,
@@ -259,7 +264,7 @@ it once every publish run has succeeded: `gh run rerun <id>`.
 
 ## Phase 6: After the release
 
-- Merge the stacked chart bump PR soon after the tag.
+- Comment `/unhold` on the chart bump PR soon after the tag.
 - Update the tracking issue with the tag, the release link, the
   `verify-release` output and the changelog section, then close it.
 
