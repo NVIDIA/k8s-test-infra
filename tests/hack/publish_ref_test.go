@@ -22,6 +22,8 @@ import (
 )
 
 func TestValidateMokkaControlPlanePublishRef(t *testing.T) {
+	t.Parallel()
+
 	script := filepath.Join(repoRoot(t), "hack", "validate-mokka-control-plane-publish-ref.sh")
 
 	for _, tc := range []struct {
@@ -43,15 +45,22 @@ func TestValidateMokkaControlPlanePublishRef(t *testing.T) {
 		{name: "leading zero patch", ref: "refs/tags/v1.2.03", allowed: false},
 		{name: "missing v prefix", ref: "refs/tags/1.2.3", allowed: false},
 		{name: "tag-like branch", ref: "refs/heads/v1.2.3", allowed: false},
+		{name: "tag ref not at the start", ref: "refs/tags/x/refs/tags/v1.2.3", allowed: false},
+		{name: "hyphen separated tag", ref: "refs/tags/v1-2-3", allowed: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.Command("bash", script, tc.ref)
+			t.Parallel()
+
+			// The publish workflow runs the script directly and needs the executable bit.
+			cmd := exec.Command(script, tc.ref)
 			err := cmd.Run()
 			if tc.allowed {
 				require.NoError(t, err, "expected ref %q to be accepted", tc.ref)
 				return
 			}
-			require.Error(t, err, "expected ref %q to be rejected", tc.ref)
+			var exitErr *exec.ExitError
+			require.ErrorAs(t, err, &exitErr, "expected ref %q to be rejected", tc.ref)
+			require.Equal(t, 1, exitErr.ExitCode(), "unexpected exit code for ref %q", tc.ref)
 		})
 	}
 }
