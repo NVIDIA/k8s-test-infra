@@ -158,6 +158,30 @@ devices:
 	require.Equal(t, uint32(nvml.ERROR_GPU_IS_LOST), second.status)
 }
 
+// On one GPU the Xid of a tripped failure is delivered before the listed
+// events.
+func TestEventSetWait_TrippedXidPrecedesConfiguredEvents(t *testing.T) {
+	b := newBridgeEngine(t, profile(driverBeforeSystemEvents, 1, ""))
+	b.writeOverride(t, `version: 1
+devices:
+  "0":
+    events:
+      - {id: listed, type: xid_critical_error, data: 79}
+    failure:
+      mode: ecc_uncorrectable
+      xid: {code: 48}
+`)
+	trip(b.device(t, 0))
+
+	first := eventSetWaitV2DeliveryForTest(0)
+	second := eventSetWaitV2DeliveryForTest(0)
+
+	require.Equal(t, uint32(nvml.SUCCESS), first.status)
+	require.Equal(t, uint64(48), first.eventData)
+	require.Equal(t, uint32(nvml.SUCCESS), second.status)
+	require.Equal(t, uint64(79), second.eventData)
+}
+
 // The _v3 wait carries the configured instance ids in both of its formats: a
 // structured event for a subscribed GPU, the event bit for any other.
 func TestGpuOperationalEvents_ConfiguredXidCarriesInstanceIDs(t *testing.T) {

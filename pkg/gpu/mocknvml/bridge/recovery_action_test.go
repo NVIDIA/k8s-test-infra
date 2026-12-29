@@ -119,8 +119,7 @@ devices:
 }
 
 // With no action set, field 230 stays outside the failure model, as it was
-// before the field was modeled: a lost GPU still answers NOT_SUPPORTED, and
-// the query is no guarded call.
+// before the field was modeled: a lost GPU still answers NOT_SUPPORTED.
 func TestFieldValues_RecoveryActionUnsetOnLostGPU(t *testing.T) {
 	b := newBridgeEngine(t, profile(driverBeforeSystemEvents, 1, ""))
 	handle := b.handle(t, 0) // resolved while healthy: a lost GPU has no handle lookup
@@ -129,6 +128,29 @@ func TestFieldValues_RecoveryActionUnsetOnLostGPU(t *testing.T) {
 	ret, _, _ := readRecoveryAction(t, handle)
 
 	require.Equal(t, uint32(nvml.ERROR_NOT_SUPPORTED), ret)
+}
+
+// Reading field 230 counts toward after_calls only once an action is set: on
+// any other GPU it must not bring a configured failure forward.
+func TestFieldValues_RecoveryActionIsGuardedOnlyWhenSet(t *testing.T) {
+	const tripsOnFirstCall = "  failure: {mode: ecc_uncorrectable, after_calls: 1, xid: {code: 48}}\n"
+
+	for _, tc := range []struct {
+		name, action string
+		want         nvml.Return
+	}{
+		{"unset", "", nvml.ERROR_TIMEOUT},
+		{"set", "  recovery_action: none\n", nvml.SUCCESS},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBridgeEngine(t, profile(driverBeforeSystemEvents, 1, tripsOnFirstCall+tc.action))
+
+			readRecoveryAction(t, b.handle(t, 0))
+
+			require.Equal(t, uint32(tc.want), eventSetWaitV2DeliveryForTest(0).status,
+				"only a guarded call trips the failure that raises the Xid")
+		})
+	}
 }
 
 // A misspelled action is rejected, and the GPU keeps the last valid one
