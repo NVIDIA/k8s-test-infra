@@ -139,7 +139,16 @@ func (f *rackFetcher) finish(item *trackedRack, requested int64, result state.Ba
 	accepted := f.accept(item, requested, result)
 	_, pending := f.request(item)
 	if !accepted && pending {
-		f.queue.AddAfter(item, max(f.retries.When(item), delay))
+		retryAfter := max(f.retries.When(item), delay)
+		if result.Status == state.StatusNotReady || result.Status == state.StatusNotFound {
+			zap.L().Debug("Retrying unavailable KWOK rack",
+				zap.String("rack", item.ref.Name),
+				zap.Int64("requestedGeneration", requested),
+				zap.String("status", string(result.Status)),
+				zap.Duration("retryAfter", retryAfter),
+			)
+		}
+		f.queue.AddAfter(item, retryAfter)
 		return
 	}
 	f.retries.Forget(item)
