@@ -34,7 +34,7 @@ var _ = Describe("KWOK rack binding", Label("kwok"), func() {
 			HaveField("Type", corev1.PodReady), HaveField("Status", corev1.ConditionTrue))))
 	})
 
-	It("binds each node to its own rack type", func(ctx SpecContext) {
+	It("binds each node to its own rack type and publishes the virtual GPU labels", func(ctx SpecContext) {
 		h := setupCluster(ctx, "kwok")
 		realName := config.ClusterName() + "-worker"
 		const virtualName = "kwok-worker"
@@ -61,6 +61,16 @@ var _ = Describe("KWOK rack binding", Label("kwok"), func() {
 			g.Expect(bound).To(Equal(map[mokkav1.NodeType]string{mokkav1.NodeTypeCPU: "real", mokkav1.NodeTypeKWOK: "virtual"}))
 		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
 
+		By("reading the whole-GPU hardware labels from the virtual Node")
+		Eventually(func(g Gomega) {
+			g.Expect(h.Kube.GetJSON(ctx, &kwokNode, "node", virtualName)).To(Succeed())
+			g.Expect(kwokNode.Labels).To(HaveKeyWithValue("nvidia.com/gpu.product", "NVIDIA-A100-SXM4-40GB"))
+			g.Expect(kwokNode.Labels).To(HaveKeyWithValue("nvidia.com/gpu.count", "8"))
+			g.Expect(kwokNode.Labels).To(HaveKeyWithValue("nvidia.com/gpu.memory", "40960"))
+			g.Expect(kwokNode.Labels).NotTo(HaveKey("nvidia.com/mig.strategy"))
+			g.Expect(kwokNode.Labels).To(HaveKeyWithValue("feature.node.kubernetes.io/pci-10de.present", "true"))
+		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
+
 		By("checking actual node-daemon Pods after the DaemonSet has converged")
 		Eventually(func(g Gomega) {
 			var ds appsv1.DaemonSet
@@ -77,6 +87,54 @@ var _ = Describe("KWOK rack binding", Label("kwok"), func() {
 				}
 			}
 			g.Expect(nodes).To(ConsistOf(realName))
+		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
+
+		By("stopping the KWOK data plane before releasing its Node")
+		const dataPlane = "mokka-kwok-data-plane"
+		scale := func(ctx SpecContext, replicas string) {
+			_, err := h.Kube.KubectlCombined(ctx, "scale", "statefulset", dataPlane, "-n", nvmlMockNamespace, "--replicas="+replicas)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		scale(ctx, "0")
+		DeferCleanup(func(ctx SpecContext) { scale(ctx, "1") })
+		Eventually(func(g Gomega) {
+			var pods corev1.PodList
+			g.Expect(h.Kube.GetJSON(ctx, &pods, "pods", "-n", nvmlMockNamespace, "--field-selector", "metadata.name="+dataPlane+"-0")).To(Succeed())
+			g.Expect(pods.Items).To(BeEmpty())
+		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
+
+		By("releasing the virtual Node by removing it from the rack's placement selector")
+		_, err := h.Kube.KubectlCombined(ctx, "label", "node", virtualName, "mokka.nvidia.com/pool-")
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func(ctx SpecContext) {
+			_, err := h.Kube.KubectlCombined(ctx, "label", "node", virtualName, "mokka.nvidia.com/pool=binding-e2e", "--overwrite")
+			Expect(err).NotTo(HaveOccurred())
+		})
+		By("checking the rack retains the pending release while its replica is down")
+		Eventually(func(g Gomega) {
+			var racks mokkav1.SGPURackList
+			g.Expect(h.Kube.GetJSON(ctx, &racks, "sgpuracks", "-l", "mokka.nvidia.com/inventory=binding-e2e")).To(Succeed())
+			pending := false
+			for _, rack := range racks.Items {
+				for _, slot := range rack.Spec.Nodes {
+					if slot.BoundTo(virtualName, kwokNode.UID) {
+						pending = rack.Status.Published.Releasing(slot.NodeRef)
+					}
+				}
+			}
+			g.Expect(pending).To(BeTrue())
+		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
+		By("starting the replica and waiting for cleanup of the exact Node")
+		scale(ctx, "1")
+
+		Eventually(func(g Gomega) {
+			var released corev1.Node
+			g.Expect(h.Kube.GetJSON(ctx, &released, "node", virtualName)).To(Succeed())
+			g.Expect(released.UID).To(Equal(kwokNode.UID))
+			g.Expect(released.Labels).NotTo(HaveKey("mokka.nvidia.com/sgpu-assigned"))
+			g.Expect(released.Labels).NotTo(HaveKey("nvidia.com/gpu.product"))
+			g.Expect(released.Labels).NotTo(HaveKey("nvidia.com/gpu.count"))
+			g.Expect(released.Labels).To(HaveKeyWithValue("nvidia.com/gpu.mode", "compute"))
 		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
 	})
 })
