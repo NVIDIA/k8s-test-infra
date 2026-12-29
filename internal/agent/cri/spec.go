@@ -6,6 +6,7 @@ package cri
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 
 	"github.com/NVIDIA/k8s-test-infra/internal/agent"
@@ -14,6 +15,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/kmod"
 	"github.com/NVIDIA/k8s-test-infra/internal/migcaps"
 	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
+	"github.com/NVIDIA/k8s-test-infra/internal/syslayer"
 	"sigs.k8s.io/yaml"
 )
 
@@ -246,6 +248,25 @@ func migDevices(state *agent.State, devRoot string) []cdiDevice {
 		}
 	}
 	return devices
+}
+
+// buildHostSysSpec returns the nvidia.com/gpu spec as the syslayer.GPUCDIKind
+// kind, without the rendered PCI tree in /sys. The NRI plugin names a
+// container's GPUs from it when the container gets the merged /sys, which
+// already holds the simulated PCI tree: a CDI mount replaces a spec mount at
+// the same path, so the nvidia.com/gpu spec would swap the merged
+// /sys/devices for the read-only rendered one, and runc could not then create
+// the mount points of the node's entries bound back under it (#1634). The
+// copy keeps every other mount, /sys/module included.
+func buildHostSysSpec(state *agent.State, imexStaged bool) cdiSpec {
+	spec := buildNvidiaSpec(state, imexStaged, false)
+	spec.Kind = syslayer.GPUCDIKind
+	edits := *spec.ContainerEdits
+	edits.Mounts = slices.DeleteFunc(slices.Clone(edits.Mounts), func(m cdiMount) bool {
+		return slices.ContainsFunc(pciSysfsMounts(state, true), func(pci cdiMount) bool { return pci.ContainerPath == m.ContainerPath })
+	})
+	spec.ContainerEdits = &edits
+	return spec
 }
 
 // pciSysfsMounts serves the rendered PCI tree at the kernel paths, which is the

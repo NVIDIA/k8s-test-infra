@@ -98,6 +98,13 @@ const (
 	// AliasName is the file in an interface's sysfs directory that holds its
 	// alias.
 	AliasName = "ifalias"
+	// GPUCDIKind is the CDI kind of the node agent's copy of its nvidia.com/gpu
+	// spec without the rendered PCI tree in /sys. The NRI plugin names the GPUs
+	// of a container that gets the merged /sys from it, since the runtime would
+	// replace that /sys with the rendered tree (#1634).
+	GPUCDIKind = "nvml-mock.nvidia.com/host-sys-gpu"
+	// GPUCDISpecFile is that spec's file name in the CDI spec directory.
+	GPUCDISpecFile = "nvml-mock-host-sys.yaml"
 )
 
 // RDMAClasses are the RDMA class directories the layer adds to, each stacked

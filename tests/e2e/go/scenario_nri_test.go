@@ -422,6 +422,42 @@ grep -q '^[^ ]* [^ ]* [^ ]* [^ ]* /sys/bus/pci/devices ro,.* - overlay ' /proc/s
 				}
 			})
 
+			// #1634. A selected node daemon that also asks the NVIDIA runtime
+			// for GPUs, as NVSentinel's metadata collector does with
+			// NVIDIA_VISIBLE_DEVICES=all, starts with the merged /sys and
+			// exactly the GPUs it named. Mokka's nvidia.com/gpu spec would
+			// replace the merged /sys/devices with the rendered tree, and runc
+			// then failed the container.
+			It("keeps the merged /sys for a selected node daemon that asks the runtime for GPUs", Label("host-sys"), func(ctx SpecContext) {
+				if !config.NodeNetworkSurfaces() || !p.DeclaresNICSlots() {
+					Skip("profile " + name + " merges no /sys without NIC slots and the NodeNetworkSurfaces gate")
+				}
+				node := workers[0]
+				waitOnNode(ctx, node.Container, nriSysLayerReady, "the node agent never served the merged /sys")
+				present := "for a in " + strings.Join(p.PCIAddresses(), " ") + "; do test -e /sys/bus/pci/devices/$a/vendor || exit 1; done"
+				type request struct {
+					name, value string
+					want        int
+				}
+				requests := []request{{"all", "all", p.ExpectedGPUs()}}
+				if p.ExpectedGPUs() >= 2 {
+					requests = append(requests, request{"list", "0,1", 2})
+				}
+				for _, r := range requests {
+					value, want := r.value, r.want
+					spec := nriHostSysWorkload("nri-merged-sys-gpus-"+r.name, node.Name, map[string]string{nriHostSysLabel: "true"})
+					spec.Env = map[string]string{"NVIDIA_VISIBLE_DEVICES": value}
+					selectedPod := applyNRIWorkload(ctx, h, spec.Render(), spec.Name)
+					res, err := h.Kube.ExecSh(ctx, selectedPod, present+` &&
+grep -q '^[^ ]* [^ ]* [^ ]* [^ ]* /sys/devices ro,.* - overlay ' /proc/self/mountinfo &&
+ls /dev | grep -cE '^nvidia[0-9]+$'`)
+					Expect(err).NotTo(HaveOccurred(),
+						"a selected pod with NVIDIA_VISIBLE_DEVICES=%s must get the merged /sys:\n%s", value, res.Combined())
+					Expect(strings.TrimSpace(res.Stdout)).To(Equal(strconv.Itoa(want)),
+						"a selected pod with NVIDIA_VISIBLE_DEVICES=%s must get exactly the GPUs it named", value)
+				}
+			})
+
 			It("carries per-node ComputeDomain fabric identity through NRI", Label("compute-domain"), func(ctx SpecContext) {
 				switch {
 				case p.MultiNodeNVLink():
