@@ -64,6 +64,7 @@ func TestNvlinkInfoStructVersionOK(t *testing.T) {
 	const (
 		v1Size = 8    // version(4) + isNvleEnabled(4)
 		v2Size = 1612 // v1 + firmwareInfo(1604); see nvlink_bw_layout_test.go
+		v3Size = 1612 // isNvleEnabled(4) + firmwareInfo(1604) + isNvleReady(4)
 	)
 
 	cases := map[string]struct {
@@ -76,7 +77,9 @@ func TestNvlinkInfoStructVersionOK(t *testing.T) {
 		"bare v1 size":  {v1Size, false},
 		"v1 size as v2": {FabricStructVersion(v1Size, 2), false},
 		"v2 size as v1": {FabricStructVersion(v2Size, 1), false},
-		"future v3":     {FabricStructVersion(v2Size, 3), false},
+		// nvmlNvLinkInfo_v3_t has no version field and its own entry point,
+		// nvmlDeviceGetNvLinkInfo_v3; the unversioned call must not take it.
+		"v3 tag": {FabricStructVersion(v3Size, 3), false},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

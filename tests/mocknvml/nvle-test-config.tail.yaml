@@ -1,0 +1,7 @@
+# Appended by the Dockerfile to the shipped VR NVL72 profile to form
+# /app/nvle-test-config.yaml, so the NVLE suite runs against the real profile.
+# NVLE is part of the Confidential Compute feature, so CC is on in the NVLE
+# multi-GPU mode.
+confidential_compute:
+  mode: "on"
+  multi_gpu_mode: nvle

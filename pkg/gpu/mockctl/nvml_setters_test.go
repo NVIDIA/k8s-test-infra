@@ -276,6 +276,45 @@ func TestNvlinkSetters_FailWithoutADocumentPath(t *testing.T) {
 	t.Parallel()
 	require.Error(t, SetNvlinkBwMode("", 0, 3, false), "bandwidth mode")
 	require.Error(t, SetNvlinkLowPowerThreshold("", 0, nil), "low-power threshold")
+	require.Error(t, SetNvlinkNvleReady("", 0, true), "NVLE ready")
+	require.Error(t, LockNvlinkRemapTable("", 0), "remap table lock")
+	require.Error(t, AddNvlinkNvleKeyPeer("", 0, 1), "NVLE key peer")
+}
+
+// TestNvleSetters_SurviveReload pins that the NVLE bring-up state lands in the
+// device's bucket and reads back through the engine's merge.
+func TestNvleSetters_SurviveReload(t *testing.T) {
+	t.Parallel()
+	path := overridePath(t)
+
+	require.NoError(t, SetNvlinkNvleReady(path, 1, true))
+	require.NoError(t, LockNvlinkRemapTable(path, 1))
+
+	doc, err := Load(path)
+	require.NoError(t, err)
+	dev, err := doc.resolveDevice(1, nil)
+	require.NoError(t, err)
+	require.NotNil(t, dev.NVLinkNvleReady)
+	require.True(t, *dev.NVLinkNvleReady, "ready")
+	require.True(t, dev.NVLinkRemapTableLocked, "locked")
+	require.NotContains(t, doc.All, "nvlink_nvle_ready", "per device, not node-wide")
+}
+
+// TestAddNvlinkNvleKeyPeer_KeepsEveryPeerOnce pins that the peer list grows
+// sorted and without duplicates across separate writes.
+func TestAddNvlinkNvleKeyPeer_KeepsEveryPeerOnce(t *testing.T) {
+	t.Parallel()
+	path := overridePath(t)
+
+	for _, alid := range []uint32{5, 2, 5, 7} {
+		require.NoError(t, AddNvlinkNvleKeyPeer(path, 0, alid))
+	}
+
+	doc, err := Load(path)
+	require.NoError(t, err)
+	dev, err := doc.resolveDevice(0, nil)
+	require.NoError(t, err)
+	require.Equal(t, []uint32{2, 5, 7}, dev.NVLinkNvleKeyPeers)
 }
 
 // TestUpdateWorkloadProfiles_ReportsNoBaseUntilSomethingIsWritten lets the

@@ -71,6 +71,18 @@ func (overrideWriter) SetNvlinkLowPowerThreshold(index int, threshold *uint32) e
 	return mockctl.SetNvlinkLowPowerThreshold(engine.ConfigOverridePath(), index, threshold)
 }
 
+func (overrideWriter) SetNvlinkNvleReady(index int, ready bool) error {
+	return mockctl.SetNvlinkNvleReady(engine.ConfigOverridePath(), index, ready)
+}
+
+func (overrideWriter) LockNvlinkRemapTable(index int) error {
+	return mockctl.LockNvlinkRemapTable(engine.ConfigOverridePath(), index)
+}
+
+func (overrideWriter) AddNvlinkNvleKeyPeer(index int, remoteAlid uint32) error {
+	return mockctl.AddNvlinkNvleKeyPeer(engine.ConfigOverridePath(), index, remoteAlid)
+}
+
 // SetApplicationsClocks records the pair nvmlDeviceSetApplicationsClocks or
 // nvmlDeviceResetApplicationsClocks applied.
 func (overrideWriter) SetApplicationsClocks(index int, memMHz, graphicsMHz uint32) error {

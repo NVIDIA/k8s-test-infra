@@ -61,6 +61,7 @@ test: build
 	$(DOCKER) run --rm -e MOCK_NVML_CONFIG=/app/util-test-config-615.yaml $(IMAGE_NAME):$(IMAGE_TAG) /app/mocknvml-test bank_remapper
 	$(DOCKER) run --rm -e MOCK_NVML_CONFIG=/app/util-test-config-615.yaml $(IMAGE_NAME):$(IMAGE_TAG) /app/mocknvml-test operational_events
 	$(DOCKER) run --rm -e MOCK_NVML_CONFIG=/app/vrnvl72-test-config.yaml $(IMAGE_NAME):$(IMAGE_TAG) /app/mocknvml-test nvlink_rubin
+	$(DOCKER) run --rm -e MOCK_NVML_CONFIG=/app/nvle-test-config.yaml $(IMAGE_NAME):$(IMAGE_TAG) /app/mocknvml-test nvlink_nvle
 	@echo ""
 	@echo "================================================"
 	@echo "✓ Mock NVML integration test completed successfully!"

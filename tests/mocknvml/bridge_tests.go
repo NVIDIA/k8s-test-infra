@@ -1630,6 +1630,7 @@ var suites = map[string]func(deviceCount int) []testResult{
 	"coco":               cocoOnTests,
 	"ppcie":              protectedPCIeTests,
 	"nvlink_rubin":       nvlinkRubinTests,
+	"nvlink_nvle":        nvlinkNvleTests,
 }
 
 // report logs each result and returns how many failed.

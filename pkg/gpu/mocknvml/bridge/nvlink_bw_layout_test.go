@@ -61,6 +61,15 @@ import (
 //	SetBwModeAsync_v1:     bSetBest(4) + bwMode(4) + asyncPollTimeoutMs(4) = 12
 //	TelemetrySample_v1:    linkId/sampleType/sampleCount(12) + 4 pad + samples(8) + nvmlReturn(4) + 4 pad = 32
 //	TelemetrySamples_v1:   telemetryCount(4) + 4 pad + telemetrySamples(8) = 16
+//
+// The NVLE structs carry no version field either:
+//
+//	NvLinkInfo_v3:                isNvleEnabled(4) + firmwareInfo(1604) + isNvleReady(4) = 1612
+//	NvlinkGetRemapTableInfo_v1:   alid(4) + 2 x 4096 x 4 + remapTabSize(4) = 32776
+//	NvlinkSetNvleReady_v1:        bNvleReady(1) = 1
+//	NvlinkLockRemapTable_v1:      bRemapTableLocked(1) + bRemapTableLockDisabled(1) = 2
+//	NvlinkNvlePrivateInfo_v1:     data(256) + size(4) = 260
+//	NvlinkSetupNvleEncryptionKey: key(32) + 2 ALIDs(8) + 2 x private info(260) = 560
 const (
 	expectedNvlinkSupportedBwModesSize uintptr = 28
 	expectedNvlinkGetBwModeSize        uintptr = 12
@@ -73,6 +82,12 @@ const (
 	expectedNvlinkSetBwModeAsyncSize   uintptr = 12
 	expectedNvlinkTelemetrySampleSize  uintptr = 32
 	expectedNvlinkTelemetrySamplesSize uintptr = 16
+	expectedNvLinkInfoV3Size           uintptr = 1612
+	expectedNvlinkRemapTableInfoSize   uintptr = 32776
+	expectedNvlinkSetNvleReadySize     uintptr = 1
+	expectedNvlinkLockRemapTableSize   uintptr = 2
+	expectedNvlinkNvlePrivateInfoSize  uintptr = 260
+	expectedNvlinkSetupNvleKeySize     uintptr = 560
 )
 
 func TestNvlinkBwModeStructLayouts(t *testing.T) {
@@ -94,6 +109,12 @@ func TestNvlinkBwModeStructLayouts(t *testing.T) {
 		{"NvlinkSetBwModeAsync_v1", unsafe.Sizeof(nvml.NvlinkSetBwModeAsync_v1{}), expectedNvlinkSetBwModeAsyncSize},
 		{"NvlinkTelemetrySample_v1", unsafe.Sizeof(nvml.NvlinkTelemetrySample_v1{}), expectedNvlinkTelemetrySampleSize},
 		{"NvlinkTelemetrySamples_v1", unsafe.Sizeof(nvml.NvlinkTelemetrySamples_v1{}), expectedNvlinkTelemetrySamplesSize},
+		{"NvLinkInfo_v3", unsafe.Sizeof(nvml.NvLinkInfo_v3{}), expectedNvLinkInfoV3Size},
+		{"NvlinkGetRemapTableInfo_v1", unsafe.Sizeof(nvml.NvlinkGetRemapTableInfo_v1{}), expectedNvlinkRemapTableInfoSize},
+		{"NvlinkSetNvleReady_v1", unsafe.Sizeof(nvml.NvlinkSetNvleReady_v1{}), expectedNvlinkSetNvleReadySize},
+		{"NvlinkLockRemapTable_v1", unsafe.Sizeof(nvml.NvlinkLockRemapTable_v1{}), expectedNvlinkLockRemapTableSize},
+		{"NvlinkNvlePrivateInfo_v1", unsafe.Sizeof(nvml.NvlinkNvlePrivateInfo_v1{}), expectedNvlinkNvlePrivateInfoSize},
+		{"NvlinkSetupNvleEncryptionKey_v1", unsafe.Sizeof(nvml.NvlinkSetupNvleEncryptionKey_v1{}), expectedNvlinkSetupNvleKeySize},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

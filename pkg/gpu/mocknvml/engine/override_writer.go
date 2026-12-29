@@ -66,6 +66,19 @@ type OverrideWriter interface {
 	// fall back to, so clearing it is meaningful rather than ambiguous.
 	SetNvlinkLowPowerThreshold(index int, threshold *uint32) error
 
+	// SetNvlinkNvleReady records whether NVLE is ready on one device.
+	SetNvlinkNvleReady(index int, ready bool) error
+
+	// LockNvlinkRemapTable records that one device's NVLink remap table is
+	// locked.
+	LockNvlinkRemapTable(index int) error
+
+	// AddNvlinkNvleKeyPeer records that one device set an NVLE key up with the
+	// GPU of the given ALID. A peer already recorded is left as is. The list
+	// is read and written under one lock, so concurrent setups with different
+	// peers do not lose one.
+	AddNvlinkNvleKeyPeer(index int, remoteAlid uint32) error
+
 	// SetApplicationsClocks records the memory and graphics applications
 	// clocks for one device.
 	SetApplicationsClocks(index int, memMHz, graphicsMHz uint32) error

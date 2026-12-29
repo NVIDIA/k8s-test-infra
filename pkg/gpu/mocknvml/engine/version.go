@@ -250,6 +250,16 @@ var functionRegistry = map[string]FunctionVersion{
 	"nvmlDeviceGetNvLinkTelemetrySamples_v1": {Added: "600.0"},
 	"nvmlDeviceSetNvlinkBwModeAsync_v1":      {Added: "600.0"},
 
+	// NVLink encryption (NVLE) bring-up and the remap table. The 615.71.09
+	// driver captured on a VR NVL72 does not export them yet, so 620.0 records
+	// only that a profile must declare a newer driver to reach them.
+	"nvmlDeviceGetNvLinkInfo_v3":                {Added: "620.0"},
+	"nvmlDeviceSetNvlinkNvleReady_v1":           {Added: "620.0"},
+	"nvmlDeviceGetNvlinkNvlePrivateInfo_v1":     {Added: "620.0"},
+	"nvmlDeviceSetupNvlinkNvleEncryptionKey_v1": {Added: "620.0"},
+	"nvmlDeviceGetNvlinkRemapTableInfo_v1":      {Added: "620.0"},
+	"nvmlDeviceLockNvlinkRemapTable_v1":         {Added: "620.0"},
+
 	// CPU / memory affinity functions
 	"nvmlDeviceGetCpuAffinity":            {Added: "331.0"},
 	"nvmlDeviceGetCpuAffinityWithinScope": {Added: "440.0"},

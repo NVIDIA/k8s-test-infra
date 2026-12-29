@@ -1943,10 +1943,12 @@ typedef struct
 typedef struct nvmlPerfMetricsSamples_v1_st nvmlPerfMetricsSamples_v1_t;
 
 /*
- * NVML additions (go-nvml v0.13.5-0, NVML 13.5.37). Each function taking these
- * types is a NOT_SUPPORTED stub in stubs_generated.go today. The bodies are
- * copied from go-nvml's pkg/nvml/nvml.h, field for field, so a later real
- * implementation starts from the right layout; the asserts pin the sizes.
+ * NVML additions (go-nvml v0.13.5-0, NVML 13.5.37). The bodies are copied from
+ * go-nvml's pkg/nvml/nvml.h, field for field, and the asserts pin the sizes.
+ * The NVLink NVLE and remap table functions are implemented in nvlink_nvle.go;
+ * the functions taking the other types are NOT_SUPPORTED stubs in
+ * stubs_generated.go, so a later real implementation starts from the right
+ * layout.
  */
 typedef struct nvmlGpuUptime_v1_st
 {
