@@ -89,9 +89,7 @@ printed at the end of every run, so a skip is never silent.
 
 ## KWOK rack binding
 
-This test uses one real kind worker and one virtual KWOK node. Both match the
-same placement selector. It checks the node reference in each rack, all five
-GPU discovery labels on the virtual node, and the node-daemon Pod on the worker.
+These tests check how Mokka manages virtual KWOK Nodes in a kind cluster.
 
 From the repository root:
 
