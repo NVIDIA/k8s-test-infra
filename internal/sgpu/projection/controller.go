@@ -336,6 +336,7 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 	if c.kwok != nil && rack != nil && rack.Spec.NodeType == mokkav1alpha1.NodeTypeKWOK {
 		// The cache wakes cleanup, but only the live Node can confirm that
 		// the release fence and field ownership still match.
+		defer c.trackCleanup(needed)()
 		getNode = c.kwok.node
 	}
 	node, err := getNode(ctx, needed.Binding.Node.Name)
@@ -473,7 +474,11 @@ func (c *Controller) Ready(needed sgpurelease.Cleanup) bool {
 func (c *Controller) PendingCleanup(needed sgpurelease.Cleanup) (sgpurelease.Cleanup, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	needed.Reason = c.outcomes[bindingKeyForCleanup(needed)].ReleaseReason
+	key := bindingKeyForCleanup(needed)
+	needed.Reason = c.outcomes[key].ReleaseReason
+	if c.kwok != nil && needed.Reason == "" {
+		needed.Reason = c.kwok.checking[key]
+	}
 	return needed, needed.Reason != ""
 }
 

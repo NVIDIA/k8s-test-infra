@@ -15,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -24,6 +25,7 @@ import (
 	sgpumetadata "github.com/NVIDIA/k8s-test-infra/internal/sgpu/metadata"
 	sgpurelease "github.com/NVIDIA/k8s-test-infra/internal/sgpu/release"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 )
 
 // legacyAssignment publishes testRack's binding in the format written before
@@ -1575,6 +1577,27 @@ func assertStateIndexesExact(t *testing.T, controller *Controller) {
 	}
 }
 
+func TestReleaseCanResumeDuringLiveRead(t *testing.T) {
+	t.Parallel()
+	rack := testRack()
+	rack.Spec.NodeType = mokkav1alpha1.NodeTypeKWOK
+	needed := cleanupFor(rack)
+	needed.Reason = sgpurelease.NodeGone
+	c := NewController(&fakeCache{racks: map[string]*mokkav1alpha1.SGPURack{rack.Name: rack}}, nil)
+	kube := kubefake.NewSimpleClientset()
+	c.EnableKWOKLabelCleanup(kube.CoreV1().Nodes())
+	kube.PrependReactor("get", "nodes", func(clienttesting.Action) (bool, runtime.Object, error) {
+		work, ok := c.PendingCleanup(cleanupFor(rack))
+		require.True(t, ok, "a delete event during the read must wake the worker")
+		require.Equal(t, needed, work)
+		return false, nil, nil
+	})
+	_, err := c.Cleanup(t.Context(), needed)
+	require.NoError(t, err)
+	_, ok := c.PendingCleanup(needed)
+	require.False(t, ok)
+}
+
 func TestKWOKReleaseSurvivesRestartUntilLabelsAreGone(t *testing.T) {
 	t.Parallel()
 	rack := testRack()
@@ -1594,8 +1617,9 @@ func TestKWOKReleaseSurvivesRestartUntilLabelsAreGone(t *testing.T) {
 		return c
 	}
 	c := projector()
-	_, err = c.Cleanup(t.Context(), needed)
-	require.ErrorContains(t, err, "release label")
+	outcome, err := c.Cleanup(t.Context(), needed)
+	require.NoError(t, err)
+	require.Equal(t, StatePending, outcome.State)
 	require.False(t, c.Ready(needed))
 	_, err = c.Project(t.Context(), rack.Name, 0)
 	require.NoError(t, err)
@@ -1607,8 +1631,9 @@ func TestKWOKReleaseSurvivesRestartUntilLabelsAreGone(t *testing.T) {
 	_, ok = c.PendingCleanup(stale)
 	require.False(t, ok)
 	restarted := projector()
-	_, err = restarted.Cleanup(t.Context(), needed)
-	require.ErrorContains(t, err, "release label")
+	outcome, err = restarted.Cleanup(t.Context(), needed)
+	require.NoError(t, err)
+	require.Equal(t, StatePending, outcome.State)
 	require.Len(t, restarted.OutcomesForRack(rack.Name, rack.UID), 1)
 	node.ManagedFields = nil
 	delete(node.Labels, sgpumetadata.GPUCountLabel)
@@ -1617,5 +1642,7 @@ func TestKWOKReleaseSurvivesRestartUntilLabelsAreGone(t *testing.T) {
 	_, err = restarted.Cleanup(t.Context(), needed)
 	require.NoError(t, err)
 	require.True(t, restarted.Ready(needed))
+	_, ok = restarted.PendingCleanup(needed)
+	require.False(t, ok)
 	require.Empty(t, restarted.OutcomesForRack(rack.Name, rack.UID))
 }
