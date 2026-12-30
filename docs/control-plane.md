@@ -229,8 +229,9 @@ kwok:
 
 Helm starts one [KWOK data-plane](components/mokka-kwok.md) Pod. The node daemon
 excludes nodes labeled `mokka.nvidia.com/node-type=KWOK` from its placement.
-The data plane watches rack assignments and bound Pods. GPU capacity
-publication and per-Pod GPU allocation are future work.
+The data plane watches rack assignments and bound Pods. It publishes GPU
+capacity and allocatable GPUs on bound KWOK Nodes. See
+[GPU capacity](components/mokka-kwok.md#gpu-capacity) for the required Node resources.
 
 ### Placement with annotation-only KWOK nodes
 

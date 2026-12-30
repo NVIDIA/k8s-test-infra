@@ -75,13 +75,34 @@ watch reports it, the replica drops the old UID immediately.
 When the control plane starts releasing a KWOK Node, it records the release
 generation under the Node UID in `status.published.releasingNodes` on its rack.
 The rack's published generation advances. The owning replica reads that Node
-and verifies its UID and release annotation before it removes its labels.
+and verifies its UID and release annotation before it removes its GPU totals
+and labels.
 It can finish a pending release after a restart, even if the rack profile is
-unavailable. The control plane holds the slot until those labels are released.
-Rack events trigger discovery label publication and release. The data plane
-reads individual Nodes and needs only `get` and `patch` on Nodes.
+unavailable. The control plane holds the slot until the data plane finishes
+cleanup. The data plane reads individual Nodes and patches their status.
+
+## Disable KWOK safely
+
+1. Delete the KWOK inventories while the control plane and data plane still run.
+2. Wait for their racks to disappear. Check that the Nodes no longer list
+   GPU totals and labels that only Mokka owned.
+3. Set `kwok.enabled` to `false` and upgrade the Helm release.
+
+If you disable KWOK first, the data plane cannot remove these fields from
+the Nodes, even if you delete the inventories later.
 
 ## GPU capacity
+
+Set `cpu`, `memory`, and `pods` in both resource maps when you create a KWOK
+Node. The KWOK initialization stage supplies defaults only for an empty
+map. If Mokka publishes GPUs first, the Node can have GPUs but no room for
+Pods. For example, include these fields in the Node manifest.
+
+```yaml
+status:
+  capacity: {cpu: "8", memory: 32Gi, pods: "32"}
+  allocatable: {cpu: "8", memory: 32Gi, pods: "32"}
+```
 
 A bound KWOK node advertises the number of GPUs in its rack slot as
 `nvidia.com/gpu` in both `status.capacity` and `status.allocatable`. A Pod
