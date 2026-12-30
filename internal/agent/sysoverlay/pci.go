@@ -81,11 +81,28 @@ func (s *Simulator) renderPCI(layer string) (complete bool, err error) {
 	if s.pciReady {
 		return true, nil
 	}
-	if err := syncTree(s.host.RootPath(pcisysfs.SysDevicesRelPath), filepath.Join(layer, syslayer.DevicesRelPath), isRootComplex); err != nil {
+	// A root complex the tree links to the node's own (pcisysfs.HostLink),
+	// and the lookup links into it, are the kernel's: the merged /sys shows
+	// them from the node, so the layer holds no copy that would hide them.
+	linked := pcisysfs.LinkedRoots(s.host.Root)
+	devices := filepath.Join(layer, syslayer.DevicesRelPath)
+	if err := syncTree(s.host.RootPath(pcisysfs.SysDevicesRelPath), devices, func(name string) bool {
+		return isRootComplex(name) && !linked[name]
+	}); err != nil {
 		return false, fmt.Errorf("copy the root complexes: %w", err)
 	}
-	if err := syncTree(s.host.RootPath(pcisysfs.PCIDevicesRelPath), filepath.Join(layer, syslayer.PCIDevicesRelPath), func(string) bool { return true }); err != nil {
+	if err := removeEntries(devices, linked); err != nil {
+		return false, fmt.Errorf("drop the host's root complexes: %w", err)
+	}
+	lookup := filepath.Join(layer, syslayer.PCIDevicesRelPath)
+	intoHost := func(name string) bool {
+		return pcisysfs.LinksIntoHost(s.host.Root, filepath.Join(pcisysfs.PCIDevicesRelPath, name))
+	}
+	if err := syncTree(s.host.RootPath(pcisysfs.PCIDevicesRelPath), lookup, func(name string) bool { return !intoHost(name) }); err != nil {
 		return true, err
+	}
+	if err := removeEntries(lookup, hostLookups(s.host.RootPath(pcisysfs.PCIDevicesRelPath), intoHost)); err != nil {
+		return true, fmt.Errorf("drop the host's lookup links: %w", err)
 	}
 	if s.pciWanted {
 		if err := markReady(syslayer.PCIReadyPath(s.host.Root), s.host.ProcPath(syslayer.BootIDRelPath)); err != nil {
@@ -98,3 +115,31 @@ func (s *Simulator) renderPCI(layer string) (complete bool, err error) {
 }
 
 func isRootComplex(name string) bool { return strings.HasPrefix(name, "pci") }
+
+// hostLookups are the entries of the rendered lookup directory dir that
+// intoHost says link into the node's own root complexes.
+func hostLookups(dir string, intoHost func(string) bool) map[string]bool {
+	out := map[string]bool{}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return out // no rendered lookups: syncTree reports why
+	}
+	for _, e := range entries {
+		if intoHost(e.Name()) {
+			out[e.Name()] = true
+		}
+	}
+	return out
+}
+
+// removeEntries removes names from dir: copies the layer made before the
+// tree linked them to the node's own, which would hide the kernel's.
+func removeEntries(dir string, names map[string]bool) error {
+	var errs []error
+	for name := range names {
+		if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
