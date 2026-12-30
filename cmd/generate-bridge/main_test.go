@@ -118,6 +118,9 @@ func TestParseOneParamKeepsPointerDepth(t *testing.T) {
 	require.Equal(t, CParam{CType: "unsigned int *", Name: "temp"}, parseOneParam("unsigned int *temp"))
 	require.Equal(t, CParam{CType: "char *", Name: "name"}, parseOneParam("char* name"))
 	require.Equal(t, "*C.uint", cTypeToGo("unsigned int *"))
+	require.Equal(t, "unsafe.Pointer", cTypeToGo("void *"))
+	require.Equal(t, "unsafe.Pointer", cTypeToGo("const void *"))
+	require.Equal(t, "*unsafe.Pointer", cTypeToGo("void **"))
 }
 
 func TestCTypeToGo(t *testing.T) {
