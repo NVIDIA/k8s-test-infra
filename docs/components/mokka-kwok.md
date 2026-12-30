@@ -81,6 +81,12 @@ It can finish a pending release after a restart, even if the rack profile is
 unavailable. The control plane holds the slot until the data plane finishes
 cleanup. The data plane reads individual Nodes and patches their status.
 
+The data plane applies the GPU totals, discovery labels, and
+`mokka.nvidia.com/sgpu-published: "true"` in one request. Keep this marker
+out of the Node template and the placement selector. Its removal tells the
+control plane that the data plane has released its fields, even when the
+Node source owns every discovery label.
+
 ## Disable KWOK safely
 
 1. Delete the KWOK inventories while the control plane and data plane still run.

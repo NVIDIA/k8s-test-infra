@@ -4,101 +4,118 @@
 package dataplane
 
 import (
-	"context"
 	"encoding/json"
+	"maps"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
+	applycore "k8s.io/client-go/applyconfigurations/core/v1"
 )
 
 const gpuResource = "nvidia.com/gpu"
 
-type gpuStatusField struct {
-	value          string
-	owned, foreign bool
+// A status apply replaces the complete set of fields this publisher owns.
+// Keep both totals independent because the source can supply just one.
+type nodePublication struct {
+	labels                map[string]string
+	capacity, allocatable string
 }
 
-type gpuStatus struct {
-	capacity, allocatable gpuStatusField
+func (a nodePublication) equal(b nodePublication) bool {
+	return a.capacity == b.capacity && a.allocatable == b.allocatable && maps.Equal(a.labels, b.labels)
 }
 
-func readGPUStatus(node *corev1.Node) gpuStatus {
-	var status gpuStatus
-	if q, ok := node.Status.Capacity[gpuResource]; ok {
-		status.capacity.value = q.String()
+func gpuTotal(resources corev1.ResourceList) string {
+	q, ok := resources[gpuResource]
+	if !ok {
+		return ""
 	}
-	if q, ok := node.Status.Allocatable[gpuResource]; ok {
-		status.allocatable.value = q.String()
-	}
+	return q.String()
+}
+
+// Read both metadata and status ownership once per manager. A Node source
+// may write these fields on creation or through the status subresource.
+func publications(node *corev1.Node) (owned, external nodePublication) {
+	owned.labels = make(map[string]string)
+	external.labels = make(map[string]string)
 	for _, entry := range node.ManagedFields {
-		if entry.FieldsV1 == nil || !strings.Contains(entry.FieldsV1.GetRawString(), `"f:nvidia.com/gpu"`) {
+		if entry.FieldsV1 == nil {
 			continue
 		}
-		// An external node source can supply status on creation as well as
-		// through /status. Only our updates through /status belong to us.
-		var fields struct {
-			Status struct {
-				Capacity    map[string]json.RawMessage `json:"f:capacity"`
-				Allocatable map[string]json.RawMessage `json:"f:allocatable"`
-			} `json:"f:status"`
+		dest := &external
+		if entry.Manager == FieldManager && entry.Subresource == "status" && entry.Operation == metav1.ManagedFieldsOperationApply {
+			dest = &owned
 		}
-		if err := json.Unmarshal(entry.FieldsV1.GetRawBytes(), &fields); err != nil {
-			continue // The API server supplies structured FieldsV1 entries.
-		}
-		ours := entry.Manager == FieldManager && entry.Subresource == "status"
-		if _, ok := fields.Status.Capacity["f:"+gpuResource]; ok {
-			status.capacity.markOwner(ours)
-		}
-		if _, ok := fields.Status.Allocatable["f:"+gpuResource]; ok {
-			status.allocatable.markOwner(ours)
-		}
+		dest.readFields(node, entry.FieldsV1)
 	}
-	return status
+	return owned, external
 }
 
-func (f *gpuStatusField) markOwner(ours bool) {
-	if ours {
-		f.owned = true
-	} else {
-		f.foreign = true
+func (a *nodePublication) readFields(node *corev1.Node, raw *metav1.FieldsV1) {
+	var fields struct {
+		Metadata struct {
+			Labels map[string]json.RawMessage `json:"f:labels"`
+		} `json:"f:metadata"`
+		Status struct {
+			Capacity    map[string]json.RawMessage `json:"f:capacity"`
+			Allocatable map[string]json.RawMessage `json:"f:allocatable"`
+		} `json:"f:status"`
+	}
+	if err := json.Unmarshal(raw.GetRawBytes(), &fields); err != nil {
+		return // The API server supplies structured FieldsV1 entries.
+	}
+	for path := range fields.Metadata.Labels {
+		if key, ok := strings.CutPrefix(path, "f:"); ok {
+			a.labels[key] = node.Labels[key]
+		}
+	}
+	if _, ok := fields.Status.Capacity["f:"+gpuResource]; ok {
+		a.capacity = gpuTotal(node.Status.Capacity)
+	}
+	if _, ok := fields.Status.Allocatable["f:"+gpuResource]; ok {
+		a.allocatable = gpuTotal(node.Status.Allocatable)
 	}
 }
 
-// Publish the two totals together. A partial update in the presence of a
-// conflicting source could advertise more allocatable GPUs than capacity.
-func (p *nodeResourcePublisher) publishCapacity(ctx context.Context, node *corev1.Node, desired string) (*corev1.Node, error) {
-	gpu := readGPUStatus(node)
-	fields := map[string]gpuStatusField{"capacity": gpu.capacity, "allocatable": gpu.allocatable}
-	status := make(map[string]map[string]*string)
-	for section, f := range fields {
-		if f.value == desired {
-			continue
-		}
-		if f.value != "" && (!f.owned || f.foreign) {
-			if desired != "" {
-				p.recorder.Eventf(node, corev1.EventTypeWarning, "GPUCapacityConflict",
-					"Keeping existing status.%s[%s]=%s. The rack specifies %s", section, gpuResource, f.value, desired)
-				return node, nil
-			}
-			continue
-		}
-		var value *string
-		if desired != "" {
-			value = &desired
-		}
-		status[section] = map[string]*string{gpuResource: value}
+// Avoid claiming a matching total supplied by another writer.
+func desiredTotal(current, owned, external, desired string) (string, bool) {
+	if current == "" || owned != "" && external == "" {
+		return desired, false
 	}
-	if len(status) == 0 {
-		return node, nil
+	return owned, current != desired
+}
+
+func (p *nodeResourcePublisher) setTotals(node *corev1.Node, next *nodePublication, owned, external nodePublication, desired string) {
+	if desired == "" {
+		return
 	}
-	patch, err := json.Marshal(map[string]any{
-		"metadata": map[string]string{"uid": string(node.UID), "resourceVersion": node.ResourceVersion},
-		"status":   status,
-	})
-	if err != nil {
-		return nil, err
+	capacity := gpuTotal(node.Status.Capacity)
+	allocatable := gpuTotal(node.Status.Allocatable)
+	var capacityConflict, allocatableConflict bool
+	next.capacity, capacityConflict = desiredTotal(capacity, owned.capacity, external.capacity, desired)
+	next.allocatable, allocatableConflict = desiredTotal(allocatable, owned.allocatable, external.allocatable, desired)
+	if capacityConflict || allocatableConflict {
+		// Keep both totals intact. Updating only one can make allocatable exceed capacity.
+		next.capacity, next.allocatable = owned.capacity, owned.allocatable
+		p.recorder.Eventf(node, corev1.EventTypeWarning, "GPUCapacityConflict",
+			"Keeping existing GPU capacity %q and allocatable %q. The rack specifies %s", capacity, allocatable, desired)
 	}
-	return p.nodes.Patch(ctx, node.Name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: FieldManager}, "status")
+}
+
+func (a nodePublication) applyConfig(node *corev1.Node) *applycore.NodeApplyConfiguration {
+	cfg := applycore.Node(node.Name).WithUID(node.UID).WithResourceVersion(node.ResourceVersion).WithLabels(a.labels)
+	return cfg.WithStatus(applycore.NodeStatus().
+		WithCapacity(gpuResources(a.capacity)).
+		WithAllocatable(gpuResources(a.allocatable)))
+}
+
+// Keep the map itself in the apply even when dropping our GPU key. Omitting
+// the map can prune CPU, memory and Pod limits that have no field manager.
+func gpuResources(total string) corev1.ResourceList {
+	if total == "" {
+		return corev1.ResourceList{}
+	}
+	return corev1.ResourceList{gpuResource: resource.MustParse(total)}
 }

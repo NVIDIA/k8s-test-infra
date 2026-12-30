@@ -837,12 +837,6 @@ func ManagerOwnsLabel(node *corev1.Node, manager, key string) bool {
 	return managerOwnsField(node.ManagedFields, manager, managedMetadataField{section: "labels", key: key})
 }
 
-// LabelHasOtherOwner lets the publisher avoid changing a shared label and
-// starting an ownership conflict with another writer.
-func LabelHasOtherOwner(node *corev1.Node, manager, key string) bool {
-	return len(foreignOwnedFields(node, manager, []managedMetadataField{{section: "labels", key: key}})) != 0
-}
-
 func managerOwnsField(entries []metav1.ManagedFieldsEntry, manager string, field managedMetadataField) bool {
 	for _, entry := range entries {
 		if entry.Manager != manager || entry.Operation != metav1.ManagedFieldsOperationApply ||
@@ -866,18 +860,7 @@ func mokkaOwnedFields(node *corev1.Node, fields []managedMetadataField) []string
 	return sortedUnique(owned)
 }
 
-// KWOKOwnsDiscoveryLabels keeps the slot reserved until the publisher has
-// relinquished its last label, even when another writer keeps the same value.
-func KWOKOwnsDiscoveryLabels(node *corev1.Node) bool {
-	for _, key := range sgpumetadata.DiscoveryLabelKeys() {
-		if ManagerOwnsLabel(node, sgpumetadata.KWOKFieldManager, key) {
-			return true
-		}
-	}
-	return false
-}
-
-// CompactManagedFields retains ownership needed for projection and release.
+// CompactManagedFields retains ownership needed for projection.
 // The informer does not need the rest of a Node's potentially large field set.
 func CompactManagedFields(entries []metav1.ManagedFieldsEntry) []metav1.ManagedFieldsEntry {
 	compacted := make([]metav1.ManagedFieldsEntry, 0, len(entries))
@@ -916,11 +899,7 @@ func compactMetadata(entry metav1.ManagedFieldsEntry) map[string]map[string]any 
 	if key := "f:" + sgpumetadata.AssignmentAnnotation; doc.Metadata.Annotations[key] != nil {
 		fields["f:annotations"] = map[string]any{key: map[string]any{}}
 	}
-	keys := sgpumetadata.ProjectionLabelKeys()
-	if entry.Manager == sgpumetadata.KWOKFieldManager && entry.Subresource == "" && entry.Operation == metav1.ManagedFieldsOperationApply {
-		keys = append(keys, sgpumetadata.DiscoveryLabelKeys()...)
-	}
-	for _, key := range keys {
+	for _, key := range sgpumetadata.ProjectionLabelKeys() {
 		if _, owned := doc.Metadata.Labels["f:"+key]; !owned {
 			continue
 		}

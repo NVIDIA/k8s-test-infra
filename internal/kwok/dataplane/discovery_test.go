@@ -29,7 +29,7 @@ func TestConflictOnOneLabelPreservesOtherLabels(t *testing.T) {
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "virtual", Labels: map[string]string{
 		metadata.GPUProductLabel: "from-source", metadata.GPUCountLabel: "8",
 	}, ManagedFields: []metav1.ManagedFieldsEntry{{
-		Manager: FieldManager, Operation: metav1.ManagedFieldsOperationApply, APIVersion: "v1", FieldsType: "FieldsV1",
+		Manager: FieldManager, Subresource: "status", Operation: metav1.ManagedFieldsOperationApply, APIVersion: "v1", FieldsType: "FieldsV1",
 		FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:nvidia.com/gpu.count":{}}}}`),
 	}}}}
 	kube := kubefake.NewSimpleClientset(node)
@@ -40,8 +40,8 @@ func TestConflictOnOneLabelPreservesOtherLabels(t *testing.T) {
 	recorder := record.NewFakeRecorder(1)
 	p := nodeResourcePublisher{nodes: kube.CoreV1().Nodes(), recorder: recorder}
 	desired := map[string]string{metadata.GPUProductLabel: "NVIDIA-A100", metadata.GPUCountLabel: "8", metadata.GPUMemoryLabel: "40960"}
-	require.NoError(t, p.publish(t.Context(), node, desired))
-	require.Equal(t, map[string]string{metadata.GPUCountLabel: "8", metadata.GPUMemoryLabel: "40960"}, applied.Metadata.Labels)
+	require.NoError(t, p.publishResources(t.Context(), node, desired))
+	require.Equal(t, map[string]string{metadata.PublishedLabel: "true", metadata.GPUCountLabel: "8", metadata.GPUMemoryLabel: "40960"}, applied.Metadata.Labels)
 	select {
 	case event := <-recorder.Events:
 		require.Contains(t, event, "DiscoveryLabelConflict")
@@ -107,7 +107,7 @@ func TestPublishRequiresExactKWOKBinding(t *testing.T) {
 	restored.Annotations[metadata.AssignmentAnnotation], err = assignment.EncodeTombstone(node.UID, 3)
 	require.NoError(t, err)
 	restored.Labels[metadata.GPUCountLabel] = "8"
-	restored.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: FieldManager, Operation: metav1.ManagedFieldsOperationApply, APIVersion: "v1", FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:nvidia.com/gpu.count":{}}}}`)}}
+	restored.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: FieldManager, Subresource: "status", Operation: metav1.ManagedFieldsOperationApply, APIVersion: "v1", FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:nvidia.com/gpu.count":{}}}}`)}}
 	_, err = kube.CoreV1().Nodes().Update(t.Context(), restored, metav1.UpdateOptions{})
 	require.NoError(t, err)
 	kube.ClearActions()

@@ -4,68 +4,81 @@
 package dataplane
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/record"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/metadata"
 )
+
+func capturePublication(t *testing.T, node *corev1.Node) (*nodeResourcePublisher, *kubefake.Clientset, *corev1.Node) {
+	t.Helper()
+	kube := kubefake.NewSimpleClientset(node)
+	applied := &corev1.Node{}
+	kube.PrependReactor("patch", "nodes", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		patch := a.(clienttesting.PatchAction)
+		require.Equal(t, "status", patch.GetSubresource())
+		require.Equal(t, types.ApplyPatchType, patch.GetPatchType())
+		*applied = corev1.Node{}
+		return true, node, json.Unmarshal(patch.GetPatch(), applied)
+	})
+	return &nodeResourcePublisher{nodes: kube.CoreV1().Nodes(), recorder: record.NewFakeRecorder(5)}, kube, applied
+}
 
 func TestPublishGPUCapacity(t *testing.T) {
 	t.Parallel()
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "virtual", UID: "node-uid", ResourceVersion: "42"}}
 	node.Status.Capacity = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")}
-	kube := kubefake.NewSimpleClientset(node)
-	recorder := record.NewFakeRecorder(1)
-	p := nodeResourcePublisher{nodes: kube.CoreV1().Nodes(), recorder: recorder}
-	_, err := p.publishCapacity(t.Context(), node, "8")
-	require.NoError(t, err)
+	p, kube, applied := capturePublication(t, node)
+	require.NoError(t, p.publishResources(t.Context(), node, map[string]string{metadata.GPUCountLabel: "8"}))
 	require.Len(t, kube.Actions(), 1)
-	action := kube.Actions()[0].(clienttesting.PatchAction)
-	require.Equal(t, "status", action.GetSubresource())
-	require.JSONEq(t, `{"metadata":{"uid":"node-uid","resourceVersion":"42"},"status":{"capacity":{"nvidia.com/gpu":"8"},"allocatable":{"nvidia.com/gpu":"8"}}}`, string(action.GetPatch()))
+	require.Equal(t, node.UID, applied.UID)
+	require.Equal(t, node.ResourceVersion, applied.ResourceVersion)
+	require.Equal(t, map[string]string{metadata.GPUCountLabel: "8", metadata.PublishedLabel: "true"}, applied.Labels)
+	want := corev1.ResourceList{gpuResource: resource.MustParse("8")}
+	require.Equal(t, want, applied.Status.Capacity)
+	require.Equal(t, want, applied.Status.Allocatable)
+}
 
-	kube.ClearActions()
-	node.Status.Capacity[gpuResource] = resource.MustParse("4")
-	_, err = p.publishCapacity(t.Context(), node, "8")
-	require.NoError(t, err)
-	require.Empty(t, kube.Actions())
-	select {
-	case event := <-recorder.Events:
-		require.Contains(t, event, "GPUCapacityConflict")
-	default:
-		t.Fatal("expected a conflict event")
-	}
+func publishedNode() *corev1.Node {
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "virtual", UID: "node-uid", ResourceVersion: "42"}}
+	node.Labels = map[string]string{metadata.GPUCountLabel: "8", metadata.PublishedLabel: "true"}
+	node.ManagedFields = []metav1.ManagedFieldsEntry{{
+		Manager: FieldManager, Operation: metav1.ManagedFieldsOperationApply, Subresource: "status",
+		FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:mokka.nvidia.com/sgpu-published":{},"f:nvidia.com/gpu.count":{}}},"f:status":{"f:allocatable":{"f:nvidia.com/gpu":{}},"f:capacity":{"f:nvidia.com/gpu":{}}}}`),
+	}}
+	node.Status.Capacity = corev1.ResourceList{gpuResource: resource.MustParse("8")}
+	node.Status.Allocatable = node.Status.Capacity.DeepCopy()
+	return node
 }
 
 func TestResizeAndReleaseOwnedGPUStatus(t *testing.T) {
 	t.Parallel()
-	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "virtual", UID: "node-uid", ResourceVersion: "42"}}
-	statusFields := metav1.ManagedFieldsEntry{Manager: FieldManager, Subresource: "status", FieldsV1: metav1.NewFieldsV1(
-		`{"f:status":{"f:allocatable":{"f:nvidia.com/gpu":{}},"f:capacity":{"f:nvidia.com/gpu":{}}}}`)}
-	node.ManagedFields = []metav1.ManagedFieldsEntry{statusFields}
-	node.Status.Capacity = corev1.ResourceList{gpuResource: resource.MustParse("8")}
-	node.Status.Allocatable = node.Status.Capacity.DeepCopy()
-	kube := kubefake.NewSimpleClientset(node)
-	p := nodeResourcePublisher{nodes: kube.CoreV1().Nodes(), recorder: record.NewFakeRecorder(1)}
-	_, err := p.publishCapacity(t.Context(), node, "8")
-	require.NoError(t, err)
+	node := publishedNode()
+	p, kube, applied := capturePublication(t, node)
+	require.NoError(t, p.publishResources(t.Context(), node, map[string]string{metadata.GPUCountLabel: "8"}))
 	require.Empty(t, kube.Actions())
-	_, err = p.publishCapacity(t.Context(), node, "4")
-	require.NoError(t, err)
+	require.NoError(t, p.publishResources(t.Context(), node, map[string]string{metadata.GPUCountLabel: "4"}))
 	require.Len(t, kube.Actions(), 1)
-	require.JSONEq(t, `{"metadata":{"uid":"node-uid","resourceVersion":"42"},"status":{"capacity":{"nvidia.com/gpu":"4"},"allocatable":{"nvidia.com/gpu":"4"}}}`, string(kube.Actions()[0].(clienttesting.PatchAction).GetPatch()))
+	require.Equal(t, "4", gpuTotal(applied.Status.Capacity))
+	require.Equal(t, "4", gpuTotal(applied.Status.Allocatable))
 
-	// On release the external source keeps its share of capacity.
+	// On release an empty apply relinquishes our share of co-owned fields.
 	node.ManagedFields = append(node.ManagedFields, metav1.ManagedFieldsEntry{Manager: "source", Subresource: "status",
 		FieldsV1: metav1.NewFieldsV1(`{"f:status":{"f:capacity":{"f:nvidia.com/gpu":{}}}}`)})
 	kube.ClearActions()
-	_, err = p.publishCapacity(t.Context(), node, "")
-	require.NoError(t, err)
+	require.NoError(t, p.publishResources(t.Context(), node, nil))
 	require.Len(t, kube.Actions(), 1)
-	require.JSONEq(t, `{"metadata":{"uid":"node-uid","resourceVersion":"42"},"status":{"allocatable":{"nvidia.com/gpu":null}}}`, string(kube.Actions()[0].(clienttesting.PatchAction).GetPatch()))
+	require.Empty(t, applied.Labels)
+	require.Empty(t, applied.Status.Capacity)
+	require.Empty(t, applied.Status.Allocatable)
 }

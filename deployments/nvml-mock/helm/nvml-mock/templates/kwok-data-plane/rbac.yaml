@@ -12,7 +12,7 @@ rules:
     verbs: ["list", "watch"]
   - apiGroups: [""]
     resources: ["nodes"]
-    verbs: ["get", "patch"]
+    verbs: ["get"]
   - apiGroups: [""]
     resources: ["nodes/status"]
     verbs: ["patch"]

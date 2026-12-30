@@ -13,7 +13,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
-	applycore "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
@@ -25,7 +24,6 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/allocate"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/assignment"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/metadata"
-	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/projection"
 	state "github.com/NVIDIA/k8s-test-infra/internal/sgpu/rackstate"
 )
 
@@ -159,59 +157,36 @@ func matchesBinding(n nodeState, a assignment.Assignment) bool {
 }
 
 func (p *nodeResourcePublisher) publishResources(ctx context.Context, node *corev1.Node, desired map[string]string) error {
-	updated, err := p.publishCapacity(ctx, node, desired[metadata.GPUCountLabel])
-	if err != nil {
-		return err
+	owned, external := publications(node)
+	var next nodePublication
+	if desired != nil {
+		next.labels = p.publicationLabels(node, desired, owned, external)
+		p.setTotals(node, &next, owned, external, desired[metadata.GPUCountLabel])
 	}
-	return p.publish(ctx, updated, desired)
-}
-
-func (p *nodeResourcePublisher) publish(ctx context.Context, node *corev1.Node, desired map[string]string) error {
-	// SSA requires the complete set of fields we intend to retain in each apply.
-	applied := make(map[string]string)
-	changed := false
-	for _, key := range metadata.DiscoveryLabelKeys() {
-		owned := projection.ManagerOwnsLabel(node, FieldManager, key)
-		actual := node.Labels[key]
-		value, wanted := desired[key]
-		keep := wanted && p.shouldApply(node, key, value, owned)
-		if keep {
-			applied[key] = value
-		}
-		if owned != keep || keep && actual != value {
-			changed = true
-		}
-	}
-	if !changed {
+	if next.equal(owned) {
 		return nil
 	}
-	cfg := applycore.Node(node.Name).WithUID(node.UID).WithResourceVersion(node.ResourceVersion).WithLabels(applied)
-	if _, err := p.nodes.Apply(ctx, cfg, metav1.ApplyOptions{FieldManager: FieldManager}); err != nil {
-		return err
-	}
-	if desired == nil {
-		zap.L().Info("Released KWOK discovery labels", zap.String("node", node.Name), zap.String("nodeUID", string(node.UID)))
-	} else {
-		zap.L().Info("Applied KWOK discovery labels", zap.String("node", node.Name), zap.Int("labelCount", len(applied)))
-	}
-	return nil
+	// The marker and GPU fields change together. An empty apply releases
+	// only this manager's fields and leaves source-owned values intact.
+	_, err := p.nodes.ApplyStatus(ctx, next.applyConfig(node), metav1.ApplyOptions{FieldManager: FieldManager})
+	return err
 }
 
-func (p *nodeResourcePublisher) shouldApply(node *corev1.Node, key, desired string, owned bool) bool {
-	if len(validation.IsValidLabelValue(desired)) != 0 {
-		p.recorder.Eventf(node, corev1.EventTypeWarning, "InvalidDiscoveryLabel", "Cannot publish %s=%q as a Node label", key, desired)
-		return false
+func (p *nodeResourcePublisher) publicationLabels(node *corev1.Node, desired map[string]string, owned, external nodePublication) map[string]string {
+	applied := map[string]string{metadata.PublishedLabel: "true"}
+	for key, value := range desired {
+		if len(validation.IsValidLabelValue(value)) != 0 {
+			p.recorder.Eventf(node, corev1.EventTypeWarning, "InvalidDiscoveryLabel", "Cannot publish %s=%q as a Node label", key, value)
+			continue
+		}
+		actual, exists := node.Labels[key]
+		_, ours := owned.labels[key]
+		_, foreign := external.labels[key]
+		if !exists || ours && (!foreign || actual == value) {
+			applied[key] = value
+		} else if actual != value {
+			p.recorder.Eventf(node, corev1.EventTypeWarning, "DiscoveryLabelConflict", "Keeping existing %s=%q. The rack specifies %q", key, actual, value)
+		}
 	}
-	actual, exists := node.Labels[key]
-	if !exists {
-		return true
-	}
-	if actual == desired {
-		return owned
-	}
-	if owned && !projection.LabelHasOtherOwner(node, FieldManager, key) {
-		return true
-	}
-	p.recorder.Eventf(node, corev1.EventTypeWarning, "DiscoveryLabelConflict", "Keeping existing %s=%q. The rack specifies %q", key, actual, desired)
-	return false
+	return applied
 }

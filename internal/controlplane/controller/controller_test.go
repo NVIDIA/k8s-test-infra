@@ -1743,7 +1743,7 @@ func TestCompactNodeObjectRetainsOnlyControllerReadSurface(t *testing.T) {
 	require.Empty(t, compact.Status)
 }
 
-func TestDiscoveryLabelReleaseWakesExactCleanupOnBothNodeWatches(t *testing.T) {
+func TestPublicationMarkerRemovalWakesExactCleanupOnBothNodeWatches(t *testing.T) {
 	t.Parallel()
 	racks := cache.NewIndexer(cache.MetaNamespaceKeyFunc, sgpuinventory.Indexers())
 	queues := newQueues(0)
@@ -1770,17 +1770,10 @@ func TestDiscoveryLabelReleaseWakesExactCleanupOnBothNodeWatches(t *testing.T) {
 	node.Annotations = map[string]string{sgpumetadata.AssignmentAnnotation: tombstone}
 	node.Labels[sgpumetadata.AssignmentRecordedLabel] = "true"
 	node.Labels[sgpumetadata.GPUProductLabel] = "A100"
-	// A co-owner keeps the value unchanged after the publisher releases it.
-	setNodeManagedFields(node, "another-writer", []string{sgpumetadata.GPUProductLabel}, nil)
-	compact, err := compactNodeObject(node)
-	require.NoError(t, err)
-	clean := compact.(*corev1.Node)
-	setNodeManagedFields(node, sgpumetadata.KWOKFieldManager, []string{sgpumetadata.GPUProductLabel, "unrelated"}, nil)
-	compact, err = compactNodeObject(node)
-	require.NoError(t, err)
-	owned := compact.(*corev1.Node)
-	require.True(t, sgpuprojection.ManagerOwnsLabel(owned, sgpumetadata.KWOKFieldManager, sgpumetadata.GPUProductLabel))
-	require.False(t, sgpuprojection.ManagerOwnsLabel(owned, sgpumetadata.KWOKFieldManager, "unrelated"))
+	// A source-owned discovery label stays unchanged when the marker disappears.
+	clean := node.DeepCopy()
+	owned := node.DeepCopy()
+	owned.Labels[sgpumetadata.PublishedLabel] = "true"
 
 	want := projectionKey{mode: projectionCleanup, cleanup: pending}
 	router.nodeUpdate(owned, clean)

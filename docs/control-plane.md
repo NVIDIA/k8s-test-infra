@@ -350,7 +350,7 @@ While a rack slot still holds a released binding, the control plane records
 the Node UID and release generation in `status.published.releasingNodes`.
 The rack status controller publishes pending releases together. A CPU Node
 can finish cleanup without a KWOK data plane. On a KWOK Node, the control
-plane waits for the data plane to release its discovery labels.
+plane waits for the data plane to remove `mokka.nvidia.com/sgpu-published`.
 
 ## Override runtime state
 
