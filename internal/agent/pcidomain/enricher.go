@@ -112,7 +112,8 @@ func (e *Enricher) Enrich(ctx context.Context, state *agent.State) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// The first enricher, so every later one and every simulator reads it.
+	// Set before every enricher and simulator that reads it; hostnic,
+	// which runs first, takes the gate from its own options.
 	state.NetworkSurfaces = e.opts.NetworkSurfaces && (state.NICsDeclared || state.NICsKept)
 	if off := e.off(state); off != "" {
 		state.PCIDomains, e.running = agent.PCIDomainState{Off: off}, nil
@@ -154,7 +155,10 @@ func (e *Enricher) Enrich(ctx context.Context, state *agent.State) error {
 // input is what Choose decides from for state, and why the host's functions
 // can't be read, if they can't.
 func (e *Enricher) input(state *agent.State) (Input, error) {
-	in := Input{Declared: Declared(state), OffBus: OffBus(state), Running: e.running, Fits: Fits(state)}
+	in := Input{
+		Declared: Declared(state), OffBus: OffBus(state), Bound: state.HostNICFunctions(),
+		Running: e.running, Fits: Fits(state),
+	}
 	var scanErr error
 	if in.Host, scanErr = Scan(e.sys); scanErr != nil {
 		in.Host = Host{}

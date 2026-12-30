@@ -595,6 +595,8 @@ func rdmaSourceMessage(state *State) string {
 		return "the node shows no RDMA devices: the profile's infiniband block is off"
 	case state.RDMASource != RDMASourceNICSlots:
 		return "RDMA devices come from the profile's infiniband block (legacy)"
+	case len(state.HostNICs) > 0, len(state.HostNICBindings) > 0 && state.HostNICBindingError == "":
+		return hostNICRDMAMessage(state)
 	case state.RDMAOff:
 		return "the node shows no RDMA devices: the InfiniBand mock tier is off"
 	case len(state.NICs.Devices) == 0:
@@ -604,6 +606,27 @@ func rdmaSourceMessage(state *State) string {
 	default:
 		return "RDMA devices come from the profile's NIC slots"
 	}
+}
+
+// hostNICRDMAMessage is rdmaSourceMessage on a node on its NIC slots whose
+// host NIC bindings apply. The node simulates no NIC beside the host's
+// (nics.hostNICs): its RDMA devices are the host's, whatever the InfiniBand
+// tier, and bindings drop every slot they don't fill, so with none honored
+// it shows none.
+func hostNICRDMAMessage(state *State) string {
+	if len(state.HostNICs) == 0 {
+		return "the node shows no RDMA devices: no host NIC binding was honored (see host-nics)"
+	}
+	return "RDMA devices are the host's own, on the host NICs that fill the NIC slots " + strings.Join(hostNICSlots(state), ", ")
+}
+
+// hostNICSlots are the slots host NICs fill, in State order.
+func hostNICSlots(state *State) []string {
+	out := make([]string, 0, len(state.HostNICs))
+	for _, hn := range state.HostNICs {
+		out = append(out, hn.Slot)
+	}
+	return out
 }
 
 // reportRDMASource publishes the node's RDMA source on /readyz, and logs and

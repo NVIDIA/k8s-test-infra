@@ -97,7 +97,9 @@ NFD then labels every node with `pci-15b3.present` from the host's own NIC, and
 dranet publishes that NIC too: limit a claim's NIC request to the addresses
 Mokka renders, as the
 [claim section](dra.md#optional-a-gpu-and-its-nearest-nic-in-one-claim)
-shows.
+shows. To use the host's ConnectX NICs in place of simulated ones, bind them
+to the profile's NIC slots with `nics.hostNICs`
+([Host NICs in NIC slots](../components/node-daemon.md#host-nics-in-nic-slots)).
 
 ## Check what a node renders
 

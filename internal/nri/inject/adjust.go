@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 
 	"go.uber.org/zap"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
 )
 
 // Adjust returns what to add to a container, or ok=false when the container
@@ -61,6 +63,7 @@ func build(cfg Config, container Container, sel selection) Adjustment {
 	var adjustment Adjustment
 	if sel.gpu() || sel.infiniband {
 		mountOverlay(cfg, &adjustment)
+		mountHostSys(cfg, &adjustment)
 		setEnvironment(cfg, container, sel, &adjustment)
 	}
 	if sel.management {
@@ -236,4 +239,22 @@ func mountOverlay(cfg Config, adjustment *Adjustment) {
 			Options:     []string{"rbind", "rprivate", "rw", "nosuid", "nodev"},
 		},
 	)
+}
+
+// mountHostSys binds the node's own /sys/devices, read-only, where the
+// staged tree's links to the node's root complexes point
+// (pcisysfs.HostLink). libmockfs serves the tree at /sys, so a host function
+// read through it resolves its root complex there. Only when the tree links
+// one, such as a host NIC in a NIC slot. Recursive, so a device the node's
+// /sys shows through a mount of its own, as a test's fake NIC is, comes too.
+func mountHostSys(cfg Config, adjustment *Adjustment) {
+	if len(pcisysfs.LinkedRoots(cfg.HostOverlayPath)) == 0 {
+		return
+	}
+	adjustment.Mounts = append(adjustment.Mounts, Mount{
+		Source:      filepath.Join(nodeSysfs, "devices"),
+		Destination: filepath.Join(pcisysfs.HostSysMountPath, "devices"),
+		Type:        "bind",
+		Options:     []string{"rbind", "rprivate", "ro", "nosuid", "nodev"},
+	})
 }

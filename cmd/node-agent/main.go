@@ -35,6 +35,7 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/fabricmanager"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/gpudriver"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/host"
+	"github.com/NVIDIA/k8s-test-infra/internal/agent/hostnic"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/ib"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/kernellog"
 	"github.com/NVIDIA/k8s-test-infra/internal/agent/source"
@@ -335,18 +336,22 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		zap.String("numa_system_reserved_memory", cmd.String("numa-system-reserved-memory")),
 	)
 
-	enrichers := nodeEnrichers(h, pcidomain.Options{
-		NetworkSurfaces: features.Enabled(features.NodeNetworkSurfaces),
-		PCIDiscovery:    cmd.Bool("pci-discovery"),
-	}, ibMode != ib.ModeOff, cmd.Bool("numa-simulation"))
-
 	events, stopEvents := podEvents(log)
 	defer stopEvents()
 
-	pluginLock := createPluginLock(cmd.String("staging-lock-path"), log)
-
 	// Fail-open surfaces publish their /readyz components here.
 	board := health.NewBoard()
+
+	enrichers := nodeEnrichers(h, pcidomain.Options{
+		NetworkSurfaces: features.Enabled(features.NodeNetworkSurfaces),
+		PCIDiscovery:    cmd.Bool("pci-discovery"),
+	}, hostnic.Options{
+		NetworkSurfaces: features.Enabled(features.NodeNetworkSurfaces),
+		Board:           board,
+		Events:          events,
+	}, ibMode != ib.ModeOff, cmd.Bool("numa-simulation"))
+
+	pluginLock := createPluginLock(cmd.String("staging-lock-path"), log)
 	netdevSim, err := netdev.New(h, netdev.Options{
 		Enabled:         features.Enabled(features.NodeNetworkSurfaces),
 		Events:          events,
@@ -400,15 +405,17 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 	return g.Wait()
 }
 
-// nodeEnrichers is the agent's enricher chain. PCI domains move first: it
-// reads the NodeNetworkSurfaces gate, the only part that does,
-// into State.NetworkSurfaces, and every later enricher and simulator reads
-// that and the addresses the node renders. The RDMA source is decided once
+// nodeEnrichers is the agent's enricher chain. Host NICs take their NIC
+// slots first (nics.hostNICs). PCI domains move next: it reads the
+// NodeNetworkSurfaces gate into State.NetworkSurfaces, and every later
+// enricher and simulator reads that and the addresses the node renders. The RDMA source is decided once
 // per State, gate on or off, so pcibus and ib, which stage concurrently, never
 // disagree on it, and /readyz always says which path the node runs. With NUMA
 // disabled, nothing reads the node's CPU and memory layout.
-func nodeEnrichers(h *host.Host, pci pcidomain.Options, ibSimulated, numaSimulation bool) []agent.Enricher {
-	enrichers := []agent.Enricher{pcidomain.NewEnricher(h, pci), rdmasource.NewEnricher(ibSimulated)}
+func nodeEnrichers(h *host.Host, pci pcidomain.Options, hostNICs hostnic.Options, ibSimulated, numaSimulation bool) []agent.Enricher {
+	// hostnic first: the NIC functions host NICs fill leave the State
+	// before pcidomain counts the domains it declares.
+	enrichers := []agent.Enricher{hostnic.NewEnricher(h, hostNICs), pcidomain.NewEnricher(h, pci), rdmasource.NewEnricher(ibSimulated)}
 	if numaSimulation {
 		enrichers = append(enrichers, numatopology.NewEnricher(h))
 	}

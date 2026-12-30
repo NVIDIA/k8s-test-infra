@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  helm: `nics.hostNICs` binds a node's own ConnectX NICs to the profile's NIC slots; the node keeps each bound NIC as the host shows it and simulates only the slot's GPU side. See [Host NICs in NIC slots](docs/components/node-daemon.md#host-nics-in-nic-slots).
+time: 2026-12-16T21:26:09Z
+custom:
+  Issue: "1661"

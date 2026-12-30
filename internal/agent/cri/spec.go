@@ -58,6 +58,8 @@ type cdiMount struct {
 var (
 	readOnlyBind = []string{"ro", "nosuid", "nodev", "bind", "rprivate"}
 	writableBind = []string{"rw", "nosuid", "nodev", "bind", "rprivate"}
+	// readOnlyRBind is readOnlyBind with the mounts below the source.
+	readOnlyRBind = []string{"ro", "nosuid", "nodev", "rbind", "rprivate"}
 )
 
 type cdiHook struct {
@@ -277,7 +279,7 @@ func pciSysfsMounts(state *agent.State, drivers bool) []cdiMount {
 	if drivers {
 		relPaths = append(relPaths, pcisysfs.PCIDriversRelPath)
 	}
-	mounts := make([]cdiMount, 0, len(relPaths))
+	mounts := make([]cdiMount, 0, len(relPaths)+1)
 	// The renderer's rel-paths are the kernel paths minus the leading slash.
 	for _, relPath := range relPaths {
 		mounts = append(mounts, cdiMount{
@@ -286,7 +288,24 @@ func pciSysfsMounts(state *agent.State, drivers bool) []cdiMount {
 			Options:       readOnlyBind,
 		})
 	}
-	return mounts
+	return append(mounts, hostSysMounts(state)...)
+}
+
+// hostSysMounts serve the node's own /sys/devices, read-only, where the
+// tree's links to the node's root complexes point (pcisysfs.HostLink): the
+// tree replaces /sys/devices, so a link there would point at itself. Only
+// on a node whose tree links host functions, such as a host NIC in a NIC
+// slot. Recursive, so a device the node's /sys shows through a mount of its
+// own, as a test's fake NIC is, comes too.
+func hostSysMounts(state *agent.State) []cdiMount {
+	if !state.LinksHostFunctions() {
+		return nil
+	}
+	return []cdiMount{{
+		HostPath:      "/sys/devices",
+		ContainerPath: pcisysfs.HostSysMountPath + "/devices",
+		Options:       readOnlyRBind,
+	}}
 }
 
 // imexMounts serves the IMEX daemon and control tool where the NVIDIA Container

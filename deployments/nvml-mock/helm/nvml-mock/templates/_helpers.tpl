@@ -627,8 +627,9 @@ an SNICProfile object couldn't in control-plane mode.
 
 {{/*
 The NIC part of the node agent's config document, as YAML: nic_profiles, the
-NIC profiles the slots name, and nic_configurations, the configuration
-choices. Empty for a node without NIC slots. A slot naming a profile the
+NIC profiles the slots name, nic_configurations, the configuration choices,
+and nic_host_bindings, the host NICs that fill slots (nics.hostNICs). Empty
+for a node without NIC slots. A slot naming a profile the
 chart doesn't have, or a choice of a configuration its profile doesn't have,
 fails the render with the ones it does.
 */}}
@@ -657,9 +658,29 @@ fails the render with the ones it does.
 {{- range $name := $names | uniq | sortAlpha -}}
 {{- $profiles = append $profiles (get $available $name) -}}
 {{- end -}}
-{{- toYaml (dict "nic_profiles" $profiles "nic_configurations" ($nics.configurations | default list)) -}}
+{{- $doc := dict "nic_profiles" $profiles "nic_configurations" ($nics.configurations | default list) -}}
+{{- if $nics.hostNICs -}}
+{{- $slotNames := list -}}
+{{- range $s := $slots -}}
+{{- $slotNames = append $slotNames $s.slot -}}
+{{- end -}}
+{{- $bound := dict -}}
+{{- range $i, $b := $nics.hostNICs -}}
+{{- if not (has $b.slot $slotNames) -}}
+{{- fail (printf "nics.hostNICs[%d]: the node has no NIC slot %q. Slots: %s" $i $b.slot (join ", " ($slotNames | uniq | sortAlpha))) -}}
+{{- end -}}
+{{- if hasKey $bound $b.slot -}}
+{{- fail (printf "nics.hostNICs[%d] binds NIC slot %s, which nics.hostNICs[%d] already binds" $i $b.slot (get $bound $b.slot)) -}}
+{{- end -}}
+{{- $_ := set $bound $b.slot $i -}}
+{{- end -}}
+{{- $_ := set $doc "nic_host_bindings" $nics.hostNICs -}}
+{{- end -}}
+{{- toYaml $doc -}}
 {{- else if $nics.configurations -}}
 {{- fail "nics.configurations is set, but the node has no NIC slots: the GPU profile declares none and nics.slots is empty" -}}
+{{- else if $nics.hostNICs -}}
+{{- fail "nics.hostNICs is set, but the node has no NIC slots: the GPU profile declares none and nics.slots is empty" -}}
 {{- end -}}
 {{- end }}
 

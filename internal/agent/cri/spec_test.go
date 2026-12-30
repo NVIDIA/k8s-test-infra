@@ -558,3 +558,25 @@ func TestNvidiaSpecOmitsIMEXWhenNotStaged(t *testing.T) {
 		require.NotContains(t, m.ContainerPath, "nvidia-imex")
 	}
 }
+
+// A tree that links host functions points their root complexes at the
+// node's /sys/devices beside the tree, so the spec serves it there,
+// read-only; a tree without host links gets no such mount.
+func TestNvidiaSpecServesTheNodeDevicesOnlyForHostLinks(t *testing.T) {
+	t.Parallel()
+
+	path := pcisysfs.HostSysMountPath + "/devices"
+	_, ok := mountByContainerPath(buildNvidiaSpec(pciState(), false, true), path)
+	require.False(t, ok, "no host link, no node /sys/devices")
+
+	state := pciState()
+	state.RDMASource = agent.RDMASourceNICSlots
+	state.HostNICs = []agent.HostNIC{{Slot: "nic0", Address: "0000:05:00", Functions: []agent.HostFunction{
+		{Address: "0000:05:00.0", Link: "../../../devices/pci0000:00/0000:00:1c.0/0000:05:00.0"},
+	}}}
+	m, ok := mountByContainerPath(buildNvidiaSpec(state, false, true), path)
+	require.True(t, ok)
+	require.Equal(t, "/sys/devices", m.HostPath)
+	require.Contains(t, m.Options, "ro")
+	require.Contains(t, m.Options, "rprivate")
+}

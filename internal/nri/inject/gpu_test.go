@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/NVIDIA/k8s-test-infra/internal/pcisysfs"
 )
 
 // stageDeviceNodes writes named entries into a fresh device root.
@@ -304,4 +306,37 @@ func TestAdjustCDIModeStillSuppressesWhenDevicePluginServedContainer(t *testing.
 			require.Contains(t, adjustment.Env, "MOCK_NVML_CONFIG=/opt/nvml-mock/driver/config/config.yaml")
 		})
 	}
+}
+
+// A GPU container served a staged tree that links one of the node's own
+// root complexes gets the node's /sys/devices, read-only, where those links
+// point; with no such link it gets nothing more.
+func TestAdjustServesTheNodeDevicesOnlyForHostLinks(t *testing.T) {
+	t.Parallel()
+
+	hostSys := func(adjustment Adjustment) []Mount {
+		var out []Mount
+		for _, m := range adjustment.Mounts {
+			if m.Destination == pcisysfs.HostSysMountPath+"/devices" {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+	cfg := DefaultConfig()
+	cfg.HostOverlayPath = t.TempDir()
+	devices := filepath.Join(cfg.HostOverlayPath, pcisysfs.SysDevicesRelPath)
+	require.NoError(t, os.MkdirAll(filepath.Join(devices, "pci0008:00"), 0o755))
+
+	adjustment, ok := Adjust(cfg, deviceOptIn())
+	require.True(t, ok)
+	require.Empty(t, hostSys(adjustment))
+
+	require.NoError(t, os.Symlink(pcisysfs.HostSysMountPath+"/devices/pci0000:00", filepath.Join(devices, "pci0000:00")))
+	adjustment, ok = Adjust(cfg, deviceOptIn())
+	require.True(t, ok)
+	require.Equal(t, []Mount{{
+		Source: "/sys/devices", Destination: pcisysfs.HostSysMountPath + "/devices", Type: "bind",
+		Options: []string{"rbind", "rprivate", "ro", "nosuid", "nodev"},
+	}}, hostSys(adjustment))
 }

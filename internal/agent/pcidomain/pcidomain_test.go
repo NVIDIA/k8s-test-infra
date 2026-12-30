@@ -400,3 +400,19 @@ func TestOffBusIgnoresDomainsOnTheBus(t *testing.T) {
 	m, _ := Choose(Input{Declared: Declared(s), OffBus: OffBus(s), Fits: Fits(s), Host: Host{0: {{Address: "0000:00:00.0"}}}})
 	require.Equal(t, Map{0: 1}, m)
 }
+
+// A host NIC that fills a NIC slot is shown as the host has it, so it is no
+// surprise in a merged /sys and isn't reported; an unbound one still is.
+func TestBoundHostNICsArentReported(t *testing.T) {
+	t.Parallel()
+	nic := func(addr string) Function { return Function{Address: addr, Vendor: vendorMellanox, Class: "0x020000"} }
+	_, st := Choose(Input{
+		Declared: []uint16{0},
+		Host:     Host{0: {nic("0000:05:00.0"), nic("0000:06:00.0")}},
+		Bound:    map[string]bool{"0000:05:00.0": true},
+		Fits:     func(uint16, uint16) bool { return true },
+	})
+	require.Len(t, st.Problems, 1)
+	require.Equal(t, agent.ReasonHostNICVisible, st.Problems[0].Reason)
+	require.Equal(t, "0000:06:00.0", st.Problems[0].Subject)
+}
