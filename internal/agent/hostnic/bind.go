@@ -34,13 +34,7 @@ func Bind(n *nicstate.NICs, bound []agent.HostNIC) {
 	for _, hn := range bound {
 		v3[hn.Slot] = hn.V3
 	}
-	filled := map[string]bool{} // device address
-	for _, d := range n.Devices {
-		filled[deviceOf(d.Function)] = true
-	}
-	for _, d := range n.Netdevs {
-		filled[deviceOf(d.Function)] = true
-	}
+	filled := filledDevices(n)
 	dropped := map[string]bool{} // function address
 	n.Functions = slices.DeleteFunc(n.Functions, func(f nicstate.Function) bool {
 		_, isBound := v3[f.Slot]
@@ -64,6 +58,43 @@ func Bind(n *nicstate.NICs, bound []agent.HostNIC) {
 		return !isBound
 	})
 	pruneTree(n)
+}
+
+// filledDevices are the addresses, DDDD:BB:DD, of the devices a host NIC
+// takes the place of: those whose functions carry an RDMA device or a
+// netdev.
+func filledDevices(n *nicstate.NICs) map[string]bool {
+	filled := map[string]bool{}
+	for _, d := range n.Devices {
+		filled[deviceOf(d.Function)] = true
+	}
+	for _, d := range n.Netdevs {
+		filled[deviceOf(d.Function)] = true
+	}
+	return filled
+}
+
+// SlotNUMANodes is, by slot, the NUMA node the profile declares for the
+// device a host NIC takes the place of (filledDevices), which the host NIC's
+// functions then show in Mokka's /sys view. A slot is missing when it
+// declares no NUMA node there (-1), or when its filled devices disagree. Call
+// it before Bind, which drops those devices.
+func SlotNUMANodes(n *nicstate.NICs) map[string]int32 {
+	filled := filledDevices(n)
+	out := map[string]int32{}
+	conflict := map[string]bool{}
+	for _, f := range n.Functions {
+		if !filled[deviceOf(f.Address)] || f.NUMANode < 0 || conflict[f.Slot] {
+			continue
+		}
+		if node, ok := out[f.Slot]; ok && node != f.NUMANode {
+			delete(out, f.Slot)
+			conflict[f.Slot] = true
+			continue
+		}
+		out[f.Slot] = f.NUMANode
+	}
+	return out
 }
 
 // pruneTree drops the switch ports and root ports nothing kept sits below.

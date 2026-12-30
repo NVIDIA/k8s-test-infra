@@ -476,11 +476,12 @@ adds a port's mount only while the port's interface exists on the node,
 because the runtime fails a container whose mount point is missing, and still
 carries the alias `nvml-mock: simulated Ethernet port` that the agent gives
 it, so a link that took the port's name while the agent was down keeps its own
-kernel entry. That is why the chart mounts the node's
-`/sys/devices/virtual/net` read-only into the plugin's container on nodes that
-serve the merged `/sys`: the `NodeNetworkSurfaces` gate is on and the profile,
-or `nics.slots`, declares NIC slots. A GPU-only node gets neither that mount
-nor `--node-sysfs-path`.
+kernel entry. That is why the chart mounts the node's `/sys/devices`
+read-only into the plugin's container on nodes that serve the merged `/sys`:
+the `NodeNetworkSurfaces` gate is on and the profile, or `nics.slots`,
+declares NIC slots. The plugin also checks there that a host NIC's
+`numa_node` is still on the node before it binds the slot's NUMA node over it.
+A GPU-only node gets neither that mount nor `--node-sysfs-path`.
 
 dranet ties an interface to its PCI device through the target of
 `/sys/class/net/<if>`, so a dranet given the merged `/sys` publishes each

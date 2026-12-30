@@ -114,6 +114,7 @@ func (e *Enricher) assign(state *agent.State) ([]agent.HostNIC, []string) {
 	for _, in := range state.NICs.Instances {
 		slots[in.Slot] = true
 	}
+	numa := SlotNUMANodes(&state.NICs)
 	var bound []agent.HostNIC
 	var problems []string
 	used := map[string]string{} // device address to slot
@@ -126,22 +127,16 @@ func (e *Enricher) assign(state *agent.State) ([]agent.HostNIC, []string) {
 			problems = append(problems, fmt.Sprintf("%s: %s already fills %s; the slot stays empty", b.Slot, b.Address, other))
 			continue
 		}
-		d, err := ReadDevice(e.sys, b.Address)
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			problems = append(problems, fmt.Sprintf("%s: the host has no PCI device %s; the slot stays empty", b.Slot, b.Address))
-			continue
-		case err != nil:
-			problems = append(problems, fmt.Sprintf("%s: %v; the slot stays empty", b.Slot, err))
-			continue
-		case !d.Network():
-			f := d.Functions[0]
-			problems = append(problems, fmt.Sprintf("%s: %s is vendor %s class %s, not a Mellanox network controller; the slot stays empty",
-				b.Slot, b.Address, f.Vendor, f.Class))
+		d, problem := e.readNIC(b)
+		if problem != "" {
+			problems = append(problems, problem)
 			continue
 		}
 		used[b.Address] = b.Slot
-		hn := agent.HostNIC{Slot: b.Slot, Address: b.Address, V3: d.V3()}
+		hn := agent.HostNIC{Slot: b.Slot, Address: b.Address, V3: d.V3(), NUMANode: -1}
+		if node, ok := numa[b.Slot]; ok {
+			hn.NUMANode = node
+		}
 		if hn.V3 == "" {
 			problems = append(problems, fmt.Sprintf("%s: %s has no VPD V3, so its GPUs pair with no NIC", b.Slot, b.Address))
 		}
@@ -151,6 +146,22 @@ func (e *Enricher) assign(state *agent.State) ([]agent.HostNIC, []string) {
 		bound = append(bound, hn)
 	}
 	return bound, problems
+}
+
+// readNIC reads the device b binds, or says why it can't fill b's slot.
+func (e *Enricher) readNIC(b agent.HostNICBinding) (Device, string) {
+	d, err := ReadDevice(e.sys, b.Address)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return d, fmt.Sprintf("%s: the host has no PCI device %s; the slot stays empty", b.Slot, b.Address)
+	case err != nil:
+		return d, fmt.Sprintf("%s: %v; the slot stays empty", b.Slot, err)
+	case !d.Network():
+		f := d.Functions[0]
+		return d, fmt.Sprintf("%s: %s is vendor %s class %s, not a Mellanox network controller; the slot stays empty",
+			b.Slot, b.Address, f.Vendor, f.Class)
+	}
+	return d, ""
 }
 
 func (e *Enricher) off(reason string) {
@@ -169,7 +180,11 @@ func (e *Enricher) report(bound []agent.HostNIC, problems []string) {
 		for _, f := range hn.Functions {
 			rdma = append(rdma, f.RDMA...)
 		}
-		parts = append(parts, fmt.Sprintf("%s=%s (%s)", hn.Slot, hn.Address, strings.Join(rdma, ",")))
+		part := fmt.Sprintf("%s=%s (%s)", hn.Slot, hn.Address, strings.Join(rdma, ","))
+		if hn.NUMANode >= 0 {
+			part += fmt.Sprintf(" numa_node %d", hn.NUMANode)
+		}
+		parts = append(parts, part)
 	}
 	summary := "bound " + strings.Join(parts, "; ")
 	if len(bound) == 0 {

@@ -128,6 +128,44 @@ func TestReadDevice(t *testing.T) {
 	require.ErrorIs(t, err, fs.ErrNotExist, "a host without a PCI bus")
 }
 
+// A slot's NUMA node is the one its filled network device declares; a slot
+// that declares none, or whose filled devices disagree, has none.
+func TestSlotNUMANodes(t *testing.T) {
+	t.Parallel()
+	n := twoSlots()
+	n.Functions[0].NUMANode, n.Functions[1].NUMANode = 1, 0 // nic0: network on 1, Data Direct on 0
+	n.Functions[2].NUMANode = -1                            // nic1: network unknown
+	require.Equal(t, map[string]int32{"nic0": 1}, SlotNUMANodes(&n), "the Data Direct function's node doesn't count")
+
+	n.Functions[2].NUMANode = 0
+	n.Functions = append(n.Functions, nicstate.Function{Address: "0000:02:00.1", Slot: "nic1", Type: "network", NUMANode: 1})
+	require.Equal(t, map[string]int32{"nic0": 1}, SlotNUMANodes(&n), "nic1's network functions disagree")
+}
+
+// The enricher gives each host NIC its slot's NUMA node, and /readyz says
+// it.
+func TestEnrichTakesTheSlotsNUMANode(t *testing.T) {
+	t.Parallel()
+	h := host.New(t.TempDir())
+	require.NoError(t, fakehost.Write(h.SysPath(), fakehost.FourNICs()))
+	n := twoSlots()
+	n.Functions[0].NUMANode, n.Functions[2].NUMANode = 1, -1
+	board := health.NewBoard()
+	s := &agent.State{
+		NICs: n, NICsDeclared: true,
+		HostNICBindings: []agent.HostNICBinding{{Slot: "nic0", Address: "0000:05:00"}, {Slot: "nic1", Address: "0000:06:00"}},
+	}
+	require.NoError(t, NewEnricher(h, Options{NetworkSurfaces: true, Board: board}).Enrich(t.Context(), s))
+	require.Len(t, s.HostNICs, 2)
+	require.Equal(t, int32(1), s.HostNICs[0].NUMANode)
+	require.Equal(t, int32(-1), s.HostNICs[1].NUMANode, "nic1 declares none: the kernel's stays")
+	require.Equal(t, map[string]int{"0000:05:00.0": 1, "0000:05:00.1": 1}, s.HostNICNUMANodes())
+
+	p := health.Probe{Components: map[string]health.Probe{}}
+	board.Merge(&p)
+	require.Contains(t, p.Components[Component].Reason, "nic0=0000:05:00 (mlx5_0,mlx5_1) numa_node 1; nic1=0000:06:00 (mlx5_2,mlx5_3)")
+}
+
 // A Mellanox function that isn't a network controller, such as gb300's Data
 // Direct function (class 0x0801), is not a NIC to bind.
 func TestNetworkRefusesAMellanoxNonNetworkFunction(t *testing.T) {

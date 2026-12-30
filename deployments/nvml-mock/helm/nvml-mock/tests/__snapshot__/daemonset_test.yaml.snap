@@ -799,8 +799,8 @@ should match snapshot with default values:
                 - mountPath: /var/run/cdi
                   name: cdi-specs
                   readOnly: true
-                - mountPath: /host/sys/devices/virtual/net
-                  name: node-sysfs-net
+                - mountPath: /host/sys/devices
+                  name: node-sysfs-devices
                   readOnly: true
           hostPID: true
           initContainers:
@@ -1015,9 +1015,9 @@ should match snapshot with default values:
                 sizeLimit: 1Mi
               name: stale-ports
             - hostPath:
-                path: /sys/devices/virtual/net
+                path: /sys/devices
                 type: Directory
-              name: node-sysfs-net
+              name: node-sysfs-devices
             - hostPath:
                 path: /run/nvml-mock/lldpd
                 type: DirectoryOrCreate
