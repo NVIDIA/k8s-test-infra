@@ -154,7 +154,7 @@ func (e *Enricher) Enrich(ctx context.Context, state *agent.State) error {
 // input is what Choose decides from for state, and why the host's functions
 // can't be read, if they can't.
 func (e *Enricher) input(state *agent.State) (Input, error) {
-	in := Input{Declared: Declared(state), Running: e.running, Fits: Fits(state)}
+	in := Input{Declared: Declared(state), OffBus: OffBus(state), Running: e.running, Fits: Fits(state)}
 	var scanErr error
 	if in.Host, scanErr = Scan(e.sys); scanErr != nil {
 		in.Host = Host{}

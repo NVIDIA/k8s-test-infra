@@ -59,17 +59,19 @@ func domainOf(t *testing.T, addr string) uint16 {
 	return d
 }
 
-// On every slotted profile, a host that uses the lowest declared domain, the
-// first GPU's and the first netdev's moves them all, and every surface shows the same addresses: the
-// rendered tree, the State the other simulators read, mock NVML's engine
-// config and the interface names derived from an address. The expected
-// addresses come from the resolved state, never from the profile.
+// On every slotted profile, a host that uses the lowest declared domain on
+// the PCIe bus, the first GPU's and the first netdev's moves them all, and
+// every surface shows the same addresses: the rendered tree, the State the
+// other simulators read, mock NVML's engine config and the interface names
+// derived from an address. The expected addresses come from the resolved
+// state, never from the profile.
 func TestPCIDomainsMoveOffTheHostOnEverySlottedProfile(t *testing.T) {
 	for _, profile := range []string{"gb300", "vrnvl72"} {
 		t.Run(profile, func(t *testing.T) {
 			h := host.New(t.TempDir())
 			declared, _ := remapNode(t, host.New(t.TempDir()), nil, profile, false)
-			lowest := slices.Min(pcidomain.Declared(declared))
+			offBus := pcidomain.OffBus(declared)
+			lowest := slices.Min(slices.DeleteFunc(pcidomain.Declared(declared), func(d uint16) bool { return offBus[d] }))
 			gpuDomain := domainOf(t, declared.Devices[0].PCIBusID)
 			nicDomain := domainOf(t, declared.NICs.Netdevs[0].Function)
 
@@ -232,6 +234,27 @@ func requireEngineMoved(t *testing.T, state *agent.State, hostDomain uint16) {
 			require.NotEqual(t, hostDomain, domainOf(t, rc.ID), rc.ID)
 		}
 	}
+}
+
+// The rack-scale profiles declare their NVSwitches in domain 0000, in switch
+// trays off the node's PCIe bus, and nothing else there on vrnvl72. A host
+// that uses 0000, as most do, leaves those addresses as declared, and no
+// other domain moves onto 0000.
+func TestOffBusNVSwitchesStayOnTheHostsDomain(t *testing.T) {
+	h := host.New(t.TempDir())
+	state, _ := remapNode(t, h, nil, "vrnvl72", true, 0)
+	require.Equal(t, map[uint16]bool{0: true}, pcidomain.OffBus(state))
+	require.Empty(t, state.PCIDomains.Remaps)
+	require.Empty(t, state.PCIDomains.Problems)
+
+	var cfg engine.YAMLConfig
+	require.NoError(t, yaml.Unmarshal(state.ConfigRaw, &cfg))
+	require.NotNil(t, cfg.NVLink)
+	require.NotEmpty(t, cfg.NVLink.Switches)
+	for _, sw := range cfg.NVLink.Switches {
+		require.Equal(t, uint16(0), domainOf(t, sw.BDF), sw.BDF)
+	}
+	requireTreeAvoids(t, h, state, 0)
 }
 
 func TestGPUOnlyMergedPCIMovesOffHostDomains(t *testing.T) {

@@ -254,7 +254,10 @@ four-hex-digit domain that neither the host nor the profile uses and that
 keeps every interface name derived from an address within 15 characters, so
 on `gb300`, on Docker Desktop and most hosts, `0000` renders as `0001`. The
 domains the profile uses include the engine config's, such as NVLink switch
-addresses.
+addresses. A domain that only off-bus NVLink addresses use never moves,
+because nothing in it renders in `/sys`: `vrnvl72` declares only its
+NVSwitches, which sit in switch trays, in `0000`, so they stay at `0000:c1` to
+`0000:c4` on any host. No other domain moves onto such a domain.
 
 The enricher rewrites the whole state, so every surface shows the same
 addresses: the PCI tree, mock NVML's PCI info and PCIe topology, the root

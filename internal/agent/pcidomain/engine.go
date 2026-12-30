@@ -6,22 +6,32 @@ package pcidomain
 import (
 	"bytes"
 	"fmt"
+	"slices"
 
 	yaml "go.yaml.in/yaml/v3"
 )
 
-// enginePaths are the engine config's PCI addresses, which mock NVML reports
-// as PCI info, the PCIe topology and NVLink remote bus IDs. "*" is every item
-// of a sequence.
-var enginePaths = [][]string{
+// busPaths are the engine config's addresses of functions on the node's PCIe
+// bus, which mock NVML reports as PCI info and the PCIe topology. "*" is
+// every item of a sequence.
+var busPaths = [][]string{
 	{"device_defaults", "pci", "bus_id"},
 	{"devices", "*", "pci", "bus_id"},
 	{"pcie_topology", "root_complexes", "*", "id"},
 	{"pcie_topology", "root_complexes", "*", "devices", "*"},
+}
+
+// nvlinkPaths are the engine config's NVLink addresses: NVSwitches and the
+// remote bus IDs of links. On a rack-scale profile the NVSwitches sit in
+// switch trays, off the node's PCIe bus, and render in no /sys.
+var nvlinkPaths = [][]string{
 	{"nvlink", "switches", "*", "bdf"},
 	{"nvlink", "links", "*", "remote_pci_bus_id"},
 	{"nvlink", "device_links", "*", "links", "*", "remote_pci_bus_id"},
 }
+
+// enginePaths are every PCI address in the engine config.
+var enginePaths = slices.Concat(busPaths, nvlinkPaths)
 
 // applyEngine rewrites the PCI addresses in the engine config by m. It edits
 // the YAML in place, so every other key, including ones the engine's types
@@ -49,15 +59,16 @@ func applyEngine(raw []byte, m Map) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// engineAddrs are the PCI addresses at enginePaths in the engine config, the
-// ones applyEngine rewrites. A config that doesn't parse has none.
-func engineAddrs(raw []byte) []string {
+// engineAddrs are the PCI addresses at paths in the engine config; with
+// enginePaths, the ones applyEngine rewrites. A config that doesn't parse has
+// none.
+func engineAddrs(raw []byte, paths [][]string) []string {
 	var doc yaml.Node
 	if yaml.Unmarshal(raw, &doc) != nil || len(doc.Content) == 0 {
 		return nil
 	}
 	var out []string
-	for _, path := range enginePaths {
+	for _, path := range paths {
 		walk(doc.Content[0], path, func(n *yaml.Node) { out = append(out, n.Value) })
 	}
 	return out
