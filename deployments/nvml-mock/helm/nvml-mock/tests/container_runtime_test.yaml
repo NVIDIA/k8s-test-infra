@@ -252,8 +252,8 @@ tests:
               type: DirectoryOrCreate
 
   # ── Rollouts ────────────────────────────────────────────────────────
-  # A surge pod would set the runtime up next to the old pod, whose revert
-  # then removes the setup.
+  # An agent holds its node until it stops, and a surging rollout keeps the
+  # old pod until the new one is ready.
   - it: should refuse a surging rollout
     set:
       updateStrategy:
@@ -261,7 +261,7 @@ tests:
           maxSurge: 1
     asserts:
       - failedTemplate:
-          errorMessage: "updateStrategy.rollingUpdate.maxSurge cannot be used with nodeAgent.containerRuntime: the old node pod's revert would remove the new one's setup"
+          errorMessage: "updateStrategy.rollingUpdate.maxSurge cannot be used: only one node pod runs on a node at a time, so the new pod would wait for the old one and the rollout would never finish"
 
   - it: should refuse a surging rollout given as a percentage
     set:
@@ -270,7 +270,23 @@ tests:
           maxSurge: 25%
     asserts:
       - failedTemplate:
-          errorMessage: "updateStrategy.rollingUpdate.maxSurge cannot be used with nodeAgent.containerRuntime: the old node pod's revert would remove the new one's setup"
+          errorMessage: "updateStrategy.rollingUpdate.maxSurge cannot be used: only one node pod runs on a node at a time, so the new pod would wait for the old one and the rollout would never finish"
+
+  - it: should refuse a surging rollout without the setup or network ports
+    set:
+      gpu:
+        profile: a100
+      featureGates:
+        NodeNetworkSurfaces: false
+      nodeAgent:
+        containerRuntime:
+          enabled: false
+      updateStrategy:
+        rollingUpdate:
+          maxSurge: 1
+    asserts:
+      - failedTemplate:
+          errorMessage: "updateStrategy.rollingUpdate.maxSurge cannot be used: only one node pod runs on a node at a time, so the new pod would wait for the old one and the rollout would never finish"
 
   # Kubernetes reads 0 and "0%" alike as no surge.
   - it: should allow a rollout without surge
@@ -282,79 +298,6 @@ tests:
       - equal:
           path: spec.updateStrategy.rollingUpdate.maxSurge
           value: 0%
-
-  # Two agents on a node would replace each other's simulated network ports.
-  - it: should refuse a surging rollout on a profile with NIC slots
-    set:
-      nodeAgent:
-        containerRuntime:
-          enabled: false
-      updateStrategy:
-        rollingUpdate:
-          maxSurge: 1
-    asserts:
-      - failedTemplate:
-          errorMessage: "updateStrategy.rollingUpdate.maxSurge cannot be used with NIC slots and the NodeNetworkSurfaces feature gate: two node pods would replace each other's network ports"
-
-  - it: should allow a surging rollout with NIC slots and the gate off
-    set:
-      featureGates:
-        NodeNetworkSurfaces: false
-      nodeAgent:
-        containerRuntime:
-          enabled: false
-      updateStrategy:
-        rollingUpdate:
-          maxSurge: 1
-    asserts:
-      - equal:
-          path: spec.updateStrategy.rollingUpdate.maxSurge
-          value: 1
-
-  - it: should allow a surging rollout with NIC slots and every beta gate off
-    set:
-      featureGates:
-        AllBeta: false
-      nodeAgent:
-        containerRuntime:
-          enabled: false
-      updateStrategy:
-        rollingUpdate:
-          maxSurge: 1
-    asserts:
-      - equal:
-          path: spec.updateStrategy.rollingUpdate.maxSurge
-          value: 1
-
-  - it: should refuse a surging rollout with NIC slots and the gate on over AllBeta
-    set:
-      featureGates:
-        AllBeta: false
-        NodeNetworkSurfaces: true
-      nodeAgent:
-        containerRuntime:
-          enabled: false
-      updateStrategy:
-        rollingUpdate:
-          maxSurge: 1
-    asserts:
-      - failedTemplate:
-          errorMessage: "updateStrategy.rollingUpdate.maxSurge cannot be used with NIC slots and the NodeNetworkSurfaces feature gate: two node pods would replace each other's network ports"
-
-  - it: should allow a surging rollout without the setup
-    set:
-      gpu:
-        profile: a100
-      nodeAgent:
-        containerRuntime:
-          enabled: false
-      updateStrategy:
-        rollingUpdate:
-          maxSurge: 25%
-    asserts:
-      - equal:
-          path: spec.updateStrategy.rollingUpdate.maxSurge
-          value: 25%
 
   # ── Validation ──────────────────────────────────────────────────────
   - it: should refuse an unsupported runtime type via the values schema

@@ -99,8 +99,8 @@ good: the tap goes with the old daemon's descriptor, and the new daemon
 creates the port again in the node's namespace. So does deleting the pod's
 namespace, as the kernel deletes the tap with it
 ([#1167](https://github.com/NVIDIA/k8s-test-infra/issues/1167) tracks restart
-behavior). Two daemons on a node would replace each other's ports, so the chart refuses a rollout with `maxSurge` on a profile
-with NIC slots while the feature gate is on.
+behavior). Two daemons on a node would replace each other's ports, but only
+[one runs on a node at a time](#shutdown).
 
 `netdev` lists the ports in the node's network namespace in `network/ports`
 under the daemon's host path, `/var/lib/nvml-mock`, one line per port:
@@ -586,10 +586,8 @@ node pod stays ready, and its log says why.
 containerd restart, which systemd finishes after the pod is gone.
 `helm uninstall` thus leaves no Mokka handler in containerd, and a rollout
 restarts containerd twice on each node: once as the old pod stops, once as the
-new one sets up. The chart refuses a rollout with `maxSurge` while the setup is
-on, because the old pod's revert would remove the new pod's setup. The binaries
-stay, because containers created through the handler call the runtime for
-`exec`, `kill` and `delete`.
+new one sets up. The binaries stay, because containers created through the
+handler call the runtime for `exec`, `kill` and `delete`.
 
 **GPU Operator.** Install it with `toolkit.enabled=false`. The operator's
 toolkit cannot run on a node without the NVIDIA kernel module, and this
@@ -639,6 +637,10 @@ release replaces another one, because `helm uninstall --wait` does not wait for
 the pods to stop. A daemon that is killed releases the lock too. Leave the file
 in place: if it is deleted while a daemon holds it, another one can lock a new
 file.
+
+The chart refuses `updateStrategy.rollingUpdate.maxSurge`. With it, Kubernetes
+keeps the old pod until the new one is Ready, and the new one waits for the old
+one's lock, so the rollout would never finish.
 
 ## Related
 

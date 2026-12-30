@@ -75,22 +75,15 @@ imex.binaries has none. */}}
 {{- fail "static simulated Memory Manager requires nri.enabled" }}
 {{- end }}
 {{- $numaHost := $numa.enabled | default false }}
-{{- /* A surge pod would set the runtime up next to the old pod, whose revert
-then removes the setup. Kubernetes reads 0 and "0%" alike as no surge. */}}
+{{- /* An agent holds its node until it stops, and a surging rollout keeps the
+old pod until the new one is ready. Kubernetes reads 0 and "0%" alike as no
+surge. */}}
 {{- $maxSurge := dig "rollingUpdate" "maxSurge" 0 (.Values.updateStrategy | default dict) | toString | trimSuffix "%" | float64 }}
-{{- if and $numaHost (gt $maxSurge 0.0) }}
-{{- fail "updateStrategy.rollingUpdate.maxSurge cannot be used with nodeAgent.numa: only one pod may configure a node at a time" }}
+{{- if gt $maxSurge 0.0 }}
+{{- fail "updateStrategy.rollingUpdate.maxSurge cannot be used: only one node pod runs on a node at a time, so the new pod would wait for the old one and the rollout would never finish" }}
 {{- end }}
-{{- if and $runtime.enabled (gt $maxSurge 0.0) }}
-{{- fail "updateStrategy.rollingUpdate.maxSurge cannot be used with nodeAgent.containerRuntime: the old node pod's revert would remove the new one's setup" }}
-{{- end }}
-{{- /* Two agents on a node would each replace the other's simulated network
-ports. */}}
 {{- $netdevSlots := get (fromYaml (include "nvml-mock.nicSlots" .)) "slots" | default list }}
 {{- $netdev := and $netdevSlots (include "nvml-mock.nodeNetworkSurfaces" .) }}
-{{- if and $netdev (gt $maxSurge 0.0) }}
-{{- fail "updateStrategy.rollingUpdate.maxSurge cannot be used with NIC slots and the NodeNetworkSurfaces feature gate: two node pods would replace each other's network ports" }}
-{{- end }}
 metadata:
   name: {{ include "nvml-mock.fullname" . }}
   labels:
