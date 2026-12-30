@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  node-agent: a stopping nvml-mock release no longer removes the driver files and CDI specs that the pods of a newer release have already set up on the node.
+  node-agent: only one node pod sets up a node at a time, so a stopping nvml-mock release no longer removes the driver files and CDI specs of a newer release. The newer release's pod waits, not Ready, until the older one is gone.
 time: 2026-12-25T17:22:39Z
 custom:
   Issue: "1716"

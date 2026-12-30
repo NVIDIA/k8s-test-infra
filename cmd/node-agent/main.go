@@ -378,8 +378,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		Log:             log,
 		ShutdownTimeout: shutdownTimeout,
 		StagingLockPath: cmd.String("staging-lock-path"),
-		Owner:           os.Getenv("POD_UID"),
-		OwnerPath:       h.RootPath(agent.OwnerRelPath),
+		NodeLockPath:    h.RunPath(agent.NodeLockRelPath),
 		Events:          events,
 	})
 

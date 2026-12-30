@@ -631,18 +631,14 @@ Revoke also reverts the [container runtime setup](#container-runtime-setup). The
 outlives cancellation of the daemon's own context, so a deleted pod still gets
 the chance to leave the node as it found it.
 
-**When another node pod took over.** Each Stage wave writes the pod's UID to
-`/var/lib/nvml-mock/state/owner`. A stopping pod that finds another UID there
-skips both waves, since the files on the node belong to the newer pod. This
-happens when a release replaces another one whose pods are still terminating,
-because `helm uninstall --wait` does not wait for them. A new pod that starts
-staging while the old one is already discarding can still lose files, so wait
-for the old pods before installing another release:
-
-```bash
-kubectl wait --for=delete pod --namespace mokka \
-  -l app.kubernetes.io/name=nvml-mock --timeout=2m
-```
+**When two node pods overlap.** A daemon holds an exclusive lock on
+`/run/mokka/node-agent.lock` from before its first Stage wave until its teardown
+is done. The pods of a second release on the node therefore wait, not Ready, and
+set nothing up until the first release's pod is gone. This happens when a
+release replaces another one, because `helm uninstall --wait` does not wait for
+the pods to stop. A daemon that is killed releases the lock too. Leave the file
+in place: if it is deleted while a daemon holds it, another one can lock a new
+file.
 
 ## Related
 
