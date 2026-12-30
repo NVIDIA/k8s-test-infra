@@ -87,9 +87,9 @@ func desiredTotal(current, owned, external, desired string) (string, bool) {
 	return owned, current != desired
 }
 
-func (p *nodeResourcePublisher) setTotals(node *corev1.Node, next *nodePublication, owned, external nodePublication, desired string) {
+func (p *nodeResourcePublisher) setTotals(node *corev1.Node, next *nodePublication, owned, external nodePublication, desired string) bool {
 	if desired == "" {
-		return
+		return false
 	}
 	capacity := gpuTotal(node.Status.Capacity)
 	allocatable := gpuTotal(node.Status.Allocatable)
@@ -101,7 +101,9 @@ func (p *nodeResourcePublisher) setTotals(node *corev1.Node, next *nodePublicati
 		next.capacity, next.allocatable = owned.capacity, owned.allocatable
 		p.recorder.Eventf(node, corev1.EventTypeWarning, "GPUCapacityConflict",
 			"Keeping existing GPU capacity %q and allocatable %q. The rack specifies %s", capacity, allocatable, desired)
+		return true
 	}
+	return false
 }
 
 func (a nodePublication) applyConfig(node *corev1.Node) *applycore.NodeApplyConfiguration {

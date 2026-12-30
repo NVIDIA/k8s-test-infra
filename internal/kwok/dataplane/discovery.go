@@ -6,6 +6,7 @@ package dataplane
 import (
 	"context"
 	"errors"
+	"time"
 
 	"go.uber.org/zap"
 	corev1 "k8s.io/api/core/v1"
@@ -127,7 +128,8 @@ func (p *nodeResourcePublisher) reconcileSlot(ctx context.Context, target labelT
 	}
 	if rack.Status.Published.Releasing(ref) {
 		if a.Released(target.uid, ref.AssignmentGeneration) {
-			return p.publishResources(ctx, node, nil)
+			_, err := p.publishResources(ctx, node, nil)
+			return err
 		}
 		if a.Generation > ref.AssignmentGeneration {
 			return nil
@@ -147,7 +149,18 @@ func (p *nodeResourcePublisher) publishBinding(ctx context.Context, target label
 		n.rack.Rack.PublishedGeneration < a.MinRackPublishedGeneration {
 		return errWaitingForAssignment
 	}
-	return p.publishResources(ctx, node, metadata.DiscoveryLabels(len(n.GPUs), n.rack.Node.GPUs, n.rack.Software))
+	return p.publishHardware(ctx, target, node, n)
+}
+
+func (p *nodeResourcePublisher) publishHardware(ctx context.Context, target labelTarget, node *corev1.Node, n nodeState) error {
+	desired := metadata.DiscoveryLabels(len(n.GPUs), n.rack.Node.GPUs, n.rack.Software)
+	conflict, err := p.publishResources(ctx, node, desired)
+	if err == nil && conflict {
+		// The source can remove its fields without changing the rack. Recheck
+		// only this binding and validate its identity again on the next pass.
+		p.queue.AddAfter(target, time.Minute)
+	}
+	return err
 }
 
 func matchesBinding(n nodeState, a assignment.Assignment) bool {
@@ -156,23 +169,26 @@ func matchesBinding(n nodeState, a assignment.Assignment) bool {
 		a.RackGroup == n.rack.Rack.Identity.RackGroup && a.RackIndex == n.rack.Rack.Identity.RackIndex && a.NodeIndex == n.Index && a.Generation == n.NodeRef.AssignmentGeneration
 }
 
-func (p *nodeResourcePublisher) publishResources(ctx context.Context, node *corev1.Node, desired map[string]string) error {
+func (p *nodeResourcePublisher) publishResources(ctx context.Context, node *corev1.Node, desired map[string]string) (bool, error) {
 	owned, external := publications(node)
 	var next nodePublication
+	var labelsConflict, totalsConflict bool
 	if desired != nil {
-		next.labels = p.publicationLabels(node, desired, owned, external)
-		p.setTotals(node, &next, owned, external, desired[metadata.GPUCountLabel])
+		next.labels, labelsConflict = p.publicationLabels(node, desired, owned, external)
+		totalsConflict = p.setTotals(node, &next, owned, external, desired[metadata.GPUCountLabel])
 	}
+	conflict := labelsConflict || totalsConflict
 	if next.equal(owned) {
-		return nil
+		return conflict, nil
 	}
 	// The marker and GPU fields change together. An empty apply releases
 	// only this manager's fields and leaves source-owned values intact.
 	_, err := p.nodes.ApplyStatus(ctx, next.applyConfig(node), metav1.ApplyOptions{FieldManager: FieldManager})
-	return err
+	return conflict, err
 }
 
-func (p *nodeResourcePublisher) publicationLabels(node *corev1.Node, desired map[string]string, owned, external nodePublication) map[string]string {
+func (p *nodeResourcePublisher) publicationLabels(node *corev1.Node, desired map[string]string, owned, external nodePublication) (map[string]string, bool) {
+	conflict := false
 	applied := map[string]string{metadata.PublishedLabel: "true"}
 	for key, value := range desired {
 		if len(validation.IsValidLabelValue(value)) != 0 {
@@ -185,8 +201,9 @@ func (p *nodeResourcePublisher) publicationLabels(node *corev1.Node, desired map
 		if !exists || ours && (!foreign || actual == value) {
 			applied[key] = value
 		} else if actual != value {
+			conflict = true
 			p.recorder.Eventf(node, corev1.EventTypeWarning, "DiscoveryLabelConflict", "Keeping existing %s=%q. The rack specifies %q", key, actual, value)
 		}
 	}
-	return applied
+	return applied, conflict
 }

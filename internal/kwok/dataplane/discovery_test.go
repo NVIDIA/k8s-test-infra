@@ -40,7 +40,9 @@ func TestConflictOnOneLabelPreservesOtherLabels(t *testing.T) {
 	recorder := record.NewFakeRecorder(1)
 	p := nodeResourcePublisher{nodes: kube.CoreV1().Nodes(), recorder: recorder}
 	desired := map[string]string{metadata.GPUProductLabel: "NVIDIA-A100", metadata.GPUCountLabel: "8", metadata.GPUMemoryLabel: "40960"}
-	require.NoError(t, p.publishResources(t.Context(), node, desired))
+	conflict, err := p.publishResources(t.Context(), node, desired)
+	require.NoError(t, err)
+	require.True(t, conflict)
 	require.Equal(t, map[string]string{metadata.PublishedLabel: "true", metadata.GPUCountLabel: "8", metadata.GPUMemoryLabel: "40960"}, applied.Metadata.Labels)
 	select {
 	case event := <-recorder.Events:

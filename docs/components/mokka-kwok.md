@@ -149,6 +149,10 @@ the rack group. An empty product name leaves the product label unset.
 
 If the node source supplies a different value, Mokka keeps it, emits a
 `DiscoveryLabelConflict` Warning Event, and publishes the other labels.
+If a label or GPU total conflicts with the rack, the data plane checks that
+Node again after one minute. It publishes the missing fields when the source
+removes its conflicting values.
+
 When the binding ends, Mokka gives up its fields. Kubernetes removes labels
 that only Mokka owned.
 
