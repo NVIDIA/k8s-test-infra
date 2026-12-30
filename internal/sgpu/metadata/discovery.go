@@ -60,10 +60,11 @@ func DiscoveryLabels(count int, gpus api.SGPUGPUs, software *api.SGPUSoftware) m
 		result["nvidia.com/gpu.machine"] = label
 	}
 	if cc := model.ComputeCapability; cc != nil && cc.Major != 0 {
-		major, minor := strconv.Itoa(int(cc.Major)), strconv.Itoa(int(cc.Minor))
-		result["nvidia.com/gpu.compute.major"] = major
-		result["nvidia.com/gpu.compute.minor"] = minor
-		result["nvidia.com/gpu.family"] = gpuFamily(model.Architecture, major, minor)
+		result["nvidia.com/gpu.compute.major"] = strconv.Itoa(int(cc.Major))
+		result["nvidia.com/gpu.compute.minor"] = strconv.Itoa(int(cc.Minor))
+	}
+	if family := gpuFamily(model); family != "" {
+		result["nvidia.com/gpu.family"] = family
 	}
 	addSoftwareLabels(result, software)
 	vendorID := strings.TrimPrefix(strings.ToLower(gpus.PCI.VendorID), "0x")
@@ -73,29 +74,35 @@ func DiscoveryLabels(count int, gpus api.SGPUGPUs, software *api.SGPUSoftware) m
 	return result
 }
 
-var familyByComputeMajor = map[string]string{
-	"1": "tesla", "2": "fermi", "3": "kepler", "5": "maxwell",
-	"6": "pascal", "7": "volta", "8": "ampere", "9": "hopper",
-	"10": "blackwell", "12": "blackwell", "13": "rubin",
+var familyByComputeMajor = map[int32]string{
+	1: "tesla", 2: "fermi", 3: "kepler", 5: "maxwell",
+	6: "pascal", 7: "volta", 8: "ampere", 9: "hopper",
+	10: "blackwell", 12: "blackwell", 13: "rubin",
 }
 
 // GFD uses the NVML architecture name when available. For an unidentified
 // architecture it derives the family from the CUDA compute capability.
-func gpuFamily(name, major, minor string) string {
-	if arch, ok := gpuarch.Parse(name); ok && arch.Known() {
+func gpuFamily(model api.GPUModel) string {
+	if arch, ok := gpuarch.Parse(model.Architecture); ok && arch.Known() {
 		if arch == gpuarch.Ada {
 			return "ada-lovelace"
 		}
 		return arch.String()
 	}
-	m, _ := strconv.Atoi(minor) // Compiled rack state uses decimal integers.
-	if major == "7" && m >= 5 {
+	return familyFromComputeCapability(model.ComputeCapability)
+}
+
+func familyFromComputeCapability(cc *api.ComputeCapability) string {
+	if cc == nil || cc.Major == 0 {
+		return ""
+	}
+	if cc.Major == 7 && cc.Minor >= 5 {
 		return "turing"
 	}
-	if major == "8" && m >= 9 {
+	if cc.Major == 8 && cc.Minor >= 9 {
 		return "ada-lovelace"
 	}
-	if family, ok := familyByComputeMajor[major]; ok {
+	if family, ok := familyByComputeMajor[cc.Major]; ok {
 		return family
 	}
 	return "undefined"

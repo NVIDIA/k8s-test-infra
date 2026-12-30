@@ -47,14 +47,14 @@ func TestDiscoveryNamesMatchGFD(t *testing.T) {
 	t.Parallel()
 	labels := DiscoveryLabels(1, api.SGPUGPUs{Model: api.GPUModel{ProductName: "NVIDIA  A100 (PCIe)"}}, nil)
 	require.Equal(t, "NVIDIA-A100-PCIe", labels[GPUProductLabel])
-	require.Equal(t, labels[GPUProductLabel], labels["nvidia.com/gpu.machine"])
+	require.Equal(t, "NVIDIA-A100-PCIe", labels["nvidia.com/gpu.machine"])
 }
 
 func TestDiscoveryLabelsWithMissingInputs(t *testing.T) {
 	t.Parallel()
 	gpus := api.SGPUGPUs{Memory: api.GPUMemory{Capacity: resource.MustParse("40Gi")}, PCI: api.GPUPCI{VendorID: "1234"}}
 	got := DiscoveryLabels(1, gpus, nil)
-	for _, key := range []string{GPUProductLabel, NvidiaPCILabel, "nvidia.com/cuda.driver-version.full", "nvidia.com/gpu.compute.major", "nvidia.com/gpu.machine"} {
+	for _, key := range []string{GPUProductLabel, NvidiaPCILabel, "nvidia.com/cuda.driver-version.full", "nvidia.com/gpu.compute.major", "nvidia.com/gpu.machine", "nvidia.com/gpu.family"} {
 		require.NotContains(t, got, key)
 	}
 	got = DiscoveryLabels(1, gpus, &api.SGPUSoftware{DriverVersion: "550.90"})
@@ -62,10 +62,20 @@ func TestDiscoveryLabelsWithMissingInputs(t *testing.T) {
 	require.Empty(t, got["nvidia.com/cuda.driver-version.revision"])
 }
 
+func TestDiscoveryFamilyWithoutComputeCapability(t *testing.T) {
+	t.Parallel()
+	gpus := api.SGPUGPUs{Model: api.GPUModel{Architecture: "Ampere"}}
+	labels := DiscoveryLabels(1, gpus, nil)
+	require.Equal(t, "ampere", labels["nvidia.com/gpu.family"])
+	require.NotContains(t, labels, "nvidia.com/gpu.compute.major")
+	require.NotContains(t, labels, "nvidia.com/gpu.compute.minor")
+}
+
 func TestDiscoveryGPUFamily(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ architecture, capability, family string }{
 		{"ada_lovelace", "8.9", "ada-lovelace"},
+		{"Ampere", "8.9", "ampere"},
 		{"", "8.9", "ada-lovelace"},
 		{"unknown", "7.0", "volta"},
 		{"unknown", "7.5", "turing"},
