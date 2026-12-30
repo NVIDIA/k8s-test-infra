@@ -357,7 +357,7 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 	encoded := node.Annotations[sgpumetadata.AssignmentAnnotation]
 	tombstone, release := releaseTombstone(encoded, needed)
 	if !release {
-		return c.finishNodeCleanup(ctx, rack, node, needed, outcome)
+		return c.finishNodeCleanup(rack, node, needed, outcome)
 	}
 
 	incompatible := make([]string, 0, 3)
@@ -457,7 +457,7 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 	}
 	zap.L().Info("Released sGPU assignment on Node",
 		append(outcomeFields(outcome), zap.String("reason", string(needed.Reason)))...)
-	return c.finishNodeCleanup(ctx, rack, response, needed, outcome)
+	return c.finishNodeCleanup(rack, response, needed, outcome)
 }
 
 // Ready reports whether an exact cleanup acknowledgement is pending.

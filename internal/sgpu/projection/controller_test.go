@@ -23,7 +23,6 @@ import (
 	sgpuassignment "github.com/NVIDIA/k8s-test-infra/internal/sgpu/assignment"
 	sgpumetadata "github.com/NVIDIA/k8s-test-infra/internal/sgpu/metadata"
 	sgpurelease "github.com/NVIDIA/k8s-test-infra/internal/sgpu/release"
-	mokkafake "github.com/NVIDIA/k8s-test-infra/pkg/generated/clientset/versioned/fake"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 )
 
@@ -1588,11 +1587,10 @@ func TestKWOKReleaseSurvivesRestartUntilLabelsAreGone(t *testing.T) {
 	node.Annotations = map[string]string{sgpumetadata.AssignmentAnnotation: raw}
 	node.Labels = map[string]string{sgpumetadata.GPUCountLabel: "8"}
 	setManagedFields(node, sgpumetadata.KWOKFieldManager, []string{sgpumetadata.GPUCountLabel}, nil)
-	racks := mokkafake.NewSimpleClientset(rack).MokkaV1alpha1().SGPURacks()
 	nodes := kubefake.NewSimpleClientset(node).CoreV1().Nodes()
 	projector := func() *Controller {
 		c := NewController(&fakeCache{racks: map[string]*mokkav1alpha1.SGPURack{rack.Name: rack}}, nil)
-		c.EnableKWOKRelease(racks, nodes)
+		c.EnableKWOKRelease(nodes)
 		return c
 	}
 	c := projector()
@@ -1608,19 +1606,16 @@ func TestKWOKReleaseSurvivesRestartUntilLabelsAreGone(t *testing.T) {
 	stale.AssignmentGeneration++
 	_, ok = c.PendingCleanup(stale)
 	require.False(t, ok)
-	current, err := racks.Get(t.Context(), rack.Name, metav1.GetOptions{})
-	require.NoError(t, err)
-	require.EqualValues(t, 10, current.Status.Published.Generation)
-	require.True(t, current.Status.Published.Releasing(rack.Spec.Nodes[0].NodeRef))
+	restarted := projector()
+	_, err = restarted.Cleanup(t.Context(), needed)
+	require.ErrorContains(t, err, "release label")
+	require.Len(t, restarted.OutcomesForRack(rack.Name, rack.UID), 1)
 	node.ManagedFields = nil
 	delete(node.Labels, sgpumetadata.GPUCountLabel)
 	_, err = nodes.Update(t.Context(), node, metav1.UpdateOptions{})
 	require.NoError(t, err)
-	c = projector()
-	_, err = c.Cleanup(t.Context(), needed)
+	_, err = restarted.Cleanup(t.Context(), needed)
 	require.NoError(t, err)
-	require.True(t, c.Ready(needed))
-	current, err = racks.Get(t.Context(), rack.Name, metav1.GetOptions{})
-	require.NoError(t, err)
-	require.EqualValues(t, 10, current.Status.Published.Generation)
+	require.True(t, restarted.Ready(needed))
+	require.Empty(t, restarted.OutcomesForRack(rack.Name, rack.UID))
 }

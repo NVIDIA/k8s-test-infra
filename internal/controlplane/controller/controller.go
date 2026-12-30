@@ -293,7 +293,7 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 	)
 	projection := sgpuprojection.NewController(snapshot, nodes)
 	if options.KWOKEnabled {
-		projection.EnableKWOKRelease(mokkaClient.MokkaV1alpha1().SGPURacks(), nodes)
+		projection.EnableKWOKRelease(nodes)
 	}
 	allocation := sgpuinventory.NewAllocationCache(snapshot)
 	rackReconciler := sgpuinventory.NewReconcilerWithAllocationCache(
