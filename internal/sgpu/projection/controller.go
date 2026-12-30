@@ -85,9 +85,12 @@ type Outcome struct {
 	NodeName             string
 	NodeUID              types.UID
 	AssignmentGeneration int64
-	State                State
-	Reason               string
-	Message              string
+	// ReleaseReason preserves the original cleanup work while a consumer
+	// withdraws its fields. It determines which allocator to wake afterwards.
+	ReleaseReason sgpurelease.Reason
+	State         State
+	Reason        string
+	Message       string
 }
 
 // MetadataConflictError reports a value or owner that the controller will not
@@ -210,9 +213,10 @@ func (c *Controller) project(ctx context.Context, rackName string, nodeIndex int
 		return Outcome{}, fmt.Errorf("rack %q logical Node %d has no binding", rackName, nodeIndex)
 	}
 	outcome := outcomeFor(rack, slot)
-	if !fresh && c.cleanupReady(outcome) {
-		outcome.State, outcome.Reason = StateCleaned, ReasonCleaned
-		return outcome, nil
+	if !fresh {
+		if release, ok := c.releaseOutcome(outcome); ok {
+			return release, nil
+		}
 	}
 	node, allowed, err := c.cache.ProjectionTarget(rack, slot)
 	if err != nil {
@@ -330,8 +334,8 @@ func (c *Controller) Cleanup(ctx context.Context, needed sgpurelease.Cleanup) (O
 	outcome := cleanupOutcome(needed)
 	getNode := c.cache.Node
 	if c.kwok != nil && rack != nil && rack.Spec.NodeType == mokkav1alpha1.NodeTypeKWOK {
-		// The placement cache omits ownership of discovery labels. Use the live
-		// Node for the release fence and for the check that those fields are gone.
+		// The cache wakes cleanup, but only the live Node can confirm that
+		// the release fence and field ownership still match.
 		getNode = c.kwok.node
 	}
 	node, err := getNode(ctx, needed.Binding.Node.Name)
@@ -464,7 +468,16 @@ func (c *Controller) Ready(needed sgpurelease.Cleanup) bool {
 	return ready
 }
 
-// RevokeCleanup removes only the exact acknowledgement for an obsolete
+// PendingCleanup lets a Node event resume the original work without guessing
+// whether the inventory or a single rack group must be reconciled.
+func (c *Controller) PendingCleanup(needed sgpurelease.Cleanup) (sgpurelease.Cleanup, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	needed.Reason = c.outcomes[bindingKeyForCleanup(needed)].ReleaseReason
+	return needed, needed.Reason != ""
+}
+
+// RevokeCleanup removes only the exact release for an obsolete
 // allocation decision.
 func (c *Controller) RevokeCleanup(needed sgpurelease.Cleanup) {
 	operation := c.operationLock(needed.RackName, needed.Binding.Coordinate.NodeIndex)
@@ -474,6 +487,9 @@ func (c *Controller) RevokeCleanup(needed sgpurelease.Cleanup) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	key := bindingKeyForCleanup(needed)
+	if c.outcomes[key].ReleaseReason != "" {
+		c.deleteOutcomeLocked(key)
+	}
 	delete(c.cleaned, key)
 	coordinate := coordinateKeyForBinding(key)
 	if c.cleanedByCoordinate[coordinate] == key {
@@ -481,17 +497,16 @@ func (c *Controller) RevokeCleanup(needed sgpurelease.Cleanup) {
 	}
 }
 
-// HasAcknowledgedCleanups avoids scanning retained allocations in the steady
-// state where no cleanup handoff is pending.
-func (c *Controller) HasAcknowledgedCleanups() bool {
+// MayHaveCleanups avoids scanning retained allocations in steady state.
+func (c *Controller) MayHaveCleanups() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return len(c.cleaned) > 0
+	return len(c.cleaned) > 0 || len(c.outcomes) > 0
 }
 
-// AcknowledgedCleanup returns the exact pending acknowledgement for a durable
-// binding, if one exists.
-func (c *Controller) AcknowledgedCleanup(
+// CleanupForBinding lets a renewed allocation revoke a release even when
+// the publisher has not yet acknowledged it.
+func (c *Controller) CleanupForBinding(
 	rackName string,
 	binding allocate.Binding,
 ) (sgpurelease.Cleanup, bool) {
@@ -499,15 +514,19 @@ func (c *Controller) AcknowledgedCleanup(
 	defer c.mu.RUnlock()
 	coordinate := coordinateKey{rackName: rackName, nodeIndex: binding.Coordinate.NodeIndex}
 	key, exists := c.cleanedByCoordinate[coordinate]
-	if !exists || key.inventoryName != binding.Coordinate.Group.InventoryName ||
+	reason := c.cleaned[key]
+	if !exists {
+		key = c.outcomeByCoordinate[coordinate]
+		reason = c.outcomes[key].ReleaseReason
+		if reason == "" {
+			return sgpurelease.Cleanup{}, false
+		}
+	}
+	if key.inventoryName != binding.Coordinate.Group.InventoryName ||
 		key.inventoryUID != binding.Coordinate.Group.InventoryUID ||
 		key.rackGroup != binding.Coordinate.Group.RackGroup ||
 		key.rackIndex != binding.Coordinate.RackIndex ||
 		key.nodeName != binding.Node.Name || key.nodeUID != binding.Node.UID {
-		return sgpurelease.Cleanup{}, false
-	}
-	reason, ready := c.cleaned[key]
-	if !ready {
 		return sgpurelease.Cleanup{}, false
 	}
 	return sgpurelease.Cleanup{
@@ -842,31 +861,26 @@ func mokkaOwnedFields(node *corev1.Node, fields []managedMetadataField) []string
 	return sortedUnique(owned)
 }
 
-// CompactManagedFields retains only ownership of projection metadata keys.
+// KWOKOwnsDiscoveryLabels keeps the slot reserved until the publisher has
+// relinquished its last label, even when another writer keeps the same value.
+func KWOKOwnsDiscoveryLabels(node *corev1.Node) bool {
+	for _, key := range sgpumetadata.DiscoveryLabelKeys() {
+		if ManagerOwnsLabel(node, sgpumetadata.KWOKFieldManager, key) {
+			return true
+		}
+	}
+	return false
+}
+
+// CompactManagedFields retains ownership needed for projection and release.
 // The informer does not need the rest of a Node's potentially large field set.
 func CompactManagedFields(entries []metav1.ManagedFieldsEntry) []metav1.ManagedFieldsEntry {
-	labelKeys := sgpumetadata.ProjectionLabelKeys()
-	relevant := make([]managedMetadataField, 0, 1+len(labelKeys))
-	relevant = append(relevant, managedMetadataField{section: "annotations", key: sgpumetadata.AssignmentAnnotation})
-	for _, key := range labelKeys {
-		relevant = append(relevant, managedMetadataField{section: "labels", key: key})
-	}
 	compacted := make([]metav1.ManagedFieldsEntry, 0, len(entries))
 	for _, entry := range entries {
 		if entry.FieldsType != "FieldsV1" || entry.FieldsV1 == nil {
 			continue
 		}
-		fields := make(map[string]map[string]any)
-		for _, field := range relevant {
-			if !fieldsV1Owns(entry.FieldsV1.GetRawBytes(), field.path()) {
-				continue
-			}
-			section := "f:" + field.section
-			if fields[section] == nil {
-				fields[section] = make(map[string]any)
-			}
-			fields[section]["f:"+field.key] = map[string]any{}
-		}
+		fields := compactMetadata(entry)
 		if len(fields) == 0 {
 			continue
 		}
@@ -880,6 +894,37 @@ func CompactManagedFields(entries []metav1.ManagedFieldsEntry) []metav1.ManagedF
 		compacted = append(compacted, compactedEntry)
 	}
 	return compacted
+}
+
+func compactMetadata(entry metav1.ManagedFieldsEntry) map[string]map[string]any {
+	// Decode once per writer, even on Nodes with many discovery labels.
+	var doc struct {
+		Metadata struct {
+			Labels      map[string]json.RawMessage `json:"f:labels"`
+			Annotations map[string]json.RawMessage `json:"f:annotations"`
+		} `json:"f:metadata"`
+	}
+	if err := json.Unmarshal(entry.FieldsV1.GetRawBytes(), &doc); err != nil {
+		return nil
+	}
+	fields := make(map[string]map[string]any)
+	if key := "f:" + sgpumetadata.AssignmentAnnotation; doc.Metadata.Annotations[key] != nil {
+		fields["f:annotations"] = map[string]any{key: map[string]any{}}
+	}
+	keys := sgpumetadata.ProjectionLabelKeys()
+	if entry.Manager == sgpumetadata.KWOKFieldManager && entry.Subresource == "" && entry.Operation == metav1.ManagedFieldsOperationApply {
+		keys = append(keys, sgpumetadata.DiscoveryLabelKeys()...)
+	}
+	for _, key := range keys {
+		if _, owned := doc.Metadata.Labels["f:"+key]; !owned {
+			continue
+		}
+		if fields["f:labels"] == nil {
+			fields["f:labels"] = make(map[string]any)
+		}
+		fields["f:labels"]["f:"+key] = map[string]any{}
+	}
+	return fields
 }
 
 func fieldsV1Owns(raw []byte, path []string) bool {
@@ -1054,9 +1099,13 @@ func (c *Controller) record(outcome Outcome) {
 	key := bindingKeyForOutcome(outcome)
 	coordinate := coordinateKeyForBinding(key)
 	if previous, exists := c.outcomeByCoordinate[coordinate]; exists {
+		// An ineligible Node still needs its cleanup after an informer replay.
+		if previous == key && outcome.State == StateAbsent && c.outcomes[key].ReleaseReason != "" {
+			return
+		}
 		c.deleteOutcomeLocked(previous)
 	}
-	if outcome.State == StateConflict && outcome.Reason == ReasonNodeMetadataConflict {
+	if outcome.ReleaseReason != "" || outcome.State == StateConflict && outcome.Reason == ReasonNodeMetadataConflict {
 		c.putOutcomeLocked(outcome)
 	}
 }
@@ -1280,11 +1329,18 @@ func coordinateKeyForBinding(key bindingKey) coordinateKey {
 	return coordinateKey{rackName: key.rackName, nodeIndex: key.nodeIndex}
 }
 
-func (c *Controller) cleanupReady(outcome Outcome) bool {
+// A rack publication can queue an ordinary projection while the old binding
+// is still being released. Only a fresh allocation can supersede that work.
+func (c *Controller) releaseOutcome(outcome Outcome) (Outcome, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	_, ready := c.cleaned[bindingKeyForOutcome(outcome)]
-	return ready
+	key := bindingKeyForOutcome(outcome)
+	if _, ready := c.cleaned[key]; ready {
+		outcome.State, outcome.Reason = StateCleaned, ReasonCleaned
+		return outcome, true
+	}
+	pending := c.outcomes[key]
+	return pending, pending.ReleaseReason != ""
 }
 
 func (c *Controller) operationLock(rackName string, nodeIndex int32) *sync.Mutex {

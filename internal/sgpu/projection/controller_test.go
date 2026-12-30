@@ -1213,13 +1213,13 @@ func TestRevokeCleanupRemovesOnlyExactAcknowledgement(t *testing.T) {
 	_, err := controller.Cleanup(t.Context(), cleanup)
 	require.NoError(t, err)
 	require.True(t, controller.Ready(cleanup))
-	acknowledged, ready := controller.AcknowledgedCleanup(rack.Name, cleanup.Binding)
+	acknowledged, ready := controller.CleanupForBinding(rack.Name, cleanup.Binding)
 	require.True(t, ready)
 	require.Equal(t, cleanup, acknowledged)
 
 	other := cleanup
 	other.Binding.Node.UID = "other-node-uid"
-	_, ready = controller.AcknowledgedCleanup(rack.Name, other.Binding)
+	_, ready = controller.CleanupForBinding(rack.Name, other.Binding)
 	require.False(t, ready)
 	controller.RevokeCleanup(other)
 	require.True(t, controller.Ready(cleanup), "a different exact binding must not consume the acknowledgement")
@@ -1581,6 +1581,7 @@ func TestKWOKReleaseSurvivesRestartUntilLabelsAreGone(t *testing.T) {
 	rack := testRack()
 	rack.Spec.NodeType = mokkav1alpha1.NodeTypeKWOK
 	needed := cleanupFor(rack)
+	needed.Reason = sgpurelease.InventoryDeleting
 	node := testNode("node", "node-uid")
 	raw, err := sgpuassignment.EncodeTombstone(node.UID, 5)
 	require.NoError(t, err)
@@ -1598,6 +1599,15 @@ func TestKWOKReleaseSurvivesRestartUntilLabelsAreGone(t *testing.T) {
 	_, err = c.Cleanup(t.Context(), needed)
 	require.ErrorContains(t, err, "release label")
 	require.False(t, c.Ready(needed))
+	_, err = c.Project(t.Context(), rack.Name, 0)
+	require.NoError(t, err)
+	pending, ok := c.PendingCleanup(cleanupFor(rack))
+	require.True(t, ok)
+	require.Equal(t, needed, pending)
+	stale := needed
+	stale.AssignmentGeneration++
+	_, ok = c.PendingCleanup(stale)
+	require.False(t, ok)
 	current, err := racks.Get(t.Context(), rack.Name, metav1.GetOptions{})
 	require.NoError(t, err)
 	require.EqualValues(t, 10, current.Status.Published.Generation)

@@ -1743,6 +1743,77 @@ func TestCompactNodeObjectRetainsOnlyControllerReadSurface(t *testing.T) {
 	require.Empty(t, compact.Status)
 }
 
+func TestDiscoveryLabelReleaseWakesExactCleanupOnBothNodeWatches(t *testing.T) {
+	t.Parallel()
+	racks := cache.NewIndexer(cache.MetaNamespaceKeyFunc, sgpuinventory.Indexers())
+	queues := newQueues(0)
+	t.Cleanup(queues.shutdown)
+	router := newEventRouter(nil, racks, nodecatalog.New(), newPlacementRegistry(), queues)
+	node := testNode()
+	rack := testRack(node)
+	rack.Spec.NodeType = mokkav1alpha1.NodeTypeKWOK
+	rack.Spec.Nodes[0].NodeRef.AssignmentGeneration = 4
+	require.NoError(t, racks.Add(rack))
+	pending := sgpurelease.Cleanup{
+		RackName: "rack", RackUID: "rack-uid", AssignmentGeneration: 4, Reason: sgpurelease.InventoryDeleting,
+		Binding: allocate.Binding{
+			Coordinate: allocate.Coordinate{Group: testGroupKey()},
+			Node:       allocate.NodeReference{Name: "node", UID: "node-uid"},
+		},
+	}
+	router.pendingCleanup = func(key sgpurelease.Cleanup) (sgpurelease.Cleanup, bool) {
+		key.Reason = pending.Reason
+		return pending, key == pending
+	}
+	tombstone, err := sgpuassignment.EncodeTombstone(node.UID, 5)
+	require.NoError(t, err)
+	node.Annotations = map[string]string{sgpumetadata.AssignmentAnnotation: tombstone}
+	node.Labels[sgpumetadata.AssignmentRecordedLabel] = "true"
+	node.Labels[sgpumetadata.GPUProductLabel] = "A100"
+	// A co-owner keeps the value unchanged after the publisher releases it.
+	setNodeManagedFields(node, "another-writer", []string{sgpumetadata.GPUProductLabel}, nil)
+	compact, err := compactNodeObject(node)
+	require.NoError(t, err)
+	clean := compact.(*corev1.Node)
+	setNodeManagedFields(node, sgpumetadata.KWOKFieldManager, []string{sgpumetadata.GPUProductLabel, "unrelated"}, nil)
+	compact, err = compactNodeObject(node)
+	require.NoError(t, err)
+	owned := compact.(*corev1.Node)
+	require.True(t, sgpuprojection.ManagerOwnsLabel(owned, sgpumetadata.KWOKFieldManager, sgpumetadata.GPUProductLabel))
+	require.False(t, sgpuprojection.ManagerOwnsLabel(owned, sgpumetadata.KWOKFieldManager, "unrelated"))
+
+	want := projectionKey{mode: projectionCleanup, cleanup: pending}
+	router.nodeUpdate(owned, clean)
+	require.Contains(t, drainQueue(queues.projections), want)
+	drainQueue(queues.status)
+
+	delete(owned.Labels, allocate.EligibleNodeLabel)
+	delete(clean.Labels, allocate.EligibleNodeLabel)
+	recorded := router.recordedNodeHandler()
+	recorded.OnAdd(owned, false)
+	require.Empty(t, drainQueue(queues.projections))
+	require.Equal(t, []statusKey{{kind: statusRack, name: "rack", uid: "rack-uid"}}, drainQueue(queues.status))
+	recorded.OnUpdate(owned, clean)
+	require.Equal(t, []projectionKey{want}, drainQueue(queues.projections))
+	require.Empty(t, drainQueue(queues.status))
+	require.Empty(t, drainQueue(queues.groups))
+	withoutAssignment := clean.DeepCopy()
+	delete(withoutAssignment.Annotations, sgpumetadata.AssignmentAnnotation)
+	recorded.OnUpdate(owned, withoutAssignment)
+	require.Equal(t, []projectionKey{want}, drainQueue(queues.projections))
+	require.Empty(t, drainQueue(queues.status))
+	recorded.OnDelete(cache.DeletedFinalStateUnknown{Key: node.Name, Obj: owned})
+	require.Equal(t, []projectionKey{want}, drainQueue(queues.projections))
+
+	// A late update cannot release a newer binding with the same name and UID.
+	rebound := rack.DeepCopy()
+	rebound.Spec.Nodes[0].NodeRef.AssignmentGeneration++
+	require.NoError(t, racks.Update(rebound))
+	recorded.OnAdd(clean, false)
+	require.Empty(t, drainQueue(queues.projections))
+	require.Empty(t, drainQueue(queues.status))
+}
+
 func TestNodeSpecUpdateDoesNotRouteAllocationWork(t *testing.T) {
 	inventories := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
 	racks := cache.NewIndexer(cache.MetaNamespaceKeyFunc, sgpuinventory.Indexers())

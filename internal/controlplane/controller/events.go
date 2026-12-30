@@ -19,6 +19,7 @@ import (
 
 	mokkav1alpha1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/allocate"
+	sgpuassignment "github.com/NVIDIA/k8s-test-infra/internal/sgpu/assignment"
 	sgpuinventory "github.com/NVIDIA/k8s-test-infra/internal/sgpu/inventory"
 	sgpumetadata "github.com/NVIDIA/k8s-test-infra/internal/sgpu/metadata"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/nodecatalog"
@@ -282,6 +283,7 @@ type eventRouter struct {
 	invalidate         func()
 	invalidateCapacity func()
 	capacityWakeup     func() string
+	pendingCleanup     func(sgpurelease.Cleanup) (sgpurelease.Cleanup, bool)
 	// observeRackStatus reports whether the leader wrote the rack's status.
 	observeRackStatus func(*mokkav1alpha1.SGPURack) bool
 	forgetRackStatus  func(string, types.UID)
@@ -561,6 +563,9 @@ func (r *eventRouter) nodeUpdate(oldObject, newObject any) {
 		return
 	}
 	zap.L().Debug("Received informer event", eventFields("Node", "update", newNode)...)
+	if oldNode.UID != newNode.UID {
+		r.resumeDeletedNode(oldNode)
+	}
 	if nodeUnchanged(oldNode, newNode) {
 		return
 	}
@@ -593,6 +598,11 @@ func (r *eventRouter) nodeDelete(object any) {
 				continue
 			}
 			cleanup := cleanupFor(rack, slot, sgpurelease.NodeGone)
+			if r.pendingCleanup != nil {
+				if pending, found := r.pendingCleanup(cleanup); found {
+					cleanup = pending
+				}
+			}
 			r.queues.projections.Add(projectionKey{mode: projectionCleanup, cleanup: cleanup})
 			deferred[cleanup.Binding.Coordinate.Group] = struct{}{}
 		}
@@ -621,6 +631,9 @@ func (r *eventRouter) routeNodeWithBindings(
 	if bound == nil {
 		bound = r.boundRacks(node.Name, node.UID)
 	}
+	if len(bound) > 0 {
+		r.routeNodeRelease(node, bound, false)
+	}
 	for _, rack := range bound {
 		var freshSlots map[int32]types.UID
 		if fresh {
@@ -632,6 +645,78 @@ func (r *eventRouter) routeNodeWithBindings(
 			}
 		}
 		r.routeRackCurrent(rack, false, freshSlots)
+	}
+}
+
+// A Node can leave the placement selector before its publisher releases the
+// labels. Follow the recorded assignment without making the Node allocatable.
+func (r *eventRouter) recordedNodeHandler() cache.ResourceEventHandlerFuncs {
+	return cache.ResourceEventHandlerFuncs{
+		AddFunc:    func(obj any) { r.recordedNodeChanged(nil, obj) },
+		UpdateFunc: r.recordedNodeChanged,
+		DeleteFunc: func(obj any) {
+			if node, ok := eventObject[*corev1.Node](obj); ok {
+				r.resumeDeletedNode(node)
+			}
+		},
+	}
+}
+
+func (r *eventRouter) recordedNodeChanged(oldObject, newObject any) {
+	node, ok := eventObject[*corev1.Node](newObject)
+	if !ok {
+		return
+	}
+	old, _ := oldObject.(*corev1.Node)
+	if old != nil && old.UID != node.UID {
+		r.resumeDeletedNode(old)
+	}
+	newAssignment := old == nil || old.UID != node.UID ||
+		old.Annotations[sgpumetadata.AssignmentAnnotation] != node.Annotations[sgpumetadata.AssignmentAnnotation]
+	if !newAssignment && equality.Semantic.DeepEqual(old.ManagedFields, node.ManagedFields) {
+		return
+	}
+	r.routeNodeRelease(node, r.boundRacks(node.Name, node.UID), newAssignment)
+}
+
+func (r *eventRouter) routeNodeRelease(node *corev1.Node, racks []*mokkav1alpha1.SGPURack, publish bool) {
+	a, err := sgpuassignment.DecodeAssignment(node.Annotations[sgpumetadata.AssignmentAnnotation])
+	labelsReleased := !sgpuprojection.KWOKOwnsDiscoveryLabels(node)
+	for _, rack := range racks {
+		for _, slot := range rack.Spec.Nodes {
+			if !slot.BoundTo(node.Name, node.UID) {
+				continue
+			}
+			if publish && err == nil && a.Released(node.UID, slot.NodeRef.AssignmentGeneration) {
+				r.queues.addStatus(statusKey{kind: statusRack, name: rack.Name, uid: rack.UID})
+			}
+			// The same update can remove the annotation. The pending cleanup
+			// checks the live assignment again before it frees the binding.
+			if labelsReleased {
+				r.resumeCleanup(rack, slot)
+			}
+		}
+	}
+}
+
+func (r *eventRouter) resumeDeletedNode(node *corev1.Node) {
+	for _, rack := range r.boundRacks(node.Name, node.UID) {
+		for _, slot := range rack.Spec.Nodes {
+			if slot.BoundTo(node.Name, node.UID) {
+				r.resumeCleanup(rack, slot)
+			}
+		}
+	}
+}
+
+func (r *eventRouter) resumeCleanup(rack *mokkav1alpha1.SGPURack, slot mokkav1alpha1.SGPURackNode) {
+	if r.pendingCleanup == nil {
+		return
+	}
+	// Keep the original reason: retiring a rack must resume the inventory,
+	// whereas releasing a single binding resumes just its group.
+	if cleanup, ok := r.pendingCleanup(cleanupFor(rack, slot, "")); ok {
+		r.queues.projections.Add(projectionKey{mode: projectionCleanup, cleanup: cleanup})
 	}
 }
 

@@ -49,7 +49,8 @@ func (c *Controller) finishNodeCleanup(ctx context.Context, rack *api.SGPURack, 
 	for _, key := range metadata.DiscoveryLabelKeys() {
 		if ManagerOwnsLabel(node, metadata.KWOKFieldManager, key) {
 			outcome.State, outcome.Reason, outcome.Message = StatePending, "KWOKDiscoveryCleanupPending", "waiting for the KWOK data plane to withdraw discovery labels"
-			c.recordCleanupFailure(outcome, true)
+			outcome.ReleaseReason = needed.Reason
+			c.record(outcome)
 			return outcome, fmt.Errorf("waiting for KWOK Node %q to release label %s", node.Name, key)
 		}
 	}

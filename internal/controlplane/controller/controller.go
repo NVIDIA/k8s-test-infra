@@ -363,14 +363,14 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 		for _, cleanup := range result.CleanupNeeded {
 			controller.queues.projections.Add(projectionKey{mode: projectionCleanup, cleanup: cleanup})
 		}
-		if projection.HasAcknowledgedCleanups() {
+		if projection.MayHaveCleanups() {
 			for _, binding := range result.Allocation.Retained {
 				group := binding.Coordinate.Group
 				rackName := rackrender.RackName(
 					group.InventoryName, group.InventoryUID, group.RackGroup, binding.Coordinate.RackIndex,
 				)
-				cleanup, acknowledged := projection.AcknowledgedCleanup(rackName, binding)
-				if acknowledged && cleanup.Reason.Revocable() {
+				cleanup, found := projection.CleanupForBinding(rackName, binding)
+				if found && cleanup.Reason.Revocable() {
 					controller.queues.projections.Add(projectionKey{mode: projectionCleanup, cleanup: cleanup})
 				}
 			}
@@ -541,6 +541,7 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 	)
 	router.waiters = rackWaiters
 	router.capacityWakeup = allocation.CapacityWakeup
+	router.pendingCleanup = projection.PendingCleanup
 	router.observeRackStatus = statusReconciler.ObserveRackStatus
 	router.forgetRackStatus = statusReconciler.ForgetRackStatus
 	controller.informers = []cache.SharedIndexInformer{
@@ -593,6 +594,10 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 					router.nodeDelete(node)
 				},
 			},
+		},
+		{
+			informer: recordedNodeInformer,
+			handler:  router.recordedNodeHandler(),
 		},
 		{
 			informer: runtimePolicyInformer,
