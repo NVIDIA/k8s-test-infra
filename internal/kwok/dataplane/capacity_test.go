@@ -87,6 +87,7 @@ func TestResizeAndReleaseOwnedGPUStatus(t *testing.T) {
 	require.False(t, conflict)
 	require.Len(t, kube.Actions(), 1)
 	require.Empty(t, applied.Labels)
-	require.Empty(t, applied.Status.Capacity)
-	require.Empty(t, applied.Status.Allocatable)
+	// Omitting a map can also remove resources supplied at Node creation.
+	require.Equal(t, corev1.ResourceList{}, applied.Status.Capacity)
+	require.Equal(t, corev1.ResourceList{}, applied.Status.Allocatable)
 }

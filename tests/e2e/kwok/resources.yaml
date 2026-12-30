@@ -71,3 +71,47 @@ spec:
       node: {type: KWOK}
       profileRef: {name: binding-e2e}
       placement: *placement
+---
+apiVersion: v1
+kind: Node
+metadata:
+  name: kwok-prelabeled
+  annotations:
+    kwok.x-k8s.io/node: fake
+  labels:
+    mokka.nvidia.com/sgpu-node: "true"
+    mokka.nvidia.com/node-type: KWOK
+    mokka.nvidia.com/pool: prelabeled-e2e
+    nvidia.com/gpu.deploy.operands: "false"
+    # The source owns every discovery label for the binding-e2e profile.
+    feature.node.kubernetes.io/pci-10de.present: "true"
+    nvidia.com/gpu.count: "8"
+    nvidia.com/gpu.machine: NVIDIA-A100-SXM4-40GB
+    nvidia.com/gpu.memory: "40960"
+    nvidia.com/gpu.mode: compute
+    nvidia.com/gpu.product: NVIDIA-A100-SXM4-40GB
+    nvidia.com/gpu.replicas: "1"
+    nvidia.com/gpu.sharing-strategy: none
+    nvidia.com/mig.capable: "false"
+    nvidia.com/mps.capable: "false"
+    nvidia.com/vgpu.present: "false"
+spec:
+  taints:
+    - {key: kwok.x-k8s.io/node, value: fake, effect: NoSchedule}
+status:
+  capacity: {cpu: "8", memory: 32Gi, pods: "32"}
+  allocatable: {cpu: "8", memory: 32Gi, pods: "32"}
+---
+apiVersion: mokka.nvidia.com/v1alpha1
+kind: SGPUInventory
+metadata:
+  name: prelabeled-e2e
+spec:
+  rackGroups:
+    - id: virtual
+      count: 1
+      node: {type: KWOK}
+      profileRef: {name: binding-e2e}
+      placement:
+        nodeSelector:
+          matchLabels: {mokka.nvidia.com/pool: prelabeled-e2e}
