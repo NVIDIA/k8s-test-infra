@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  **Breaking:** helm: the chart refuses `updateStrategy.rollingUpdate.maxSurge` in every configuration, since only one node pod runs on a node at a time and a surging rollout would never finish; drop `maxSurge`.
+time: 2026-12-30T18:15:00Z
+custom:
+  Issue: "1716"

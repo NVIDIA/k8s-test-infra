@@ -31,6 +31,7 @@ type Agent struct {
 	log             *zap.Logger
 	shutdownTimeout time.Duration
 	stagingLockPath string
+	nodeLockPath    string
 	board           *health.Board
 	// enrichRetryFirst is the first delay before a failed enrichment is retried.
 	enrichRetryFirst time.Duration
@@ -59,6 +60,9 @@ type Config struct {
 	Log             *zap.Logger
 	ShutdownTimeout time.Duration
 	StagingLockPath string
+	// NodeLockPath is the lock the agent holds while it runs, so that agents of
+	// two pods never configure one node together. Empty disables it.
+	NodeLockPath string
 	// Events records what an operator should see on the node agent's pod.
 	// Nil records nothing.
 	Events Events
@@ -110,6 +114,7 @@ func New(cfg Config) *Agent {
 		log:              cfg.Log,
 		shutdownTimeout:  cfg.ShutdownTimeout,
 		stagingLockPath:  cfg.StagingLockPath,
+		nodeLockPath:     cfg.NodeLockPath,
 		enrichRetryFirst: enrichRetryFirst,
 		events:           cfg.Events,
 		board:            cfg.Board,
@@ -181,8 +186,18 @@ func (a *Agent) Readiness() health.Probe {
 }
 
 // Run starts the agent and blocks until ctx is cancelled or a required component
-// fails. On return it executes a best-effort Revoke → Discard teardown.
+// fails. On return it executes a best-effort Revoke → Discard teardown. While
+// another agent runs on the node it waits, and touches nothing.
 func (a *Agent) Run(ctx context.Context) error {
+	releaseNode, err := a.holdNode(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil // stopped while waiting: there is nothing to tear down
+		}
+		return err
+	}
+	defer releaseNode()
+
 	g, gctx := errgroup.WithContext(ctx)
 
 	// Daemons launch from reconcile, not here — they need their Stage artifacts
@@ -195,7 +210,7 @@ func (a *Agent) Run(ctx context.Context) error {
 
 	g.Go(func() error { return a.reconcileLoop(gctx) })
 
-	err := g.Wait()
+	err = g.Wait()
 
 	a.log.Info("agent stopping; tearing down simulators")
 	a.staged.Store(false)

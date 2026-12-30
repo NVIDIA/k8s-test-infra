@@ -100,7 +100,7 @@ tests:
       updateStrategy.rollingUpdate.maxSurge: 1
     asserts:
       - failedTemplate:
-          errorMessage: "updateStrategy.rollingUpdate.maxSurge cannot be used with nodeAgent.numa: only one pod may configure a node at a time"
+          errorMessage: "updateStrategy.rollingUpdate.maxSurge cannot be used: only one node pod runs on a node at a time, so the new pod would wait for the old one and the rollout would never finish"
   - it: passes static CPU Manager settings
     set:
       nodeAgent.numa.enabled: true

@@ -378,6 +378,7 @@ func runStart(ctx context.Context, cmd *cli.Command) error {
 		Log:             log,
 		ShutdownTimeout: shutdownTimeout,
 		StagingLockPath: cmd.String("staging-lock-path"),
+		NodeLockPath:    h.RunPath(agent.NodeLockRelPath),
 		Events:          events,
 	})
 
