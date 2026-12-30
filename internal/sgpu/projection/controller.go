@@ -807,12 +807,14 @@ func mokkaOwnsField(entries []metav1.ManagedFieldsEntry, field managedMetadataFi
 	return managerOwnsField(entries, FieldManager, field)
 }
 
-// ManagerOwnsLabel reports whether an apply manager owns a specific Node label.
+// ManagerOwnsLabel lets the publisher retain its own labels on the next apply
+// without claiming a matching label that another writer supplied.
 func ManagerOwnsLabel(node *corev1.Node, manager, key string) bool {
 	return managerOwnsField(node.ManagedFields, manager, managedMetadataField{section: "labels", key: key})
 }
 
-// LabelHasOtherOwner reports whether another manager also owns the label.
+// LabelHasOtherOwner lets the publisher avoid changing a shared label and
+// starting an ownership conflict with another writer.
 func LabelHasOtherOwner(node *corev1.Node, manager, key string) bool {
 	return len(foreignOwnedFields(node, manager, []managedMetadataField{{section: "labels", key: key}})) != 0
 }
