@@ -17,17 +17,17 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/release"
 )
 
-type kwokRelease struct {
+type kwokCleanup struct {
 	nodes coreclient.NodeInterface
 }
 
-// EnableKWOKRelease holds KWOK slots until their discovery publisher has
+// EnableKWOKLabelCleanup holds KWOK slots until their discovery publisher has
 // relinquished its fields. CPU bindings and clusters without KWOK use ordinary cleanup.
-func (c *Controller) EnableKWOKRelease(nodes coreclient.NodeInterface) {
-	c.kwok = &kwokRelease{nodes: nodes}
+func (c *Controller) EnableKWOKLabelCleanup(nodes coreclient.NodeInterface) {
+	c.kwok = &kwokCleanup{nodes: nodes}
 }
 
-func (k *kwokRelease) node(ctx context.Context, name string) (*corev1.Node, error) {
+func (k *kwokCleanup) node(ctx context.Context, name string) (*corev1.Node, error) {
 	return k.nodes.Get(ctx, name, metav1.GetOptions{})
 }
 

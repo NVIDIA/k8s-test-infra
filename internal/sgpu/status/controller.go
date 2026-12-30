@@ -27,6 +27,7 @@ import (
 
 	mokkav1alpha1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/allocate"
+	sgpuassignment "github.com/NVIDIA/k8s-test-infra/internal/sgpu/assignment"
 	sgpuinventory "github.com/NVIDIA/k8s-test-infra/internal/sgpu/inventory"
 	sgpuprojection "github.com/NVIDIA/k8s-test-infra/internal/sgpu/projection"
 	sgpupublication "github.com/NVIDIA/k8s-test-infra/internal/sgpu/publication"
@@ -79,8 +80,9 @@ type RackInput struct {
 	Racks      []*mokkav1alpha1.SGPURack
 	Nodes      []*corev1.Node
 	Projection []sgpuprojection.Outcome
-	// Manifest lists the inputs of the rack's runtime state. It is nil while
-	// they are stale, which keeps the published state as it is.
+	// Assignments includes recorded Nodes that are no longer eligible for placement.
+	Assignments map[types.UID]sgpuassignment.Assignment
+	// A stale manifest holds the hardware inputs steady while releases continue.
 	Manifest *sgpupublication.Manifest
 }
 
@@ -572,7 +574,7 @@ func activeReleases(input RackInput, outcomes map[projectionKey]sgpuprojection.O
 			continue
 		}
 		pending := outcomes[projectionKeyForBinding(input.Rack, slot)]
-		if input.Rack.Status.Published.Releasing(ref) ||
+		if input.Rack.Status.Published.Releasing(ref) || input.Assignments[ref.UID].Released(ref.UID, ref.AssignmentGeneration) ||
 			(pending.ReleaseReason != "" && pending.AssignmentGeneration == ref.AssignmentGeneration) {
 			if releases == nil {
 				releases = make(map[types.UID]int64)

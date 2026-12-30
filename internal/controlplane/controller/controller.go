@@ -293,7 +293,7 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 	)
 	projection := sgpuprojection.NewController(snapshot, nodes)
 	if options.KWOKEnabled {
-		projection.EnableKWOKRelease(nodes)
+		projection.EnableKWOKLabelCleanup(nodes)
 	}
 	allocation := sgpuinventory.NewAllocationCache(snapshot)
 	rackReconciler := sgpuinventory.NewReconcilerWithAllocationCache(
@@ -526,7 +526,7 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 		case statusInventory:
 			return reconcileInventoryStatus(ctx, snapshot, statusReconciler, projection, results, key)
 		case statusRack:
-			return reconcileRackStatus(ctx, snapshot, runtimePolicies, statusReconciler, projection, key)
+			return reconcileRackStatus(ctx, snapshot, controller.rackStates, statusReconciler, projection, key)
 		case statusRuntimePolicies:
 			return reconcileRuntimePolicyStatus(ctx, runtimePolicies, runtimePolicyStatus, key.name)
 		default:

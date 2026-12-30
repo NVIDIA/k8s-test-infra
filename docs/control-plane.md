@@ -345,6 +345,12 @@ repeats or goes down while the Node keeps the annotation;
 [Disable or uninstall safely](#disable-or-uninstall-safely) removes it once the
 control plane is gone.
 
+While a rack slot still holds a released binding, the control plane records
+the Node UID and release generation in `status.published.releasingNodes`.
+The rack status controller publishes pending releases together. A CPU Node
+can finish cleanup without a KWOK data plane. On a KWOK Node, the control
+plane waits for the data plane to release its discovery labels.
+
 ## Override runtime state
 
 An `SGPURuntimePolicy` overrides the simulated runtime state of some GPUs in one

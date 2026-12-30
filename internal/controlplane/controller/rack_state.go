@@ -185,24 +185,34 @@ func (b *rackStateBatch) input(rack *mokkav1alpha1.SGPURack) (rackstate.Input, e
 		return rackstate.Input{}, err
 	}
 
+	assignments, err := b.view.nodeAssignments(rack)
+	if err != nil {
+		return rackstate.Input{}, err
+	}
+	return rackstate.Input{
+		Rack: rack, Inventory: inventory, Profile: profile, Policies: policies, Assignments: assignments,
+	}, nil
+}
+
+// Both the published rack and the batch API must recognize a release when
+// a Node moves from the eligible watch to the recorded assignment watch.
+func (v *rackStateView) nodeAssignments(rack *mokkav1alpha1.SGPURack) (map[types.UID]sgpuassignment.Assignment, error) {
 	assignments := make(map[types.UID]sgpuassignment.Assignment, len(rack.Spec.Nodes))
 	for i := range rack.Spec.Nodes {
 		ref := rack.Spec.Nodes[i].NodeRef
 		if ref == nil {
 			continue
 		}
-		assignment, found, err := b.view.nodeAssignment(ref)
+		assignment, found, err := v.nodeAssignment(ref)
 		if err != nil {
-			return rackstate.Input{}, err
+			return nil, err
 		}
 		if found {
 			assignments[ref.UID] = assignment
 		}
 	}
 
-	return rackstate.Input{
-		Rack: rack, Inventory: inventory, Profile: profile, Policies: policies, Assignments: assignments,
-	}, nil
+	return assignments, nil
 }
 
 func lookUpOnce[T any](found map[string]T, name string, lookUp func(string) (T, error)) (T, error) {

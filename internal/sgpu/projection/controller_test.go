@@ -1590,7 +1590,7 @@ func TestKWOKReleaseSurvivesRestartUntilLabelsAreGone(t *testing.T) {
 	nodes := kubefake.NewSimpleClientset(node).CoreV1().Nodes()
 	projector := func() *Controller {
 		c := NewController(&fakeCache{racks: map[string]*mokkav1alpha1.SGPURack{rack.Name: rack}}, nil)
-		c.EnableKWOKRelease(nodes)
+		c.EnableKWOKLabelCleanup(nodes)
 		return c
 	}
 	c := projector()

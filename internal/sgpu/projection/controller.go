@@ -121,7 +121,7 @@ type NodePatcher interface {
 type Controller struct {
 	cache   Cache
 	patcher NodePatcher
-	kwok    *kwokRelease
+	kwok    *kwokCleanup
 
 	mu                  sync.RWMutex
 	outcomes            map[bindingKey]Outcome

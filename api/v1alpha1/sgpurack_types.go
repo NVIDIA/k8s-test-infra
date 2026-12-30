@@ -300,9 +300,9 @@ type SGPURackPublication struct {
 	// +kubebuilder:validation:Minimum=1
 	Generation int64 `json:"generation"`
 
-	// ReleasingNodes records the release generation of each KWOK Node whose
-	// slot is being released, keyed by Node UID. Its slot retains the name and
-	// binding generation until the data plane has withdrawn its labels.
+	// ReleasingNodes records the release generation of each binding that
+	// is being released, keyed by Node UID. The slot keeps its binding
+	// until cleanup completes.
 	// +optional
 	ReleasingNodes map[types.UID]int64 `json:"releasingNodes,omitempty"`
 
