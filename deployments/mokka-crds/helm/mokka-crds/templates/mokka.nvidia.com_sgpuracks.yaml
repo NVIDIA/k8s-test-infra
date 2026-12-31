@@ -127,6 +127,7 @@ spec:
                 enum:
                 - CPU
                 - KWOK
+                maxLength: 4
                 type: string
                 x-kubernetes-validations:
                 - message: node type is immutable

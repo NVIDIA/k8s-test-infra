@@ -30,6 +30,7 @@ because several of its steps fail on files you did not edit:
 |---|---|---|
 | Unit | `make test` | no |
 | Helm chart | `make helm-tests`, `make helm-crds-tests` | no |
+| CRD install on the oldest supported Kubernetes | `make helm-crds-install-test` | no, it creates its own with `kind` |
 | Shim integration | `make test-mockfs`, `make test-mocknvml-bridge` | no |
 | E2E framework unit | `make test-e2e-framework` | no |
 | End-to-end | `make e2e` and friends | **yes** |
@@ -90,8 +91,9 @@ make test
 make test-mockfs
 make test-mocknvml-bridge
 make test-e2e-framework
-make helm-tests          # chart paths only
-make helm-crds-tests     # chart paths only
+make helm-tests             # chart paths only
+make helm-crds-tests        # chart paths only
+make helm-crds-install-test # chart paths only
 make verify-greptile
 ```
 

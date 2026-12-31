@@ -399,7 +399,7 @@ spec:
       profileRef:
         name: gb300-nvl72
 
-      placement: # selects KWOK Nodes, whoever created them
+      placement: # selects the KWOK Nodes, which others create
         nodeSelector:
           matchLabels:
             run.ai/simulated-gpu-node-pool: ci
@@ -411,7 +411,7 @@ The CRD validation enforces these rules on a rack group:
 
 - `node.type` is `CPU` or `KWOK`, defaults to `CPU`, and can't change, so a rack is simulated by the same component for its whole life. To change a group's node type, replace the group with one under a new `id`.
 - `node.source` is `External` or `Mokka`, defaults to `External`, and can't change, since a change would leave open whether the Nodes already there are deleted or left behind. `Mokka` requires `node.type: KWOK`.
-- `node.template` is allowed only with `node.source: Mokka`.
+- `node.template` is allowed only with `node.source: Mokka`, and `placement` only with `node.source: External`. A rack group with `node.source: Mokka` binds the Nodes that the KWOK provisioner created for it.
 - `node` defaults to an empty block, so a group that leaves it out still stores `type: CPU` and `source: External`.
 - `placement.nodeSelector` can't reference `mokka.nvidia.com/node-type`, which the node type already decides (see [Separating CPU and KWOK Racks](#separating-cpu-and-kwok-racks)).
 
@@ -580,7 +580,8 @@ spec:
         type: KWOK
         source: Mokka # External, the default, uses Nodes others create
         template: # only with source: Mokka
-          labels:
+          labels: # for the workloads that select these Nodes
+            run.ai/simulated-gpu-node-pool: scale
             topology.kubernetes.io/zone: zone-a
           # taints: left out, so the Nodes get KWOK's kwok.x-k8s.io/node=fake:NoSchedule
           capacity: # what the profile doesn't define, as the Node's capacity and allocatable
@@ -589,11 +590,6 @@ spec:
       count: 100
       profileRef:
         name: gb300-nvl72
-
-      placement:
-        nodeSelector:
-          matchLabels:
-            run.ai/simulated-gpu-node-pool: scale # the provisioner puts these on its Nodes
 ```
 
 Rack's slot count means something different for each source. For external Nodes, it's a ceiling: the group binds up to that many. For the provisioner, it's a target.
@@ -613,7 +609,7 @@ metadata:
     mokka.nvidia.com/rack-group: scale
     mokka.nvidia.com/sgpu-node: "true"
     mokka.nvidia.com/node-type: KWOK
-    run.ai/simulated-gpu-node-pool: scale # from the group's placement
+    run.ai/simulated-gpu-node-pool: scale # from node.template
     topology.kubernetes.io/zone: zone-a # from node.template
     nvidia.com/gpu.deploy.operands: "false"
     kubernetes.io/hostname: load-test-scale-x7k2p
@@ -647,7 +643,7 @@ status:
     kubeletVersion: fake
 ```
 
-- **Counting.** It counts the Nodes it made for a group by their labels and owner, and creates more until there are as many as the group has slots. Nodes from other sources that match the same placement compete for the slots and show up as `pendingNodes`, as usual.
+- **Counting.** The KWOK provisioner counts the Nodes it created for a rack group by their labels and owner reference, and creates more until there are as many as the rack group has rack slots. Nodes from other sources can't take these rack slots, since the rack group binds only the Nodes created for it.
 - **Names.** A Node's name is the inventory, the group and a random suffix. The provisioner picks the suffix itself instead of using `generateName`, so `kubernetes.io/hostname` carries the name from the start. If the name is taken, it picks another. Names never point at a slot: the control plane picks the slot and can later bind the Node elsewhere.
 - **Nothing about slots or GPUs.** It never writes `nodeRef`, a projection key or a GPU key. Those come from the control plane and the data plane, as on any other KWOK Node.
 - **Shape.** CPU, memory and architecture come from the profile's [`node.host`](../0001-mokka-control-plane/README.md#sgpurackprofile), and the rest of the Node's capacity, such as `pods` and `ephemeral-storage`, from `node.template.capacity`, since there's no kubelet to report it. Allocatable equals capacity. A Pod that requests a resource the Node doesn't report, such as `ephemeral-storage` when the template leaves it out, doesn't fit on the Node. A group whose profile has no host CPU cores or memory gets no Nodes, and the provisioner reports why as an Event on the inventory.
@@ -655,13 +651,15 @@ status:
 - **Changes.** The provisioner never updates a Node after creating it, so tests can change its labels, taints and conditions. A template change applies to Nodes created after it, and deleting a Node replaces it with one from the current template.
 - **Scale-down.** When a group has fewer slots, it deletes surplus Nodes that aren't bound, those without `mokka.nvidia.com/sgpu-assigned`, and waits for the control plane to release the rest. It deletes every Node of a group that leaves the inventory. When the inventory itself is deleted, the garbage collector deletes its Nodes through their owner reference.
 
-The CRD validation adds the following rules and defaults for groups with `node.source: Mokka`:
+The CRD validation adds the following rules and defaults for rack groups with `node.source: Mokka`:
 
-- `placement.nodeSelector` uses `matchLabels` only, so the provisioner can put those labels on its Nodes.
-- `node.template.labels` can't set a key that `placement` sets, or keys under `mokka.nvidia.com/`, `nvidia.com/` or `feature.node.kubernetes.io/`, which Mokka writes.
-- `node.template.taints` defaults to KWOK's `kwok.x-k8s.io/node=fake:NoSchedule`, so only Pods that tolerate it land on the virtual Nodes and get faked Running. An explicit empty list leaves the Nodes untainted.
-- `node.template.capacity` can't set `cpu` or `memory`, which come from the profile, or keys under `nvidia.com/`, which the data plane publishes. Its `pods` is at least 1 and defaults to 110, the kubelet's default.
+- `placement` isn't allowed. The labels for workloads go into `node.template.labels`.
+- `node.template.labels` can't set keys under `mokka.nvidia.com/`, `nvidia.com/` or `feature.node.kubernetes.io/`, which Mokka writes.
+- `node.template.taints` defaults to KWOK's `kwok.x-k8s.io/node=fake:NoSchedule`, so only Pods that tolerate it land on the virtual Nodes and get faked Running. An explicit empty list leaves the Nodes untainted. A template has at most 64 taints, each with the effect `NoSchedule`, `PreferNoSchedule` or `NoExecute`.
+- `node.template.capacity` can't set `cpu` or `memory`, which come from the rack profile, or keys under `nvidia.com/`, which the KWOK data plane publishes. When it is set, it must include `pods`. When it is left out, it is the kubelet's default of 110 `pods`.
 - The inventory name and the group ID have at most 56 characters together, so a Node name fits the 63-character limit of the `kubernetes.io/hostname` label.
+
+The other checks that Kubernetes applies to a Node don't fit into the CRD at the oldest supported Kubernetes. Checks of label syntax and of taint keys and values cost too much for its CEL rules, and these rules can't read capacity quantities, such as `1k` for 1,000 `pods`. The Mokka control plane makes these checks when it validates the `SGPUInventory`, as it does for `placement`, and also requires `pods` to be at least 1. It doesn't accept an `SGPUInventory` whose `node.template` a Node can't carry. The KWOK provisioner acts only on accepted `SGPUInventories`, so it never creates a Node that the API server refuses.
 
 The provisioner runs one active replica under leader election and creates Nodes at a rate the Helm chart sets. It watches `SGPUInventory` (much cheaper to watch than `SGPURacks`) and `SGPURackProfile` objects and the metadata of the Nodes it created. It reads no racks, shard Leases or rack state.
 
@@ -1282,7 +1280,7 @@ The [KWOK data plane](#kwok-data-plane) sees only its own racks. Its Pod watch i
 
 - **The node type picks the path.** The group's [`node.type`](#kwok-integration), copied into each rack's `spec.nodeType`, is the source of truth. A KWOK group's compiled placement selector requires `mokka.nvidia.com/node-type=KWOK`, and a CPU group's excludes it, which unlabeled CPU Nodes still match. A Node with KWOK's `kwok.x-k8s.io/node` annotation also counts as a KWOK Node, so a source that forgets the label can't put a virtual Node in a CPU group.
 - **Each field has one writer.** The Node source writes the Node, and for groups with `node.source: Mokka` that's the KWOK provisioner. The control plane writes `SGPURack`, including its status and shard label, and the Node projection. The KWOK data plane writes the GPUs on its Nodes, their ResourceSlices, its racks' `SGPURackAllocations` and their copies on Pods, the NodeResourceTopology of its Nodes, and its own shard Lease. Server-side apply field managers keep the writers of a Node's fields apart.
-- **KWOK groups use placement like CPU groups.** They go through allocation, Node event routing and usage reporting, so the inventory reports bound, pending and available KWOK Nodes. They count towards capacity and the rack group limit.
+- **KWOK rack groups are allocated like CPU rack groups.** They go through the same allocation, Node event routing and usage reporting, so the `SGPUInventory` reports bound, pending and available KWOK Nodes. They count towards capacity and the rack group limit.
 - **The node daemon stays off KWOK Nodes.** Mokka Node Daemon DaemonSet tolerates every taint, so the chart adds the node affinity `mokka.nvidia.com/node-type NotIn [KWOK]`, which unlabeled CPU nodes still match.
 
 #### GPU Footprint in KWOK Virtual Nodes

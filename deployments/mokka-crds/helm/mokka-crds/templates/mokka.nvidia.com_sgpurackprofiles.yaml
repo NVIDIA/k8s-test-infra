@@ -379,7 +379,7 @@ spec:
                             - type: string
                             description: Bar1Capacity is the device BAR1 aperture
                               size.
-                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                             x-kubernetes-int-or-string: true
                           busWidthBits:
                             description: BusWidthBits is the memory bus width in bits.
@@ -390,7 +390,7 @@ spec:
                             - type: integer
                             - type: string
                             description: Capacity is the total device memory capacity.
-                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                             x-kubernetes-int-or-string: true
                           reserved:
                             anyOf:
@@ -398,7 +398,7 @@ spec:
                             - type: string
                             description: Reserved is the amount of memory reserved
                               from workloads.
-                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                             x-kubernetes-int-or-string: true
                         required:
                         - capacity
@@ -614,7 +614,7 @@ spec:
                             - type: integer
                             - type: string
                             description: Capacity is the host memory capacity.
-                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                             x-kubernetes-int-or-string: true
                           coherentWithGPU:
                             description: CoherentWithGPU indicates whether host and
