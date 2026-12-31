@@ -143,7 +143,19 @@ func allocationChanged(previous, pod *corev1.Pod, deleted bool) bool {
 	if !gpuPod(pod) && (previous == nil || !gpuPod(previous)) {
 		return false
 	}
-	return deleted || previous == nil || previous.UID != pod.UID || previous.Generation != pod.Generation || terminalPod(previous) != terminalPod(pod)
+	return deleted || previous == nil || previous.UID != pod.UID || previous.Generation != pod.Generation || terminalPod(previous) != terminalPod(pod) ||
+		awaitingAdmission(previous) != awaitingAdmission(pod) || grantChanged(previous, pod)
+}
+
+func grantChanged(previous, pod *corev1.Pod) bool {
+	for _, key := range []string{gpuAllocationAnnotation, gpuAllocationPodUIDAnnotation} {
+		old, had := previous.Annotations[key]
+		current, has := pod.Annotations[key]
+		if had != has || old != current {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *shardPods) Replace(objects []any, _ string) error {

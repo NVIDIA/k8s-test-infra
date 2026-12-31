@@ -18,7 +18,8 @@ When it becomes available, the replica lists Pods on its newly bound Nodes.
 
 Use `--kube-api-qps` and `--kube-api-burst` to set the request rate and burst
 limit for each Kubernetes client. The defaults are 50 requests per second and
-a burst of 100 requests.
+a burst of 100 requests. In Helm, set `kwok.dataPlane.kubeAPIQPS` and
+`kwok.dataPlane.kubeAPIBurst` to change these limits.
 
 Use `--log-level` or `MOKKA_LOG_LEVEL` to set the log level (default `info`).
 Use `--log-format` or `MOKKA_LOG_FORMAT` to select `json` (default) or `plain`.
@@ -134,13 +135,59 @@ kubectl get sgpurackallocation "$RACK" -o yaml
 ```
 
 All containers in a Pod must fit before the data plane saves its assignment.
+A Pod that is already terminating keeps its saved reservation until release.
+Mokka skips terminating Pods when it makes new assignments.
 Sequential init containers can reuse GPUs within the same Pod. Restartable
 init containers keep their GPUs while the application runs.
 
 The data plane recovers saved assignments after restart. When a Pod reaches
 `Succeeded` or `Failed`, or is deleted, its GPUs become available for other
-Pods. The rack record can remain empty. Pod annotations and the KWOK stages
-that gate readiness follow in a separate step.
+Pods. The rack record can remain empty.
+
+### Make whole-GPU Pods wait for allocation
+
+If you use `tilt up -- --kwok` or `make e2e-kwok-setup`, Tilt installs the
+admission Stages. For a manual KWOK v0.8.0 installation, install `stage-fast.yaml`
+and these Stages before you create test Pods.
+
+```sh
+kubectl apply -f deployments/mokka-kwok/stages/pod-admission.yaml
+```
+
+Mokka leaves KWOK's `pod-ready` Stage in place. Two higher-weight Stages
+handle whole-GPU Pods. Only one can match a Pod at a time.
+
+- `mokka-pod-prepare` keeps the Pod Pending until Mokka publishes a GPU
+  allocation for the Pod's UID. KWOK sets the Pod IP if one is available.
+- `mokka-pod-ready` keeps that IP and marks the Pod Ready. A host network
+  Pod can become Ready even if the Node has no IP.
+
+Other Pods use KWOK's default Stages. Use a cluster where Mokka manages
+all KWOK nodes that receive whole-GPU Pods. On an unmanaged KWOK node,
+a GPU Pod can stay Pending.
+
+If you tested an earlier version that replaced `pod-ready`, reapply KWOK's
+`stage-fast.yaml` when you update the Mokka Stages.
+
+After the rack write succeeds, Mokka writes both annotations in one patch.
+
+```yaml
+metadata:
+  uid: 6640b954-60ae-4a2a-b2a5-b0a4aa645d44
+  annotations:
+    mokka.nvidia.com/gpu-allocation: '{"trainer":["GPU-0d9170ae-bf02-5d35-b505-d37a29ee1bae"]}'
+    mokka.nvidia.com/gpu-allocation-pod-uid: 6640b954-60ae-4a2a-b2a5-b0a4aa645d44
+```
+
+Leave both annotations to the data plane. A new Pod has a new UID, so a
+copied allocation cannot make it Ready.
+
+If a saved GPU leaves the slot while its Pod is Pending, Mokka removes
+both annotations and keeps the UUID reserved. If the slot contains all
+the saved GPUs again, Mokka restores both annotations. Before failing a Pod
+for a shortage, Mokka checks the live node binding and the current rack delivery.
+If an already-bound Pod cannot fit on its node, Mokka sets its phase to `Failed` and its reason to
+`UnexpectedAdmissionError`. An unbound Pod still waits for the scheduler.
 
 If a saved GPU UUID is no longer in the Node’s rack slot, the data plane
 emits a `GPUAllocationMismatch` Warning Event on the Pod. The UUID stays

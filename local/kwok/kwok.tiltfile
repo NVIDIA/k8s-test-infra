@@ -35,6 +35,11 @@ def install(nvmlmock_image):
         ]),
         deps=[_FIXTURE + '/install-manifests.sh'], env=env, labels=['kwok'])
 
+    k8s_yaml('deployments/mokka-kwok/stages/pod-admission.yaml')
+    k8s_resource(new_name='kwok-pod-admission',
+                 objects=['mokka-pod-prepare:stage', 'mokka-pod-ready:stage'],
+                 resource_deps=['kwok-controller'], labels=['kwok'])
+
     rack_commands = [
         kubectl + 'apply -f ' + _FIXTURE + '/resources.yaml',
         kubectl + 'wait --for=condition=Ready node/kwok-worker node/kwok-prelabeled node/kwok-annotation-only --timeout=3m',
@@ -44,7 +49,7 @@ def install(nvmlmock_image):
         cmd=' && '.join([
             kubectl + 'wait --for=condition=Established crd/sgpuinventories.mokka.nvidia.com crd/sgpurackprofiles.mokka.nvidia.com --timeout=90s',
         ] + rack_commands),
-        env=env, deps=rack_files, resource_deps=['kwok-controller', 'mokka-crds'], labels=['kwok'])
+        env=env, deps=rack_files, resource_deps=['kwok-pod-admission', 'mokka-crds'], labels=['kwok'])
 
     flags = ['--values', _FIXTURE + '/values.yaml', '--wait', '--timeout', '5m']
     images = [CONTROL_PLANE_IMAGE, _IMAGE]

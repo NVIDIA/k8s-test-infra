@@ -24,6 +24,7 @@ import (
 
 	api "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 
+	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/assignment"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/inventory"
 	client "github.com/NVIDIA/k8s-test-infra/pkg/generated/clientset/versioned/typed/api/v1alpha1"
 )
@@ -31,7 +32,7 @@ import (
 type rackAllocator struct {
 	records  client.SGPURackAllocationInterface
 	rackAPI  client.SGPURackInterface
-	pods     coreclient.PodsGetter
+	core     coreclient.CoreV1Interface
 	racks    cache.Store
 	views    *rackViews
 	recorder record.EventRecorder
@@ -75,23 +76,36 @@ func (a *rackAllocator) reconcile(ctx context.Context, name string) error {
 	if !record.OwnedByRack(rack) {
 		return fmt.Errorf("allocation is not owned by rack %s (%s)", name, rack.UID)
 	}
-	return a.reconcileAllocations(ctx, rack, slots, record, create)
+	return a.reconcileAdmissions(ctx, rack, slots, record, create)
 }
 
-func (a *rackAllocator) reconcileAllocations(ctx context.Context, rack *api.SGPURack, slots []nodeAllocationPlan, record *api.SGPURackAllocation, create bool) error {
+func (a *rackAllocator) reconcileAdmissions(ctx context.Context, rack *api.SGPURack, slots []nodeAllocationPlan, record *api.SGPURackAllocation, create bool) error {
 	next, err := a.desiredNodes(ctx, slots, record.Nodes)
 	if err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(record.Nodes, next) {
+	changed := !reflect.DeepEqual(record.Nodes, next)
+	if !changed && !needsAdmission(slots) {
+		a.views.pods.forgetDeletions(slots)
+		return nil
+	}
+	current, err := a.currentRack(ctx, rack)
+	if err != nil || !current {
+		return err
+	}
+	if changed {
 		record.Nodes = next
-		saved, err := a.save(ctx, rack, record, create)
-		if err != nil || !saved {
+		if create {
+			record, err = a.records.Create(ctx, record, metav1.CreateOptions{})
+		} else {
+			record, err = a.records.Update(ctx, record, metav1.UpdateOptions{})
+		}
+		if err != nil {
 			return err
 		}
 	}
 	a.views.pods.forgetDeletions(slots)
-	return nil
+	return a.publishAdmissions(ctx, rack, slots, record)
 }
 
 // Each plan belongs to one reconciliation. A nil pending map means the
@@ -103,6 +117,8 @@ type nodeAllocationPlan struct {
 	pending map[types.UID]*corev1.Pod
 	deleted sets.Set[types.UID]
 	kept    []api.PodAllocation
+	publish []podGrant
+	denied  []*corev1.Pod
 }
 
 func (a *rackAllocator) desiredNodes(ctx context.Context, plans []nodeAllocationPlan, saved []api.NodeAllocation) ([]api.NodeAllocation, error) {
@@ -139,9 +155,7 @@ func (a *rackAllocator) desiredNodes(ctx context.Context, plans []nodeAllocation
 	return next, nil
 }
 
-func (a *rackAllocator) save(ctx context.Context, rack *api.SGPURack, record *api.SGPURackAllocation, create bool) (bool, error) {
-	// Both the spec and the publication can change while we read the record.
-	// A lagging watch must not undo a newer writer's view of the rack.
+func (a *rackAllocator) currentRack(ctx context.Context, rack *api.SGPURack) (bool, error) {
 	current, err := a.rackAPI.Get(ctx, rack.Name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return false, nil
@@ -149,18 +163,8 @@ func (a *rackAllocator) save(ctx context.Context, rack *api.SGPURack, record *ap
 	if err != nil {
 		return false, err
 	}
-	if current.UID != rack.UID || current.Generation != rack.Generation || current.Labels[inventory.KWOKShardLabel] != rack.Labels[inventory.KWOKShardLabel] ||
-		current.Status.Published == nil || current.Status.Published.Generation != rack.Status.Published.Generation {
-		return false, nil
-	}
-	if create {
-		_, err = a.records.Create(ctx, record, metav1.CreateOptions{})
-	} else {
-		// Update carries the version from Get. A conflict (including a racing
-		// Create) requeues the rack and recomputes the choices from durable state.
-		_, err = a.records.Update(ctx, record, metav1.UpdateOptions{})
-	}
-	return err == nil, err
+	return current.UID == rack.UID && current.Generation == rack.Generation && current.Labels[inventory.KWOKShardLabel] == rack.Labels[inventory.KWOKShardLabel] &&
+		current.Status.Published != nil && current.Status.Published.Generation == rack.Status.Published.Generation, nil
 }
 
 // The informer store can advance before observe processes the new bindings.
@@ -243,6 +247,11 @@ func (a *rackAllocator) boundPods(slot nodeState) (map[types.UID]*corev1.Pod, se
 	return a.views.pods.allocationSnapshot(slot.NodeRef.Name)
 }
 
+func matchesNodeAssignment(slot nodeState, raw string) bool {
+	binding, err := assignment.DecodeAssignment(raw)
+	return err == nil && matchesBinding(slot, binding) && slot.rack.Rack.PublishedGeneration >= binding.MinRackPublishedGeneration
+}
+
 func (a *rackAllocator) retainPods(ctx context.Context, p *nodeAllocationPlan) error {
 	if err := a.confirmMissing(ctx, p); err != nil {
 		return fmt.Errorf("confirm saved Pods for node %s: %w", p.name, err)
@@ -259,11 +268,14 @@ func (a *rackAllocator) retainPods(ctx context.Context, p *nodeAllocationPlan) e
 			continue
 		}
 		kept = append(kept, saved)
+		valid := true
 		for _, c := range saved.Containers {
 			if missing := sets.New(c.GPUs...).Difference(inventory); len(missing) != 0 {
+				valid = false
 				a.recorder.Eventf(pod, corev1.EventTypeWarning, "GPUAllocationMismatch", "Container %s has saved GPU UUIDs %v outside the current slot for node %s. These UUIDs remain reserved in rack %s until release.", c.Name, sets.List(missing), p.name, p.slot.rack.Rack.Name)
 			}
 		}
+		p.syncGrant(pod, saved, valid)
 	}
 	p.kept = kept
 	return nil
@@ -286,7 +298,7 @@ func (a *rackAllocator) confirmMissing(ctx context.Context, p *nodeAllocationPla
 	case 1:
 		return a.confirmPod(ctx, p, only)
 	}
-	list, err := a.pods.Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{FieldSelector: fields.OneTermEqualSelector("spec.nodeName", p.name).String()})
+	list, err := a.core.Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{FieldSelector: fields.OneTermEqualSelector("spec.nodeName", p.name).String()})
 	if err != nil {
 		return err
 	}
@@ -304,7 +316,7 @@ func (a *rackAllocator) confirmPod(ctx context.Context, p *nodeAllocationPlan, s
 	if err != nil {
 		return err
 	}
-	pod, err := a.pods.Pods(ns).Get(ctx, name, metav1.GetOptions{})
+	pod, err := a.core.Pods(ns).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
@@ -332,9 +344,12 @@ func (p *nodeAllocationPlan) assignPending(used sets.Set[string]) {
 	for _, pod := range pendingPods(p.pending) {
 		allocation, count := allocatePod(pod, free)
 		if allocation != nil {
+			p.syncGrant(pod, *allocation, true)
 			p.kept = append(p.kept, *allocation)
 			used.Insert(free[:count]...)
 			free = free[count:]
+		} else if awaitingAdmission(pod) {
+			p.denied = append(p.denied, pod)
 		}
 	}
 }
@@ -342,7 +357,7 @@ func (p *nodeAllocationPlan) assignPending(used sets.Set[string]) {
 func pendingPods(live map[types.UID]*corev1.Pod) []*corev1.Pod {
 	pending := make([]*corev1.Pod, 0, len(live))
 	for _, p := range live {
-		if !terminalPod(p) {
+		if p.DeletionTimestamp == nil && !terminalPod(p) {
 			pending = append(pending, p)
 		}
 	}

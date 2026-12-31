@@ -1,0 +1,139 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 NVIDIA CORPORATION
+apiVersion: kwok.x-k8s.io/v1alpha1
+kind: Stage
+metadata:
+  name: mokka-pod-prepare
+spec:
+  resourceRef: {apiGroup: v1, kind: Pod}
+  # Only one Mokka Stage matches at a time. Each takes precedence over
+  # KWOK v0.8.0 stage-fast's zero-weight pod-ready.
+  weight: 1
+  selector:
+    matchExpressions:
+    - {key: .metadata.deletionTimestamp, operator: DoesNotExist}
+    - {key: .status.phase, operator: In, values: [Pending]}
+    - key: >-
+        [(.spec.initContainers // [])[], (.spec.containers // [])[] |
+        (.resources.requests["nvidia.com/gpu"] // .resources.limits["nvidia.com/gpu"] // "0") |
+        select(. != "0")] | length > 0 | tostring
+      operator: In
+      values: ["true"]
+    - key: >-
+        (((.metadata.annotations["mokka.nvidia.com/gpu-allocation"] // "") != "") and
+        (.metadata.annotations["mokka.nvidia.com/gpu-allocation-pod-uid"] == .metadata.uid)) | tostring
+      operator: In
+      values: ["false"]
+  next:
+    # Always write a non-empty status, even on hostNetwork without a Node IP.
+    statusTemplate: |
+      phase: Pending
+      {{ if not .status.podIP }}
+      {{ $ips := PodIPsWith .spec.nodeName (or .spec.hostNetwork false) (or .metadata.uid "") (or .metadata.name "") (or .metadata.namespace "") }}
+      {{ with $ips }}
+      podIP: {{ index . 0 | Quote }}
+      podIPs:
+      {{ range . }}
+      - ip: {{ . | Quote }}
+      {{ end }}
+      {{ end }}
+      {{ end }}
+---
+apiVersion: kwok.x-k8s.io/v1alpha1
+kind: Stage
+metadata:
+  name: mokka-pod-ready
+spec:
+  resourceRef: {apiGroup: v1, kind: Pod}
+  weight: 1
+  selector:
+    matchExpressions:
+    - {key: .metadata.deletionTimestamp, operator: DoesNotExist}
+    - {key: .status.phase, operator: In, values: [Pending]}
+    - key: >-
+        [(.spec.initContainers // [])[], (.spec.containers // [])[] |
+        (.resources.requests["nvidia.com/gpu"] // .resources.limits["nvidia.com/gpu"] // "0") |
+        select(. != "0")] | length > 0 | tostring
+      operator: In
+      values: ["true"]
+    - key: >-
+        (((.metadata.annotations["mokka.nvidia.com/gpu-allocation"] // "") != "") and
+        (.metadata.annotations["mokka.nvidia.com/gpu-allocation-pod-uid"] == .metadata.uid)) | tostring
+      operator: In
+      values: ["true"]
+    - key: '.status.conditions.[] | select(.type == "Ready") | .status'
+      operator: NotIn
+      values: ["True"]
+  next:
+    # Adapted from KWOK v0.8.0 pod-ready. Reuse the prepared IP. Calling
+    # PodIPsWith again can add a second IP of the same family to status.
+    statusTemplate: |
+      {{ $now := Now }}
+
+      conditions:
+      - lastTransitionTime: {{ $now | Quote }}
+        status: "True"
+        type: Initialized
+      - lastTransitionTime: {{ $now | Quote }}
+        status: "True"
+        type: Ready
+      - lastTransitionTime: {{ $now | Quote }}
+        status: "True"
+        type: ContainersReady
+      {{ range .spec.readinessGates }}
+      - lastTransitionTime: {{ $now | Quote }}
+        status: "True"
+        type: {{ .conditionType | Quote }}
+      {{ end }}
+
+      containerStatuses:
+      {{ range .spec.containers }}
+      - image: {{ .image | Quote }}
+        name: {{ .name | Quote }}
+        ready: true
+        restartCount: 0
+        state:
+          running:
+            startedAt: {{ $now | Quote }}
+      {{ end }}
+
+      initContainerStatuses:
+      {{ range .spec.initContainers }}
+      - image: {{ .image | Quote }}
+        name: {{ .name | Quote }}
+        ready: true
+        restartCount: 0
+        {{ if eq .restartPolicy "Always" }}
+        started: true
+        state:
+          running:
+            startedAt: {{ $now | Quote }}
+        {{ else }}
+        state:
+          terminated:
+            exitCode: 0
+            finishedAt: {{ $now | Quote }}
+            reason: Completed
+            startedAt: {{ $now | Quote }}
+        {{ end }}
+      {{ end }}
+      {{ $hostIPs := NodeIPsWith .spec.nodeName }}
+      {{ with $hostIPs }}
+      hostIP: {{ index . 0 | Quote }}
+      hostIPs:
+      {{ range . }}
+      - ip: {{ . | Quote }}
+      {{ end }}
+      {{ end }}
+      {{ if not .status.podIP }}
+      {{ $podIPs := PodIPsWith .spec.nodeName ( or .spec.hostNetwork false ) ( or .metadata.uid "" ) ( or .metadata.name "" ) ( or .metadata.namespace "" ) }}
+      {{ with $podIPs }}
+      podIP: {{ index . 0 | Quote }}
+      podIPs:
+      {{ range . }}
+      - ip: {{ . | Quote }}
+      {{ end }}
+      {{ end }}
+      {{ end }}
+      phase: Running
+      startTime: {{ $now | Quote }}
