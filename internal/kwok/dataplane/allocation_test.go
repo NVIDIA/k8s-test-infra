@@ -228,7 +228,10 @@ func TestBatchReleaseConfirmsMissingPodUIDsOncePerNode(t *testing.T) {
 	saved := []api.NodeAllocation{{Name: "worker", Pods: existing}}
 	f := newAllocationFixture(t, saved, map[string][]string{"worker": {"gpu-0"}})
 	lagged := boundTestPod("pod-0", "worker")
-	lagged.Annotations = map[string]string{gpuAllocationAnnotation: `{"main":["gpu-0"]}`}
+	lagged.Annotations = map[string]string{
+		gpuAllocationAnnotation:       `{"main":["gpu-0"]}`,
+		gpuAllocationPodUIDAnnotation: string(lagged.UID),
+	}
 	_, err := f.kube.CoreV1().Pods("team").Create(t.Context(), lagged, metav1.CreateOptions{})
 	require.NoError(t, err)
 	replacement := boundTestPod("pod-1", "worker")

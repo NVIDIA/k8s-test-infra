@@ -50,7 +50,40 @@ func TestPublishAdmissionAfterDurableWrite(t *testing.T) {
 	require.Len(t, f.record(t), 1)
 	broken = false
 	require.NoError(t, f.allocator.reconcile(t.Context(), f.rack.Name))
-	require.JSONEq(t, `{"main":["gpu-a"]}`, get().Annotations["mokka.nvidia.com/gpu-allocation"])
+	granted := get()
+	require.JSONEq(t, `{"main":["gpu-a"]}`, granted.Annotations["mokka.nvidia.com/gpu-allocation"])
+	require.Equal(t, string(p.UID), granted.Annotations["mokka.nvidia.com/gpu-allocation-pod-uid"])
+}
+
+func TestAdmissionRepairsCopiedGrant(t *testing.T) {
+	t.Parallel()
+	p := pendingTestPod("train")
+	p.Annotations = map[string]string{
+		gpuAllocationAnnotation:       `{"main":["gpu-a"]}`,
+		gpuAllocationPodUIDAnnotation: "previous-pod",
+	}
+	f := newAllocationFixture(t, nil, map[string][]string{"worker": {"gpu-a"}}, p)
+	pods := f.kube.CoreV1().Pods(p.Namespace)
+	_, err := pods.Create(t.Context(), p, metav1.CreateOptions{})
+	require.NoError(t, err)
+	require.NoError(t, f.allocator.reconcile(t.Context(), f.rack.Name))
+	granted, err := pods.Get(t.Context(), p.Name, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, string(p.UID), granted.Annotations[gpuAllocationPodUIDAnnotation])
+	require.True(t, allocationChanged(p, granted, false))
+
+	for _, key := range []string{gpuAllocationAnnotation, gpuAllocationPodUIDAnnotation} {
+		damaged := granted.DeepCopy()
+		delete(damaged.Annotations, key)
+		require.True(t, allocationChanged(granted, damaged, false))
+		_, err = pods.Update(t.Context(), damaged, metav1.UpdateOptions{})
+		require.NoError(t, err)
+		require.NoError(t, f.allocator.views.pods.Update(damaged))
+		require.NoError(t, f.allocator.reconcile(t.Context(), f.rack.Name))
+		repaired, err := pods.Get(t.Context(), p.Name, metav1.GetOptions{})
+		require.NoError(t, err)
+		require.Equal(t, granted.Annotations, repaired.Annotations)
+	}
 }
 
 func TestAdmissionWaitsForIPAndConfirmsShortage(t *testing.T) {
@@ -142,6 +175,12 @@ func TestPendingPodWithdrawsAndRestoresDisputedGrant(t *testing.T) {
 	updated := f.rack.DeepCopy()
 	updated.Spec.Nodes[0].GPUs[0].UUID = "gpu-b"
 	require.NoError(t, f.allocator.racks.Update(updated))
+	require.Equal(t, map[string]string{"example.com/owner": "team"}, reconcile().Annotations)
+	orphan := p.DeepCopy()
+	orphan.Annotations[gpuAllocationPodUIDAnnotation] = string(p.UID)
+	_, err = pods.Update(t.Context(), orphan, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	require.NoError(t, f.allocator.views.pods.Update(orphan))
 	require.Equal(t, map[string]string{"example.com/owner": "team"}, reconcile().Annotations)
 	require.Equal(t, []api.NodeAllocation{{Name: "worker", Pods: []api.PodAllocation{savedPod(p, "gpu-a")}}}, f.record(t))
 	require.NoError(t, f.allocator.racks.Update(f.rack))

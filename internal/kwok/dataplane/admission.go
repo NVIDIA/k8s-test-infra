@@ -20,20 +20,38 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/metadata"
 )
 
-const gpuAllocationAnnotation = "mokka.nvidia.com/gpu-allocation"
+const (
+	gpuAllocationAnnotation       = "mokka.nvidia.com/gpu-allocation"
+	gpuAllocationPodUIDAnnotation = "mokka.nvidia.com/gpu-allocation-pod-uid"
+)
 
 type podGrant struct {
 	pod        *corev1.Pod
 	annotation *string // nil removes a disputed grant from a Pending Pod.
 }
 
+// Publish the UID and the allocation in one patch. KWOK must ignore a grant
+// copied from a previous Pod, even when it requested the same GPUs.
+func (g podGrant) annotations() map[string]*string {
+	var uid *string
+	if g.annotation != nil {
+		uid = new(string(g.pod.UID))
+	}
+	return map[string]*string{gpuAllocationAnnotation: g.annotation, gpuAllocationPodUIDAnnotation: uid}
+}
+
+func hasGrantAnnotations(pod *corev1.Pod) bool {
+	_, grant := pod.Annotations[gpuAllocationAnnotation]
+	_, uid := pod.Annotations[gpuAllocationPodUIDAnnotation]
+	return grant || uid
+}
+
 func (p *nodeAllocationPlan) syncGrant(pod *corev1.Pod, saved api.PodAllocation, valid bool) {
 	if pod.DeletionTimestamp != nil {
 		return
 	}
-	previous, published := pod.Annotations[gpuAllocationAnnotation]
 	if !valid {
-		if published && pod.Status.Phase == corev1.PodPending {
+		if pod.Status.Phase == corev1.PodPending && hasGrantAnnotations(pod) {
 			p.publish = append(p.publish, podGrant{pod: pod})
 		}
 		return
@@ -45,7 +63,7 @@ func (p *nodeAllocationPlan) syncGrant(pod *corev1.Pod, saved api.PodAllocation,
 	// A map of strings to string slices is always JSON-encodable.
 	value, _ := json.Marshal(devices)
 	annotation := string(value)
-	if previous != annotation {
+	if pod.Annotations[gpuAllocationAnnotation] != annotation || pod.Annotations[gpuAllocationPodUIDAnnotation] != string(pod.UID) {
 		p.publish = append(p.publish, podGrant{pod: pod, annotation: &annotation})
 	}
 }
@@ -95,7 +113,7 @@ func (a *rackAllocator) publishAdmissions(ctx context.Context, rack *api.SGPURac
 	for i := range plans {
 		p := &plans[i]
 		for _, g := range p.publish {
-			err := a.patchPod(ctx, g.pod, admissionPatch{Metadata: admissionMetadata{Annotations: map[string]*string{gpuAllocationAnnotation: g.annotation}}})
+			err := a.patchPod(ctx, g.pod, admissionPatch{Metadata: admissionMetadata{Annotations: g.annotations()}})
 			if err != nil {
 				failures = append(failures, err)
 			}
