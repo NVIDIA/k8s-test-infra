@@ -163,7 +163,9 @@ func (r *Replica) Run(ctx context.Context) error {
 	})
 	group.Go(func() error {
 		if cache.WaitForCacheSync(ctx.Done(), r.pods.hasSynced) {
-			zap.L().Info("Rack and Pod caches synced", zap.String("shard", r.shard), zap.Int("racks", len(r.racks.GetStore().ListKeys())),
+			zap.L().Info("Rack and Pod caches synced",
+				zap.String("shard", r.shard),
+				zap.Int("racks", len(r.racks.GetStore().ListKeys())),
 				zap.Int("boundPods", r.pods.podCount()))
 			r.allocator.run(ctx)
 		}

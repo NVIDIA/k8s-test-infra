@@ -142,6 +142,11 @@ The data plane recovers saved assignments after restart. When a Pod reaches
 Pods. The rack record can remain empty. Pod annotations and the KWOK stages
 that gate readiness follow in a separate step.
 
+If a saved GPU UUID is no longer in the Node’s rack slot, the data plane
+emits a `GPUAllocationMismatch` Warning Event on the Pod. The UUID stays
+reserved in the rack until the Pod finishes or is deleted. To see the
+warning, run `kubectl describe pod -n <namespace> <pod>`.
+
 ## Hardware discovery labels
 
 The data plane sets discovery labels on each bound KWOK Node. Paths in the
