@@ -63,7 +63,7 @@ func TestWarmPromotionReplaysCachedObjectsBeforeStartingWorkers(t *testing.T) {
 	go func() { leaderDone <- controller.RunLeader(leaderCtx) }()
 	require.Eventually(t, controller.LeaderReady, 5*time.Second, 10*time.Millisecond)
 
-	rackName := rackrender.RackName(inventory.Name, inventory.UID, inventory.Spec.RackGroups[0].ID, 0)
+	rackName := rackrender.RackName(inventory.Name, inventory.UID, inventory.Spec.RackGroups[0].Name, 0)
 	require.Eventually(t, func() bool {
 		rack, getErr := mokka.MokkaV1alpha1().SGPURacks().Get(t.Context(), rackName, metav1.GetOptions{})
 		return getErr == nil && len(rack.Spec.Nodes) == 1 && rack.Spec.Nodes[0].NodeRef != nil &&

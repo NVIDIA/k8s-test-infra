@@ -652,8 +652,8 @@ metadata:
   name: dev
 spec:
   rackGroups:
-    - id: training
-      count: 2
+    - name: training
+      racks: 2
       profileRef:
         name: gb300-nvl72
 
@@ -662,8 +662,8 @@ spec:
           matchLabels:
             mokka.nvidia.com/sgpu: training
 
-    - id: ci
-      count: 3
+    - name: ci
+      racks: 3
       profileRef:
         name: custom-vera-rubin-300
         
@@ -687,7 +687,7 @@ status:
     pendingNodes: 5
 
   rackGroups:
-    - id: training
+    - name: training
       profileName: gb300-nvl72
       
       capacity:
@@ -701,7 +701,7 @@ status:
         availableNodes: 4
         pendingNodes: 5
 
-    - id: ci
+    - name: ci
       profileName: custom-vera-rubin-300
       capacity:
         racks: 3
@@ -744,17 +744,18 @@ status:
       lastTransitionTime: "2026-08-05T10:45:12Z"
 ```
 
-For Server-Side Apply friendliness, `spec.rackGroups` should be defined in the CRD schema as an associative list keyed by id:
+For server-side apply, `spec.rackGroups` and `status.rackGroups` are associative
+lists keyed by `name`.
 
 ```yaml
 x-kubernetes-list-type: map
 x-kubernetes-list-map-keys:
-  - id
+  - name
 ```
 
 The controller admits at most 64 rack groups across all inventories (as
 [Gateway API does for listeners](https://www.romaglushko.com/blog/k8s-gateway-api/#listenerset)).
-One group can expand to many racks through `count`, so this bounds selector
+One group can expand to many racks through `racks`, so this bounds selector
 classification without reducing the 100,000-rack topology limit.
 
 Rack-local fabric and clique identity is materialized in `SGPURack`. Mutable
@@ -768,7 +769,7 @@ kind: SGPURuntimePolicy
 metadata:
   name: dev-busy-gpus
 spec:
-  targetRef:
+  target:
     group: mokka.nvidia.com
     kind: SGPUInventory 
     name: development-cluster
@@ -798,11 +799,11 @@ minItems: 1
 maxItems: 64
 ```
 
-The runtime-policy controller must perform reference-dependent validation of `targetRef`:
+The runtime-policy controller must perform reference-dependent validation of `target`:
 
 - Does the inventory exist?
-- Does rackGroup exist?
-- Is rackIndex < count?
+- Does the inventory declare each selected rack group by name?
+- Is each rack index less than `racks` for at least one selected rack group?
 - Is nodeIndex < nodesPerRack?
 - Is gpuIndex < devicesPerNode?
 
@@ -1225,8 +1226,8 @@ metadata:
   name: sgpu-inventory
 spec:
   rackGroups:
-    - id: training
-      count: 2
+    - name: training
+      racks: 2
       profileRef:
         name: gb300-nvl72
 ```
@@ -1245,8 +1246,8 @@ metadata:
   name: sgpu-inventory
 spec:
   rackGroups:
-    - id: training
-      count: 4
+    - name: training
+      racks: 4
       profileRef:
         name: gb300-nvl72
       placement:
@@ -1254,8 +1255,8 @@ spec:
           matchLabels:
             mokka.nvidia.com/sgpu-group: training
 
-    - id: inference
-      count: 2
+    - name: inference
+      racks: 2
       profileRef:
         name: gb300-nvl72
       placement:
@@ -1284,12 +1285,12 @@ metadata:
   name: sgpu-inventory
 spec:
   rackGroups:
-    - id: training
-      count: 4
+    - name: training
+      racks: 4
       profileRef:
         name: gb300-nvl72
-    - id: inference
-      count: 2
+    - name: inference
+      racks: 2
       profileRef:
         name: gb300-nvl72
 ```
@@ -1302,7 +1303,7 @@ kind: SGPURuntimePolicy
 metadata:
   name: sgpu-inventory-training-failed
 spec:
-  targetRef:
+  target:
     group: mokka.nvidia.com
     kind: SGPUInventory 
     name: sgpu-inventory

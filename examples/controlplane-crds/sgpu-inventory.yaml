@@ -6,8 +6,8 @@ metadata:
   name: example
 spec:
   rackGroups:
-    - id: compute
-      count: 1
+    - name: compute
+      racks: 1
       profileRef:
         name: example-a100
       placement:

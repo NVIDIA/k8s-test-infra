@@ -219,7 +219,7 @@ func scaleStatusInventory(index, rackCount int) *mokkav1alpha1.SGPUInventory {
 			Name: fmt.Sprintf("inventory-%d", index), UID: types.UID(fmt.Sprintf("inventory-uid-%d", index)),
 		},
 		Spec: mokkav1alpha1.SGPUInventorySpec{RackGroups: []mokkav1alpha1.RackGroup{{
-			ID: "group", Count: int32(rackCount), ProfileRef: mokkav1alpha1.ProfileReference{Name: "profile"},
+			Name: "group", Racks: int32(rackCount), ProfileRef: mokkav1alpha1.ProfileReference{Name: "profile"},
 			Placement: &mokkav1alpha1.RackPlacement{NodeSelector: &mokkav1alpha1.RackNodeSelector{
 				MatchLabels: map[string]string{"inventory": fmt.Sprintf("inventory-%d", index)},
 			}},

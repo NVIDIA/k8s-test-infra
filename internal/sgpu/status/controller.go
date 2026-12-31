@@ -338,7 +338,7 @@ func ComputeInventory(input InventoryInput, now metav1.Time) mokkav1alpha1.SGPUI
 	for _, declaration := range inventory.Spec.RackGroups {
 		aggregate := &groupAggregate{
 			status: mokkav1alpha1.RackGroupStatus{
-				ID: declaration.ID, ProfileName: declaration.ProfileRef.Name,
+				Name: declaration.Name, ProfileName: declaration.ProfileRef.Name,
 			},
 			selector: labels.Nothing(), requested: make(map[types.UID]struct{}),
 		}
@@ -346,7 +346,7 @@ func ComputeInventory(input InventoryInput, now metav1.Time) mokkav1alpha1.SGPUI
 			aggregate.selector = selector
 		}
 		profile := input.Profiles[declaration.ProfileRef.Name]
-		_, hasIssue := issues[declaration.ID]
+		_, hasIssue := issues[declaration.Name]
 		if profile != nil && !hasIssue {
 			aggregate.resolved = true
 			capacity, err := sgpuinventory.CapacityForGroup(declaration, profile)
@@ -360,8 +360,8 @@ func ComputeInventory(input InventoryInput, now metav1.Time) mokkav1alpha1.SGPUI
 				}
 			}
 		}
-		groups[declaration.ID] = aggregate
-		ordered = append(ordered, declaration.ID)
+		groups[declaration.Name] = aggregate
+		ordered = append(ordered, declaration.Name)
 	}
 	slices.Sort(ordered)
 	if capacityValid {
@@ -441,8 +441,8 @@ func ComputeInventory(input InventoryInput, now metav1.Time) mokkav1alpha1.SGPUI
 		result.Capacity, _ = sgpuinventory.StatusCapacity(totalCapacity)
 	}
 	var projectedNodes int32
-	for _, id := range ordered {
-		aggregate := groups[id]
+	for _, name := range ordered {
+		aggregate := groups[name]
 		aggregate.status.Usage.RequestedNodes = int32(len(aggregate.requested))
 		aggregate.status.Usage.AvailableNodes = max(0, aggregate.status.Capacity.Nodes-aggregate.status.Usage.AllocatedNodes)
 		result.Usage.AllocatedNodes += aggregate.status.Usage.AllocatedNodes
@@ -650,9 +650,9 @@ func matchingGroups(node allocate.KubernetesNode, groups map[string]*groupAggreg
 	if !allocate.NodeEligible(node.Labels, node.Terminating) {
 		return matches
 	}
-	for id, aggregate := range groups {
+	for name, aggregate := range groups {
 		if aggregate.resolved && aggregate.selector.Matches(labels.Set(node.Labels)) {
-			matches = append(matches, id)
+			matches = append(matches, name)
 		}
 	}
 	slices.Sort(matches)
@@ -725,7 +725,7 @@ func desiredRacksPresent(input InventoryInput) bool {
 	expected := make(map[string]mokkav1alpha1.SGPURackProfileReference, len(input.Inventory.Spec.RackGroups))
 	for _, group := range input.Inventory.Spec.RackGroups {
 		profile := input.Profiles[group.ProfileRef.Name]
-		if _, unresolved := issues[group.ID]; unresolved || profile == nil {
+		if _, unresolved := issues[group.Name]; unresolved || profile == nil {
 			continue
 		}
 		revision, err := rackrender.ProfileRevision(profile.Spec)
@@ -733,7 +733,7 @@ func desiredRacksPresent(input InventoryInput) bool {
 			// Programming cannot be confirmed without a canonical profile revision.
 			return false
 		}
-		expected[group.ID] = profile.Reference(revision)
+		expected[group.Name] = profile.Reference(revision)
 	}
 
 	present := make(map[string]map[int32]struct{})
@@ -750,11 +750,11 @@ func desiredRacksPresent(input InventoryInput) bool {
 		present[rack.Spec.Identity.RackGroup][rack.Spec.Identity.RackIndex] = struct{}{}
 	}
 	for _, group := range input.Inventory.Spec.RackGroups {
-		if _, resolved := expected[group.ID]; !resolved {
+		if _, resolved := expected[group.Name]; !resolved {
 			continue
 		}
-		for index := int32(0); index < group.Count; index++ {
-			if _, exists := present[group.ID][index]; !exists {
+		for index := int32(0); index < group.Racks; index++ {
+			if _, exists := present[group.Name][index]; !exists {
 				return false
 			}
 		}

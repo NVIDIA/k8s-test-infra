@@ -121,11 +121,11 @@ func orderGroupsForCapacityRelease(
 		if err != nil {
 			return nil, nil, err
 		}
-		growing[group.group.ID] = !capacityIsZero(positiveCapacityDifference(desired, actual[group.group.ID]))
+		growing[group.group.Name] = !capacityIsZero(positiveCapacityDifference(desired, actual[group.group.Name]))
 	}
 	slices.SortStableFunc(ordered, func(a, b resolvedGroup) int {
-		aGrowing := growing[a.group.ID]
-		bGrowing := growing[b.group.ID]
+		aGrowing := growing[a.group.Name]
+		bGrowing := growing[b.group.Name]
 		switch {
 		case aGrowing == bGrowing:
 			return 0
@@ -310,7 +310,7 @@ func validateInventoryRackCapacity(inventory *mokkav1alpha1.SGPUInventory) error
 	total := DeclaredCapacity{}
 	for _, group := range inventory.Spec.RackGroups {
 		var err error
-		total, err = AddCapacity(total, DeclaredCapacity{Racks: int64(group.Count)})
+		total, err = AddCapacity(total, DeclaredCapacity{Racks: int64(group.Racks)})
 		if err != nil {
 			return err
 		}
@@ -321,16 +321,16 @@ func validateInventoryRackCapacity(inventory *mokkav1alpha1.SGPUInventory) error
 // CapacityForGroup computes one group's declared capacity with checked intermediates.
 func CapacityForGroup(group mokkav1alpha1.RackGroup, profile *mokkav1alpha1.SGPURackProfile) (DeclaredCapacity, error) {
 	if profile == nil {
-		return DeclaredCapacity{}, fmt.Errorf("rack group %q profile must not be nil", group.ID)
+		return DeclaredCapacity{}, fmt.Errorf("rack group %q profile must not be nil", group.Name)
 	}
-	racks := int64(group.Count)
+	racks := int64(group.Racks)
 	nodes, ok := checkedMultiply(racks, int64(profile.Spec.Rack.NodesPerRack))
 	if !ok {
-		return DeclaredCapacity{}, fmt.Errorf("rack group %q Node capacity overflows int64", group.ID)
+		return DeclaredCapacity{}, fmt.Errorf("rack group %q Node capacity overflows int64", group.Name)
 	}
 	gpus, ok := checkedMultiply(nodes, int64(profile.Spec.Node.GPUs.Count))
 	if !ok {
-		return DeclaredCapacity{}, fmt.Errorf("rack group %q GPU capacity overflows int64", group.ID)
+		return DeclaredCapacity{}, fmt.Errorf("rack group %q GPU capacity overflows int64", group.Name)
 	}
 	return DeclaredCapacity{Racks: racks, Nodes: nodes, GPUs: gpus}, nil
 }

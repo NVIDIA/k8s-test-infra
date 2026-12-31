@@ -24,13 +24,13 @@ func shapesOf(
 	shapes := make(map[string]shape, len(inventory.Spec.RackGroups))
 
 	for _, group := range inventory.Spec.RackGroups {
-		groupShape := shape{racks: group.Count}
+		groupShape := shape{racks: group.Racks}
 		if profile := profiles[group.ProfileRef.Name]; profile != nil {
 			groupShape.nodes = profile.Spec.Rack.NodesPerRack
 			groupShape.gpus = profile.Spec.Node.GPUs.Count
 			groupShape.profileResolved = true
 		}
-		shapes[group.ID] = groupShape
+		shapes[group.Name] = groupShape
 	}
 
 	return shapes

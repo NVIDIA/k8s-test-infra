@@ -44,12 +44,12 @@ func TestRuntimePolicyEventsRouteTheirTargetInventory(t *testing.T) {
 	require.Equal(t, []statusKey{policiesOf("inventory")}, drainQueue(queues.status))
 
 	edited := policy.DeepCopy()
-	edited.Spec.TargetRef.GPUIndexes = []int32{1}
+	edited.Spec.Target.GPUIndexes = []int32{1}
 	router.runtimePolicyUpdate(policy, edited)
 	require.Equal(t, []statusKey{policiesOf("inventory")}, drainQueue(queues.status))
 
 	retargeted := policy.DeepCopy()
-	retargeted.Spec.TargetRef.Name = "other"
+	retargeted.Spec.Target.Name = "other"
 	router.runtimePolicyUpdate(policy, retargeted)
 	require.ElementsMatch(t, []statusKey{policiesOf("inventory"), policiesOf("other")}, drainQueue(queues.status),
 		"the policy leaves one inventory's conflicts and joins another's")
@@ -123,7 +123,7 @@ func TestInputEventsQueueTheRacksTheyCanChange(t *testing.T) {
 	otherRacks := []statusKey{rackOf(other, "other-rack-0")}
 
 	resized := inventory.DeepCopy()
-	resized.Spec.RackGroups[0].Count++
+	resized.Spec.RackGroups[0].Racks++
 	reshaped := testRuntimeProfile()
 	reshaped.Spec.Rack.NodesPerRack = 4
 	otherProfile := testRuntimeProfile()
@@ -131,11 +131,11 @@ func TestInputEventsQueueTheRacksTheyCanChange(t *testing.T) {
 	unusedProfile := &mokkav1alpha1.SGPURackProfile{ObjectMeta: metav1.ObjectMeta{Name: "unused"}}
 	policy := testRuntimePolicy("hot", inventory.Name)
 	edited := policy.DeepCopy()
-	edited.Spec.TargetRef.GPUIndexes = []int32{1}
+	edited.Spec.Target.GPUIndexes = []int32{1}
 	reported := policy.DeepCopy()
 	reported.Status.GPUIndexesSummary = "0"
 	retargeted := policy.DeepCopy()
-	retargeted.Spec.TargetRef.Name = other.Name
+	retargeted.Spec.Target.Name = other.Name
 
 	events := []struct {
 		name  string
@@ -168,8 +168,8 @@ func TestEffectiveRuntimeCompilesEveryGPUOfTheLogicalNode(t *testing.T) {
 
 	controller := readyRuntimeController(t,
 		testInventory(), testRuntimeProfile(),
-		testRuntimePolicyWith("warm", "inventory", mokkav1alpha1.PolicyTargetRef{}, gpuTemperature(50)),
-		testRuntimePolicyWith("gpu-1-failed", "inventory", mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{1}},
+		testRuntimePolicyWith("warm", "inventory", mokkav1alpha1.PolicyTarget{}, gpuTemperature(50)),
+		testRuntimePolicyWith("gpu-1-failed", "inventory", mokkav1alpha1.PolicyTarget{GPUIndexes: []int32{1}},
 			&mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateFailed}),
 	)
 	rack := testRuntimeRack()
@@ -208,7 +208,7 @@ func TestEffectiveRuntimeRejectsInputsTheRackWasNotRenderedFrom(t *testing.T) {
 func TestRackManifestListsTheCachedInputsTheRackWasRenderedFrom(t *testing.T) {
 	t.Parallel()
 
-	selecting := testRuntimePolicyWith("gpu-1-failed", "inventory", mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{1}},
+	selecting := testRuntimePolicyWith("gpu-1-failed", "inventory", mokkav1alpha1.PolicyTarget{GPUIndexes: []int32{1}},
 		&mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateFailed})
 	inventory, profile, rack := testInventory(), testRuntimeProfile(), testRuntimeRack()
 	inventory.Generation = 4
@@ -288,7 +288,7 @@ func TestRuntimePolicyStatusReconcileContinuesPastAFailedWrite(t *testing.T) {
 
 	broken := testRuntimePolicy("broken", "inventory")
 	healthy := testRuntimePolicy("healthy", "inventory")
-	healthy.Spec.TargetRef.GPUIndexes = []int32{1}
+	healthy.Spec.Target.GPUIndexes = []int32{1}
 	mokka := mokkafake.NewSimpleClientset(broken, healthy)
 	mokka.PrependReactor("update", "sgpuruntimepolicies", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		update := action.(k8stesting.UpdateAction)
@@ -329,7 +329,7 @@ func TestRuntimePolicyStatusAcceptance(t *testing.T) {
 	require.Eventually(t, controller.LeaderReady, 5*time.Second, 10*time.Millisecond)
 
 	inventory := acceptanceInventory()
-	inventory.Spec.RackGroups[0].Count = 2
+	inventory.Spec.RackGroups[0].Racks = 2
 	_, err = mokka.MokkaV1alpha1().SGPURackProfiles().Create(ctx, acceptanceProfile(2), metav1.CreateOptions{})
 	require.NoError(t, err)
 	_, err = mokka.MokkaV1alpha1().SGPUInventories().Create(ctx, inventory, metav1.CreateOptions{})
@@ -337,10 +337,10 @@ func TestRuntimePolicyStatusAcceptance(t *testing.T) {
 	failed := &mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateFailed}
 	degraded := &mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateDegraded}
 	for _, policy := range []*mokkav1alpha1.SGPURuntimePolicy{
-		acceptancePolicy("inventory-failed", 1, inventory.Name, mokkav1alpha1.PolicyTargetRef{}, failed),
-		acceptancePolicy("inventory-degraded", 2, inventory.Name, mokkav1alpha1.PolicyTargetRef{}, degraded),
-		acceptancePolicy("second-rack-hot", 3, inventory.Name, mokkav1alpha1.PolicyTargetRef{RackIndexes: []int32{1}}, gpuTemperature(90)),
-		acceptancePolicy("missing-target", 4, "missing", mokkav1alpha1.PolicyTargetRef{}, failed),
+		acceptancePolicy("inventory-failed", 1, inventory.Name, mokkav1alpha1.PolicyTarget{}, failed),
+		acceptancePolicy("inventory-degraded", 2, inventory.Name, mokkav1alpha1.PolicyTarget{}, degraded),
+		acceptancePolicy("second-rack-hot", 3, inventory.Name, mokkav1alpha1.PolicyTarget{RackIndexes: []int32{1}}, gpuTemperature(90)),
+		acceptancePolicy("missing-target", 4, "missing", mokkav1alpha1.PolicyTarget{}, failed),
 	} {
 		_, err = mokka.MokkaV1alpha1().SGPURuntimePolicies().Create(ctx, policy, metav1.CreateOptions{})
 		require.NoError(t, err)
@@ -363,7 +363,7 @@ func TestRuntimePolicyStatusAcceptance(t *testing.T) {
 
 	current, err := mokka.MokkaV1alpha1().SGPUInventories().Get(ctx, inventory.Name, metav1.GetOptions{})
 	require.NoError(t, err)
-	current.Spec.RackGroups[0].Count = 1
+	current.Spec.RackGroups[0].Racks = 1
 	current.Generation++
 	_, err = mokka.MokkaV1alpha1().SGPUInventories().Update(ctx, current, metav1.UpdateOptions{})
 	require.NoError(t, err)
@@ -392,7 +392,7 @@ func TestStandbyCompilesEffectiveRuntimeWithoutWriteWork(t *testing.T) {
 	rack.Spec.ProfileRef = profile.Reference(strings.Repeat("a", 64))
 	rack.Spec.Identity = mokkav1alpha1.SGPURackIdentity{RackGroup: "compute"}
 	rack.Spec.Nodes[0].GPUs = []mokkav1alpha1.SGPURackGPU{{Index: 0}}
-	policy := acceptancePolicy("gpu-failed", 1, inventory.Name, mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{0}},
+	policy := acceptancePolicy("gpu-failed", 1, inventory.Name, mokkav1alpha1.PolicyTarget{GPUIndexes: []int32{0}},
 		&mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateFailed})
 	mokka := mokkafake.NewSimpleClientset(profile, inventory, rack, policy)
 	controller, err := newForNodes(newAcceptanceNodeClient(), mokka, Options{Workers: 1})
@@ -449,7 +449,7 @@ func acceptancePolicy(
 	name string,
 	created int64,
 	inventoryName string,
-	target mokkav1alpha1.PolicyTargetRef,
+	target mokkav1alpha1.PolicyTarget,
 	runtimeState *mokkav1alpha1.RuntimeState,
 ) *mokkav1alpha1.SGPURuntimePolicy {
 	policy := testRuntimePolicyWith(name, inventoryName, target, runtimeState)
@@ -458,12 +458,12 @@ func acceptancePolicy(
 }
 
 func testRuntimePolicy(name, inventoryName string) *mokkav1alpha1.SGPURuntimePolicy {
-	return testRuntimePolicyWith(name, inventoryName, mokkav1alpha1.PolicyTargetRef{}, gpuTemperature(90))
+	return testRuntimePolicyWith(name, inventoryName, mokkav1alpha1.PolicyTarget{}, gpuTemperature(90))
 }
 
 func testRuntimePolicyWith(
 	name, inventoryName string,
-	target mokkav1alpha1.PolicyTargetRef,
+	target mokkav1alpha1.PolicyTarget,
 	runtimeState *mokkav1alpha1.RuntimeState,
 ) *mokkav1alpha1.SGPURuntimePolicy {
 	target.Group, target.Kind, target.Name = mokkav1alpha1.GroupName, "SGPUInventory", inventoryName
@@ -472,7 +472,7 @@ func testRuntimePolicyWith(
 		ObjectMeta: metav1.ObjectMeta{
 			Name: name, UID: types.UID(name + "-uid"), Generation: 1, ResourceVersion: "1",
 		},
-		Spec: mokkav1alpha1.SGPURuntimePolicySpec{TargetRef: target, Runtime: runtimeState},
+		Spec: mokkav1alpha1.SGPURuntimePolicySpec{Target: target, Runtime: runtimeState},
 	}
 }
 
@@ -561,7 +561,7 @@ func TestEffectiveRuntimeDoesNotMixProfileRevisions(t *testing.T) {
 	t.Parallel()
 
 	view := testRuntimePolicyView(t, testInventory(), testRuntimeProfile(),
-		testRuntimePolicyWith("gpu-1-failed", "inventory", mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{1}},
+		testRuntimePolicyWith("gpu-1-failed", "inventory", mokkav1alpha1.PolicyTarget{GPUIndexes: []int32{1}},
 			&mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateFailed}))
 	shrunk := testRuntimeProfile()
 	shrunk.Generation++

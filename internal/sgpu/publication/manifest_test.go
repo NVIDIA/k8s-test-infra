@@ -61,7 +61,7 @@ func TestRackManifestChangesOnlyWithInputsThatCanAlterTheRack(t *testing.T) {
 		{
 			name: "the inventory changes",
 			change: func(w *world) {
-				w.inventory.Spec.RackGroups[1].Count++
+				w.inventory.Spec.RackGroups[1].Racks++
 				w.inventory.Generation++
 			},
 			changed: true,
@@ -79,7 +79,7 @@ func TestRackManifestChangesOnlyWithInputsThatCanAlterTheRack(t *testing.T) {
 		{
 			name: "an accepted policy that selects the rack is added",
 			change: func(w *world) {
-				w.add(testPolicy("node-1-ecc-off", 6, mokkav1alpha1.PolicyTargetRef{NodeIndexes: []int32{1}}, eccDisabled()))
+				w.add(testPolicy("node-1-ecc-off", 6, mokkav1alpha1.PolicyTarget{NodeIndexes: []int32{1}}, eccDisabled()))
 			},
 			changed: true,
 		},
@@ -94,7 +94,7 @@ func TestRackManifestChangesOnlyWithInputsThatCanAlterTheRack(t *testing.T) {
 		{
 			name: "a policy is edited to select the rack",
 			change: func(w *world) {
-				w.policies["rack-1-failed"].Spec.TargetRef.RackIndexes = []int32{0, 1}
+				w.policies["rack-1-failed"].Spec.Target.RackIndexes = []int32{0, 1}
 				w.policies["rack-1-failed"].Generation++
 			},
 			changed: true,
@@ -156,7 +156,7 @@ func TestRackManifestChangesOnlyWithInputsThatCanAlterTheRack(t *testing.T) {
 		{
 			name: "an invalid policy that names the rack is added",
 			change: func(w *world) {
-				w.add(testPolicy("missing-gpu", 6, mokkav1alpha1.PolicyTargetRef{
+				w.add(testPolicy("missing-gpu", 6, mokkav1alpha1.PolicyTarget{
 					RackGroups: []string{"training"}, RackIndexes: []int32{0}, GPUIndexes: []int32{7},
 				}, failedGPU()))
 			},
@@ -210,7 +210,7 @@ func TestRackManifestRefusesInputsTheRackWasNotRenderedFrom(t *testing.T) {
 			change: func(w *world) {
 				w.inventory.Spec.RackGroups[0].ProfileRef.Name = "small"
 				w.inventory.Spec.RackGroups = append(w.inventory.Spec.RackGroups, mokkav1alpha1.RackGroup{
-					ID: "spare", Count: 1, ProfileRef: mokkav1alpha1.ProfileReference{Name: "large"},
+					Name: "spare", Racks: 1, ProfileRef: mokkav1alpha1.ProfileReference{Name: "large"},
 				})
 			},
 		},
@@ -493,8 +493,8 @@ func testWorld() *world {
 		inventory: &mokkav1alpha1.SGPUInventory{
 			ObjectMeta: metav1.ObjectMeta{Name: "dev", UID: "dev-uid", Generation: 3},
 			Spec: mokkav1alpha1.SGPUInventorySpec{RackGroups: []mokkav1alpha1.RackGroup{
-				{ID: "training", Count: 2, ProfileRef: mokkav1alpha1.ProfileReference{Name: "large"}},
-				{ID: "inference", Count: 1, ProfileRef: mokkav1alpha1.ProfileReference{Name: "small"}},
+				{Name: "training", Racks: 2, ProfileRef: mokkav1alpha1.ProfileReference{Name: "large"}},
+				{Name: "inference", Racks: 1, ProfileRef: mokkav1alpha1.ProfileReference{Name: "small"}},
 			}},
 		},
 		profiles: map[string]*mokkav1alpha1.SGPURackProfile{
@@ -505,14 +505,14 @@ func testWorld() *world {
 	}
 
 	training := []string{"training"}
-	warm := testPolicy("inventory-warm", 1, mokkav1alpha1.PolicyTargetRef{}, gpuCelsius(50))
+	warm := testPolicy("inventory-warm", 1, mokkav1alpha1.PolicyTarget{}, gpuCelsius(50))
 	warm.Generation = 5
 	w.add(
 		warm,
-		testPolicy("rack-hot", 2, mokkav1alpha1.PolicyTargetRef{RackGroups: training, RackIndexes: []int32{0}}, gpuCelsius(90)),
-		testPolicy("rack-cool", 3, mokkav1alpha1.PolicyTargetRef{RackGroups: training, RackIndexes: []int32{0}}, gpuCelsius(40)),
-		testPolicy("rack-1-failed", 4, mokkav1alpha1.PolicyTargetRef{RackGroups: training, RackIndexes: []int32{1}}, failedGPU()),
-		testPolicy("inference-failed", 5, mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"inference"}}, failedGPU()),
+		testPolicy("rack-hot", 2, mokkav1alpha1.PolicyTarget{RackGroups: training, RackIndexes: []int32{0}}, gpuCelsius(90)),
+		testPolicy("rack-cool", 3, mokkav1alpha1.PolicyTarget{RackGroups: training, RackIndexes: []int32{0}}, gpuCelsius(40)),
+		testPolicy("rack-1-failed", 4, mokkav1alpha1.PolicyTarget{RackGroups: training, RackIndexes: []int32{1}}, failedGPU()),
+		testPolicy("inference-failed", 5, mokkav1alpha1.PolicyTarget{RackGroups: []string{"inference"}}, failedGPU()),
 	)
 
 	return w
@@ -552,7 +552,7 @@ func testProfile(name string, generation int64, nodesPerRack, gpus int32) *mokka
 func testPolicy(
 	name string,
 	created int64,
-	target mokkav1alpha1.PolicyTargetRef,
+	target mokkav1alpha1.PolicyTarget,
 	runtime *mokkav1alpha1.RuntimeState,
 ) *mokkav1alpha1.SGPURuntimePolicy {
 	target.Group, target.Kind, target.Name = mokkav1alpha1.GroupName, "SGPUInventory", "dev"
@@ -564,7 +564,7 @@ func testPolicy(
 			Generation:        1,
 			CreationTimestamp: metav1.NewTime(time.Unix(created, 0)),
 		},
-		Spec: mokkav1alpha1.SGPURuntimePolicySpec{TargetRef: target, Runtime: runtime},
+		Spec: mokkav1alpha1.SGPURuntimePolicySpec{Target: target, Runtime: runtime},
 	}
 }
 

@@ -113,7 +113,7 @@ func checkMEPInventory(t *testing.T, block string, choices map[string][]v1alpha1
 		if !ok {
 			continue
 		}
-		require.Equal(t, want, g.NICConfigurations, "MEP example: rack group %s's nicConfigurations", g.ID)
+		require.Equal(t, want, g.NICConfigurations, "MEP example: rack group %s's nicConfigurations", g.Name)
 		n++
 	}
 	return n

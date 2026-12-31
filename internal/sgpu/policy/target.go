@@ -26,7 +26,7 @@ import (
 func resolveTarget(
 	inventoryName string,
 	shapes map[string]shape,
-	target *mokkav1alpha1.PolicyTargetRef,
+	target *mokkav1alpha1.PolicyTarget,
 ) (selection, string) {
 	groups := target.RackGroups
 

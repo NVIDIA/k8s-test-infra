@@ -16,17 +16,17 @@ func TestScopeIsTheDeepestListedTargetAxis(t *testing.T) {
 
 	tests := []struct {
 		name   string
-		target mokkav1alpha1.PolicyTargetRef
+		target mokkav1alpha1.PolicyTarget
 		want   Scope
 	}{
 		{name: "no axis covers the inventory", want: ScopeInventory},
-		{name: "rack groups", target: mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"training"}}, want: ScopeRackGroup},
-		{name: "rack indexes without rack groups", target: mokkav1alpha1.PolicyTargetRef{RackIndexes: []int32{0}}, want: ScopeRack},
-		{name: "Node indexes without rack indexes", target: mokkav1alpha1.PolicyTargetRef{NodeIndexes: []int32{0}}, want: ScopeNode},
-		{name: "GPU indexes alone", target: mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{0}}, want: ScopeGPU},
+		{name: "rack groups", target: mokkav1alpha1.PolicyTarget{RackGroups: []string{"training"}}, want: ScopeRackGroup},
+		{name: "rack indexes without rack groups", target: mokkav1alpha1.PolicyTarget{RackIndexes: []int32{0}}, want: ScopeRack},
+		{name: "Node indexes without rack indexes", target: mokkav1alpha1.PolicyTarget{NodeIndexes: []int32{0}}, want: ScopeNode},
+		{name: "GPU indexes alone", target: mokkav1alpha1.PolicyTarget{GPUIndexes: []int32{0}}, want: ScopeGPU},
 		{
 			name: "every axis",
-			target: mokkav1alpha1.PolicyTargetRef{
+			target: mokkav1alpha1.PolicyTarget{
 				RackGroups: []string{"training"}, RackIndexes: []int32{0}, NodeIndexes: []int32{0}, GPUIndexes: []int32{0},
 			},
 			want: ScopeGPU,

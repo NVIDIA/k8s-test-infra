@@ -19,8 +19,8 @@ import (
 func TestEvaluateRejectsEveryPolicyOfAMissingInventory(t *testing.T) {
 	t.Parallel()
 
-	second := testPolicy("second", 2, mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{0}}, hotGPU())
-	first := testPolicy("first", 1, mokkav1alpha1.PolicyTargetRef{}, hotGPU())
+	second := testPolicy("second", 2, mokkav1alpha1.PolicyTarget{GPUIndexes: []int32{0}}, hotGPU())
+	first := testPolicy("first", 1, mokkav1alpha1.PolicyTarget{}, hotGPU())
 
 	evaluation := mustEvaluate(t, "dev", nil, testProfiles(), []*mokkav1alpha1.SGPURuntimePolicy{second, first})
 
@@ -35,12 +35,12 @@ func TestEvaluateRejectsEveryPolicyOfAMissingInventory(t *testing.T) {
 func TestEvaluateIsDeterministicForAnyPolicyOrder(t *testing.T) {
 	t.Parallel()
 
-	inventoryHot := testPolicy("inventory-hot", 1, mokkav1alpha1.PolicyTargetRef{}, hotGPU())
-	inventoryCool := testPolicy("inventory-cool", 2, mokkav1alpha1.PolicyTargetRef{}, coolGPU())
-	trainingFailed := testPolicy("training-failed", 3, mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"training"}}, failedGPU())
-	gpuHot := testPolicy("gpu-hot", 4, mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{1, 3}}, hotGPU())
-	gpuCool := testPolicy("gpu-cool", 5, mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{3, 5}}, coolGPU())
-	ghost := testPolicy("ghost", 6, mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"ghost"}}, hotGPU())
+	inventoryHot := testPolicy("inventory-hot", 1, mokkav1alpha1.PolicyTarget{}, hotGPU())
+	inventoryCool := testPolicy("inventory-cool", 2, mokkav1alpha1.PolicyTarget{}, coolGPU())
+	trainingFailed := testPolicy("training-failed", 3, mokkav1alpha1.PolicyTarget{RackGroups: []string{"training"}}, failedGPU())
+	gpuHot := testPolicy("gpu-hot", 4, mokkav1alpha1.PolicyTarget{GPUIndexes: []int32{1, 3}}, hotGPU())
+	gpuCool := testPolicy("gpu-cool", 5, mokkav1alpha1.PolicyTarget{GPUIndexes: []int32{3, 5}}, coolGPU())
+	ghost := testPolicy("ghost", 6, mokkav1alpha1.PolicyTarget{RackGroups: []string{"ghost"}}, hotGPU())
 	policies := []*mokkav1alpha1.SGPURuntimePolicy{inventoryHot, inventoryCool, trainingFailed, gpuHot, gpuCool, ghost}
 
 	wantDecisions := []Decision{
@@ -80,12 +80,12 @@ func TestEvaluateDoesNotModifyItsInputs(t *testing.T) {
 	inventory := testInventory()
 	profiles := testProfiles()
 	policies := []*mokkav1alpha1.SGPURuntimePolicy{
-		testPolicy("unsorted", 1, mokkav1alpha1.PolicyTargetRef{
+		testPolicy("unsorted", 1, mokkav1alpha1.PolicyTarget{
 			RackGroups:  []string{"training", "inference"},
 			RackIndexes: []int32{1, 0},
 			GPUIndexes:  []int32{3, 0, 2},
 		}, hotGPU()),
-		testPolicy("challenger", 2, mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{2}}, hotGPU()),
+		testPolicy("challenger", 2, mokkav1alpha1.PolicyTarget{GPUIndexes: []int32{2}}, hotGPU()),
 	}
 	wantInventory := inventory.DeepCopy()
 	wantProfiles := map[string]*mokkav1alpha1.SGPURackProfile{}
@@ -109,9 +109,9 @@ func testInventory() *mokkav1alpha1.SGPUInventory {
 	return &mokkav1alpha1.SGPUInventory{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", UID: "dev-uid"},
 		Spec: mokkav1alpha1.SGPUInventorySpec{RackGroups: []mokkav1alpha1.RackGroup{
-			{ID: "training", Count: 4, ProfileRef: mokkav1alpha1.ProfileReference{Name: "large"}},
-			{ID: "inference", Count: 2, ProfileRef: mokkav1alpha1.ProfileReference{Name: "small"}},
-			{ID: "pending", Count: 3, ProfileRef: mokkav1alpha1.ProfileReference{Name: "missing"}},
+			{Name: "training", Racks: 4, ProfileRef: mokkav1alpha1.ProfileReference{Name: "large"}},
+			{Name: "inference", Racks: 2, ProfileRef: mokkav1alpha1.ProfileReference{Name: "small"}},
+			{Name: "pending", Racks: 3, ProfileRef: mokkav1alpha1.ProfileReference{Name: "missing"}},
 		}},
 	}
 }
@@ -138,7 +138,7 @@ func testProfile(name string, nodesPerRack, gpus int32) *mokkav1alpha1.SGPURackP
 func testPolicy(
 	name string,
 	created int64,
-	target mokkav1alpha1.PolicyTargetRef,
+	target mokkav1alpha1.PolicyTarget,
 	runtime *mokkav1alpha1.RuntimeState,
 ) *mokkav1alpha1.SGPURuntimePolicy {
 	target.Group, target.Kind, target.Name = mokkav1alpha1.GroupName, "SGPUInventory", "dev"
@@ -148,7 +148,7 @@ func testPolicy(
 			UID:               types.UID(name + "-uid"),
 			CreationTimestamp: metav1.NewTime(time.Unix(created, 0)),
 		},
-		Spec: mokkav1alpha1.SGPURuntimePolicySpec{TargetRef: target, Runtime: runtime},
+		Spec: mokkav1alpha1.SGPURuntimePolicySpec{Target: target, Runtime: runtime},
 	}
 }
 

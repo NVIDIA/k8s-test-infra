@@ -108,7 +108,7 @@ func TestControllerRepublishesAProfileEditWithoutWritingNodes(t *testing.T) {
 	nodes, mokka, _ := startPublicationAcceptance(t)
 	profile := acceptanceProfile(1)
 	inventory := acceptanceInventory()
-	inventory.Spec.RackGroups[0].Count = 2
+	inventory.Spec.RackGroups[0].Racks = 2
 	createAcceptanceInventory(t, mokka, inventory, profile)
 	racks := map[string]string{
 		"node-a": rackrender.RackName(inventory.Name, inventory.UID, "compute", 0),
@@ -151,7 +151,7 @@ func TestControllerRepublishesARuntimePolicyWithoutWritingNodes(t *testing.T) {
 	patches := nodes.patchCalls()
 
 	warm := createAcceptancePolicy(t, mokka, "compute-warm", 1,
-		mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"compute"}}, 50)
+		mokkav1alpha1.PolicyTarget{RackGroups: []string{"compute"}}, 50)
 
 	waitForPublishedPolicies(t, mokka, rack, inventory.Generation, []types.UID{"node-uid"}, warm.UID)
 	require.Never(t, func() bool { return nodes.patchCalls() != patches }, 300*time.Millisecond, 10*time.Millisecond,

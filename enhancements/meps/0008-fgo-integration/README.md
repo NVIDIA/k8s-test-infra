@@ -380,10 +380,10 @@ metadata:
   name: dev
 spec:
   rackGroups:
-    - id: training
+    - name: training
       node:
         type: CPU # the default
-      count: 10
+      racks: 10
       profileRef:
         name: gb300-nvl72
 
@@ -392,10 +392,10 @@ spec:
           matchLabels:
             mokka.nvidia.com/sgpu: training
 
-    - id: ci
+    - name: ci
       node:
         type: KWOK # with the default source: External
-      count: 1000 # a thousand gb300-nvl72 racks
+      racks: 1000 # a thousand gb300-nvl72 racks
       profileRef:
         name: gb300-nvl72
 
@@ -405,11 +405,11 @@ spec:
             run.ai/simulated-gpu-node-pool: ci
 ```
 
-The KWOK group `ci` binds up to `rackGroup.count` × `profile.nodesPerRack` KWOK Nodes (18,000 in this example). A group with `node.source: Mokka` gets that many from the [KWOK provisioner](#kwok-provisioner) instead.
+The KWOK group `ci` binds up to `rackGroup.racks` × `profile.nodesPerRack` KWOK Nodes (18,000 in this example). A group with `node.source: Mokka` gets that many from the [KWOK provisioner](#kwok-provisioner) instead.
 
 The CRD validation enforces these rules on a rack group:
 
-- `node.type` is `CPU` or `KWOK`, defaults to `CPU`, and can't change, so a rack is simulated by the same component for its whole life. To change a group's node type, replace the group with one under a new `id`.
+- `node.type` is `CPU` or `KWOK`, defaults to `CPU`, and can't change, so a rack is simulated by the same component for its whole life. To change a group's node type, replace the group with one under a new `name`.
 - `node.source` is `External` or `Mokka`, defaults to `External`, and can't change, since a change would leave open whether the Nodes already there are deleted or left behind. `Mokka` requires `node.type: KWOK`.
 - `node.template` is allowed only with `node.source: Mokka`.
 - `node` defaults to an empty block, so a group that leaves it out still stores `type: CPU` and `source: External`.
@@ -575,7 +575,7 @@ metadata:
   name: load-test
 spec:
   rackGroups:
-    - id: scale
+    - name: scale
       node:
         type: KWOK
         source: Mokka # External, the default, uses Nodes others create
@@ -586,7 +586,7 @@ spec:
           capacity: # what the profile doesn't define, as the Node's capacity and allocatable
             pods: "250" # defaults to 110, the kubelet's default
             ephemeral-storage: 1Ti # Pods that request it fit only Nodes that report it
-      count: 100
+      racks: 100
       profileRef:
         name: gb300-nvl72
 
@@ -661,7 +661,7 @@ The CRD validation adds the following rules and defaults for groups with `node.s
 - `node.template.labels` can't set a key that `placement` sets, or keys under `mokka.nvidia.com/`, `nvidia.com/` or `feature.node.kubernetes.io/`, which Mokka writes.
 - `node.template.taints` defaults to KWOK's `kwok.x-k8s.io/node=fake:NoSchedule`, so only Pods that tolerate it land on the virtual Nodes and get faked Running. An explicit empty list leaves the Nodes untainted.
 - `node.template.capacity` can't set `cpu` or `memory`, which come from the profile, or keys under `nvidia.com/`, which the data plane publishes. Its `pods` is at least 1 and defaults to 110, the kubelet's default.
-- The inventory name and the group ID have at most 56 characters together, so a Node name fits the 63-character limit of the `kubernetes.io/hostname` label.
+- The inventory name and the group name have at most 56 characters together, so a Node name fits the 63-character limit of the `kubernetes.io/hostname` label.
 
 The provisioner runs one active replica under leader election and creates Nodes at a rate the Helm chart sets. It watches `SGPUInventory` (much cheaper to watch than `SGPURacks`) and `SGPURackProfile` objects and the metadata of the Nodes it created. It reads no racks, shard Leases or rack state.
 

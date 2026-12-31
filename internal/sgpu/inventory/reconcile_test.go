@@ -220,11 +220,11 @@ func TestReconcileComputesRevisionOncePerProfileObservation(t *testing.T) {
 	inventory := testInventory("inventory", "inventory-uid", shared.Name, 2)
 	inventory.Finalizers = []string{InventoryFinalizer}
 	second := inventory.Spec.RackGroups[0]
-	second.ID = "second"
-	second.Count = 3
+	second.Name = "second"
+	second.Racks = 3
 	third := inventory.Spec.RackGroups[0]
-	third.ID = "third"
-	third.Count = 1
+	third.Name = "third"
+	third.Racks = 1
 	third.ProfileRef.Name = other.Name
 	inventory.Spec.RackGroups = append(inventory.Spec.RackGroups, second, third)
 	h := newHarness(t, []runtime.Object{shared, other, inventory}, nil)
@@ -265,7 +265,7 @@ func TestReconcileComputesRevisionOncePerProfileObservation(t *testing.T) {
 	require.Len(t, racks.Items, 6)
 	for _, rack := range racks.Items {
 		want := sharedRevision
-		if rack.Spec.Identity.RackGroup == third.ID {
+		if rack.Spec.Identity.RackGroup == third.Name {
 			want = otherRevision
 		}
 		require.Equal(t, want, rack.Spec.ProfileRef.Revision)
@@ -274,7 +274,7 @@ func TestReconcileComputesRevisionOncePerProfileObservation(t *testing.T) {
 
 func TestSupportedInventoryCapacityBoundariesAndOverflow(t *testing.T) {
 	profile := testProfile("p", "profile-uid", 1, 1, 64)
-	group := mokkav1alpha1.RackGroup{ID: "group", Count: 100_000}
+	group := mokkav1alpha1.RackGroup{Name: "group", Racks: 100_000}
 
 	boundary, err := CapacityForGroup(group, profile)
 	require.NoError(t, err)
@@ -289,14 +289,14 @@ func TestSupportedInventoryCapacityBoundariesAndOverflow(t *testing.T) {
 		"declared capacity exceeds int32 status bounds",
 	)
 
-	over, err := CapacityForGroup(mokkav1alpha1.RackGroup{ID: "group", Count: 100_001}, profile)
+	over, err := CapacityForGroup(mokkav1alpha1.RackGroup{Name: "group", Racks: 100_001}, profile)
 	require.NoError(t, err)
 	require.EqualError(t, ValidateSupportedCapacity(over), "desired Nodes 100001 exceed supported maximum 100000")
 
 	extreme := profile.DeepCopy()
 	extreme.Spec.Rack.NodesPerRack = math.MaxInt32
 	extreme.Spec.Node.GPUs.Count = math.MaxInt32
-	_, err = CapacityForGroup(mokkav1alpha1.RackGroup{ID: "group", Count: math.MaxInt32}, extreme)
+	_, err = CapacityForGroup(mokkav1alpha1.RackGroup{Name: "group", Racks: math.MaxInt32}, extreme)
 	require.EqualError(t, err, `rack group "group" GPU capacity overflows int64`)
 
 	_, err = AddCapacity(
@@ -317,10 +317,10 @@ func TestSupportedInventoryCapacityBoundariesAndOverflow(t *testing.T) {
 
 	inventory := testInventory("inventory", "inventory-uid", "profile", 50_000)
 	second := inventory.Spec.RackGroups[0]
-	second.ID = "second"
+	second.Name = "second"
 	inventory.Spec.RackGroups = append(inventory.Spec.RackGroups, second)
 	require.NoError(t, validateInventoryRackCapacity(inventory), "the aggregate rack boundary remains valid")
-	inventory.Spec.RackGroups[1].Count++
+	inventory.Spec.RackGroups[1].Racks++
 	require.EqualError(t, validateInventoryRackCapacity(inventory),
 		"desired racks 100001 exceed supported maximum 100000")
 }
@@ -330,8 +330,8 @@ func TestReconcileRejectsAggregateCapacityBeforeAllocationOrWrites(t *testing.T)
 	profile := testProfile("p", "profile-uid", 1, 1, 1)
 	inventory := testInventory("inventory", "inventory-uid", profile.Name, 50_000)
 	second := inventory.Spec.RackGroups[0]
-	second.ID = "second"
-	second.Count = 50_001
+	second.Name = "second"
+	second.Racks = 50_001
 	inventory.Spec.RackGroups = append(inventory.Spec.RackGroups, second)
 	h := newHarness(t, []runtime.Object{profile, inventory}, nil)
 	allocation := NewAllocationCache(h.cache)
@@ -365,7 +365,7 @@ func TestReconcileRejectsAdmittedMaximumPerGroupBeforeProfileResolution(t *testi
 	inventory.Spec.RackGroups = make([]mokkav1alpha1.RackGroup, 64)
 	for i := range inventory.Spec.RackGroups {
 		inventory.Spec.RackGroups[i] = mokkav1alpha1.RackGroup{
-			ID: fmt.Sprintf("group-%d", i), Count: 100_000,
+			Name: fmt.Sprintf("group-%d", i), Racks: 100_000,
 			ProfileRef: mokkav1alpha1.ProfileReference{Name: "missing-profile"},
 		}
 	}
@@ -443,7 +443,7 @@ func TestReconcileGroupIndexesLargeBindingSetOnce(t *testing.T) {
 	result, err := h.reconcileGroup(ctx, allocate.RackGroupKey{
 		InventoryName: inventory.Name,
 		InventoryUID:  inventory.UID,
-		RackGroup:     inventory.Spec.RackGroups[0].ID,
+		RackGroup:     inventory.Spec.RackGroups[0].Name,
 	})
 	require.NoError(t, err)
 	require.False(t, result.Changed)
@@ -459,7 +459,7 @@ func TestReconcileGroupIndexesLargeBindingSetOnce(t *testing.T) {
 	result, err = h.reconcileGroup(ctx, allocate.RackGroupKey{
 		InventoryName: inventory.Name,
 		InventoryUID:  inventory.UID,
-		RackGroup:     inventory.Spec.RackGroups[0].ID,
+		RackGroup:     inventory.Spec.RackGroups[0].Name,
 	})
 	require.NoError(t, err)
 	require.False(t, result.Changed, "cleanup must finish before the binding is removed")
@@ -532,7 +532,7 @@ func TestReconcileMaterializesHealthyGroupWhenSiblingProfileIsMissing(t *testing
 	inventory := testInventory("inventory", "inventory-uid", profile.Name, 3)
 	inventory.Finalizers = []string{InventoryFinalizer}
 	broken := inventory.Spec.RackGroups[0]
-	broken.ID = "broken"
+	broken.Name = "broken"
 	broken.ProfileRef.Name = "missing-profile"
 	inventory.Spec.RackGroups = append(inventory.Spec.RackGroups, broken)
 	h := newHarness(t, []runtime.Object{profile, inventory}, nil)
@@ -566,7 +566,7 @@ func TestReconcileGroupProcessesChangedRacksWhenSiblingProfileIsMissing(t *testi
 	inventory := testInventory("inventory", "inventory-uid", profile.Name, 3)
 	inventory.Finalizers = []string{InventoryFinalizer}
 	broken := inventory.Spec.RackGroups[0]
-	broken.ID = "broken"
+	broken.Name = "broken"
 	broken.ProfileRef.Name = "missing-profile"
 	inventory.Spec.RackGroups = append(inventory.Spec.RackGroups, broken)
 
@@ -664,7 +664,7 @@ func TestReconcileInvalidInventoryAndProfileRetainLastGoodRacks(t *testing.T) {
 	require.NoError(t, h.mokka.Tracker().Add(validProfile))
 	invalidInventory, err := h.mokka.MokkaV1alpha1().SGPUInventories().Get(ctx, inventory.Name, metav1.GetOptions{})
 	require.NoError(t, err)
-	invalidInventory.Spec.RackGroups[0].Count = 0
+	invalidInventory.Spec.RackGroups[0].Racks = 0
 	_, err = h.mokka.MokkaV1alpha1().SGPUInventories().Update(ctx, invalidInventory, metav1.UpdateOptions{})
 	require.NoError(t, err)
 	h.sync(t)
@@ -860,7 +860,7 @@ func TestReconcileShrinkWaitsForCleanupThenRetires(t *testing.T) {
 	require.NoError(t, err)
 	updatedInventory, err := h.mokka.MokkaV1alpha1().SGPUInventories().Get(ctx, inventory.Name, metav1.GetOptions{})
 	require.NoError(t, err)
-	updatedInventory.Spec.RackGroups[0].Count = 1
+	updatedInventory.Spec.RackGroups[0].Racks = 1
 	updatedInventory.Generation++
 	_, err = h.mokka.MokkaV1alpha1().SGPUInventories().Update(ctx, updatedInventory, metav1.UpdateOptions{})
 	require.NoError(t, err)
@@ -916,7 +916,7 @@ func TestReconcileDoesNotGrowRackWhileRetiredCapacityAwaitsCleanup(t *testing.T)
 	require.NoError(t, err)
 	updatedInventory, err := h.mokka.MokkaV1alpha1().SGPUInventories().Get(ctx, inventory.Name, metav1.GetOptions{})
 	require.NoError(t, err)
-	updatedInventory.Spec.RackGroups[0].Count = 1
+	updatedInventory.Spec.RackGroups[0].Racks = 1
 	updatedInventory.Generation++
 	_, err = h.mokka.MokkaV1alpha1().SGPUInventories().Update(ctx, updatedInventory, metav1.UpdateOptions{})
 	require.NoError(t, err)
@@ -1507,7 +1507,7 @@ func testInventory(name string, uid types.UID, profileName string, count int32) 
 		TypeMeta:   metav1.TypeMeta{APIVersion: mokkav1alpha1.SchemeGroupVersion.String(), Kind: "SGPUInventory"},
 		ObjectMeta: metav1.ObjectMeta{Name: name, UID: uid, Generation: 1},
 		Spec: mokkav1alpha1.SGPUInventorySpec{RackGroups: []mokkav1alpha1.RackGroup{{
-			ID: "group", Count: count,
+			Name: "group", Racks: count,
 			ProfileRef: mokkav1alpha1.ProfileReference{Name: profileName},
 			Placement: &mokkav1alpha1.RackPlacement{NodeSelector: &mokkav1alpha1.RackNodeSelector{
 				MatchLabels: map[string]string{"pool": "gpu"},

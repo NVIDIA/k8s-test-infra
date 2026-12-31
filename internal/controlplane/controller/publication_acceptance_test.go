@@ -106,7 +106,7 @@ func TestControllerPublishedGenerationSurvivesALeaderChange(t *testing.T) {
 	// other inputs than the update in flight.
 	current, err := mokka.MokkaV1alpha1().SGPUInventories().Get(t.Context(), inventory.Name, metav1.GetOptions{})
 	require.NoError(t, err)
-	current.Spec.RackGroups[0].Count = 2
+	current.Spec.RackGroups[0].Racks = 2
 	current.Generation++
 	_, err = mokka.MokkaV1alpha1().SGPUInventories().Update(t.Context(), current, metav1.UpdateOptions{})
 	require.NoError(t, err)
@@ -161,7 +161,7 @@ func TestControllerKeepsANewerPublicationWhenAPausedLeaderResumes(t *testing.T) 
 	// inventory generation.
 	current, err := mokka.MokkaV1alpha1().SGPUInventories().Get(t.Context(), inventory.Name, metav1.GetOptions{})
 	require.NoError(t, err)
-	current.Spec.RackGroups[0].Count = 2
+	current.Spec.RackGroups[0].Racks = 2
 	current.Generation++
 	_, err = mokka.MokkaV1alpha1().SGPUInventories().Update(t.Context(), current, metav1.UpdateOptions{})
 	require.NoError(t, err)
@@ -182,7 +182,7 @@ func TestControllerKeepsANewerPublicationWhenAPausedLeaderResumes(t *testing.T) 
 func TestControllerPublishesTheCurrentPolicySetWhenAPausedLeaderResumes(t *testing.T) {
 	t.Parallel()
 
-	hot := acceptancePolicy("rack-hot", 1, acceptanceInventory().Name, mokkav1alpha1.PolicyTargetRef{}, gpuTemperature(90))
+	hot := acceptancePolicy("rack-hot", 1, acceptanceInventory().Name, mokkav1alpha1.PolicyTarget{}, gpuTemperature(90))
 	tests := []struct {
 		name string
 		// before and after are the accepted policies before and after the pause.
@@ -292,11 +292,11 @@ func TestControllerPublishesEachRackAPolicySelectsOnce(t *testing.T) {
 	_, mokka, publications := startPublicationAcceptance(t)
 	profile := acceptanceProfile(1)
 	inventory := acceptanceInventory()
-	inventory.Spec.RackGroups[0].Count = 3
+	inventory.Spec.RackGroups[0].Racks = 3
 	inventory.Spec.RackGroups = append(inventory.Spec.RackGroups, spareRackGroup(profile.Name))
 	createAcceptanceInventory(t, mokka, inventory, profile)
-	compute := make([]*mokkav1alpha1.SGPURack, 0, inventory.Spec.RackGroups[0].Count)
-	for index := range inventory.Spec.RackGroups[0].Count {
+	compute := make([]*mokkav1alpha1.SGPURack, 0, inventory.Spec.RackGroups[0].Racks)
+	for index := range inventory.Spec.RackGroups[0].Racks {
 		name := rackrender.RackName(inventory.Name, inventory.UID, "compute", index)
 		compute = append(compute, waitForPublishedRack(t, mokka, name, inventory.Generation, ""))
 	}
@@ -305,7 +305,7 @@ func TestControllerPublishesEachRackAPolicySelectsOnce(t *testing.T) {
 	clearSettledActions(t, mokka)
 
 	warm := createAcceptancePolicy(t, mokka, "compute-warm", 1,
-		mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"compute"}}, 50)
+		mokkav1alpha1.PolicyTarget{RackGroups: []string{"compute"}}, 50)
 
 	affected := make([]string, 0, len(compute))
 	for _, before := range compute {
@@ -321,14 +321,14 @@ func TestControllerPublishesTheRejectedPolicyADeletionLetsTakeEffect(t *testing.
 	_, mokka, publications := startPublicationAcceptance(t)
 	profile := acceptanceProfile(1)
 	inventory := acceptanceInventory()
-	inventory.Spec.RackGroups[0].Count = 2
+	inventory.Spec.RackGroups[0].Racks = 2
 	createAcceptanceInventory(t, mokka, inventory, profile)
 	rackZero := rackrender.RackName(inventory.Name, inventory.UID, "compute", 0)
 	rackOne := rackrender.RackName(inventory.Name, inventory.UID, "compute", 1)
 
 	// Both policies set the same field on rack 0, so the younger one is
 	// rejected while the older one stays.
-	rackZeroTarget := mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"compute"}, RackIndexes: []int32{0}}
+	rackZeroTarget := mokkav1alpha1.PolicyTarget{RackGroups: []string{"compute"}, RackIndexes: []int32{0}}
 	hot := createAcceptancePolicy(t, mokka, "hot", 1, rackZeroTarget, 90)
 	cool := createAcceptancePolicy(t, mokka, "cool", 2, rackZeroTarget, 40)
 	before := waitForPublishedPolicies(t, mokka, rackZero, inventory.Generation, []types.UID{""}, hot.UID)
@@ -358,9 +358,9 @@ func TestControllerPublishesAProfileChangeToRacksOfAnotherProfile(t *testing.T) 
 	// spare-node-1 selects nothing and is invalid, and every-node applies to
 	// both rack groups.
 	spareNodeOne := createAcceptancePolicy(t, mokka, "spare-node-1", 1,
-		mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"spare"}, NodeIndexes: []int32{1}}, 90)
+		mokkav1alpha1.PolicyTarget{RackGroups: []string{"spare"}, NodeIndexes: []int32{1}}, 90)
 	everyNode := createAcceptancePolicy(t, mokka, "every-node", 2,
-		mokkav1alpha1.PolicyTargetRef{NodeIndexes: []int32{0, 1}}, 40)
+		mokkav1alpha1.PolicyTarget{NodeIndexes: []int32{0, 1}}, 40)
 	before := waitForPublishedPolicies(t, mokka, compute, inventory.Generation, []types.UID{"", ""}, everyNode.UID)
 	waitForPublishedPolicies(t, mokka, spare, inventory.Generation, []types.UID{""}, everyNode.UID)
 	clearSettledActions(t, mokka)
@@ -391,7 +391,7 @@ func TestControllerPublishesAnInventoryEditToRacksItDoesNotRerender(t *testing.T
 	clearSettledActions(t, mokka)
 
 	edited := updateAcceptanceInventory(t, mokka, func(inventory *mokkav1alpha1.SGPUInventory) {
-		inventory.Spec.RackGroups[1].Count = 2
+		inventory.Spec.RackGroups[1].Racks = 2
 	})
 
 	after := waitForPublishedRack(t, mokka, compute, edited.Generation, "")
@@ -413,7 +413,7 @@ func TestControllerPublishesAProfileSwitchOnceTheRackRerenders(t *testing.T) {
 	compute := rackrender.RackName(inventory.Name, inventory.UID, "compute", 0)
 	spare := rackrender.RackName(inventory.Name, inventory.UID, "spare", 0)
 	nodeOne := createAcceptancePolicy(t, mokka, "compute-node-1", 1,
-		mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"compute"}, NodeIndexes: []int32{1}}, 90)
+		mokkav1alpha1.PolicyTarget{RackGroups: []string{"compute"}, NodeIndexes: []int32{1}}, 90)
 	before := waitForPublishedPolicies(t, mokka, compute, inventory.Generation, []types.UID{"", ""}, nodeOne.UID)
 	waitForPublishedRack(t, mokka, spare, inventory.Generation, "", "")
 	clearSettledActions(t, mokka)
@@ -464,7 +464,7 @@ func createAcceptanceInventory(
 // spareRackGroup is a rack group of one rack for Nodes labeled pool=spare.
 func spareRackGroup(profileName string) mokkav1alpha1.RackGroup {
 	return mokkav1alpha1.RackGroup{
-		ID: "spare", Count: 1,
+		Name: "spare", Racks: 1,
 		ProfileRef: mokkav1alpha1.ProfileReference{Name: profileName},
 		Placement: &mokkav1alpha1.RackPlacement{NodeSelector: &mokkav1alpha1.RackNodeSelector{
 			MatchLabels: map[string]string{"pool": "spare"},
@@ -480,7 +480,7 @@ func createAcceptancePolicy(
 	client *mokkafake.Clientset,
 	name string,
 	created int64,
-	target mokkav1alpha1.PolicyTargetRef,
+	target mokkav1alpha1.PolicyTarget,
 	celsius int32,
 ) *mokkav1alpha1.SGPURuntimePolicy {
 	t.Helper()
@@ -490,7 +490,7 @@ func createAcceptancePolicy(
 			Name: name, UID: types.UID(name + "-uid"), Generation: 1, ResourceVersion: "1",
 			CreationTimestamp: metav1.NewTime(time.Unix(created, 0)),
 		},
-		Spec: mokkav1alpha1.SGPURuntimePolicySpec{TargetRef: target, Runtime: &mokkav1alpha1.RuntimeState{
+		Spec: mokkav1alpha1.SGPURuntimePolicySpec{Target: target, Runtime: &mokkav1alpha1.RuntimeState{
 			Telemetry: &mokkav1alpha1.RuntimeTelemetry{
 				Temperature: &mokkav1alpha1.TemperatureTelemetry{GPUCelsius: new(celsius)},
 			},

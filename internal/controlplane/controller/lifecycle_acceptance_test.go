@@ -65,7 +65,7 @@ func TestControllerLifecycleAcceptance(t *testing.T) {
 
 	profile := acceptanceProfile(1)
 	inventory := acceptanceInventory()
-	inventory.Spec.RackGroups[0].Count = 2
+	inventory.Spec.RackGroups[0].Racks = 2
 	nodes.create(acceptanceNode("node-a", "node-a-v1", 1))
 	nodes.create(acceptanceNode("node-b", "node-b-v1", 2))
 	_, err = mokka.MokkaV1alpha1().SGPURackProfiles().Create(ctx, profile, metav1.CreateOptions{})
@@ -107,7 +107,7 @@ func TestControllerLifecycleAcceptance(t *testing.T) {
 
 	currentInventory, err := mokka.MokkaV1alpha1().SGPUInventories().Get(ctx, inventory.Name, metav1.GetOptions{})
 	require.NoError(t, err)
-	currentInventory.Spec.RackGroups[0].Count = 1
+	currentInventory.Spec.RackGroups[0].Racks = 1
 	currentInventory.Generation++
 	_, err = mokka.MokkaV1alpha1().SGPUInventories().Update(ctx, currentInventory, metav1.UpdateOptions{})
 	require.NoError(t, err)
@@ -1063,7 +1063,7 @@ func TestMixedRackGroupNodeTypes(t *testing.T) {
 
 	inventory := acceptanceInventory()
 	virtual := inventory.Spec.RackGroups[0]
-	virtual.ID = "virtual"
+	virtual.Name = "virtual"
 	virtual.Node.Type = mokkav1alpha1.NodeTypeKWOK
 	inventory.Spec.RackGroups = append(inventory.Spec.RackGroups, virtual)
 	api := mokka.MokkaV1alpha1()
@@ -1075,7 +1075,7 @@ func TestMixedRackGroupNodeTypes(t *testing.T) {
 	annotated := acceptanceNode("virtual-a", "virtual-a", 1)
 	annotated.Annotations = map[string]string{allocate.KWOKNodeAnnotation: "fake"}
 	nodes.create(annotated)
-	rackName := rackrender.RackName(inventory.Name, inventory.UID, virtual.ID, 0)
+	rackName := rackrender.RackName(inventory.Name, inventory.UID, virtual.Name, 0)
 	require.Eventually(t, func() bool {
 		rack, err := api.SGPURacks().Get(ctx, rackName, metav1.GetOptions{})
 		return err == nil && rack.Labels[sgpuinventory.KWOKShardLabel] == opts.KWOKShardName &&
@@ -1098,7 +1098,7 @@ func TestMixedRackGroupNodeTypes(t *testing.T) {
 			return false
 		}
 		for _, group := range current.Status.RackGroups {
-			if group.ID == virtual.ID {
+			if group.Name == virtual.Name {
 				return group.Usage == (mokkav1alpha1.InventoryUsage{RequestedNodes: 2, AllocatedNodes: 1, PendingNodes: 1})
 			}
 		}
@@ -1136,7 +1136,7 @@ func acceptanceInventory() *mokkav1alpha1.SGPUInventory {
 			Name: "acceptance", UID: "acceptance-inventory-uid", Generation: 1, ResourceVersion: "1",
 		},
 		Spec: mokkav1alpha1.SGPUInventorySpec{RackGroups: []mokkav1alpha1.RackGroup{{
-			ID: "compute", Count: 1,
+			Name: "compute", Racks: 1,
 			ProfileRef: mokkav1alpha1.ProfileReference{Name: "acceptance-profile"},
 			Placement: &mokkav1alpha1.RackPlacement{NodeSelector: &mokkav1alpha1.RackNodeSelector{
 				MatchLabels: map[string]string{"pool": "acceptance"},

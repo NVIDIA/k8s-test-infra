@@ -281,7 +281,7 @@ func allocationGroups(
 				Key:          group.key,
 				Selector:     group.group.NodeSelector(),
 				NodeType:     group.group.Node.Type,
-				Racks:        group.group.Count,
+				Racks:        group.group.Racks,
 				NodesPerRack: group.profile.Spec.Rack.NodesPerRack,
 			})
 		}

@@ -59,7 +59,7 @@ func Evaluate(
 	})
 
 	for i, pol := range polByName {
-		evaluation.Decisions[i] = Decision{Policy: pol, Scope: scopeOf(&pol.Spec.TargetRef)}
+		evaluation.Decisions[i] = Decision{Policy: pol, Scope: scopeOf(&pol.Spec.Target)}
 	}
 
 	if inventory == nil {
@@ -77,7 +77,7 @@ func Evaluate(
 
 	for i := range evaluation.Decisions {
 		decision := &evaluation.Decisions[i]
-		selected, problem := resolveTarget(inventoryName, shapes, &decision.Policy.Spec.TargetRef)
+		selected, problem := resolveTarget(inventoryName, shapes, &decision.Policy.Spec.Target)
 
 		if problem != "" {
 			decision.Outcome, decision.Message = InvalidTarget, problem
