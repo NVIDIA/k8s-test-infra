@@ -144,7 +144,7 @@ The data plane recovers saved assignments after restart. When a Pod reaches
 `Succeeded` or `Failed`, or is deleted, its GPUs become available for other
 Pods. The rack record can remain empty.
 
-### Make whole-GPU Pods wait for allocation
+### Make Pods with GPU requests or resource claims wait for allocation
 
 If you use `tilt up -- --kwok` or `make e2e-kwok-setup`, Tilt installs the
 admission Stages. For a manual KWOK v0.8.0 installation, install `stage-fast.yaml`
@@ -155,7 +155,8 @@ kubectl apply -f deployments/mokka-kwok/stages/pod-admission.yaml
 ```
 
 Mokka leaves KWOK's `pod-ready` Stage in place. Two higher-weight Stages
-handle whole-GPU Pods. Only one can match a Pod at a time.
+handle Pods that request whole GPUs or list `spec.resourceClaims`. Only
+one can match a Pod at a time.
 
 - `mokka-pod-prepare` keeps the Pod Pending until Mokka publishes a GPU
   allocation for the Pod's UID. KWOK sets the Pod IP if one is available.
@@ -163,8 +164,12 @@ handle whole-GPU Pods. Only one can match a Pod at a time.
   Pod can become Ready even if the Node has no IP.
 
 Other Pods use KWOK's default Stages. Use a cluster where Mokka manages
-all KWOK nodes that receive whole-GPU Pods. On an unmanaged KWOK node,
-a GPU Pod can stay Pending.
+all KWOK nodes that receive these requests. On an unmanaged KWOK node,
+a Pod with either type of request can stay Pending.
+
+In device-plugin mode, a Pod with only a resource claim receives an empty
+allocation annotation (`{}`) and reserves no whole GPU. If a Pod also requests
+whole GPUs, the annotation lists their UUIDs for each requesting container.
 
 If you tested an earlier version that replaced `pod-ready`, reapply KWOK's
 `stage-fast.yaml` when you update the Mokka Stages.
