@@ -26,6 +26,7 @@ type trackedRack struct {
 	members         map[types.UID]string
 	firstRead       chan struct{}
 	bindings        map[types.UID]rackBinding
+	releases        map[types.UID]int64
 	lastState       *state.RackState
 }
 
@@ -94,7 +95,7 @@ func (f *rackFetcher) observe(obj any) {
 	}
 	f.observeBindings(item, rack.Spec.Nodes)
 	if d := rack.Status.Published; d != nil && d.Generation > item.wanted {
-		f.queueReleases(rack, item.ref)
+		f.queueReleases(rack, item)
 		// A pending item already has a queued request, an in-flight request,
 		// or a retry timer. Only the transition from current to pending needs Add.
 		wasCurrent := !item.pending()
@@ -144,14 +145,18 @@ func (v *rackViews) retireBinding(item *trackedRack, uid types.UID, retained boo
 	}
 }
 
-func (f *rackFetcher) queueReleases(rack *api.SGPURack, ref state.RackKey) {
+func (f *rackFetcher) queueReleases(rack *api.SGPURack, item *trackedRack) {
 	// Release needs only the durable marker and binding. Profile or policy
 	// deletion must not hold cleanup behind an unavailable batch response.
+	published := rack.Status.Published
 	for _, slot := range rack.Spec.Nodes {
-		if rack.Status.Published.Releasing(slot.NodeRef) {
-			f.notify(labelTarget{rack: ref, index: slot.Index, uid: slot.NodeRef.UID})
+		ref := slot.NodeRef
+		if published.Releasing(ref) && item.releases[ref.UID] != published.ReleasingNodes[ref.UID] {
+			f.notify(labelTarget{rack: item.ref, index: slot.Index, uid: ref.UID})
 		}
 	}
+	// The publisher retries failures. Only a new release needs another notification.
+	item.releases = published.ReleasingNodes
 }
 
 func (f *rackFetcher) remove(obj any) {
@@ -330,7 +335,7 @@ func (v *rackViews) updateDiscoverySlot(next nodeState, hardwareChanged bool) {
 	uid := next.NodeRef.UID
 	old, found := v.nodes[uid]
 	sameSlot := found && sameDiscoverySlot(old, next)
-	if hardwareChanged || !sameSlot {
+	if !next.Releasing && (hardwareChanged || !sameSlot) {
 		v.notify(labelTarget{rack: rackKey(next.rack), index: next.Index, uid: uid})
 	}
 
