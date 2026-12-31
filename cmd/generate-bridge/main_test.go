@@ -449,3 +449,29 @@ func TestPrintSymbolReportCountsBuiltOnlyExportsWhenGivenTheBuiltLibrary(t *test
 	require.Contains(t, out, "Not exported by the bridge:     0")
 	require.NotContains(t, out, "Note:")
 }
+
+func TestGenerateStubsFileWithPrototypesImportsUnsafeOnlyWhenNeeded(t *testing.T) {
+	voidProtos := map[string]FuncProto{
+		"nvmlCustomVoid": {
+			Name: "nvmlCustomVoid",
+			Params: []CParam{
+				{CType: "void *", Name: "data"},
+			},
+		},
+	}
+	withVoid := generateStubsFileWithPrototypes([]string{"nvmlCustomVoid"}, voidProtos)
+	require.Contains(t, withVoid, `import "unsafe"`)
+	require.Contains(t, withVoid, "data unsafe.Pointer")
+
+	intProtos := map[string]FuncProto{
+		"nvmlCustomInt": {
+			Name: "nvmlCustomInt",
+			Params: []CParam{
+				{CType: "unsigned int *", Name: "count"},
+			},
+		},
+	}
+	withoutVoid := generateStubsFileWithPrototypes([]string{"nvmlCustomInt"}, intProtos)
+	require.NotContains(t, withoutVoid, `import "unsafe"`)
+	require.Contains(t, withoutVoid, "count *C.uint")
+}

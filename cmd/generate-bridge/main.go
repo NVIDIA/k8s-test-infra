@@ -340,8 +340,9 @@ import "C"
 		return buf.String()
 	}
 
-	buf.WriteString(fmt.Sprintf("// %d stub functions for unimplemented NVML functions.\n", len(functions)))
-	buf.WriteString("// These return NVML_ERROR_NOT_SUPPORTED (3).\n\n")
+	var stubs strings.Builder
+	stubs.WriteString(fmt.Sprintf("// %d stub functions for unimplemented NVML functions.\n", len(functions)))
+	stubs.WriteString("// These return NVML_ERROR_NOT_SUPPORTED (3).\n\n")
 
 	var withProto, withoutProto int
 	for _, fn := range functions {
@@ -349,18 +350,23 @@ import "C"
 		if ok {
 			// Use the actual function name (not the fallback name)
 			proto.Name = fn
-			buf.WriteString(generateStubWithSignature(proto))
-			buf.WriteString("\n")
+			stubs.WriteString(generateStubWithSignature(proto))
+			stubs.WriteString("\n")
 			withProto++
 		} else {
 			// Fallback: generate zero-arg stub if no prototype found
-			buf.WriteString(fmt.Sprintf("//export %s\n", fn))
-			buf.WriteString(fmt.Sprintf("func %s() C.nvmlReturn_t {\n", fn))
-			buf.WriteString(fmt.Sprintf("\treturn stubReturn(\"%s\")\n", fn))
-			buf.WriteString("}\n\n")
+			stubs.WriteString(fmt.Sprintf("//export %s\n", fn))
+			stubs.WriteString(fmt.Sprintf("func %s() C.nvmlReturn_t {\n", fn))
+			stubs.WriteString(fmt.Sprintf("\treturn stubReturn(\"%s\")\n", fn))
+			stubs.WriteString("}\n\n")
 			withoutProto++
 		}
 	}
+
+	if strings.Contains(stubs.String(), "unsafe.Pointer") {
+		buf.WriteString("import \"unsafe\"\n\n")
+	}
+	buf.WriteString(stubs.String())
 
 	if withoutProto > 0 {
 		log.Printf("Warning: %d functions had no prototype in nvml.h (generated zero-arg stubs)", withoutProto)
