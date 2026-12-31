@@ -6,6 +6,7 @@ package dataplane
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -62,21 +63,30 @@ func (a *rackAllocator) reconcile(ctx context.Context, name string) error {
 		return err
 	}
 	rack := obj.(*api.SGPURack)
+	releaseErr := a.releaseSlots(ctx, rack)
 	slots, ready := a.views.allocationSlots(rack)
 	if !ready {
-		return nil
+		return releaseErr
 	}
-	record, err := a.records.Get(ctx, name, metav1.GetOptions{})
-	create := apierrors.IsNotFound(err)
-	if create {
-		record = api.NewSGPURackAllocation(rack)
-	} else if err != nil {
-		return err
+	record, create, err := a.allocationRecord(ctx, rack)
+	if err != nil {
+		return errors.Join(releaseErr, err)
+	}
+	return errors.Join(releaseErr, a.reconcileAdmissions(ctx, rack, slots, record, create))
+}
+
+func (a *rackAllocator) allocationRecord(ctx context.Context, rack *api.SGPURack) (*api.SGPURackAllocation, bool, error) {
+	record, err := a.records.Get(ctx, rack.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return api.NewSGPURackAllocation(rack), true, nil
+	}
+	if err != nil {
+		return nil, false, err
 	}
 	if !record.OwnedByRack(rack) {
-		return fmt.Errorf("allocation is not owned by rack %s (%s)", name, rack.UID)
+		return nil, false, fmt.Errorf("allocation is not owned by rack %s (%s)", rack.Name, rack.UID)
 	}
-	return a.reconcileAdmissions(ctx, rack, slots, record, create)
+	return record, false, nil
 }
 
 func (a *rackAllocator) reconcileAdmissions(ctx context.Context, rack *api.SGPURack, slots []nodeAllocationPlan, record *api.SGPURackAllocation, create bool) error {
@@ -185,7 +195,7 @@ func (v *rackViews) allocationSlots(rack *api.SGPURack) ([]nodeAllocationPlan, b
 	for i := range rack.Spec.Nodes {
 		node := &rack.Spec.Nodes[i]
 		ref := node.NodeRef
-		if ref == nil || rack.Status.Published.Releasing(ref) {
+		if ref == nil || rack.Status.Releasing(ref) {
 			continue
 		}
 		plan, keep := v.planBinding(item, rack.Spec.Identity, node)

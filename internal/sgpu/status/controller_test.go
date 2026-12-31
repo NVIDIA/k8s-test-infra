@@ -608,6 +608,41 @@ func TestRackStatusBatchesReleases(t *testing.T) {
 	require.EqualValues(t, 14, next.Published.Generation)
 }
 
+func TestAbsentNodeReleasesBeforeFirstPublication(t *testing.T) {
+	t.Parallel()
+	input := singleProjectedRackInput(t)
+	input.Nodes = nil
+	ref := input.Rack.Spec.Nodes[0].NodeRef
+	outcome := &input.Projection[0]
+	outcome.AssignmentGeneration = ref.AssignmentGeneration
+	outcome.State, outcome.ReleaseReason = sgpuprojection.StatePending, sgpurelease.NodeGone
+
+	status := ComputeRack(input, metav1.Now())
+	require.Nil(t, status.Published)
+	require.Equal(t, map[types.UID]int64{ref.UID: ref.AssignmentGeneration + 1}, status.UnpublishedReleases)
+	require.True(t, status.Releasing(ref))
+}
+
+func TestFirstPublicationCarriesOnlyCurrentKWOKReleases(t *testing.T) {
+	t.Parallel()
+	input := singleProjectedRackInput(t)
+	ref := input.Rack.Spec.Nodes[0].NodeRef
+	input.Rack.Status = mokkav1alpha1.SGPURackStatus{
+		UnpublishedReleases: map[types.UID]int64{ref.UID: ref.AssignmentGeneration + 1, "old-node": 5},
+	}
+
+	now := metav1.Now()
+	input.Rack.Status = ComputeRack(input, now)
+	require.Nil(t, input.Rack.Status.Published)
+	require.True(t, input.Rack.Status.Releasing(ref))
+
+	manifest := testManifest(input.Rack)
+	input.Manifest = &manifest
+	status := ComputeRack(input, now)
+	require.Empty(t, status.UnpublishedReleases)
+	require.Equal(t, map[types.UID]int64{ref.UID: ref.AssignmentGeneration + 1}, status.Published.ReleasingNodes)
+}
+
 func TestRackStatusPublishesAChangedManifestUnderTheNextGeneration(t *testing.T) {
 	now := metav1.NewTime(time.Unix(200, 0))
 	input := singleProjectedRackInput(t)
@@ -704,6 +739,24 @@ func TestRackStatusKeepsACachedRecordOfNewerInputsAndRetries(t *testing.T) {
 	require.False(t, changed)
 	require.Zero(t, writer.gets, "a cached record of newer inputs needs no API read")
 	require.Zero(t, writer.updates)
+}
+
+func TestStaleRackStatusPreservesNewerUnpublishedReleases(t *testing.T) {
+	t.Parallel()
+	input := singleProjectedRackInput(t)
+	live := input.Rack.DeepCopy()
+	live.Generation++
+	ref := live.Spec.Nodes[0].NodeRef
+	ref.AssignmentGeneration++
+	live.Status.UnpublishedReleases = map[types.UID]int64{ref.UID: ref.AssignmentGeneration + 1}
+	writer := &fakeRackWriter{object: live}
+
+	changed, err := NewReconciler(nil, writer, metav1.Now).ReconcileRack(t.Context(), input)
+	require.NoError(t, err)
+	require.False(t, changed)
+	require.Equal(t, 1, writer.gets)
+	require.Zero(t, writer.updates)
+	require.True(t, writer.object.Status.Releasing(ref))
 }
 
 func TestRackStatusDoesNotPublishARackSpecTheAPIHasMovedPast(t *testing.T) {

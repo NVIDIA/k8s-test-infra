@@ -112,22 +112,16 @@ func (p *nodeResourcePublisher) getBoundNode(ctx context.Context, target labelTa
 }
 
 func (p *nodeResourcePublisher) reconcileSlot(ctx context.Context, target labelTarget, rack *mokkav1.SGPURack, ref *mokkav1.SGPUNodeReference) error {
+	// The rack allocator withdraws resources after it drops allocations.
+	if rack.Status.Releasing(ref) {
+		return nil
+	}
 	node, err := p.getBoundNode(ctx, target, ref.Name)
 	if err != nil || node == nil {
 		return err
 	}
 	a, err := assignment.DecodeAssignment(node.Annotations[metadata.AssignmentAnnotation])
 	if err != nil {
-		return errWaitingForAssignment
-	}
-	if rack.Status.Published.Releasing(ref) {
-		if a.Released(target.uid, ref.AssignmentGeneration) {
-			_, err := p.publishResources(ctx, node, nil)
-			return err
-		}
-		if a.Generation > ref.AssignmentGeneration {
-			return nil
-		}
 		return errWaitingForAssignment
 	}
 	return p.publishBinding(ctx, target, ref, node, a)

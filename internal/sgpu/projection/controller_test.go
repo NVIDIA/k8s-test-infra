@@ -1577,6 +1577,32 @@ func assertStateIndexesExact(t *testing.T, controller *Controller) {
 	}
 }
 
+func TestAbsentNodeWaitsForKWOKAllocationCleanup(t *testing.T) {
+	t.Parallel()
+	rack := testRack()
+	rack.Spec.NodeType = mokkav1alpha1.NodeTypeKWOK
+	needed := cleanupFor(rack)
+	needed.Reason = sgpurelease.NodeGone
+	c := NewController(&fakeCache{racks: map[string]*mokkav1alpha1.SGPURack{rack.Name: rack}}, nil)
+	c.EnableKWOKLabelCleanup(kubefake.NewSimpleClientset().CoreV1().Nodes())
+	ackErr := sgpurelease.ErrCleanupPending
+	c.WaitForKWOKCleanup = func(_ context.Context, _ *mokkav1alpha1.SGPURack, got sgpurelease.Cleanup) error {
+		require.Equal(t, needed, got)
+		return ackErr
+	}
+
+	outcome, err := c.Cleanup(t.Context(), needed)
+	require.NoError(t, err)
+	require.Equal(t, ReasonKWOKAllocationCleanupPending, outcome.Reason)
+	require.Equal(t, needed.Reason, outcome.ReleaseReason)
+	require.False(t, c.Ready(needed))
+	ackErr = nil
+	outcome, err = c.Cleanup(t.Context(), needed)
+	require.NoError(t, err)
+	require.Equal(t, ReasonExactNodeAbsent, outcome.Reason)
+	require.True(t, c.Ready(needed))
+}
+
 func TestReleaseCanResumeDuringLiveRead(t *testing.T) {
 	t.Parallel()
 	rack := testRack()
