@@ -36,7 +36,8 @@ def install(nvmlmock_image):
         deps=[_FIXTURE + '/install-manifests.sh'], env=env, labels=['kwok'])
 
     k8s_yaml('deployments/mokka-kwok/stages/pod-admission.yaml')
-    k8s_resource(new_name='kwok-pod-admission', objects=['mokka-pod-prepare:stage'],
+    k8s_resource(new_name='kwok-pod-admission',
+                 objects=['mokka-pod-prepare:stage', 'mokka-pod-ready:stage'],
                  resource_deps=['kwok-controller'], labels=['kwok'])
 
     rack_commands = [

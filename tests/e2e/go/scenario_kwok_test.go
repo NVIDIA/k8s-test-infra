@@ -135,11 +135,13 @@ spec:
 			g.Expect(pod.Status.Conditions).To(ContainElement(And(HaveField("Type", corev1.PodReady), HaveField("Status", corev1.ConditionTrue))))
 			g.Expect(pod.Annotations).NotTo(HaveKey("mokka.nvidia.com/gpu-allocation"))
 		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
+		var preparedIP string
 		Eventually(func(g Gomega) {
 			var pod corev1.Pod
 			g.Expect(h.Kube.GetJSON(ctx, &pod, "pod", "kwok-capacity-e2e", "-n", "default")).To(Succeed())
 			g.Expect(pod.Spec.NodeName).To(Equal(virtualName))
 			g.Expect(pod.Status.PodIP).NotTo(BeEmpty())
+			preparedIP = pod.Status.PodIP
 		}).WithContext(ctx).WithTimeout(config.ReadyTimeout()).WithPolling(config.PollInterval()).Should(Succeed())
 		Consistently(func(g Gomega) {
 			var pod corev1.Pod
@@ -175,6 +177,7 @@ spec:
 			g.Expect(slotGPUs).To(ContainElement(c.GPUs[0]))
 			g.Expect(h.Kube.GetJSON(ctx, &scheduled, "pod", scheduled.Name, "-n", "default")).To(Succeed())
 			g.Expect(scheduled.Status.Conditions).To(ContainElement(And(HaveField("Type", corev1.PodReady), HaveField("Status", corev1.ConditionTrue))))
+			g.Expect(scheduled.Status.PodIP).To(Equal(preparedIP))
 			g.Expect(scheduled.Annotations).To(HaveKeyWithValue("mokka.nvidia.com/gpu-allocation-pod-uid", string(scheduled.UID)))
 			var annotated map[string][]string
 			g.Expect(json.Unmarshal([]byte(scheduled.Annotations["mokka.nvidia.com/gpu-allocation"]), &annotated)).To(Succeed())
