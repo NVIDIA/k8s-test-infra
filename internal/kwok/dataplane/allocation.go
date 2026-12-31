@@ -75,6 +75,10 @@ func (a *rackAllocator) reconcile(ctx context.Context, name string) error {
 	if !record.OwnedByRack(rack) {
 		return fmt.Errorf("allocation is not owned by rack %s (%s)", name, rack.UID)
 	}
+	return a.reconcileAllocations(ctx, rack, slots, record, create)
+}
+
+func (a *rackAllocator) reconcileAllocations(ctx context.Context, rack *api.SGPURack, slots []nodeAllocationPlan, record *api.SGPURackAllocation, create bool) error {
 	next, err := a.desiredNodes(ctx, slots, record.Nodes)
 	if err != nil {
 		return err
@@ -159,14 +163,18 @@ func (a *rackAllocator) save(ctx context.Context, rack *api.SGPURack, record *ap
 	return err == nil, err
 }
 
+// The informer store can advance before observe processes the new bindings.
+// Once observed, unrelated batch fetches must not block confirmed Nodes.
+func (item *trackedRack) observed(rack *api.SGPURack) bool {
+	return item != nil && item.ref.UID == rack.UID && item.applied > 0 && item.specGeneration == rack.Generation &&
+		rack.Status.Published != nil && item.wanted == rack.Status.Published.Generation
+}
+
 func (v *rackViews) allocationSlots(rack *api.SGPURack) ([]nodeAllocationPlan, bool) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
 	item := v.owned[rack.Name]
-	// The informer store can advance before observe processes the new bindings.
-	// Once observed, an unrelated batch fetch must not block confirmed Nodes.
-	if item == nil || item.ref.UID != rack.UID || item.applied == 0 || item.specGeneration != rack.Generation ||
-		rack.Status.Published == nil || item.wanted != rack.Status.Published.Generation {
+	if !item.observed(rack) {
 		return nil, false
 	}
 	slots := make([]nodeAllocationPlan, 0, len(item.bindings))
@@ -176,20 +184,32 @@ func (v *rackViews) allocationSlots(rack *api.SGPURack) ([]nodeAllocationPlan, b
 		if ref == nil || rack.Status.Published.Releasing(ref) {
 			continue
 		}
-		plan := nodeAllocationPlan{name: ref.Name}
-		if slot, ok := v.nodes[ref.UID]; ok && rackKey(slot.rack) == item.ref && slot.Index == node.Index {
-			if slot.Releasing && slot.NodeRef.AssignmentGeneration == ref.AssignmentGeneration+1 {
-				continue
-			}
-			if !slot.Releasing && *slot.NodeRef == *ref && slot.rack.Rack.Identity == rack.Spec.Identity {
-				plan.slot = slot
-				plan.gpus = inventoryByIndex(node.GPUs)
-			}
+		plan, keep := v.planBinding(item, rack.Spec.Identity, node)
+		if keep {
+			slots = append(slots, plan)
 		}
-		slots = append(slots, plan)
 	}
 	slices.SortFunc(slots, func(x, y nodeAllocationPlan) int { return cmp.Compare(x.name, y.name) })
 	return slots, true
+}
+
+// A binding with no confirmed slot keeps its saved GPUs until the Node
+// is confirmed or released. The batch can see a release before the watch.
+func (v *rackViews) planBinding(item *trackedRack, identity api.SGPURackIdentity, node *api.SGPURackNode) (nodeAllocationPlan, bool) {
+	ref := node.NodeRef
+	plan := nodeAllocationPlan{name: ref.Name}
+	slot, ok := v.nodes[ref.UID]
+	if !ok || rackKey(slot.rack) != item.ref || slot.Index != node.Index || slot.rack.Rack.Identity != identity {
+		return plan, true
+	}
+	if slot.Releasing {
+		return plan, slot.NodeRef.AssignmentGeneration != ref.AssignmentGeneration+1
+	}
+	if *slot.NodeRef == *ref {
+		plan.slot = slot
+		plan.gpus = inventoryByIndex(node.GPUs)
+	}
+	return plan, true
 }
 
 // The latest rack can remove GPUs before the batch response arrives. Keep

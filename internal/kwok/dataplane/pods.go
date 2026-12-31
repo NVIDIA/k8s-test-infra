@@ -122,17 +122,21 @@ func (s *shardPods) apply(pod *corev1.Pod, deleted bool) error {
 		s.enqueueOwners(node)
 	}
 	if deleted {
-		if gpuPod(pod) {
-			if node.deleted == nil {
-				node.deleted = sets.New[types.UID]()
-			}
-			node.deleted.Insert(pod.UID)
-		}
-		delete(node.pods, key)
+		node.removePod(key, pod)
 	} else {
 		node.pods[key] = pod
 	}
 	return nil
+}
+
+func (node *nodePods) removePod(key cache.ObjectName, pod *corev1.Pod) {
+	delete(node.pods, key)
+	if gpuPod(pod) {
+		if node.deleted == nil {
+			node.deleted = sets.New[types.UID]()
+		}
+		node.deleted.Insert(pod.UID)
+	}
 }
 
 func allocationChanged(previous, pod *corev1.Pod, deleted bool) bool {

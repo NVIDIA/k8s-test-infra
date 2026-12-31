@@ -150,6 +150,7 @@ func TestAllocationRechecksBindingOnPublication(t *testing.T) {
 	require.Empty(t, f.record(t))
 
 	// The old batch still says this Node is bound. The watched release wins.
+	require.NoError(t, f.kube.CoreV1().Nodes().Delete(t.Context(), "node", metav1.DeleteOptions{}))
 	require.NoError(t, f.allocator.racks.Update(next))
 	fetcher.observe(next)
 	f.reconcileQueued(t)

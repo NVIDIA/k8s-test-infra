@@ -99,17 +99,18 @@ func (f *rackFetcher) observe(obj any) {
 	// A stale write waits for this watch. The spec can advance before
 	// publication, and the batch service can still be preparing the state.
 	d := rack.Status.Published
-	if item.specGeneration != rack.Generation || (d != nil && d.Generation > item.wanted) {
+	newPublication := d != nil && d.Generation > item.wanted
+	if item.specGeneration != rack.Generation || newPublication {
 		item.specGeneration = rack.Generation
 		f.pods.allocations.Add(rack.Name)
 	}
-	if d != nil && d.Generation > item.wanted {
+	if newPublication {
 		f.queueReleases(rack, item)
 		// A pending item already has a queued request, an in-flight request,
 		// or a retry timer. Only the transition from current to pending needs Add.
 		wasCurrent := !item.pending()
 		item.wanted = d.Generation
-		if wasCurrent && item.wanted > item.applied {
+		if wasCurrent {
 			f.queue.Add(item)
 		}
 	}
