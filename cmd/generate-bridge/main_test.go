@@ -118,6 +118,9 @@ func TestParseOneParamKeepsPointerDepth(t *testing.T) {
 	require.Equal(t, CParam{CType: "unsigned int *", Name: "temp"}, parseOneParam("unsigned int *temp"))
 	require.Equal(t, CParam{CType: "char *", Name: "name"}, parseOneParam("char* name"))
 	require.Equal(t, "*C.uint", cTypeToGo("unsigned int *"))
+	require.Equal(t, "unsafe.Pointer", cTypeToGo("void *"))
+	require.Equal(t, "unsafe.Pointer", cTypeToGo("const void *"))
+	require.Equal(t, "*unsafe.Pointer", cTypeToGo("void **"))
 }
 
 func TestCTypeToGo(t *testing.T) {
@@ -445,4 +448,30 @@ func TestPrintSymbolReportCountsBuiltOnlyExportsWhenGivenTheBuiltLibrary(t *test
 	require.Contains(t, out, "Exported by the built library:  1")
 	require.Contains(t, out, "Not exported by the bridge:     0")
 	require.NotContains(t, out, "Note:")
+}
+
+func TestGenerateStubsFileWithPrototypesImportsUnsafeOnlyWhenNeeded(t *testing.T) {
+	voidProtos := map[string]FuncProto{
+		"nvmlCustomVoid": {
+			Name: "nvmlCustomVoid",
+			Params: []CParam{
+				{CType: "void *", Name: "data"},
+			},
+		},
+	}
+	withVoid := generateStubsFileWithPrototypes([]string{"nvmlCustomVoid"}, voidProtos)
+	require.Contains(t, withVoid, `import "unsafe"`)
+	require.Contains(t, withVoid, "data unsafe.Pointer")
+
+	intProtos := map[string]FuncProto{
+		"nvmlCustomInt": {
+			Name: "nvmlCustomInt",
+			Params: []CParam{
+				{CType: "unsigned int *", Name: "count"},
+			},
+		},
+	}
+	withoutVoid := generateStubsFileWithPrototypes([]string{"nvmlCustomInt"}, intProtos)
+	require.NotContains(t, withoutVoid, `import "unsafe"`)
+	require.Contains(t, withoutVoid, "count *C.uint")
 }

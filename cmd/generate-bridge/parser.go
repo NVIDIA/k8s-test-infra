@@ -191,6 +191,9 @@ func cTypeToGo(cType string) string {
 		goBase = "C.char"
 	case "void":
 		goBase = "unsafe.Pointer"
+		if stars > 0 {
+			stars--
+		}
 	default:
 		// nvml types: nvmlDevice_t, nvmlBrandType_t, etc.
 		goBase = "C." + cType
