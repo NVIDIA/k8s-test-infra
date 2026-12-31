@@ -184,7 +184,25 @@ func (p *nodeResourcePublisher) publishResources(ctx context.Context, node *core
 	// The marker and GPU fields change together. An empty apply releases
 	// only this manager's fields and leaves source-owned values intact.
 	_, err := p.nodes.ApplyStatus(ctx, next.applyConfig(node), metav1.ApplyOptions{FieldManager: FieldManager})
+	if err == nil {
+		logPublication(node, owned, next)
+	}
 	return recheck, err
+}
+
+// Report only the fields in our apply. The Node may also advertise GPUs
+// supplied by another writer.
+func logPublication(node *corev1.Node, previous, next nodePublication) {
+	message := "Published KWOK Node resources"
+	fields := next
+	if next.labels == nil {
+		message = "Released KWOK Node resources"
+		fields = previous
+	}
+	zap.L().Info(message,
+		zap.String("node", node.Name), zap.String("nodeUID", string(node.UID)),
+		zap.Int("labelCount", len(fields.labels)),
+		zap.String("gpuCapacity", fields.capacity), zap.String("gpuAllocatable", fields.allocatable))
 }
 
 func (p *nodeResourcePublisher) publicationLabels(node *corev1.Node, desired map[string]string, owned, external nodePublication) (map[string]string, bool) {
