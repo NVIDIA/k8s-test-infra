@@ -6,6 +6,16 @@
 
 load('ext://helm_resource', 'helm_resource')
 
+def install_kwok_driver():
+    # The virtual rack needs the controller. Its Nodes have no kubelet or host IMEX devices.
+    values = 'local/dra/dra-driver.values.yaml'
+    helm_resource(
+        'nvidia-dra-driver', _CHART, namespace='nvidia',
+        flags=['--create-namespace', '--version', _CHART_VERSION, '--values', values,
+               '--set', 'resources.computeDomains.enabled=true', '--wait', '--timeout', '5m'],
+        deps=[values], resource_deps=[_REPO_RESOURCE], labels=['kwok'],
+    )
+
 _REPO_RESOURCE = 'nvidia'
 
 _CHART = 'nvidia/dra-driver-nvidia-gpu'
