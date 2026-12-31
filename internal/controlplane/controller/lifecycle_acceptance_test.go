@@ -15,10 +15,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -29,6 +31,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 
 	mokkav1alpha1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
+	"github.com/NVIDIA/k8s-test-infra/internal/kwok/provisioner"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/allocate"
 	sgpuassignment "github.com/NVIDIA/k8s-test-infra/internal/sgpu/assignment"
 	sgpuinventory "github.com/NVIDIA/k8s-test-infra/internal/sgpu/inventory"
@@ -1103,6 +1106,71 @@ func TestMixedRackGroupNodeTypes(t *testing.T) {
 			}
 		}
 		return false
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
+// The KWOK provisioner's Nodes go to the rack group that they were created for,
+// although no rack group here has a placement to tell them apart.
+func TestRackGroupsBindTheNodesProvisionedForThem(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	nodes := newAcceptanceNodeClient()
+	mokka := mokkafake.NewSimpleClientset()
+	installAcceptanceAPIReactors(t, mokka)
+	controller, err := newForNodes(nodes, mokka, DefaultOptions())
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() { done <- runControllerForTest(ctx, controller) }()
+	t.Cleanup(func() { cancel(); require.NoError(t, <-done) })
+	require.Eventually(t, controller.LeaderReady, 5*time.Second, 10*time.Millisecond)
+
+	profile := acceptanceProfile(1)
+	profile.Spec.Node.Host = &mokkav1alpha1.SGPUHost{
+		CPU:    &mokkav1alpha1.HostCPU{Architecture: "arm64", Cores: 144},
+		Memory: &mokkav1alpha1.HostMemory{Capacity: resource.MustParse("960Gi")},
+	}
+	inventory := acceptanceInventory()
+	external := inventory.Spec.RackGroups[0]
+	external.ID, external.Placement = "external", nil
+	external.Node = mokkav1alpha1.RackGroupNode{Type: mokkav1alpha1.NodeTypeKWOK, Source: mokkav1alpha1.NodeSourceExternal}
+	first, second := external, external
+	first.ID, first.Node.Source = "first", mokkav1alpha1.NodeSourceMokka
+	second.ID, second.Node.Source = "second", mokkav1alpha1.NodeSourceMokka
+	inventory.Spec.RackGroups = []mokkav1alpha1.RackGroup{external, first, second}
+	api := mokka.MokkaV1alpha1()
+	_, err = api.SGPURackProfiles().Create(ctx, profile, metav1.CreateOptions{})
+	require.NoError(t, err)
+	_, err = api.SGPUInventories().Create(ctx, inventory, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	bound := map[string]string{external.ID: "kwokctl"}
+	kwokctl := acceptanceNode("kwokctl", "kwokctl", 1)
+	kwokctl.Labels[allocate.NodeTypeLabel] = string(mokkav1alpha1.NodeTypeKWOK)
+	nodes.create(kwokctl)
+	for _, group := range []mokkav1alpha1.RackGroup{second, first} {
+		node, err := provisioner.NewNode(inventory, &group, profile, "x7k2p")
+		require.NoError(t, err)
+		node.UID, node.ResourceVersion = types.UID(node.Name), "1"
+		nodes.create(node)
+		bound[group.ID] = node.Name
+	}
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		for group, name := range bound {
+			rack := getAcceptanceRack(ctx, t, mokka, rackrender.RackName(inventory.Name, inventory.UID, group, 0))
+			slot := rack.Spec.NodeByIndex(0)
+			if assert.NotNil(c, slot, group) {
+				assert.True(c, slot.BoundTo(name, types.UID(name)), "rack group %s has %v", group, slot.NodeRef)
+			}
+			assert.True(c, nodeIsProjected(nodes.snapshot(name), types.UID(name)), "Node %s has no assignment", name)
+		}
+
+		current, err := api.SGPUInventories().Get(ctx, inventory.Name, metav1.GetOptions{})
+		assert.NoError(c, err)
+		assert.Len(c, current.Status.RackGroups, len(bound))
+		for _, group := range current.Status.RackGroups {
+			assert.Equal(c, mokkav1alpha1.InventoryUsage{RequestedNodes: 1, AllocatedNodes: 1}, group.Usage, group.ID)
+		}
 	}, 5*time.Second, 10*time.Millisecond)
 }
 

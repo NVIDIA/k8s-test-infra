@@ -194,7 +194,7 @@ func (r *placementRegistry) replace(inventory *mokkav1alpha1.SGPUInventory) {
 	groups := make(map[allocate.RackGroupKey]labels.Selector, len(inventory.Spec.RackGroups))
 	for _, group := range inventory.Spec.RackGroups {
 		key := groupKey(inventory, group.ID)
-		selector, err := allocate.CompilePlacementSelector(group.NodeSelector(), group.Node.Type)
+		selector, err := allocate.CompilePlacementSelector(sgpuinventory.BuildNodeSelector(inventory, group), group.Node.Type)
 		if err != nil {
 			selector = labels.Nothing()
 		}

@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	mokkav1alpha1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
+	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/inventory"
 )
 
 func TestNewNodeIsTheMEPExample(t *testing.T) {
@@ -31,6 +32,7 @@ metadata:
   name: load-test-scale-x7k2p
   annotations:
     kwok.x-k8s.io/node: fake
+    mokka.nvidia.com/labels-from-template: run.ai/simulated-gpu-node-pool,topology.kubernetes.io/zone
   labels:
     app.kubernetes.io/managed-by: mokka-kwok-provisioner
     mokka.nvidia.com/inventory: load-test
@@ -103,6 +105,7 @@ func TestNewNodeDefaultsWhatTheTemplateLeavesOut(t *testing.T) {
 
 			node, err := NewNode(inv, group, gb300Profile(), "x7k2p")
 			require.NoError(t, err)
+			require.Equal(t, map[string]string{"kwok.x-k8s.io/node": "fake"}, node.Annotations, "no labels come from the template")
 			require.Equal(t, tc.wantTaints, node.Spec.Taints)
 			requireSameQuantities(t, tc.wantCapacity, node.Status.Capacity)
 			requireSameQuantities(t, tc.wantCapacity, node.Status.Allocatable)
@@ -148,28 +151,29 @@ func TestNewNodeNeedsAValidHost(t *testing.T) {
 }
 
 // The inventory CRD refuses these template labels. The builder replaces them
-// anyway, because the provisioner finds its Nodes by ManagedByLabel.
+// anyway, because the provisioner and the control plane find its Nodes by their
+// ManagedByLabel.
 func TestNewNodeKeepsMokkasLabels(t *testing.T) {
 	t.Parallel()
 
 	inv := loadTestInventory()
 	group := &inv.Spec.RackGroups[0]
 	group.Node.Template.Labels = map[string]string{
-		ManagedByLabel:         "kwokctl",
-		corev1.LabelHostname:   "elsewhere",
-		corev1.LabelArchStable: "amd64",
-		kubeletapis.LabelOS:    "windows",
-		kubeletapis.LabelArch:  "amd64",
+		inventory.ManagedByLabel: "kwokctl",
+		corev1.LabelHostname:     "elsewhere",
+		corev1.LabelArchStable:   "amd64",
+		kubeletapis.LabelOS:      "windows",
+		kubeletapis.LabelArch:    "amd64",
 	}
 
 	node, err := NewNode(inv, group, gb300Profile(), "x7k2p")
 	require.NoError(t, err)
 	require.Subset(t, node.Labels, map[string]string{
-		ManagedByLabel:         ManagedBy,
-		corev1.LabelHostname:   "load-test-scale-x7k2p",
-		corev1.LabelArchStable: "arm64",
-		kubeletapis.LabelOS:    "linux",
-		kubeletapis.LabelArch:  "arm64",
+		inventory.ManagedByLabel: "mokka-kwok-provisioner",
+		corev1.LabelHostname:     "load-test-scale-x7k2p",
+		corev1.LabelArchStable:   "arm64",
+		kubeletapis.LabelOS:      "linux",
+		kubeletapis.LabelArch:    "arm64",
 	})
 }
 

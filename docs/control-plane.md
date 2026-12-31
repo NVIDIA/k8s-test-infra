@@ -296,6 +296,10 @@ Placement selectors cannot reference `mokka.nvidia.com/sgpu-assigned`,
 those labels are derived from placement. Such an inventory is rejected without changing its
 last materialized racks or bindings.
 
+A KWOK rack group with `node.source: Mokka` has no placement. It binds only the
+Nodes that the KWOK provisioner creates for it, and the placement selectors of
+other rack groups never match those Nodes.
+
 For KWOK rack groups, placement selectors also exclude GPU discovery labels,
 including:
 

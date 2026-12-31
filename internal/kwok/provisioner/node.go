@@ -23,12 +23,6 @@ import (
 )
 
 const (
-	// ManagedByLabel is set to ManagedBy on the Nodes the provisioner creates,
-	// which it counts and watches by that label.
-	ManagedByLabel = "app.kubernetes.io/managed-by"
-	// ManagedBy is the provisioner's value of ManagedByLabel.
-	ManagedBy = "mokka-kwok-provisioner"
-
 	// GPUOperandsLabel set to "false" keeps the GPU Operator from scheduling its
 	// DaemonSets on a Node.
 	GPUOperandsLabel = "nvidia.com/gpu.deploy.operands"
@@ -59,10 +53,15 @@ func NewNode(inv *mokkav1alpha1.SGPUInventory, group *mokkav1alpha1.RackGroup, p
 	name := inv.Name + "-" + group.ID + "-" + suffix
 	template := group.Node.TemplateWithDefaults()
 
+	annotations := map[string]string{allocate.KWOKNodeAnnotation: kwokNodeValue}
+	if len(template.Labels) > 0 {
+		annotations[TemplateLabelsAnnotation] = joinLabelKeys(template.Labels)
+	}
+
 	labels := map[string]string{}
 	maps.Copy(labels, template.Labels)
 	maps.Copy(labels, map[string]string{
-		ManagedByLabel:               ManagedBy,
+		inventory.ManagedByLabel:     inventory.KWOKProvisioner,
 		inventory.InventoryNameLabel: inv.Name,
 		inventory.RackGroupLabel:     group.ID,
 		allocate.EligibleNodeLabel:   "true",
@@ -82,7 +81,7 @@ func NewNode(inv *mokkav1alpha1.SGPUInventory, group *mokkav1alpha1.RackGroup, p
 	return &corev1.Node{
 		Name:        name,
 		Labels:      labels,
-		Annotations: map[string]string{allocate.KWOKNodeAnnotation: kwokNodeValue},
+		Annotations: annotations,
 		OwnerReferences: []metav1.OwnerReference{{
 			APIVersion:         mokkav1alpha1.GroupVersion.String(),
 			Kind:               "SGPUInventory",

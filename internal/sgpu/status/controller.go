@@ -343,7 +343,7 @@ func ComputeInventory(input InventoryInput, now metav1.Time) mokkav1alpha1.SGPUI
 			},
 			selector: labels.Nothing(), requested: make(map[types.UID]struct{}),
 		}
-		if selector, err := allocate.CompilePlacementSelector(declaration.NodeSelector(), declaration.Node.Type); err == nil {
+		if selector, err := allocate.CompilePlacementSelector(sgpuinventory.BuildNodeSelector(inventory, declaration), declaration.Node.Type); err == nil {
 			aggregate.selector = selector
 		}
 		profile := input.Profiles[declaration.ProfileRef.Name]
