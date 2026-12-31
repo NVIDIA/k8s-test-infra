@@ -99,10 +99,15 @@ var _ = Describe("KWOK rack binding", Label("kwok"), func() {
 		out, err = h.Kube.KubectlCombined(ctx, "wait", "--for=delete", "pod/mokka-kwok-data-plane-0", "-n", nvmlMockNamespace, "--timeout=2m")
 		Expect(err).NotTo(HaveOccurred(), out)
 
-		By("scheduling a one-GPU Pod while the data plane is stopped")
+		By("scheduling a GPU Pod with a grant copied from another Pod while the data plane is stopped")
 		probe := []byte(`apiVersion: v1
 kind: Pod
-metadata: {name: kwok-capacity-e2e, namespace: default}
+metadata:
+  name: kwok-capacity-e2e
+  namespace: default
+  annotations:
+    mokka.nvidia.com/gpu-allocation: '{"probe":["GPU-copied"]}'
+    mokka.nvidia.com/gpu-allocation-pod-uid: "6640b954-60ae-4a2a-b2a5-b0a4aa645d44"
 spec:
   schedulerName: default-scheduler
   nodeSelector: {mokka.nvidia.com/pool: binding-e2e, mokka.nvidia.com/node-type: KWOK}
@@ -141,7 +146,8 @@ spec:
 			g.Expect(h.Kube.GetJSON(ctx, &pod, "pod", "kwok-capacity-e2e", "-n", "default")).To(Succeed())
 			g.Expect(pod.Status.Phase).To(Equal(corev1.PodPending))
 			g.Expect(pod.Status.Conditions).NotTo(ContainElement(And(HaveField("Type", corev1.PodReady), HaveField("Status", corev1.ConditionTrue))))
-			g.Expect(pod.Annotations).NotTo(HaveKey("mokka.nvidia.com/gpu-allocation"))
+			g.Expect(pod.Annotations).To(HaveKeyWithValue("mokka.nvidia.com/gpu-allocation", `{"probe":["GPU-copied"]}`))
+			g.Expect(pod.Annotations["mokka.nvidia.com/gpu-allocation-pod-uid"]).NotTo(Equal(string(pod.UID)))
 		}).WithContext(ctx).WithTimeout(3 * time.Second).WithPolling(250 * time.Millisecond).Should(Succeed())
 
 		By("resuming the data plane")
@@ -169,6 +175,7 @@ spec:
 			g.Expect(slotGPUs).To(ContainElement(c.GPUs[0]))
 			g.Expect(h.Kube.GetJSON(ctx, &scheduled, "pod", scheduled.Name, "-n", "default")).To(Succeed())
 			g.Expect(scheduled.Status.Conditions).To(ContainElement(And(HaveField("Type", corev1.PodReady), HaveField("Status", corev1.ConditionTrue))))
+			g.Expect(scheduled.Annotations).To(HaveKeyWithValue("mokka.nvidia.com/gpu-allocation-pod-uid", string(scheduled.UID)))
 			var annotated map[string][]string
 			g.Expect(json.Unmarshal([]byte(scheduled.Annotations["mokka.nvidia.com/gpu-allocation"]), &annotated)).To(Succeed())
 			g.Expect(annotated).To(Equal(map[string][]string{c.Name: c.GPUs}))
