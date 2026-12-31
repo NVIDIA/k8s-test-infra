@@ -22,6 +22,7 @@ import (
 type trackedRack struct {
 	ref             state.RackKey
 	wanted, applied int64
+	specGeneration  int64
 	rejectedThrough int64
 	members         map[types.UID]string
 	firstRead       chan struct{}
@@ -45,7 +46,8 @@ func (v nodeVersion) precedes(other nodeVersion) bool {
 
 // nodeState pairs one bound slot with the immutable rack response that supplied it.
 type nodeState struct {
-	rack *state.RackState
+	confirmed bool
+	rack      *state.RackState
 	state.Slot
 }
 
@@ -94,13 +96,21 @@ func (f *rackFetcher) observe(obj any) {
 		f.owned[rack.Name] = item
 	}
 	f.observeBindings(item, rack.Spec.Nodes)
-	if d := rack.Status.Published; d != nil && d.Generation > item.wanted {
+	// A stale write waits for this watch. The spec can advance before
+	// publication, and the batch service can still be preparing the state.
+	d := rack.Status.Published
+	newPublication := d != nil && d.Generation > item.wanted
+	if item.specGeneration != rack.Generation || newPublication {
+		item.specGeneration = rack.Generation
+		f.pods.allocations.Add(rack.Name)
+	}
+	if newPublication {
 		f.queueReleases(rack, item)
 		// A pending item already has a queued request, an in-flight request,
 		// or a retry timer. Only the transition from current to pending needs Add.
 		wasCurrent := !item.pending()
 		item.wanted = d.Generation
-		if wasCurrent && item.wanted > item.applied {
+		if wasCurrent {
 			f.queue.Add(item)
 		}
 	}
@@ -339,6 +349,7 @@ func (v *rackViews) updateDiscoverySlot(next nodeState, hardwareChanged bool) {
 		v.notify(labelTarget{rack: rackKey(next.rack), index: next.Index, uid: uid})
 	}
 
+	next.confirmed = old.confirmed && sameSlot
 	v.nodes[uid] = next
 }
 

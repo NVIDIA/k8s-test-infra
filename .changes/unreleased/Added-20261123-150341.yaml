@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  mokka-kwok: The SGPURackAllocation for each rack lists the whole GPU UUIDs assigned to each container of a bound Pod. The data plane keeps these assignments across restarts and releases the GPUs when the Pod ends.
+time: 2026-11-23T13:03:41Z
+custom:
+  Issue: "1310"
