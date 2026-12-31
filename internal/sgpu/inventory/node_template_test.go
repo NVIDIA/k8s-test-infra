@@ -162,6 +162,7 @@ func storedTemplate() *mokkav1alpha1.NodeTemplate {
 
 func templatedInventory(template *mokkav1alpha1.NodeTemplate) *mokkav1alpha1.SGPUInventory {
 	inventory := testInventory("inventory", "inventory-uid", "p", 1)
+	inventory.Spec.RackGroups[0].Placement = nil
 	inventory.Spec.RackGroups[0].Node = mokkav1alpha1.RackGroupNode{
 		Type:     mokkav1alpha1.NodeTypeKWOK,
 		Source:   mokkav1alpha1.NodeSourceMokka,

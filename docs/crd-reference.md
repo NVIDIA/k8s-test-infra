@@ -825,7 +825,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `labels` _object (keys:string, values:string)_ | Labels are put on each Node, next to the labels that the group's<br />placement selects and the labels Mokka sets. |  | MaxProperties: 64 <br />Optional: \{\} <br /> |
+| `labels` _object (keys:string, values:string)_ | Labels are put on each Node, next to the labels that Mokka sets. |  | MaxProperties: 64 <br />Optional: \{\} <br /> |
 | `taints` _[Taint](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#taint-v1-core) array_ | Taints are put on each Node. Left out, they default to KWOK's<br />kwok.x-k8s.io/node=fake:NoSchedule, so only Pods that tolerate it run on<br />the Nodes. An empty list leaves the Nodes untainted. | [map[effect:NoSchedule key:kwok.x-k8s.io/node value:fake]] | MaxItems: 64 <br />Optional: \{\} <br /> |
 | `capacity` _object (keys:[ResourceName](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#resourcename-v1-core), values:[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#quantity-resource-api))_ | Capacity is each Node's capacity and allocatable for resources that the<br />rack profile doesn't define, such as pods and ephemeral-storage. When it is<br />set, it must include pods, with a value of at least 1. When it is left out,<br />it is the kubelet's default of 110 pods. CPU and memory come from the rack<br />profile's node.host, and nvidia.com/ resources from the KWOK data plane. | \{ pods:110 \} | MaxProperties: 64 <br />Optional: \{\} <br /> |
 
@@ -1068,7 +1068,7 @@ _Appears in:_
 | `count` _integer_ | Count is the number of racks to materialize from this group. |  | Maximum: 100000 <br />Minimum: 1 <br /> |
 | `profileRef` _[ProfileReference](#profilereference)_ | ProfileRef names the rack profile used to materialize each rack. |  |  |
 | `node` _[RackGroupNode](#rackgroupnode)_ | Node describes the Nodes of this group: their type and who creates them. | \{  \} | Optional: \{\} <br /> |
-| `placement` _[RackPlacement](#rackplacement)_ | Placement optionally restricts the Nodes eligible for this rack group. |  | Optional: \{\} <br /> |
+| `placement` _[RackPlacement](#rackplacement)_ | Placement optionally restricts the Nodes eligible for this rack group. It<br />is allowed only with node source External. With node source Mokka, the rack<br />group uses the Nodes that the KWOK provisioner creates for it, which no<br />placement selects. |  | Optional: \{\} <br /> |
 | `nicConfigurations` _[NICConfigurationChoice](#nicconfigurationchoice) array_ | NICConfigurations select the configuration NIC slots of this group's<br />racks run, so groups sharing a rack profile can run their NICs in other<br />modes. A slot no entry names runs its profile's default configuration. |  | Optional: \{\} <br /> |
 
 

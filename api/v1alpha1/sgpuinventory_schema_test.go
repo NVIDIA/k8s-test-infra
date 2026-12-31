@@ -14,7 +14,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apixv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/yaml"
 )
@@ -103,18 +102,18 @@ func TestSGPUInventoryCRDNodeSourceRules(t *testing.T) {
 	t.Parallel()
 	server := newCRDAPIServer(t, inventoryCRDFile)
 	const (
-		mokkaOnCPU         = "node source Mokka requires node type KWOK"
-		templateNeedsMokka = "node template is allowed only with node source Mokka"
-		reservedLabel      = "node template labels cannot use keys under mokka.nvidia.com/, nvidia.com/ or feature.node.kubernetes.io/"
-		placementLabel     = "node template labels cannot set a label that placement selects"
-		matchLabelsOnly    = "a rack group with node source Mokka selects its Nodes by matchLabels only"
-		cpuOrMemory        = "node template capacity cannot set cpu or memory"
-		gpuCapacity        = "node template capacity cannot set nvidia.com/ resources"
-		pods               = "node template capacity must set pods"
-		taintEffect        = "node template taints must have the effect NoSchedule, PreferNoSchedule or NoExecute"
-		nodeNameTooLong    = "the inventory name and the ID of a rack group with node source Mokka have at most 56 characters together"
-		external           = NodeSourceExternal
+		mokkaOnCPU             = "node source Mokka requires node type KWOK"
+		templateNeedsMokka     = "node template is allowed only with node source Mokka"
+		reservedLabel          = "node template labels cannot use keys under mokka.nvidia.com/, nvidia.com/ or feature.node.kubernetes.io/"
+		placementNeedsExternal = "placement is allowed only with node source External"
+		cpuOrMemory            = "node template capacity cannot set cpu or memory"
+		gpuCapacity            = "node template capacity cannot set nvidia.com/ resources"
+		pods                   = "node template capacity must set pods"
+		taintEffect            = "node template taints must have the effect NoSchedule, PreferNoSchedule or NoExecute"
+		nodeNameTooLong        = "the inventory name and the ID of a rack group with node source Mokka have at most 56 characters together"
+		external               = NodeSourceExternal
 	)
+	pool := &RackPlacement{NodeSelector: &RackNodeSelector{MatchLabels: map[string]string{"pool": "scale"}}}
 
 	for name, tc := range map[string]struct {
 		mutate func(inventory *SGPUInventory, group *RackGroup)
@@ -141,20 +140,13 @@ func TestSGPUInventoryCRDNodeSourceRules(t *testing.T) {
 			},
 			err: reservedLabel,
 		},
-		"label that placement selects": {
-			mutate: func(_ *SGPUInventory, g *RackGroup) {
-				g.Node.Template.Labels["run.ai/simulated-gpu-node-pool"] = "scale"
-			},
-			err: placementLabel,
+		"placement for Mokka's Nodes": {
+			mutate: func(_ *SGPUInventory, g *RackGroup) { g.Placement = pool },
+			err:    placementNeedsExternal,
 		},
-		"placement by expression": {
-			mutate: func(_ *SGPUInventory, g *RackGroup) { g.Placement.NodeSelector.MatchExpressions = poolExists() },
-			err:    matchLabelsOnly,
-		},
-		"external Nodes placed by expression": {
+		"placement for external Nodes": {
 			mutate: func(_ *SGPUInventory, g *RackGroup) {
-				g.Node.Source, g.Node.Template = external, nil
-				g.Placement.NodeSelector.MatchExpressions = poolExists()
+				g.Node.Source, g.Node.Template, g.Placement = external, nil, pool
 			},
 		},
 		"cpu capacity": {
@@ -293,16 +285,16 @@ func provisionedInventory() *SGPUInventory {
 				Type:   NodeTypeKWOK,
 				Source: NodeSourceMokka,
 				Template: &NodeTemplate{
-					Labels: map[string]string{"topology.kubernetes.io/zone": "zone-a"},
+					Labels: map[string]string{
+						"run.ai/simulated-gpu-node-pool": "scale",
+						"topology.kubernetes.io/zone":    "zone-a",
+					},
 					Capacity: corev1.ResourceList{
 						corev1.ResourcePods:             resource.MustParse("250"),
 						corev1.ResourceEphemeralStorage: resource.MustParse("1Ti"),
 					},
 				},
 			},
-			Placement: &RackPlacement{NodeSelector: &RackNodeSelector{
-				MatchLabels: map[string]string{"run.ai/simulated-gpu-node-pool": "scale"},
-			}},
 		}}},
 	}
 }
@@ -311,10 +303,6 @@ func setTaintEffect(effect corev1.TaintEffect) func(*SGPUInventory, *RackGroup) 
 	return func(_ *SGPUInventory, g *RackGroup) {
 		g.Node.Template.Taints = []corev1.Taint{{Key: "dedicated", Effect: effect}}
 	}
-}
-
-func poolExists() []metav1.LabelSelectorRequirement {
-	return []metav1.LabelSelectorRequirement{{Key: "pool", Operator: metav1.LabelSelectorOpExists}}
 }
 
 // storedInventory returns inventory as the API server would store it.

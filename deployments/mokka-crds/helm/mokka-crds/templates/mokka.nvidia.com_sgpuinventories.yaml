@@ -168,9 +168,8 @@ spec:
                             labels:
                               additionalProperties:
                                 type: string
-                              description: |-
-                                Labels are put on each Node, next to the labels that the group's
-                                placement selects and the labels Mokka sets.
+                              description: Labels are put on each Node, next to the
+                                labels that Mokka sets.
                               maxProperties: 64
                               type: object
                               x-kubernetes-validations:
@@ -246,8 +245,11 @@ spec:
                         rule: '!has(self.template) || (has(self.source) && self.source
                           == ''Mokka'')'
                     placement:
-                      description: Placement optionally restricts the Nodes eligible
-                        for this rack group.
+                      description: |-
+                        Placement optionally restricts the Nodes eligible for this rack group. It
+                        is allowed only with node source External. With node source Mokka, the rack
+                        group uses the Nodes that the KWOK provisioner creates for it, which no
+                        placement selects.
                       properties:
                         nodeSelector:
                           description: NodeSelector restricts placement to Nodes matching
@@ -320,17 +322,10 @@ spec:
                   - profileRef
                   type: object
                   x-kubernetes-validations:
-                  - message: a rack group with node source Mokka selects its Nodes
-                      by matchLabels only, which the KWOK provisioner puts on the
-                      Nodes it creates
-                    rule: self.node.source != 'Mokka' || !has(self.placement) || !has(self.placement.nodeSelector)
-                      || !has(self.placement.nodeSelector.matchExpressions)
-                  - message: node template labels cannot set a label that placement
-                      selects
-                    rule: '!has(self.node.template) || !has(self.node.template.labels)
-                      || !has(self.placement) || !has(self.placement.nodeSelector)
-                      || !has(self.placement.nodeSelector.matchLabels) || self.node.template.labels.all(k,
-                      !(k in self.placement.nodeSelector.matchLabels))'
+                  - message: placement is allowed only with node source External;
+                      use node.template.labels to label the Nodes that the KWOK provisioner
+                      creates
+                    rule: self.node.source != 'Mokka' || !has(self.placement)
                 maxItems: 64
                 minItems: 1
                 type: array

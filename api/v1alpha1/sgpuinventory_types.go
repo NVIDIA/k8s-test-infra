@@ -56,8 +56,7 @@ type SGPUInventorySpec struct {
 
 // RackGroup is a homogeneous group of racks sharing a profile.
 //
-// +kubebuilder:validation:XValidation:rule="self.node.source != 'Mokka' || !has(self.placement) || !has(self.placement.nodeSelector) || !has(self.placement.nodeSelector.matchExpressions)",message="a rack group with node source Mokka selects its Nodes by matchLabels only, which the KWOK provisioner puts on the Nodes it creates"
-// +kubebuilder:validation:XValidation:rule="!has(self.node.template) || !has(self.node.template.labels) || !has(self.placement) || !has(self.placement.nodeSelector) || !has(self.placement.nodeSelector.matchLabels) || self.node.template.labels.all(k, !(k in self.placement.nodeSelector.matchLabels))",message="node template labels cannot set a label that placement selects"
+// +kubebuilder:validation:XValidation:rule="self.node.source != 'Mokka' || !has(self.placement)",message="placement is allowed only with node source External; use node.template.labels to label the Nodes that the KWOK provisioner creates"
 type RackGroup struct {
 	// ID uniquely identifies this group within its inventory.
 	// +kubebuilder:validation:MinLength=1
@@ -78,7 +77,10 @@ type RackGroup struct {
 	Node RackGroupNode `json:"node,omitzero"`
 
 	// +optional
-	// Placement optionally restricts the Nodes eligible for this rack group.
+	// Placement optionally restricts the Nodes eligible for this rack group. It
+	// is allowed only with node source External. With node source Mokka, the rack
+	// group uses the Nodes that the KWOK provisioner creates for it, which no
+	// placement selects.
 	Placement *RackPlacement `json:"placement,omitempty"`
 
 	// +optional
@@ -168,8 +170,7 @@ const (
 // NodeTemplate shapes the Nodes that the KWOK provisioner creates for a rack
 // group.
 type NodeTemplate struct {
-	// Labels are put on each Node, next to the labels that the group's
-	// placement selects and the labels Mokka sets.
+	// Labels are put on each Node, next to the labels that Mokka sets.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=64
 	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.startsWith('mokka.nvidia.com/') && !k.startsWith('nvidia.com/') && !k.startsWith('feature.node.kubernetes.io/'))",message="node template labels cannot use keys under mokka.nvidia.com/, nvidia.com/ or feature.node.kubernetes.io/, which Mokka sets"
