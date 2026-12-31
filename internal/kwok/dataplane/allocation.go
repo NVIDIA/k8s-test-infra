@@ -31,6 +31,7 @@ import (
 )
 
 type rackAllocator struct {
+	dra      bool
 	records  client.SGPURackAllocationInterface
 	rackAPI  client.SGPURackInterface
 	core     coreclient.CoreV1Interface
@@ -64,6 +65,9 @@ func (a *rackAllocator) reconcile(ctx context.Context, name string) error {
 	}
 	rack := obj.(*api.SGPURack)
 	releaseErr := a.releaseSlots(ctx, rack)
+	if a.dra {
+		return releaseErr
+	}
 	slots, ready := a.views.allocationSlots(rack)
 	if !ready {
 		return releaseErr

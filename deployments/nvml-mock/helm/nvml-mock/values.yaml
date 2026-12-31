@@ -751,6 +751,16 @@ kwok:
     kubeAPIQPS: 50
     # -- Maximum request burst for each KWOK data-plane Kubernetes client.
     kubeAPIBurst: 100
+    # -- Choose DevicePlugin for Node GPU capacity or DRA for claim-based allocation.
+    gpuPublishing: DevicePlugin
+    # -- Name of the GPU DRA driver and its DeviceClass.
+    gpuDriver: gpu.nvidia.com
+    computeDomains:
+      enabled: false
+      # -- Namespace where NVIDIA's DRA driver maintains ComputeDomainCliques.
+      driverNamespace: nvidia
+    nodeResourceTopology:
+      enabled: false
     controlPlane:
       # -- Override the control-plane Service URL. KWOK still requires controlPlane.enabled=true in this release.
       url: ""

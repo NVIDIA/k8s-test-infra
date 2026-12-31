@@ -49,6 +49,10 @@ func dataPlaneCommand() *cli.Command {
 		Name:  "data-plane",
 		Usage: "Watch the racks and bound Pods assigned to this replica",
 		Flags: []cli.Flag{
+			&cli.StringFlag{Name: "gpu-publishing", Value: defaults.GPUPublishing, Usage: "GPU publishing mode: DevicePlugin or DRA"},
+			&cli.StringFlag{Name: "gpu-driver", Value: defaults.GPUDriver, Usage: "GPU DRA driver and DeviceClass name"},
+			&cli.BoolFlag{Name: "compute-domains", Usage: "enable ComputeDomain API support"},
+			&cli.BoolFlag{Name: "node-resource-topology", Usage: "enable NodeResourceTopology API support"},
 			&cli.StringFlag{Name: "shard-name", Usage: "replica name on assigned racks"},
 			&cli.StringFlag{Name: "listen-addr", Value: ":8080", Usage: "health and readiness listener"},
 			&cli.StringFlag{Name: "kubeconfig", Usage: "path to a kubeconfig; empty uses in-cluster configuration"},
@@ -68,6 +72,7 @@ func dataPlaneCommand() *cli.Command {
 
 func configFrom(cmd *cli.Command) dataplane.Config {
 	return dataplane.Config{
+		Features:        dataplane.Features{GPUPublishing: cmd.String("gpu-publishing"), GPUDriver: cmd.String("gpu-driver"), ComputeDomains: cmd.Bool("compute-domains"), NodeResourceTopology: cmd.Bool("node-resource-topology")},
 		Shard:           cmd.String("shard-name"),
 		ControlPlaneURL: cmd.String("control-plane-url"),
 		Batch: dataplane.BatchConfig{
