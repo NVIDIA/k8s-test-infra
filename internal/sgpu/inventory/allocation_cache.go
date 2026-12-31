@@ -279,7 +279,7 @@ func allocationGroups(
 		for _, group := range resolved {
 			groups = append(groups, allocate.RackGroup{
 				Key:          group.key,
-				Selector:     group.group.NodeSelector(),
+				Selector:     BuildNodeSelector(inventory, group.group),
 				NodeType:     group.group.Node.Type,
 				Racks:        group.group.Count,
 				NodesPerRack: group.profile.Spec.Rack.NodesPerRack,

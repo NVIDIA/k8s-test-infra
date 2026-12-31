@@ -412,7 +412,9 @@ type HostCPU struct {
 	Product string `json:"product,omitempty"`
 
 	// +optional
-	// Architecture is the host processor architecture.
+	// Architecture is the host processor architecture, named as in the
+	// kubernetes.io/arch Node label, such as amd64 or arm64. The KWOK
+	// provisioner gives its Nodes this architecture.
 	Architecture string `json:"architecture,omitempty"`
 
 	// +optional

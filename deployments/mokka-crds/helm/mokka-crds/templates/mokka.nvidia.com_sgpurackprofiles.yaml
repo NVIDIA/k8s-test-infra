@@ -592,7 +592,10 @@ spec:
                           the simulated Node.
                         properties:
                           architecture:
-                            description: Architecture is the host processor architecture.
+                            description: |-
+                              Architecture is the host processor architecture, named as in the
+                              kubernetes.io/arch Node label, such as amd64 or arm64. The KWOK
+                              provisioner gives its Nodes this architecture.
                             type: string
                           cores:
                             description: Cores is the number of host CPU cores.

@@ -19,9 +19,10 @@ import (
 
 func TestProjectionTargetAllowedRequiresOwnedDesiredEligibleBinding(t *testing.T) {
 	tests := []struct {
-		name   string
-		mutate func(*mokkav1alpha1.SGPURack, *corev1.Node)
-		want   bool
+		name        string
+		provisioned bool // the KWOK provisioner created the Node for the rack group
+		mutate      func(*mokkav1alpha1.SGPURack, *corev1.Node)
+		want        bool
 	}{
 		{name: "owned desired eligible binding", want: true},
 		{
@@ -113,12 +114,33 @@ func TestProjectionTargetAllowedRequiresOwnedDesiredEligibleBinding(t *testing.T
 				node.Labels["pool"] = "other"
 			},
 		},
+		{name: "provisioned Node", provisioned: true, want: true},
+		{
+			name:        "Node provisioned for another rack group",
+			provisioned: true,
+			mutate: func(_ *mokkav1alpha1.SGPURack, node *corev1.Node) {
+				node.Labels[RackGroupLabel] = "other"
+			},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			source, inventory, keys := allocationScaleSource(1, 1)
 			key := keys[0]
+			nodeLabels := map[string]string{allocate.EligibleNodeLabel: "true", "pool": key.RackGroup}
+			if tt.provisioned {
+				group := &inventory.Spec.RackGroups[0]
+				group.Placement = nil
+				group.Node = mokkav1alpha1.RackGroupNode{Type: mokkav1alpha1.NodeTypeKWOK, Source: mokkav1alpha1.NodeSourceMokka}
+				nodeLabels = map[string]string{
+					allocate.EligibleNodeLabel: "true",
+					allocate.NodeTypeLabel:     string(mokkav1alpha1.NodeTypeKWOK),
+					ManagedByLabel:             KWOKProvisioner,
+					InventoryNameLabel:         inventory.Name,
+					RackGroupLabel:             key.RackGroup,
+				}
+			}
 			profile := source.profiles[inventory.Spec.RackGroups[0].ProfileRef.Name]
 			rendered, err := rackrender.RenderRack(rackrender.RackInput{
 				InventoryName: inventory.Name,
@@ -132,10 +154,7 @@ func TestProjectionTargetAllowedRequiresOwnedDesiredEligibleBinding(t *testing.T
 			rack.UID = "rack-uid"
 			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
 				Name: source.nodes[0].Name, UID: source.nodes[0].UID,
-				Labels: map[string]string{
-					allocate.EligibleNodeLabel: "true",
-					"pool":                     key.RackGroup,
-				},
+				Labels: nodeLabels,
 			}}
 			rack.Spec.Nodes[0].NodeRef = &mokkav1alpha1.SGPUNodeReference{Name: node.Name, UID: node.UID}
 			setRackBindingManagedFields(t, rack, RackFieldManager, rack.Spec.Nodes[0].Index)

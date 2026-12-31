@@ -98,6 +98,20 @@ func TestSGPUInventoryCRDNodeTemplateDefaults(t *testing.T) {
 	}
 }
 
+// The KWOK provisioner gives a rack group without a template the Nodes that the
+// API server's defaults make of an empty one.
+func TestTemplateWithDefaultsMatchesTheCRD(t *testing.T) {
+	t.Parallel()
+	server := newCRDAPIServer(t, inventoryCRDFile)
+
+	inventory := provisionedInventory()
+	inventory.Spec.RackGroups[0].Node.Template = &NodeTemplate{}
+	stored := storedInventory(t, server, inventory).Spec.RackGroups[0].Node.Template
+
+	want := new(RackGroupNode).TemplateWithDefaults()
+	require.Equal(t, templateFields(t, &want), templateFields(t, stored))
+}
+
 func TestSGPUInventoryCRDNodeSourceRules(t *testing.T) {
 	t.Parallel()
 	server := newCRDAPIServer(t, inventoryCRDFile)
@@ -223,6 +237,40 @@ func TestSGPUInventoryCRDNodeSourceRules(t *testing.T) {
 	}
 }
 
+// The KWOK provisioner sets these labels itself, and finds its Nodes by some of
+// them.
+func TestSGPUInventoryCRDKeepsTheKWOKProvisionersLabels(t *testing.T) {
+	t.Parallel()
+	server := newCRDAPIServer(t, inventoryCRDFile)
+	const (
+		provisionerLabel = "node template labels cannot set app.kubernetes.io/managed-by, kubernetes.io/hostname, kubernetes.io/os, kubernetes.io/arch, beta.kubernetes.io/os or beta.kubernetes.io/arch, which the KWOK provisioner sets"
+		reservedLabel    = "node template labels cannot use keys under mokka.nvidia.com/, nvidia.com/ or feature.node.kubernetes.io/"
+	)
+
+	for key, refusal := range map[string]string{
+		"app.kubernetes.io/managed-by":   provisionerLabel,
+		"kubernetes.io/hostname":         provisionerLabel,
+		"kubernetes.io/os":               provisionerLabel,
+		"kubernetes.io/arch":             provisionerLabel,
+		"beta.kubernetes.io/os":          provisionerLabel,
+		"beta.kubernetes.io/arch":        provisionerLabel,
+		"mokka.nvidia.com/inventory":     reservedLabel,
+		"mokka.nvidia.com/rack-group":    reservedLabel,
+		"mokka.nvidia.com/sgpu-node":     reservedLabel,
+		"mokka.nvidia.com/node-type":     reservedLabel,
+		"nvidia.com/gpu.deploy.operands": reservedLabel,
+	} {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+
+			inventory := provisionedInventory()
+			inventory.Spec.RackGroups[0].Node.Template.Labels[key] = "x"
+			_, err := server.create(t, inventory)
+			require.ErrorContains(t, err, refusal)
+		})
+	}
+}
+
 // The control plane adds its finalizer with a typed client, which writes every
 // quantity in its shortest form, such as 1k for 1000.
 func TestSGPUInventoryCRDAcceptsTheQuantitiesThatTypedClientsWrite(t *testing.T) {
@@ -314,6 +362,16 @@ func storedInventory(t *testing.T, server *crdAPIServer, inventory *SGPUInventor
 	var stored SGPUInventory
 	require.NoError(t, runtime.DefaultUnstructuredConverter.FromUnstructured(raw, &stored))
 	return &stored
+}
+
+// templateFields returns template as JSON values, which compare quantities by
+// value rather than by how they were built.
+func templateFields(t *testing.T, template *NodeTemplate) map[string]any {
+	t.Helper()
+
+	fields, err := runtime.DefaultUnstructuredConverter.ToUnstructured(template)
+	require.NoError(t, err)
+	return fields
 }
 
 func loadSGPUInventoryCRD(t *testing.T) *apixv1.CustomResourceDefinition {

@@ -134,7 +134,7 @@ func projectionTargetMatches(
 	if observed == nil || !equality.Semantic.DeepEqual(observed, slot) {
 		return false, nil
 	}
-	selector, err := allocate.CompilePlacementSelector(group.group.NodeSelector(), group.group.Node.Type)
+	selector, err := allocate.CompilePlacementSelector(BuildNodeSelector(inventory, group.group), group.group.Node.Type)
 	if err != nil {
 		return false, nil
 	}

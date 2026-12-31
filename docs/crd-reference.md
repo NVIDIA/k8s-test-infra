@@ -408,7 +408,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `vendor` _string_ | Vendor is the processor manufacturer. |  | Optional: \{\} <br /> |
 | `product` _string_ | Product is the processor product identifier. |  | Optional: \{\} <br /> |
-| `architecture` _string_ | Architecture is the host processor architecture. |  | Optional: \{\} <br /> |
+| `architecture` _string_ | Architecture is the host processor architecture, named as in the<br />kubernetes.io/arch Node label, such as amd64 or arm64. The KWOK<br />provisioner gives its Nodes this architecture. |  | Optional: \{\} <br /> |
 | `cores` _integer_ | Cores is the number of host CPU cores. |  | Optional: \{\} <br /> |
 
 
@@ -825,7 +825,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `labels` _object (keys:string, values:string)_ | Labels are put on each Node, next to the labels that Mokka sets. |  | MaxProperties: 64 <br />Optional: \{\} <br /> |
+| `labels` _object (keys:string, values:string)_ | Labels are put on each Node, next to the labels that Mokka sets, and<br />cannot use their keys. Mokka sets app.kubernetes.io/managed-by,<br />kubernetes.io/hostname, kubernetes.io/os, kubernetes.io/arch,<br />beta.kubernetes.io/os, beta.kubernetes.io/arch, and keys under<br />mokka.nvidia.com/, nvidia.com/ and feature.node.kubernetes.io/. |  | MaxProperties: 64 <br />Optional: \{\} <br /> |
 | `taints` _[Taint](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#taint-v1-core) array_ | Taints are put on each Node. Left out, they default to KWOK's<br />kwok.x-k8s.io/node=fake:NoSchedule, so only Pods that tolerate it run on<br />the Nodes. An empty list leaves the Nodes untainted. | [map[effect:NoSchedule key:kwok.x-k8s.io/node value:fake]] | MaxItems: 64 <br />Optional: \{\} <br /> |
 | `capacity` _object (keys:[ResourceName](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#resourcename-v1-core), values:[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#quantity-resource-api))_ | Capacity is each Node's capacity and allocatable for resources that the<br />rack profile doesn't define, such as pods and ephemeral-storage. When it is<br />set, it must include pods, with a value of at least 1. When it is left out,<br />it is the kubelet's default of 110 pods. CPU and memory come from the rack<br />profile's node.host, and nvidia.com/ resources from the KWOK data plane. | \{ pods:110 \} | MaxProperties: 64 <br />Optional: \{\} <br /> |
 

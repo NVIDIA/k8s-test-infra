@@ -153,7 +153,7 @@ func (c *informerCache) statusNodesForInventory(
 	selectors := make([]labels.Selector, 0, len(inventory.Spec.RackGroups))
 	if includePlacement {
 		for _, group := range inventory.Spec.RackGroups {
-			selector, err := allocate.CompilePlacementSelector(group.NodeSelector(), group.Node.Type)
+			selector, err := allocate.CompilePlacementSelector(sgpuinventory.BuildNodeSelector(inventory, group), group.Node.Type)
 			if err != nil {
 				continue
 			}
