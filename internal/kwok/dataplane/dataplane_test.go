@@ -64,7 +64,7 @@ func TestReplica(t *testing.T) {
 	}
 	_, err := kube.CoreV1().Nodes().Create(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "uid"}}, metav1.CreateOptions{})
 	require.NoError(t, err)
-	m, err := newReplica(mokka, kube, c)
+	m, err := newReplica(mokka, kube, c, nil)
 	require.NoError(t, err)
 	require.False(t, m.Readiness().OK)
 	runCtx, cancel := context.WithCancel(ctx)

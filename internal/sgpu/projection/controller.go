@@ -829,8 +829,18 @@ func missingMokkaOwnership(node *corev1.Node, fields []managedMetadataField) []s
 }
 
 func mokkaOwnsField(entries []metav1.ManagedFieldsEntry, field managedMetadataField) bool {
+	return managerOwnsField(entries, FieldManager, field)
+}
+
+// ManagerOwnsLabel lets the ComputeDomain publisher change or clear a label
+// only when its field manager applied that label on the Node.
+func ManagerOwnsLabel(node *corev1.Node, manager, key string) bool {
+	return managerOwnsField(node.ManagedFields, manager, managedMetadataField{section: "labels", key: key})
+}
+
+func managerOwnsField(entries []metav1.ManagedFieldsEntry, manager string, field managedMetadataField) bool {
 	for _, entry := range entries {
-		if entry.Manager != FieldManager || entry.Operation != metav1.ManagedFieldsOperationApply ||
+		if entry.Manager != manager || entry.Operation != metav1.ManagedFieldsOperationApply ||
 			entry.APIVersion != "v1" || entry.Subresource != "" || entry.FieldsType != "FieldsV1" || entry.FieldsV1 == nil {
 			continue
 		}
