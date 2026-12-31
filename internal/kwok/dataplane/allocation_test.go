@@ -69,8 +69,7 @@ func TestAllocationRetryKeepsWinnerAndReusesReleasedGPUs(t *testing.T) {
 			return false, nil, nil
 		}
 		winner := api.NewSGPURackAllocation(rack)
-		allocation, _ := allocatePod(second, []string{"A"})
-		winner.Nodes = []api.NodeAllocation{{Name: "node", Pods: []api.PodAllocation{*allocation}}}
+		winner.Nodes = []api.NodeAllocation{{Name: "node", Pods: []api.PodAllocation{savedPod(second, "A")}}}
 		if err := mokka.Tracker().Update(action.GetResource(), winner, ""); err != nil {
 			return true, nil, err
 		}
@@ -150,8 +149,10 @@ func boundTestPod(name, node string) *corev1.Pod {
 }
 
 func savedPod(p *corev1.Pod, gpu string) api.PodAllocation {
-	a, _ := allocatePod(p, []string{gpu})
-	return *a
+	return api.PodAllocation{
+		Pod: p.Namespace + "/" + p.Name, UID: p.UID,
+		Containers: []api.ContainerAllocation{{Name: "main", GPUs: []string{gpu}}},
+	}
 }
 
 func (f *allocationFixture) record(t *testing.T) []api.NodeAllocation {
@@ -182,7 +183,10 @@ func TestReboundNodeReservesMovedGPUUntilPodFinishes(t *testing.T) {
 	old.Status.Phase = corev1.PodSucceeded
 	require.NoError(t, f.allocator.views.pods.Update(old))
 	require.NoError(t, f.allocator.reconcile(t.Context(), f.rack.Name))
-	require.Equal(t, []api.NodeAllocation{{Name: "other", Pods: []api.PodAllocation{savedPod(newPod, "moved")}}}, f.record(t))
+	require.Equal(t, []api.NodeAllocation{{Name: "other", Pods: []api.PodAllocation{{
+		Pod: "team/waiting", UID: "waiting",
+		Containers: []api.ContainerAllocation{{Name: "main", GPUs: []string{"moved"}}},
+	}}}}, f.record(t))
 }
 
 func TestMissingSlotDoesNotBlockHealthyNode(t *testing.T) {
@@ -193,7 +197,10 @@ func TestMissingSlotDoesNotBlockHealthyNode(t *testing.T) {
 	f := newAllocationFixture(t, saved, map[string][]string{"healthy": {"held", "free"}, "unavailable": {"held"}}, next)
 	f.allocator.views.nodeGone(labelTarget{rack: state.RackKey{Name: f.rack.Name, UID: f.rack.UID}, index: 1, uid: "unavailable-uid"})
 	require.NoError(t, f.allocator.reconcile(t.Context(), f.rack.Name))
-	require.ElementsMatch(t, []api.NodeAllocation{saved[0], {Name: "healthy", Pods: []api.PodAllocation{savedPod(next, "free")}}}, f.record(t))
+	require.ElementsMatch(t, []api.NodeAllocation{saved[0], {Name: "healthy", Pods: []api.PodAllocation{{
+		Pod: "team/new", UID: "new",
+		Containers: []api.ContainerAllocation{{Name: "main", GPUs: []string{"free"}}},
+	}}}}, f.record(t))
 	next = next.DeepCopy()
 	next.Status.Phase = corev1.PodFailed
 	require.NoError(t, f.allocator.views.pods.Update(next))
