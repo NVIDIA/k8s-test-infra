@@ -15,6 +15,7 @@ import (
 // Hardware discovery labels published by the KWOK data plane.
 const (
 	KWOKFieldManager = "mokka-kwok-data-plane"
+	PublishedLabel   = "mokka.nvidia.com/sgpu-published"
 	GPUProductLabel  = "nvidia.com/gpu.product"
 	GPUCountLabel    = "nvidia.com/gpu.count"
 	GPUMemoryLabel   = "nvidia.com/gpu.memory"

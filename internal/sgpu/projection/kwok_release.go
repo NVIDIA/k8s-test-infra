@@ -22,7 +22,7 @@ type kwokCleanup struct {
 }
 
 // EnableKWOKLabelCleanup holds KWOK slots until their discovery publisher has
-// relinquished its fields. CPU bindings and clusters without KWOK use ordinary cleanup.
+// removed the publication marker. CPU bindings and clusters without KWOK use ordinary cleanup.
 func (c *Controller) EnableKWOKLabelCleanup(nodes coreclient.NodeInterface) {
 	c.kwok = &kwokCleanup{nodes: nodes, checking: make(map[bindingKey]release.Reason)}
 }
@@ -54,9 +54,9 @@ func (c *Controller) finishNodeCleanup(rack *api.SGPURack, node *corev1.Node, ne
 	if err != nil || !a.Released(needed.Binding.Node.UID, needed.AssignmentGeneration) {
 		return c.completeCleanup(needed, outcome, ReasonCleaned, true), nil
 	}
-	if KWOKOwnsDiscoveryLabels(node) {
+	if node.Labels[metadata.PublishedLabel] == "true" {
 		outcome.ReleaseReason = needed.Reason
-		outcome.Message = "waiting for the KWOK data plane to withdraw discovery labels"
+		outcome.Message = "waiting for the KWOK data plane to withdraw its Node resources"
 		return c.pending(outcome, "KWOKDiscoveryCleanupPending"), nil
 	}
 	return c.completeCleanup(needed, outcome, ReasonCleaned, true), nil

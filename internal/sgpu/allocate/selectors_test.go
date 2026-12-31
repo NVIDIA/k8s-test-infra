@@ -142,7 +142,7 @@ func groupKey(inventory, rackGroup string) RackGroupKey {
 
 func TestDiscoveryLabelPlacementDependsOnNodeType(t *testing.T) {
 	t.Parallel()
-	for _, key := range sgpumetadata.DiscoveryLabelKeys() {
+	for _, key := range append([]string{sgpumetadata.PublishedLabel}, sgpumetadata.DiscoveryLabelKeys()...) {
 		selector := &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: key, Operator: metav1.LabelSelectorOpDoesNotExist}}}
 		require.NoError(t, ValidatePlacementSelector(selector, mokkav1.NodeTypeCPU))
 		require.ErrorContains(t, ValidatePlacementSelector(selector, mokkav1.NodeTypeKWOK), key)

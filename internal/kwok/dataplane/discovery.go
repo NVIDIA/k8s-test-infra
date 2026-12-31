@@ -6,6 +6,7 @@ package dataplane
 import (
 	"context"
 	"errors"
+	"time"
 
 	"go.uber.org/zap"
 	corev1 "k8s.io/api/core/v1"
@@ -13,7 +14,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
-	applycore "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
@@ -25,7 +25,6 @@ import (
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/allocate"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/assignment"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/metadata"
-	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/projection"
 	state "github.com/NVIDIA/k8s-test-infra/internal/sgpu/rackstate"
 )
 
@@ -36,7 +35,7 @@ type labelTarget struct {
 	uid   types.UID
 }
 
-type labelPublisher struct {
+type nodeResourcePublisher struct {
 	nodes    coreclient.NodeInterface
 	views    *rackViews
 	events   coreclient.EventInterface
@@ -45,8 +44,8 @@ type labelPublisher struct {
 	queue    workqueue.TypedRateLimitingInterface[labelTarget]
 }
 
-func newLabelPublisher(kube kubernetes.Interface, racks cache.SharedIndexInformer) *labelPublisher {
-	return &labelPublisher{
+func newNodeResourcePublisher(kube kubernetes.Interface, racks cache.SharedIndexInformer) *nodeResourcePublisher {
+	return &nodeResourcePublisher{
 		nodes: kube.CoreV1().Nodes(), events: kube.CoreV1().Events(metav1.NamespaceAll), racks: racks,
 		queue: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[labelTarget]()),
 	}
@@ -57,7 +56,7 @@ func isKWOK(node metav1.ObjectMeta) bool {
 	return annotated || node.Labels[allocate.NodeTypeLabel] == string(mokkav1.NodeTypeKWOK)
 }
 
-func (p *labelPublisher) run(ctx context.Context) error {
+func (p *nodeResourcePublisher) run(ctx context.Context) error {
 	defer p.queue.ShutDown()
 	b := record.NewBroadcaster(record.WithContext(ctx))
 	defer b.Shutdown()
@@ -73,7 +72,7 @@ func (p *labelPublisher) run(ctx context.Context) error {
 	return nil
 }
 
-func (p *labelPublisher) processNext(ctx context.Context) bool {
+func (p *nodeResourcePublisher) processNext(ctx context.Context) bool {
 	target, shutdown := p.queue.Get()
 	if shutdown {
 		return false
@@ -95,7 +94,7 @@ func (p *labelPublisher) processNext(ctx context.Context) bool {
 
 var errWaitingForAssignment = errors.New("the live assignment and rack slot do not yet match")
 
-func (p *labelPublisher) reconcile(ctx context.Context, target labelTarget) error {
+func (p *nodeResourcePublisher) reconcile(ctx context.Context, target labelTarget) error {
 	obj, exists, err := p.racks.GetStore().GetByKey(target.rack.Name)
 	if err != nil || !exists {
 		return err
@@ -109,7 +108,7 @@ func (p *labelPublisher) reconcile(ctx context.Context, target labelTarget) erro
 }
 
 // An exact read can reveal a deleted or replaced Node before the rack changes.
-func (p *labelPublisher) getBoundNode(ctx context.Context, target labelTarget, name string) (*corev1.Node, error) {
+func (p *nodeResourcePublisher) getBoundNode(ctx context.Context, target labelTarget, name string) (*corev1.Node, error) {
 	node, err := p.nodes.Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) || (err == nil && node.UID != target.uid) {
 		p.views.nodeGone(target)
@@ -118,7 +117,7 @@ func (p *labelPublisher) getBoundNode(ctx context.Context, target labelTarget, n
 	return node, err
 }
 
-func (p *labelPublisher) reconcileSlot(ctx context.Context, target labelTarget, rack *mokkav1.SGPURack, ref *mokkav1.SGPUNodeReference) error {
+func (p *nodeResourcePublisher) reconcileSlot(ctx context.Context, target labelTarget, rack *mokkav1.SGPURack, ref *mokkav1.SGPUNodeReference) error {
 	node, err := p.getBoundNode(ctx, target, ref.Name)
 	if err != nil || node == nil {
 		return err
@@ -129,7 +128,8 @@ func (p *labelPublisher) reconcileSlot(ctx context.Context, target labelTarget, 
 	}
 	if rack.Status.Published.Releasing(ref) {
 		if a.Released(target.uid, ref.AssignmentGeneration) {
-			return p.publish(ctx, node, nil)
+			_, err := p.publishResources(ctx, node, nil)
+			return err
 		}
 		if a.Generation > ref.AssignmentGeneration {
 			return nil
@@ -139,7 +139,7 @@ func (p *labelPublisher) reconcileSlot(ctx context.Context, target labelTarget, 
 	return p.publishBinding(ctx, target, ref, node, a)
 }
 
-func (p *labelPublisher) publishBinding(ctx context.Context, target labelTarget, ref *mokkav1.SGPUNodeReference, node *corev1.Node, a assignment.Assignment) error {
+func (p *nodeResourcePublisher) publishBinding(ctx context.Context, target labelTarget, ref *mokkav1.SGPUNodeReference, node *corev1.Node, a assignment.Assignment) error {
 	if !isKWOK(node.ObjectMeta) || node.Labels[metadata.AssignedLabel] != "true" {
 		return errWaitingForAssignment
 	}
@@ -149,7 +149,18 @@ func (p *labelPublisher) publishBinding(ctx context.Context, target labelTarget,
 		n.rack.Rack.PublishedGeneration < a.MinRackPublishedGeneration {
 		return errWaitingForAssignment
 	}
-	return p.publish(ctx, node, metadata.DiscoveryLabels(len(n.GPUs), n.rack.Node.GPUs, n.rack.Software))
+	return p.publishHardware(ctx, target, node, n)
+}
+
+func (p *nodeResourcePublisher) publishHardware(ctx context.Context, target labelTarget, node *corev1.Node, n nodeState) error {
+	desired := metadata.DiscoveryLabels(len(n.GPUs), n.rack.Node.GPUs, n.rack.Software)
+	recheck, err := p.publishResources(ctx, node, desired)
+	if err == nil && recheck {
+		// The source can remove its fields without changing the rack. Recheck
+		// only this binding and validate its identity again on the next pass.
+		p.queue.AddAfter(target, time.Minute)
+	}
+	return err
 }
 
 func matchesBinding(n nodeState, a assignment.Assignment) bool {
@@ -158,52 +169,59 @@ func matchesBinding(n nodeState, a assignment.Assignment) bool {
 		a.RackGroup == n.rack.Rack.Identity.RackGroup && a.RackIndex == n.rack.Rack.Identity.RackIndex && a.NodeIndex == n.Index && a.Generation == n.NodeRef.AssignmentGeneration
 }
 
-func (p *labelPublisher) publish(ctx context.Context, node *corev1.Node, desired map[string]string) error {
-	// SSA requires the complete set of fields we intend to retain in each apply.
-	applied := make(map[string]string)
-	changed := false
-	for _, key := range metadata.DiscoveryLabelKeys() {
-		owned := projection.ManagerOwnsLabel(node, FieldManager, key)
-		actual := node.Labels[key]
-		value, wanted := desired[key]
-		keep := wanted && p.shouldApply(node, key, value, owned)
-		if keep {
-			applied[key] = value
-		}
-		if owned != keep || keep && actual != value {
-			changed = true
-		}
+func (p *nodeResourcePublisher) publishResources(ctx context.Context, node *corev1.Node, desired map[string]string) (bool, error) {
+	owned, external := publications(node)
+	var next nodePublication
+	var labelsConflict, recheckTotals bool
+	if desired != nil {
+		next.labels, labelsConflict = p.publicationLabels(node, desired, owned, external)
+		recheckTotals = p.setTotals(node, &next, owned, external, desired[metadata.GPUCountLabel])
 	}
-	if !changed {
-		return nil
+	recheck := labelsConflict || recheckTotals
+	if next.equal(owned) {
+		return recheck, nil
 	}
-	cfg := applycore.Node(node.Name).WithUID(node.UID).WithResourceVersion(node.ResourceVersion).WithLabels(applied)
-	if _, err := p.nodes.Apply(ctx, cfg, metav1.ApplyOptions{FieldManager: FieldManager}); err != nil {
-		return err
+	// The marker and GPU fields change together. An empty apply releases
+	// only this manager's fields and leaves source-owned values intact.
+	_, err := p.nodes.ApplyStatus(ctx, next.applyConfig(node), metav1.ApplyOptions{FieldManager: FieldManager})
+	if err == nil {
+		logPublication(node, owned, next)
 	}
-	if desired == nil {
-		zap.L().Info("Released KWOK discovery labels", zap.String("node", node.Name), zap.String("nodeUID", string(node.UID)))
-	} else {
-		zap.L().Info("Applied KWOK discovery labels", zap.String("node", node.Name), zap.Int("labelCount", len(applied)))
-	}
-	return nil
+	return recheck, err
 }
 
-func (p *labelPublisher) shouldApply(node *corev1.Node, key, desired string, owned bool) bool {
-	if len(validation.IsValidLabelValue(desired)) != 0 {
-		p.recorder.Eventf(node, corev1.EventTypeWarning, "InvalidDiscoveryLabel", "Cannot publish %s=%q as a Node label", key, desired)
-		return false
+// Report only the fields in our apply. The Node may also advertise GPUs
+// supplied by another writer.
+func logPublication(node *corev1.Node, previous, next nodePublication) {
+	message := "Published KWOK Node resources"
+	fields := next
+	if next.labels == nil {
+		message = "Released KWOK Node resources"
+		fields = previous
 	}
-	actual, exists := node.Labels[key]
-	if !exists {
-		return true
+	zap.L().Info(message,
+		zap.String("node", node.Name), zap.String("nodeUID", string(node.UID)),
+		zap.Int("labelCount", len(fields.labels)),
+		zap.String("gpuCapacity", fields.capacity), zap.String("gpuAllocatable", fields.allocatable))
+}
+
+func (p *nodeResourcePublisher) publicationLabels(node *corev1.Node, desired map[string]string, owned, external nodePublication) (map[string]string, bool) {
+	conflict := false
+	applied := map[string]string{metadata.PublishedLabel: "true"}
+	for key, value := range desired {
+		if len(validation.IsValidLabelValue(value)) != 0 {
+			p.recorder.Eventf(node, corev1.EventTypeWarning, "InvalidDiscoveryLabel", "Cannot publish %s=%q as a Node label", key, value)
+			continue
+		}
+		actual, exists := node.Labels[key]
+		_, ours := owned.labels[key]
+		_, foreign := external.labels[key]
+		if !exists || ours && (!foreign || actual == value) {
+			applied[key] = value
+		} else if actual != value {
+			conflict = true
+			p.recorder.Eventf(node, corev1.EventTypeWarning, "DiscoveryLabelConflict", "Keeping existing %s=%q. The rack specifies %q", key, actual, value)
+		}
 	}
-	if actual == desired {
-		return owned
-	}
-	if owned && !projection.LabelHasOtherOwner(node, FieldManager, key) {
-		return true
-	}
-	p.recorder.Eventf(node, corev1.EventTypeWarning, "DiscoveryLabelConflict", "Keeping existing %s=%q. The rack specifies %q", key, actual, desired)
-	return false
+	return applied, conflict
 }

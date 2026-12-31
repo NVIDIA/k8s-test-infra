@@ -673,7 +673,7 @@ func (r *eventRouter) recordedNodeChanged(oldObject, newObject any) {
 	}
 	newAssignment := old == nil || old.UID != node.UID ||
 		old.Annotations[sgpumetadata.AssignmentAnnotation] != node.Annotations[sgpumetadata.AssignmentAnnotation]
-	if !newAssignment && equality.Semantic.DeepEqual(old.ManagedFields, node.ManagedFields) {
+	if !newAssignment && old.Labels[sgpumetadata.PublishedLabel] == node.Labels[sgpumetadata.PublishedLabel] {
 		return
 	}
 	r.routeNodeRelease(node, r.boundRacks(node.Name, node.UID), newAssignment)
@@ -681,7 +681,7 @@ func (r *eventRouter) recordedNodeChanged(oldObject, newObject any) {
 
 func (r *eventRouter) routeNodeRelease(node *corev1.Node, racks []*mokkav1alpha1.SGPURack, publish bool) {
 	a, err := sgpuassignment.DecodeAssignment(node.Annotations[sgpumetadata.AssignmentAnnotation])
-	labelsReleased := !sgpuprojection.KWOKOwnsDiscoveryLabels(node)
+	released := node.Labels[sgpumetadata.PublishedLabel] != "true"
 	for _, rack := range racks {
 		for _, slot := range rack.Spec.Nodes {
 			if !slot.BoundTo(node.Name, node.UID) {
@@ -692,7 +692,7 @@ func (r *eventRouter) routeNodeRelease(node *corev1.Node, racks []*mokkav1alpha1
 			}
 			// The same update can remove the annotation. The pending cleanup
 			// checks the live assignment again before it frees the binding.
-			if labelsReleased {
+			if released {
 				r.resumeCleanup(rack, slot)
 			}
 		}

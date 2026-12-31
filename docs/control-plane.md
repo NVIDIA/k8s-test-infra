@@ -229,8 +229,9 @@ kwok:
 
 Helm starts one [KWOK data-plane](components/mokka-kwok.md) Pod. The node daemon
 excludes nodes labeled `mokka.nvidia.com/node-type=KWOK` from its placement.
-The data plane watches rack assignments and bound Pods. GPU capacity
-publication and per-Pod GPU allocation are future work.
+The data plane watches rack assignments and bound Pods. It publishes GPU
+capacity and allocatable GPUs on bound KWOK Nodes. See
+[GPU capacity](components/mokka-kwok.md#gpu-capacity) for the required Node resources.
 
 ### Placement with annotation-only KWOK nodes
 
@@ -349,7 +350,7 @@ While a rack slot still holds a released binding, the control plane records
 the Node UID and release generation in `status.published.releasingNodes`.
 The rack status controller publishes pending releases together. A CPU Node
 can finish cleanup without a KWOK data plane. On a KWOK Node, the control
-plane waits for the data plane to release its discovery labels.
+plane waits for the data plane to remove `mokka.nvidia.com/sgpu-published`.
 
 ## Override runtime state
 
