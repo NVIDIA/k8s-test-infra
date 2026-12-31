@@ -76,11 +76,18 @@ func (a *rackAllocator) reconcile(ctx context.Context, name string) error {
 		return fmt.Errorf("allocation is not owned by rack %s (%s)", name, rack.UID)
 	}
 	next, err := a.desiredNodes(ctx, slots, record.Nodes)
-	if err != nil || reflect.DeepEqual(record.Nodes, next) {
+	if err != nil {
 		return err
 	}
-	record.Nodes = next
-	return a.save(ctx, rack, record, create)
+	if !reflect.DeepEqual(record.Nodes, next) {
+		record.Nodes = next
+		saved, err := a.save(ctx, rack, record, create)
+		if err != nil || !saved {
+			return err
+		}
+	}
+	a.views.pods.forgetDeletions(slots)
+	return nil
 }
 
 // Each plan belongs to one reconciliation. A nil pending map means the
@@ -90,6 +97,7 @@ type nodeAllocationPlan struct {
 	slot    nodeState
 	gpus    []api.SGPURackGPU
 	pending map[types.UID]*corev1.Pod
+	deleted sets.Set[types.UID]
 	kept    []api.PodAllocation
 }
 
@@ -104,7 +112,7 @@ func (a *rackAllocator) desiredNodes(ctx context.Context, plans []nodeAllocation
 	for i := range plans {
 		p := &plans[i]
 		p.kept = existing[p.name]
-		p.pending = a.boundPods(p.slot)
+		p.pending, p.deleted = a.boundPods(p.slot)
 		if p.pending != nil && len(p.kept) > 0 {
 			if err := a.retainPods(ctx, p); err != nil {
 				return nil, err
@@ -127,19 +135,19 @@ func (a *rackAllocator) desiredNodes(ctx context.Context, plans []nodeAllocation
 	return next, nil
 }
 
-func (a *rackAllocator) save(ctx context.Context, rack *api.SGPURack, record *api.SGPURackAllocation, create bool) error {
+func (a *rackAllocator) save(ctx context.Context, rack *api.SGPURack, record *api.SGPURackAllocation, create bool) (bool, error) {
 	// Both the spec and the publication can change while we read the record.
 	// A lagging watch must not undo a newer writer's view of the rack.
 	current, err := a.rackAPI.Get(ctx, rack.Name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if current.UID != rack.UID || current.Generation != rack.Generation || current.Labels[inventory.KWOKShardLabel] != rack.Labels[inventory.KWOKShardLabel] ||
 		current.Status.Published == nil || current.Status.Published.Generation != rack.Status.Published.Generation {
-		return nil
+		return false, nil
 	}
 	if create {
 		_, err = a.records.Create(ctx, record, metav1.CreateOptions{})
@@ -148,7 +156,7 @@ func (a *rackAllocator) save(ctx context.Context, rack *api.SGPURack, record *ap
 		// Create) requeues the rack and recomputes the choices from durable state.
 		_, err = a.records.Update(ctx, record, metav1.UpdateOptions{})
 	}
-	return err
+	return err == nil, err
 }
 
 func (v *rackViews) allocationSlots(rack *api.SGPURack) ([]nodeAllocationPlan, bool) {
@@ -208,9 +216,9 @@ func (v *rackViews) confirmBinding(checked nodeState) {
 	v.pods.allocations.Add(current.rack.Rack.Name)
 }
 
-func (a *rackAllocator) boundPods(slot nodeState) map[types.UID]*corev1.Pod {
+func (a *rackAllocator) boundPods(slot nodeState) (map[types.UID]*corev1.Pod, sets.Set[types.UID]) {
 	if !slot.confirmed {
-		return nil
+		return nil, nil
 	}
 	return a.views.pods.allocationSnapshot(slot.NodeRef.Name)
 }
@@ -247,7 +255,7 @@ func (a *rackAllocator) confirmMissing(ctx context.Context, p *nodeAllocationPla
 	var only api.PodAllocation
 	missing := sets.New[types.UID]()
 	for _, saved := range p.kept {
-		if p.pending[saved.UID] == nil {
+		if p.pending[saved.UID] == nil && !p.deleted.Has(saved.UID) {
 			missing.Insert(saved.UID)
 			only = saved
 		}

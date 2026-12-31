@@ -5,6 +5,7 @@ package dataplane
 
 import (
 	"context"
+	"maps"
 	"sync"
 
 	"go.uber.org/zap"
@@ -32,6 +33,9 @@ type shardPods struct {
 type nodePods struct {
 	owners sets.Set[string]
 	pods   map[cache.ObjectName]*corev1.Pod
+	// A missing Pod may belong to a concurrent writer. Only a watch
+	// deletion proves that this exact UID no longer holds its GPUs.
+	deleted sets.Set[types.UID]
 	// While a node list is in flight, watch events take precedence over that
 	// snapshot, including deletions that would otherwise resurrect a Pod.
 	touched   sets.Set[cache.ObjectName]
@@ -118,6 +122,12 @@ func (s *shardPods) apply(pod *corev1.Pod, deleted bool) error {
 		s.enqueueOwners(node)
 	}
 	if deleted {
+		if gpuPod(pod) {
+			if node.deleted == nil {
+				node.deleted = sets.New[types.UID]()
+			}
+			node.deleted.Insert(pod.UID)
+		}
 		delete(node.pods, key)
 	} else {
 		node.pods[key] = pod
@@ -246,12 +256,12 @@ func (s *shardPods) enqueueOwners(n *nodePods) {
 }
 
 // A partial list must never be used to reclaim a running Pod's GPUs.
-func (s *shardPods) allocationSnapshot(name string) map[types.UID]*corev1.Pod {
+func (s *shardPods) allocationSnapshot(name string) (map[types.UID]*corev1.Pod, sets.Set[types.UID]) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.nodes[name]
 	if !s.synced || n == nil || n.needsList {
-		return nil
+		return nil, nil
 	}
 	live := make(map[types.UID]*corev1.Pod)
 	for _, p := range n.pods {
@@ -259,5 +269,26 @@ func (s *shardPods) allocationSnapshot(name string) map[types.UID]*corev1.Pod {
 			live[p.UID] = p
 		}
 	}
-	return live
+	return live, maps.Clone(n.deleted)
+}
+
+// Only acknowledge the snapshot that reached durable storage. A deletion
+// received during the write belongs to the next reconciliation.
+func (s *shardPods) forgetDeletions(plans []nodeAllocationPlan) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range plans {
+		p := &plans[i]
+		if len(p.deleted) == 0 {
+			continue
+		}
+		if node := s.nodes[p.name]; node != nil {
+			for uid := range p.deleted {
+				delete(node.deleted, uid)
+			}
+			if len(node.deleted) == 0 {
+				node.deleted = nil
+			}
+		}
+	}
 }
