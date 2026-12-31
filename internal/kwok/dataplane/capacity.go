@@ -79,12 +79,12 @@ func (a *nodePublication) readFields(node *corev1.Node, raw *metav1.FieldsV1) {
 	}
 }
 
-// Avoid claiming a matching total supplied by another writer.
+// The boolean indicates that we depend on another writer for this total.
 func desiredTotal(current, owned, external, desired string) (string, bool) {
 	if current == "" || owned != "" && external == "" {
 		return desired, false
 	}
-	return owned, current != desired
+	return owned, true
 }
 
 func (p *nodeResourcePublisher) setTotals(node *corev1.Node, next *nodePublication, owned, external nodePublication, desired string) bool {
@@ -93,17 +93,17 @@ func (p *nodeResourcePublisher) setTotals(node *corev1.Node, next *nodePublicati
 	}
 	capacity := gpuTotal(node.Status.Capacity)
 	allocatable := gpuTotal(node.Status.Allocatable)
-	var capacityConflict, allocatableConflict bool
-	next.capacity, capacityConflict = desiredTotal(capacity, owned.capacity, external.capacity, desired)
-	next.allocatable, allocatableConflict = desiredTotal(allocatable, owned.allocatable, external.allocatable, desired)
-	if capacityConflict || allocatableConflict {
+	var sourceCapacity, sourceAllocatable bool
+	next.capacity, sourceCapacity = desiredTotal(capacity, owned.capacity, external.capacity, desired)
+	next.allocatable, sourceAllocatable = desiredTotal(allocatable, owned.allocatable, external.allocatable, desired)
+	if (sourceCapacity && capacity != desired) || (sourceAllocatable && allocatable != desired) {
 		// Keep both totals intact. Updating only one can make allocatable exceed capacity.
 		next.capacity, next.allocatable = owned.capacity, owned.allocatable
 		p.recorder.Eventf(node, corev1.EventTypeWarning, "GPUCapacityConflict",
 			"Keeping existing GPU capacity %q and allocatable %q. The rack specifies %s", capacity, allocatable, desired)
-		return true
 	}
-	return false
+	// Matching source values can disappear without a rack event.
+	return sourceCapacity || sourceAllocatable
 }
 
 func (a nodePublication) applyConfig(node *corev1.Node) *applycore.NodeApplyConfiguration {

@@ -119,8 +119,21 @@ func TestGPUConflictRechecksTheSlotAndStillAppliesLabels(t *testing.T) {
 		t.Fatal("expected a capacity conflict event")
 	}
 
-	// The source removes its total. No rack event or replica restart occurs.
+	// Matching totals still belong to the source. Recheck without warning or claiming them.
+	node.Status.Capacity = corev1.ResourceList{gpuResource: resource.MustParse("8")}
+	node.Status.Allocatable = node.Status.Capacity.DeepCopy()
+	_, err = kube.CoreV1().Nodes().Update(t.Context(), node, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	queue.delay = 0
+	require.NoError(t, p.reconcile(t.Context(), queue.target))
+	require.Equal(t, time.Minute, queue.delay)
+	require.Empty(t, recorder.Events)
+	require.Empty(t, applied.Status.Capacity)
+	require.Empty(t, applied.Status.Allocatable)
+
+	// The source removes both totals. No rack event or replica restart occurs.
 	node.Status.Capacity = nil
+	node.Status.Allocatable = nil
 	_, err = kube.CoreV1().Nodes().Update(t.Context(), node, metav1.UpdateOptions{})
 	require.NoError(t, err)
 	queue.delay = 0

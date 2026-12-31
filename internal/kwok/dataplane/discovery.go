@@ -154,8 +154,8 @@ func (p *nodeResourcePublisher) publishBinding(ctx context.Context, target label
 
 func (p *nodeResourcePublisher) publishHardware(ctx context.Context, target labelTarget, node *corev1.Node, n nodeState) error {
 	desired := metadata.DiscoveryLabels(len(n.GPUs), n.rack.Node.GPUs, n.rack.Software)
-	conflict, err := p.publishResources(ctx, node, desired)
-	if err == nil && conflict {
+	recheck, err := p.publishResources(ctx, node, desired)
+	if err == nil && recheck {
 		// The source can remove its fields without changing the rack. Recheck
 		// only this binding and validate its identity again on the next pass.
 		p.queue.AddAfter(target, time.Minute)
@@ -172,19 +172,19 @@ func matchesBinding(n nodeState, a assignment.Assignment) bool {
 func (p *nodeResourcePublisher) publishResources(ctx context.Context, node *corev1.Node, desired map[string]string) (bool, error) {
 	owned, external := publications(node)
 	var next nodePublication
-	var labelsConflict, totalsConflict bool
+	var labelsConflict, recheckTotals bool
 	if desired != nil {
 		next.labels, labelsConflict = p.publicationLabels(node, desired, owned, external)
-		totalsConflict = p.setTotals(node, &next, owned, external, desired[metadata.GPUCountLabel])
+		recheckTotals = p.setTotals(node, &next, owned, external, desired[metadata.GPUCountLabel])
 	}
-	conflict := labelsConflict || totalsConflict
+	recheck := labelsConflict || recheckTotals
 	if next.equal(owned) {
-		return conflict, nil
+		return recheck, nil
 	}
 	// The marker and GPU fields change together. An empty apply releases
 	// only this manager's fields and leaves source-owned values intact.
 	_, err := p.nodes.ApplyStatus(ctx, next.applyConfig(node), metav1.ApplyOptions{FieldManager: FieldManager})
-	return conflict, err
+	return recheck, err
 }
 
 func (p *nodeResourcePublisher) publicationLabels(node *corev1.Node, desired map[string]string, owned, external nodePublication) (map[string]string, bool) {

@@ -63,6 +63,18 @@ func publishedNode() *corev1.Node {
 	return node
 }
 
+func TestMatchingSourceTotalsRecheckWithoutWriting(t *testing.T) {
+	t.Parallel()
+	node := publishedNode()
+	// Mokka owns the labels. Both GPU totals came from the Node template.
+	node.ManagedFields[0].FieldsV1 = metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:mokka.nvidia.com/sgpu-published":{},"f:nvidia.com/gpu.count":{}}}}`)
+	p, kube, _ := capturePublication(t, node)
+	recheck, err := p.publishResources(t.Context(), node, map[string]string{metadata.GPUCountLabel: "8"})
+	require.NoError(t, err)
+	require.True(t, recheck)
+	require.Empty(t, kube.Actions())
+}
+
 func TestResizeAndReleaseOwnedGPUStatus(t *testing.T) {
 	t.Parallel()
 	node := publishedNode()
