@@ -96,7 +96,7 @@ func TestReplicasWaitForTheRackAndItsInputsNotForTheNodes(t *testing.T) {
 	published := getAcceptanceRack(t.Context(), t, plane.mokka, plane.compute).Status.Published.Generation
 	request.MinPublishedGeneration = published + 1
 	waitForRackStateError(t, replica, request, ErrRackNotReady, "the replica has no publication that new")
-	createAcceptancePolicy(t, plane.mokka, "hot", 1, mokkav1alpha1.PolicyTargetRef{}, 80)
+	createAcceptancePolicy(t, plane.mokka, "hot", 1, mokkav1alpha1.PolicyTarget{}, 80)
 	waitForRackState(t, replica, request, runsAtCelsius(80), "the replica serves the newer publication once it caches it")
 }
 
@@ -105,7 +105,7 @@ func TestReplicasRefuseARackWhosePublishedPolicyTheyLack(t *testing.T) {
 	replica := startStandbyReplica(t, plane)
 	plane.nodes.create(acceptanceNode("node", "node-uid", 1))
 	waitForAssignment(t, plane.nodes, plane.mokka, "node", plane.compute, 1)
-	policy := createAcceptancePolicy(t, plane.mokka, "hot", 1, mokkav1alpha1.PolicyTargetRef{}, 80)
+	policy := createAcceptancePolicy(t, plane.mokka, "hot", 1, mokkav1alpha1.PolicyTarget{}, 80)
 	waitForPublishedPolicies(t, plane.mokka, plane.compute, acceptanceInventory().Generation, []types.UID{"node-uid"}, policy.UID)
 	request := rackStateRequest(t, plane, plane.compute)
 	waitForRackState(t, replica, request, runsAtCelsius(80), "the replica applies the published policy")
@@ -142,7 +142,7 @@ func TestReplicasServeTheReleaseOfARemovedRackGroupOnceItStarts(t *testing.T) {
 			require.NoError(t, err)
 			plane.nodes.create(acceptanceNode("node", "node-uid", 1))
 			waitForAssignment(t, plane.nodes, plane.mokka, "node", plane.compute, 1)
-			policy := createAcceptancePolicy(t, plane.mokka, "hot", 1, mokkav1alpha1.PolicyTargetRef{}, 80)
+			policy := createAcceptancePolicy(t, plane.mokka, "hot", 1, mokkav1alpha1.PolicyTarget{}, 80)
 			waitForPublishedPolicies(t, plane.mokka, plane.compute, acceptanceInventory().Generation,
 				[]types.UID{"node-uid"}, policy.UID)
 			request := rackStateRequest(t, plane, plane.compute)

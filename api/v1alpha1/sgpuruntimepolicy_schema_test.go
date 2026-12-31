@@ -21,7 +21,7 @@ func TestSGPURuntimePolicyCRDReportsAcceptance(t *testing.T) {
 		jsonPath string
 	}
 	wantColumns := []column{
-		{name: "Inventory", kind: "string", jsonPath: ".spec.targetRef.name"},
+		{name: "Inventory", kind: "string", jsonPath: ".spec.target.name"},
 		{name: "RackGroups", kind: "string", jsonPath: ".status.rackGroupsSummary"},
 		{name: "Racks", kind: "string", jsonPath: ".status.rackIndexesSummary"},
 		{name: "Nodes", kind: "string", jsonPath: ".status.nodeIndexesSummary"},
@@ -42,13 +42,16 @@ func TestSGPURuntimePolicyCRDReportsAcceptance(t *testing.T) {
 	require.Equal(t, []string{"type"}, conditions.XListMapKeys)
 }
 
-func TestSGPURuntimePolicyCRDRejectsNegativeIndexes(t *testing.T) {
+func TestSGPURuntimePolicyCRDTarget(t *testing.T) {
 	t.Parallel()
 
 	schema := loadCRD(t, runtimePolicyCRDFile).Spec.Versions[0].Schema.OpenAPIV3Schema
-	targetRef := schemaProperty(t, schemaProperty(t, schema, "spec"), "targetRef")
+	spec := schemaProperty(t, schema, "spec")
+	require.Contains(t, spec.Required, "target")
+	require.NotContains(t, spec.Properties, "targetRef")
+	target := schemaProperty(t, spec, "target")
 	for _, axis := range []string{"rackIndexes", "nodeIndexes", "gpuIndexes"} {
-		items := schemaProperty(t, targetRef, axis).Items.Schema
+		items := schemaProperty(t, target, axis).Items.Schema
 		require.NotNil(t, items.Minimum, axis)
 		require.InDelta(t, 0, *items.Minimum, 0, axis)
 	}

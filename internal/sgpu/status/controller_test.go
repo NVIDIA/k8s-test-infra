@@ -45,13 +45,13 @@ func TestComputeInventoryStatusExactAggregateMathAndConditions(t *testing.T) {
 		PendingNodes: 1,
 	}, got.Usage)
 	require.Equal(t, []mokkav1alpha1.RackGroupStatus{
-		{ID: "a", ProfileName: "pa", Capacity: mokkav1alpha1.InventoryCapacity{Racks: 2, Nodes: 4, GPUs: 16}, Usage: mokkav1alpha1.InventoryUsage{
+		{Name: "a", ProfileName: "pa", Capacity: mokkav1alpha1.InventoryCapacity{Racks: 2, Nodes: 4, GPUs: 16}, Usage: mokkav1alpha1.InventoryUsage{
 			RequestedNodes: 4, AllocatedNodes: 3, AvailableNodes: 1, PendingNodes: 1,
 		}},
-		{ID: "b", ProfileName: "pb", Capacity: mokkav1alpha1.InventoryCapacity{Racks: 1, Nodes: 3, GPUs: 6}, Usage: mokkav1alpha1.InventoryUsage{
+		{Name: "b", ProfileName: "pb", Capacity: mokkav1alpha1.InventoryCapacity{Racks: 1, Nodes: 3, GPUs: 6}, Usage: mokkav1alpha1.InventoryUsage{
 			RequestedNodes: 2, AllocatedNodes: 2, AvailableNodes: 1,
 		}},
-		{ID: "missing", ProfileName: "missing"},
+		{Name: "missing", ProfileName: "missing"},
 	}, got.RackGroups)
 
 	accepted := condition(got.Conditions, mokkav1alpha1.InventoryConditionAccepted)
@@ -114,7 +114,7 @@ func TestComputeInventoryCapacityBoundaryAndRejectedOverflow(t *testing.T) {
 		inventory := &mokkav1alpha1.SGPUInventory{
 			ObjectMeta: metav1.ObjectMeta{Name: "inventory", UID: "inventory-uid", Generation: 1},
 			Spec: mokkav1alpha1.SGPUInventorySpec{RackGroups: []mokkav1alpha1.RackGroup{{
-				ID: "group", Count: 100_000, ProfileRef: mokkav1alpha1.ProfileReference{Name: "p"},
+				Name: "group", Racks: 100_000, ProfileRef: mokkav1alpha1.ProfileReference{Name: "p"},
 			}}},
 		}
 		got := ComputeInventory(InventoryInput{
@@ -133,7 +133,7 @@ func TestComputeInventoryCapacityBoundaryAndRejectedOverflow(t *testing.T) {
 		inventory := &mokkav1alpha1.SGPUInventory{
 			ObjectMeta: metav1.ObjectMeta{Name: "inventory", UID: "inventory-uid", Generation: 1},
 			Spec: mokkav1alpha1.SGPUInventorySpec{RackGroups: []mokkav1alpha1.RackGroup{{
-				ID: "group", Count: math.MaxInt32, ProfileRef: mokkav1alpha1.ProfileReference{Name: "p"},
+				Name: "group", Racks: math.MaxInt32, ProfileRef: mokkav1alpha1.ProfileReference{Name: "p"},
 			}}},
 		}
 		overflowProfile := profile("p", 1, 1)
@@ -866,7 +866,7 @@ func TestProjectionErrorsRemainRetryableStatusInputs(t *testing.T) {
 	input.RackResult.ProfileIssues = nil
 	input.RackResult.ResolvedRefs = true
 	input.Inventory.Spec.RackGroups = input.Inventory.Spec.RackGroups[:2]
-	input.Inventory.Spec.RackGroups[0].Count = 1
+	input.Inventory.Spec.RackGroups[0].Racks = 1
 	input.Projection[0].State = sgpuprojection.StateConflict
 	input.Projection[0].Reason = sgpuprojection.ReasonNodeMetadataConflict
 	input.Projection[0].Message = "owned elsewhere"
@@ -914,9 +914,9 @@ func aggregateInput(t testing.TB) InventoryInput {
 	inventory := &mokkav1alpha1.SGPUInventory{
 		ObjectMeta: metav1.ObjectMeta{Name: "inventory", UID: "inventory-uid", Generation: 7},
 		Spec: mokkav1alpha1.SGPUInventorySpec{RackGroups: []mokkav1alpha1.RackGroup{
-			{ID: "a", Count: 2, ProfileRef: mokkav1alpha1.ProfileReference{Name: "pa"}, Placement: placement("a", "both")},
-			{ID: "b", Count: 1, ProfileRef: mokkav1alpha1.ProfileReference{Name: "pb"}, Placement: placement("b", "both")},
-			{ID: "missing", Count: 4, ProfileRef: mokkav1alpha1.ProfileReference{Name: "missing"}, Placement: placement("missing")},
+			{Name: "a", Racks: 2, ProfileRef: mokkav1alpha1.ProfileReference{Name: "pa"}, Placement: placement("a", "both")},
+			{Name: "b", Racks: 1, ProfileRef: mokkav1alpha1.ProfileReference{Name: "pb"}, Placement: placement("b", "both")},
+			{Name: "missing", Racks: 4, ProfileRef: mokkav1alpha1.ProfileReference{Name: "missing"}, Placement: placement("missing")},
 		}},
 	}
 	profiles := map[string]*mokkav1alpha1.SGPURackProfile{
@@ -973,7 +973,7 @@ func singleProjectedInventoryInput(t testing.TB) InventoryInput {
 	t.Helper()
 	input := aggregateInput(t)
 	input.Inventory.Spec.RackGroups = input.Inventory.Spec.RackGroups[:1]
-	input.Inventory.Spec.RackGroups[0].Count = 1
+	input.Inventory.Spec.RackGroups[0].Racks = 1
 	input.Profiles = map[string]*mokkav1alpha1.SGPURackProfile{"pa": profile("pa", 1, 1)}
 	rendered, err := rackrender.RenderRack(rackrender.RackInput{
 		InventoryName: input.Inventory.Name, InventoryUID: input.Inventory.UID,

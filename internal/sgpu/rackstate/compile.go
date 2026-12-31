@@ -128,7 +128,7 @@ func checkReleased(
 ) error {
 	identity := rack.Spec.Identity
 	if slices.ContainsFunc(inventory.Spec.RackGroups, func(group mokkav1alpha1.RackGroup) bool {
-		return group.ID == identity.RackGroup && identity.RackIndex < group.Count
+		return group.Name == identity.RackGroup && identity.RackIndex < group.Racks
 	}) {
 		return nil
 	}

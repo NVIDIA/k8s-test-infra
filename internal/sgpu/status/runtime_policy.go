@@ -62,7 +62,7 @@ func ComputeRuntimePolicy(
 	if decision.Outcome.Accepted() {
 		accepted.Status = metav1.ConditionTrue
 	}
-	target := decision.Policy.Spec.TargetRef
+	target := decision.Policy.Spec.Target
 	return mokkav1alpha1.SGPURuntimePolicyStatus{
 		RackGroupsSummary:  strings.Join(slices.Sorted(slices.Values(target.RackGroups)), ","),
 		RackIndexesSummary: indexesSummary(target.RackIndexes),
@@ -142,7 +142,7 @@ func (r *RuntimePolicyReconciler) writeLive(
 	default:
 		for _, transition := range conditionTransitions(latest.Status.Conditions, desired.Conditions) {
 			zap.L().Info("Runtime policy condition changed", append(conditionFields(transition),
-				zap.String("policy", cached.Name), zap.String("inventory", cached.Spec.TargetRef.Name))...)
+				zap.String("policy", cached.Name), zap.String("inventory", cached.Spec.Target.Name))...)
 		}
 		return true, nil
 	}

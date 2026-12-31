@@ -57,7 +57,7 @@ func TestCapacityAdmissionIsDeterministicAndRecoversCapacity(t *testing.T) {
 
 	resized := blocked.DeepCopy()
 	resized.ResourceVersion = "2"
-	resized.Spec.RackGroups[0].Count = 100_000
+	resized.Spec.RackGroups[0].Racks = 100_000
 	source.mu.Lock()
 	source.inventories = []*mokkav1alpha1.SGPUInventory{resized, later}
 	source.mu.Unlock()
@@ -385,7 +385,7 @@ func TestCapacityAdmissionIgnoresInvalidAndWhollyUnresolvedInventories(t *testin
 	profile := testProfile("profile", "profile-uid", 1, 1, 1)
 	invalidProfile := testProfile("invalid", "invalid-profile-uid", 1, 0, 1)
 	invalidSpec := admissionTestInventory("invalid-spec", "invalid-spec-uid", profile.Name, 100_000, 1)
-	invalidSpec.Spec.RackGroups[0].Count = 0
+	invalidSpec.Spec.RackGroups[0].Racks = 0
 	missingProfile := admissionTestInventory("missing", "missing-uid", "missing", 100_000, 2)
 	badProfile := admissionTestInventory("bad-profile", "bad-profile-uid", invalidProfile.Name, 100_000, 3)
 	valid := admissionTestInventory("valid", "valid-uid", profile.Name, 100_000, 4)
@@ -408,7 +408,7 @@ func TestCapacityAdmissionChargesOnlyMaterializableGroups(t *testing.T) {
 	profile := testProfile("profile", "profile-uid", 1, 1, 1)
 	partial := admissionTestInventory("partial", "partial-uid", profile.Name, 60_000, 1)
 	partial.Spec.RackGroups = append(partial.Spec.RackGroups, mokkav1alpha1.RackGroup{
-		ID: "unresolved", Count: 40_000,
+		Name: "unresolved", Racks: 40_000,
 		ProfileRef: mokkav1alpha1.ProfileReference{Name: "missing"},
 	})
 	follower := admissionTestInventory("follower", "follower-uid", profile.Name, 40_000, 2)
@@ -431,7 +431,7 @@ func TestCapacityAdmissionChargesPreservedUnresolvedGroups(t *testing.T) {
 	profile := testProfile("profile", "profile-uid", 1, 1_000, 1)
 	partial := admissionTestInventory("partial", "partial-uid", profile.Name, 60, 1)
 	partial.Spec.RackGroups = append(partial.Spec.RackGroups, mokkav1alpha1.RackGroup{
-		ID: "unresolved", Count: 40,
+		Name: "unresolved", Racks: 40,
 		ProfileRef: mokkav1alpha1.ProfileReference{Name: "missing"},
 	})
 	follower := admissionTestInventory("follower", "follower-uid", profile.Name, 40, 2)
@@ -606,7 +606,7 @@ func expandAdmissionRackGroups(inventory *mokkav1alpha1.SGPUInventory, groupCoun
 	inventory.Spec.RackGroups = make([]mokkav1alpha1.RackGroup, groupCount)
 	for index := range inventory.Spec.RackGroups {
 		group := template
-		group.ID = fmt.Sprintf("group-%02d", index)
+		group.Name = fmt.Sprintf("group-%02d", index)
 		inventory.Spec.RackGroups[index] = group
 	}
 }

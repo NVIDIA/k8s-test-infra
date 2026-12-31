@@ -33,10 +33,10 @@ func retirementReason(
 	switch {
 	case !exists:
 		return sgpurelease.GroupRemoved, true
-	case identity.RackIndex >= group.group.Count:
+	case identity.RackIndex >= group.group.Racks:
 		return sgpurelease.CapacityShrink, true
 	case identity.RackIndex < 0 ||
-		rack.Name != rackrender.RackName(inventory.Name, inventory.UID, group.group.ID, identity.RackIndex):
+		rack.Name != rackrender.RackName(inventory.Name, inventory.UID, group.group.Name, identity.RackIndex):
 		return sgpurelease.GroupRemoved, true
 	default:
 		return "", false

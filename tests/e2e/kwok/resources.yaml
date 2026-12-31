@@ -57,15 +57,15 @@ metadata:
   name: binding-e2e
 spec:
   rackGroups:
-    - id: real
-      count: 1
+    - name: real
+      racks: 1
       node: {type: CPU}
       profileRef: {name: binding-e2e}
       placement: &placement
         nodeSelector:
           matchLabels: {mokka.nvidia.com/pool: binding-e2e}
-    - id: virtual
-      count: 1
+    - name: virtual
+      racks: 1
       node: {type: KWOK}
       profileRef: {name: binding-e2e}
       placement: *placement

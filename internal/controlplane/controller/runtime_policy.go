@@ -43,7 +43,7 @@ func runtimePolicyByTarget(object any) ([]string, error) {
 	if !ok {
 		return nil, fmt.Errorf("runtime policy index received %T", object)
 	}
-	return []string{policy.Spec.TargetRef.Name}, nil
+	return []string{policy.Spec.Target.Name}, nil
 }
 
 // runtimePolicyView evaluates the runtime policies in a replica's informer

@@ -214,14 +214,14 @@ func renderRack(input RackInput, revision string) (Rack, error) {
 	if input.InventoryUID == "" {
 		return Rack{}, errors.New("inventory UID must not be empty")
 	}
-	if input.Group.ID == "" {
-		return Rack{}, errors.New("rack group ID must not be empty")
+	if input.Group.Name == "" {
+		return Rack{}, errors.New("rack group name must not be empty")
 	}
-	if input.RackIndex < 0 || input.RackIndex >= input.Group.Count {
+	if input.RackIndex < 0 || input.RackIndex >= input.Group.Racks {
 		return Rack{}, fmt.Errorf(
-			"rack index %d is outside group count %d",
+			"rack index %d is outside the group's range [0,%d)",
 			input.RackIndex,
-			input.Group.Count,
+			input.Group.Racks,
 		)
 	}
 	if input.Profile == nil {
@@ -249,11 +249,11 @@ func renderRack(input RackInput, revision string) (Rack, error) {
 		},
 		ProfileRef: input.Profile.Reference(revision),
 		Identity: mokkav1alpha1.SGPURackIdentity{
-			RackGroup: input.Group.ID,
+			RackGroup: input.Group.Name,
 			RackIndex: input.RackIndex,
 			FabricUUID: FabricUUID(
 				input.InventoryUID,
-				input.Group.ID,
+				input.Group.Name,
 				input.RackIndex,
 			),
 			CliqueID: 0,
@@ -274,14 +274,14 @@ func renderRack(input RackInput, revision string) (Rack, error) {
 				Index: profileSlot.Index,
 				UUID: GPUUUID(
 					input.InventoryUID,
-					input.Group.ID,
+					input.Group.Name,
 					input.RackIndex,
 					int32(nodeIndex),
 					profileSlot.Index,
 				),
 				Serial: GPUSerial(
 					input.InventoryUID,
-					input.Group.ID,
+					input.Group.Name,
 					input.RackIndex,
 					int32(nodeIndex),
 					profileSlot.Index,
@@ -311,7 +311,7 @@ func renderRack(input RackInput, revision string) (Rack, error) {
 	}
 
 	return Rack{
-		Name: RackName(input.InventoryName, input.InventoryUID, input.Group.ID, input.RackIndex),
+		Name: RackName(input.InventoryName, input.InventoryUID, input.Group.Name, input.RackIndex),
 		Spec: spec,
 	}, nil
 }

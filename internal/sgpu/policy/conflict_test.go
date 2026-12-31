@@ -16,7 +16,7 @@ import (
 func TestEvaluateAcceptsTheOldestOfConflictingPolicies(t *testing.T) {
 	t.Parallel()
 
-	training := mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"training"}}
+	training := mokkav1alpha1.PolicyTarget{RackGroups: []string{"training"}}
 	withUID := func(policy *mokkav1alpha1.SGPURuntimePolicy, uid types.UID) *mokkav1alpha1.SGPURuntimePolicy {
 		policy.UID = uid
 		return policy
@@ -45,8 +45,8 @@ func TestEvaluateAcceptsTheOldestOfConflictingPolicies(t *testing.T) {
 		{
 			name: "disjoint racks do not conflict",
 			policies: []*mokkav1alpha1.SGPURuntimePolicy{
-				testPolicy("rack-0", 1, mokkav1alpha1.PolicyTargetRef{RackIndexes: []int32{0}}, hotGPU()),
-				testPolicy("rack-1", 2, mokkav1alpha1.PolicyTargetRef{RackIndexes: []int32{1}}, coolGPU()),
+				testPolicy("rack-0", 1, mokkav1alpha1.PolicyTarget{RackIndexes: []int32{0}}, hotGPU()),
+				testPolicy("rack-1", 2, mokkav1alpha1.PolicyTarget{RackIndexes: []int32{1}}, coolGPU()),
 			},
 			want: map[string]Outcome{"rack-0": Accepted, "rack-1": Accepted},
 		},
@@ -54,7 +54,7 @@ func TestEvaluateAcceptsTheOldestOfConflictingPolicies(t *testing.T) {
 			name: "different rack groups do not conflict",
 			policies: []*mokkav1alpha1.SGPURuntimePolicy{
 				testPolicy("training", 1, training, hotGPU()),
-				testPolicy("inference", 2, mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"inference"}}, coolGPU()),
+				testPolicy("inference", 2, mokkav1alpha1.PolicyTarget{RackGroups: []string{"inference"}}, coolGPU()),
 			},
 			want: map[string]Outcome{"training": Accepted, "inference": Accepted},
 		},
@@ -69,7 +69,7 @@ func TestEvaluateAcceptsTheOldestOfConflictingPolicies(t *testing.T) {
 		{
 			name: "different scopes do not conflict",
 			policies: []*mokkav1alpha1.SGPURuntimePolicy{
-				testPolicy("inventory", 1, mokkav1alpha1.PolicyTargetRef{}, hotGPU()),
+				testPolicy("inventory", 1, mokkav1alpha1.PolicyTarget{}, hotGPU()),
 				testPolicy("training", 2, training, coolGPU()),
 			},
 			want: map[string]Outcome{"inventory": Accepted, "training": Accepted},
@@ -77,17 +77,17 @@ func TestEvaluateAcceptsTheOldestOfConflictingPolicies(t *testing.T) {
 		{
 			name: "invalid policy blocks nothing",
 			policies: []*mokkav1alpha1.SGPURuntimePolicy{
-				testPolicy("ghost", 1, mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"ghost"}}, hotGPU()),
-				testPolicy("valid", 2, mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"inference"}}, coolGPU()),
+				testPolicy("ghost", 1, mokkav1alpha1.PolicyTarget{RackGroups: []string{"ghost"}}, hotGPU()),
+				testPolicy("valid", 2, mokkav1alpha1.PolicyTarget{RackGroups: []string{"inference"}}, coolGPU()),
 			},
 			want: map[string]Outcome{"ghost": InvalidTarget, "valid": Accepted},
 		},
 		{
 			name: "policy blocked only by a rejected challenger is accepted",
 			policies: []*mokkav1alpha1.SGPURuntimePolicy{
-				testPolicy("rack-0", 1, mokkav1alpha1.PolicyTargetRef{RackIndexes: []int32{0}}, hotGPU()),
-				testPolicy("racks-0-1", 2, mokkav1alpha1.PolicyTargetRef{RackIndexes: []int32{0, 1}}, coolGPU()),
-				testPolicy("rack-1", 3, mokkav1alpha1.PolicyTargetRef{RackIndexes: []int32{1}}, hotGPU()),
+				testPolicy("rack-0", 1, mokkav1alpha1.PolicyTarget{RackIndexes: []int32{0}}, hotGPU()),
+				testPolicy("racks-0-1", 2, mokkav1alpha1.PolicyTarget{RackIndexes: []int32{0, 1}}, coolGPU()),
+				testPolicy("rack-1", 3, mokkav1alpha1.PolicyTarget{RackIndexes: []int32{1}}, hotGPU()),
 			},
 			want: map[string]Outcome{"rack-0": Accepted, "racks-0-1": Conflicted, "rack-1": Accepted},
 		},
@@ -105,10 +105,10 @@ func TestEvaluateAcceptsTheOldestOfConflictingPolicies(t *testing.T) {
 			// even though their listed indexes intersect.
 			name: "indexes that coincide only outside every rack group's shape do not conflict",
 			policies: []*mokkav1alpha1.SGPURuntimePolicy{
-				testPolicy("first", 1, mokkav1alpha1.PolicyTargetRef{
+				testPolicy("first", 1, mokkav1alpha1.PolicyTarget{
 					RackGroups: []string{"training", "inference"}, RackIndexes: []int32{1, 3}, GPUIndexes: []int32{1, 6},
 				}, hotGPU()),
-				testPolicy("second", 2, mokkav1alpha1.PolicyTargetRef{
+				testPolicy("second", 2, mokkav1alpha1.PolicyTarget{
 					RackGroups: []string{"training", "inference"}, RackIndexes: []int32{0, 3}, GPUIndexes: []int32{0, 6},
 				}, coolGPU()),
 			},
@@ -126,9 +126,9 @@ func TestEvaluateAcceptsTheOldestOfConflictingPolicies(t *testing.T) {
 func TestEvaluatePromotesTheOldestRemainingChallengerWhenTheWinnerIsDeleted(t *testing.T) {
 	t.Parallel()
 
-	winner := testPolicy("winner", 1, mokkav1alpha1.PolicyTargetRef{}, hotGPU())
-	next := testPolicy("next", 2, mokkav1alpha1.PolicyTargetRef{}, coolGPU())
-	last := testPolicy("last", 3, mokkav1alpha1.PolicyTargetRef{}, hotGPU())
+	winner := testPolicy("winner", 1, mokkav1alpha1.PolicyTarget{}, hotGPU())
+	next := testPolicy("next", 2, mokkav1alpha1.PolicyTarget{}, coolGPU())
+	last := testPolicy("last", 3, mokkav1alpha1.PolicyTarget{}, hotGPU())
 
 	before := mustEvaluate(t, "dev", testInventory(), testProfiles(), []*mokkav1alpha1.SGPURuntimePolicy{winner, next, last})
 	require.Equal(t, map[string]Outcome{"winner": Accepted, "next": Conflicted, "last": Conflicted}, outcomes(before))
@@ -140,13 +140,13 @@ func TestEvaluatePromotesTheOldestRemainingChallengerWhenTheWinnerIsDeleted(t *t
 func TestConflictMessageNamesTheWinnerAndTheSharedFields(t *testing.T) {
 	t.Parallel()
 
-	winner := testPolicy("winner", 1, mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{0}}, &mokkav1alpha1.RuntimeState{
+	winner := testPolicy("winner", 1, mokkav1alpha1.PolicyTarget{GPUIndexes: []int32{0}}, &mokkav1alpha1.RuntimeState{
 		DeviceState: mokkav1alpha1.DeviceStateFailed,
 		Telemetry: &mokkav1alpha1.RuntimeTelemetry{
 			Temperature: &mokkav1alpha1.TemperatureTelemetry{GPUCelsius: ptr.To[int32](90)},
 		},
 	})
-	challenger := testPolicy("challenger", 2, mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{0, 1}}, &mokkav1alpha1.RuntimeState{
+	challenger := testPolicy("challenger", 2, mokkav1alpha1.PolicyTarget{GPUIndexes: []int32{0, 1}}, &mokkav1alpha1.RuntimeState{
 		DeviceState: mokkav1alpha1.DeviceStateDegraded,
 		Modes:       &mokkav1alpha1.RuntimeModes{ECC: "Disabled"},
 		Telemetry: &mokkav1alpha1.RuntimeTelemetry{

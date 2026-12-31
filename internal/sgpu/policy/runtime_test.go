@@ -18,16 +18,16 @@ func TestEvaluationRuntimeComposesAcceptedPoliciesFieldByField(t *testing.T) {
 
 	training := []string{"training"}
 	evaluation := mustEvaluate(t, "dev", testInventory(), testProfiles(), []*mokkav1alpha1.SGPURuntimePolicy{
-		testPolicy("inventory-warm", 1, mokkav1alpha1.PolicyTargetRef{}, gpuCelsius(50)),
-		testPolicy("training-unpowered", 2, mokkav1alpha1.PolicyTargetRef{RackGroups: training},
+		testPolicy("inventory-warm", 1, mokkav1alpha1.PolicyTarget{}, gpuCelsius(50)),
+		testPolicy("training-unpowered", 2, mokkav1alpha1.PolicyTarget{RackGroups: training},
 			&mokkav1alpha1.RuntimeState{Telemetry: &mokkav1alpha1.RuntimeTelemetry{
 				Power: &mokkav1alpha1.PowerTelemetry{DrawMilliWatts: ptr.To[int64](0)},
 			}}),
-		testPolicy("rack-1-hot", 3, mokkav1alpha1.PolicyTargetRef{RackGroups: training, RackIndexes: []int32{1}}, gpuCelsius(70)),
-		testPolicy("gpu-2-failed", 4, mokkav1alpha1.PolicyTargetRef{RackGroups: training, GPUIndexes: []int32{2}}, failedGPU()),
-		testPolicy("node-0-ecc-off", 5, mokkav1alpha1.PolicyTargetRef{NodeIndexes: []int32{0}},
+		testPolicy("rack-1-hot", 3, mokkav1alpha1.PolicyTarget{RackGroups: training, RackIndexes: []int32{1}}, gpuCelsius(70)),
+		testPolicy("gpu-2-failed", 4, mokkav1alpha1.PolicyTarget{RackGroups: training, GPUIndexes: []int32{2}}, failedGPU()),
+		testPolicy("node-0-ecc-off", 5, mokkav1alpha1.PolicyTarget{NodeIndexes: []int32{0}},
 			&mokkav1alpha1.RuntimeState{Modes: &mokkav1alpha1.RuntimeModes{ECC: "Disabled"}}),
-		testPolicy("inventory-conflicted", 6, mokkav1alpha1.PolicyTargetRef{}, gpuCelsius(99)),
+		testPolicy("inventory-conflicted", 6, mokkav1alpha1.PolicyTarget{}, gpuCelsius(99)),
 	})
 	require.Equal(t, Conflicted, outcomes(evaluation)["inventory-conflicted"])
 
@@ -94,10 +94,10 @@ func TestEvaluationRuntimeComposesAcceptedPoliciesFieldByField(t *testing.T) {
 func TestEvaluationAppliedListsSelectingPoliciesInOverrideOrder(t *testing.T) {
 	t.Parallel()
 
-	gpu := testPolicy("gpu-2-failed", 1, mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{2}}, failedGPU())
-	inventory := testPolicy("inventory-warm", 2, mokkav1alpha1.PolicyTargetRef{}, gpuCelsius(50))
-	rackGroup := testPolicy("training-hot", 3, mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"training"}}, hotGPU())
-	conflicted := testPolicy("inventory-cool", 4, mokkav1alpha1.PolicyTargetRef{}, coolGPU())
+	gpu := testPolicy("gpu-2-failed", 1, mokkav1alpha1.PolicyTarget{GPUIndexes: []int32{2}}, failedGPU())
+	inventory := testPolicy("inventory-warm", 2, mokkav1alpha1.PolicyTarget{}, gpuCelsius(50))
+	rackGroup := testPolicy("training-hot", 3, mokkav1alpha1.PolicyTarget{RackGroups: []string{"training"}}, hotGPU())
+	conflicted := testPolicy("inventory-cool", 4, mokkav1alpha1.PolicyTarget{}, coolGPU())
 	evaluation := mustEvaluate(t, "dev", testInventory(), testProfiles(),
 		[]*mokkav1alpha1.SGPURuntimePolicy{gpu, inventory, rackGroup, conflicted})
 
@@ -111,7 +111,7 @@ func TestEvaluationAppliedListsSelectingPoliciesInOverrideOrder(t *testing.T) {
 func TestEvaluationRuntimeIsOwnedByTheCaller(t *testing.T) {
 	t.Parallel()
 
-	policy := testPolicy("hot", 1, mokkav1alpha1.PolicyTargetRef{}, hotGPU())
+	policy := testPolicy("hot", 1, mokkav1alpha1.PolicyTarget{}, hotGPU())
 	defaults := testDefaults()
 	evaluation := mustEvaluate(t, "dev", testInventory(), testProfiles(), []*mokkav1alpha1.SGPURuntimePolicy{policy})
 
@@ -128,20 +128,20 @@ func TestRuntimeOfThePublishedPoliciesMatchesTheEvaluationForEveryGPU(t *testing
 
 	training := []string{"training"}
 	policies := []*mokkav1alpha1.SGPURuntimePolicy{
-		testPolicy("inventory-warm", 1, mokkav1alpha1.PolicyTargetRef{}, gpuCelsius(50)),
-		testPolicy("training-unpowered", 2, mokkav1alpha1.PolicyTargetRef{RackGroups: training},
+		testPolicy("inventory-warm", 1, mokkav1alpha1.PolicyTarget{}, gpuCelsius(50)),
+		testPolicy("training-unpowered", 2, mokkav1alpha1.PolicyTarget{RackGroups: training},
 			&mokkav1alpha1.RuntimeState{Telemetry: &mokkav1alpha1.RuntimeTelemetry{
 				Power: &mokkav1alpha1.PowerTelemetry{DrawMilliWatts: ptr.To[int64](0)},
 			}}),
-		testPolicy("rack-3-hot", 3, mokkav1alpha1.PolicyTargetRef{RackIndexes: []int32{3}}, gpuCelsius(70)),
-		testPolicy("gpu-2-failed", 4, mokkav1alpha1.PolicyTargetRef{RackGroups: training, GPUIndexes: []int32{2}}, failedGPU()),
+		testPolicy("rack-3-hot", 3, mokkav1alpha1.PolicyTarget{RackIndexes: []int32{3}}, gpuCelsius(70)),
+		testPolicy("gpu-2-failed", 4, mokkav1alpha1.PolicyTarget{RackGroups: training, GPUIndexes: []int32{2}}, failedGPU()),
 		// Inference has slot 1 but not slot 5, and training has GPU 3 but not
 		// GPU 7: each of these selects GPUs of both groups.
-		testPolicy("node-1-5-ecc-off", 5, mokkav1alpha1.PolicyTargetRef{NodeIndexes: []int32{1, 5}},
+		testPolicy("node-1-5-ecc-off", 5, mokkav1alpha1.PolicyTarget{NodeIndexes: []int32{1, 5}},
 			&mokkav1alpha1.RuntimeState{Modes: &mokkav1alpha1.RuntimeModes{ECC: "Disabled"}}),
-		testPolicy("gpu-3-7-hot", 6, mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{3, 7}}, hotGPU()),
-		testPolicy("inventory-conflicted", 7, mokkav1alpha1.PolicyTargetRef{}, gpuCelsius(99)),
-		testPolicy("gpu-2-conflicted", 8, mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{2}},
+		testPolicy("gpu-3-7-hot", 6, mokkav1alpha1.PolicyTarget{GPUIndexes: []int32{3, 7}}, hotGPU()),
+		testPolicy("inventory-conflicted", 7, mokkav1alpha1.PolicyTarget{}, gpuCelsius(99)),
+		testPolicy("gpu-2-conflicted", 8, mokkav1alpha1.PolicyTarget{GPUIndexes: []int32{2}},
 			&mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateDegraded}),
 	}
 	profiles := testProfiles()
@@ -168,10 +168,10 @@ func TestRuntimeOfThePublishedPoliciesMatchesTheEvaluationForEveryGPU(t *testing
 		if profile == nil {
 			continue
 		}
-		for rack := range group.Count {
+		for rack := range group.Racks {
 			for node := range int32(8) {
 				for gpu := range int32(8) {
-					at := Coordinate{RackGroup: group.ID, RackIndex: rack, NodeIndex: node, GPUIndex: gpu}
+					at := Coordinate{RackGroup: group.Name, RackIndex: rack, NodeIndex: node, GPUIndex: gpu}
 					want := mustRuntime(t, evaluation, testDefaults(), at)
 					got, err := Runtime(profile, accepted, at)
 					require.NoError(t, err)
@@ -185,9 +185,9 @@ func TestRuntimeOfThePublishedPoliciesMatchesTheEvaluationForEveryGPU(t *testing
 func TestRuntimeAppliesTheGivenPoliciesThatSelectTheGPUFromTheBroadestScope(t *testing.T) {
 	t.Parallel()
 
-	gpu := testPolicy("gpu-0-hot", 1, mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"training"}, GPUIndexes: []int32{0}}, hotGPU())
-	rack := testPolicy("rack-1-cool", 2, mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"training"}, RackIndexes: []int32{1}}, coolGPU())
-	inventory := testPolicy("inventory-failed", 3, mokkav1alpha1.PolicyTargetRef{}, failedGPU())
+	gpu := testPolicy("gpu-0-hot", 1, mokkav1alpha1.PolicyTarget{RackGroups: []string{"training"}, GPUIndexes: []int32{0}}, hotGPU())
+	rack := testPolicy("rack-1-cool", 2, mokkav1alpha1.PolicyTarget{RackGroups: []string{"training"}, RackIndexes: []int32{1}}, coolGPU())
+	inventory := testPolicy("inventory-failed", 3, mokkav1alpha1.PolicyTarget{}, failedGPU())
 	given := []*mokkav1alpha1.SGPURuntimePolicy{gpu, rack, inventory}
 
 	tests := []struct {
@@ -229,9 +229,9 @@ func TestRuntimeAppliesAListedNodeOrGPUIndexOnlyWithinTheProfilesShape(t *testin
 	// past them, with its GPUs, until its release finishes.
 	profile := testProfile("shrunk", 2, 4)
 	given := []*mokkav1alpha1.SGPURuntimePolicy{
-		testPolicy("inventory-failed", 1, mokkav1alpha1.PolicyTargetRef{}, failedGPU()),
-		testPolicy("nodes-0-3-hot", 2, mokkav1alpha1.PolicyTargetRef{NodeIndexes: []int32{0, 3}}, hotGPU()),
-		testPolicy("gpus-1-6-unpowered", 3, mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{1, 6}},
+		testPolicy("inventory-failed", 1, mokkav1alpha1.PolicyTarget{}, failedGPU()),
+		testPolicy("nodes-0-3-hot", 2, mokkav1alpha1.PolicyTarget{NodeIndexes: []int32{0, 3}}, hotGPU()),
+		testPolicy("gpus-1-6-unpowered", 3, mokkav1alpha1.PolicyTarget{GPUIndexes: []int32{1, 6}},
 			&mokkav1alpha1.RuntimeState{Telemetry: &mokkav1alpha1.RuntimeTelemetry{
 				Power: &mokkav1alpha1.PowerTelemetry{DrawMilliWatts: new(int64(0))},
 			}}),

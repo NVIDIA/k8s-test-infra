@@ -87,12 +87,12 @@ func Runtime(
 ) (mokkav1alpha1.RuntimeState, error) {
 	nodes, gpus := profile.Spec.Rack.NodesPerRack, profile.Spec.Node.GPUs.Count
 	selecting := slices.DeleteFunc(slices.Clone(accepted), func(policy *mokkav1alpha1.SGPURuntimePolicy) bool {
-		return !selects(&policy.Spec.TargetRef, at, nodes, gpus)
+		return !selects(&policy.Spec.Target, at, nodes, gpus)
 	})
 	// Accepted policies of one scope that select the same GPU set disjoint
 	// fields, so their order within a scope does not change the result.
 	slices.SortStableFunc(selecting, func(a, b *mokkav1alpha1.SGPURuntimePolicy) int {
-		if order := cmp.Compare(scopeOf(&a.Spec.TargetRef), scopeOf(&b.Spec.TargetRef)); order != 0 {
+		if order := cmp.Compare(scopeOf(&a.Spec.Target), scopeOf(&b.Spec.Target)); order != 0 {
 			return order
 		}
 		return comparePrecedence(a, b)
@@ -132,7 +132,7 @@ func override(
 // release finishes, and that slot gets only the policies that don't list the
 // axis. Rack indexes need no bound, because a rack's published state lists only
 // the policies that select one of its GPUs, which all share its rack index.
-func selects(target *mokkav1alpha1.PolicyTargetRef, at Coordinate, nodes, gpus int32) bool {
+func selects(target *mokkav1alpha1.PolicyTarget, at Coordinate, nodes, gpus int32) bool {
 	lists := func(indexes []int32, index int32) bool {
 		return len(indexes) == 0 || slices.Contains(indexes, index)
 	}

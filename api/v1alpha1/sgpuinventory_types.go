@@ -43,7 +43,7 @@ type SGPUInventorySpec struct {
 	// RackGroups declares homogeneous sets of racks. One group can expand to
 	// many racks; the controller admits at most 64 groups across all Inventories.
 	// +listType=map
-	// +listMapKey=id
+	// +listMapKey=name
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=64
 	RackGroups []RackGroup `json:"rackGroups"`
@@ -51,15 +51,15 @@ type SGPUInventorySpec struct {
 
 // RackGroup is a homogeneous group of racks sharing a profile.
 type RackGroup struct {
-	// ID uniquely identifies this group within its inventory.
+	// Name uniquely identifies this group within its inventory.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
-	ID string `json:"id"`
+	Name string `json:"name"`
 
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=100000
-	// Count is the number of racks to materialize from this group.
-	Count int32 `json:"count"`
+	// Racks is the number of racks to materialize from this group.
+	Racks int32 `json:"racks"`
 
 	// ProfileRef names the rack profile used to materialize each rack.
 	ProfileRef ProfileReference `json:"profileRef"`
@@ -156,7 +156,7 @@ type RackNodeSelector struct {
 
 // SGPUInventoryStatus is the Control Plane view of realized capacity and usage.
 type SGPUInventoryStatus struct {
-	// RackGroupsSummary is a comma-joined rendering of rack-group IDs.
+	// RackGroupsSummary is a comma-joined rendering of rack-group names.
 	// +optional
 	RackGroupsSummary string `json:"rackGroupsSummary,omitempty"`
 
@@ -171,7 +171,7 @@ type SGPUInventoryStatus struct {
 	// +optional
 	// RackGroups contains per-group capacity and usage summaries.
 	// +listType=map
-	// +listMapKey=id
+	// +listMapKey=name
 	RackGroups []RackGroupStatus `json:"rackGroups,omitempty"`
 
 	// +optional
@@ -208,8 +208,8 @@ type InventoryUsage struct {
 
 // RackGroupStatus is the per-group Capacity + Usage projection.
 type RackGroupStatus struct {
-	// ID identifies the rack group summarized by this status.
-	ID string `json:"id"`
+	// Name identifies the rack group summarized by this status.
+	Name string `json:"name"`
 	// ProfileName is the name of the profile used to materialize the group.
 	ProfileName string `json:"profileName"`
 	// Capacity is the realized capacity for this group.

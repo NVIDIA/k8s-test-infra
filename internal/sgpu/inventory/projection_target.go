@@ -89,7 +89,7 @@ func projectionInventoryValid(inventory *mokkav1alpha1.SGPUInventory, uid types.
 func projectionGroup(
 	cache Cache,
 	inventory *mokkav1alpha1.SGPUInventory,
-	groupID string,
+	groupName string,
 ) (resolvedGroup, bool, error) {
 	resolved, _, err := (&Reconciler{cache: cache}).resolveGroups(inventory)
 	if err != nil {
@@ -100,7 +100,7 @@ func projectionGroup(
 	}
 	resolved, _ = validateGroupMaterialization(inventory, resolved)
 	for _, group := range resolved {
-		if group.group.ID == groupID {
+		if group.group.Name == groupName {
 			return group, true, nil
 		}
 	}

@@ -14,7 +14,7 @@ import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster,categories=mokka,shortName=srpol
 // +kubebuilder:subresource:status
-// +kubebuilder:printcolumn:name="Inventory",type=string,JSONPath=`.spec.targetRef.name`
+// +kubebuilder:printcolumn:name="Inventory",type=string,JSONPath=`.spec.target.name`
 // +kubebuilder:printcolumn:name="RackGroups",type=string,JSONPath=`.status.rackGroupsSummary`
 // +kubebuilder:printcolumn:name="Racks",type=string,JSONPath=`.status.rackIndexesSummary`
 // +kubebuilder:printcolumn:name="Nodes",type=string,JSONPath=`.status.nodeIndexesSummary`
@@ -44,21 +44,21 @@ type SGPURuntimePolicyList struct {
 
 // SGPURuntimePolicySpec pairs a target selector with the RuntimeState to apply.
 type SGPURuntimePolicySpec struct {
-	// TargetRef selects the inventory and optional rack, Node, and GPU subset.
-	TargetRef PolicyTargetRef `json:"targetRef"`
+	// Target selects the inventory and optional rack, Node, and GPU subset.
+	Target PolicyTarget `json:"target"`
 
 	// +optional
 	// Runtime contains sparse settings to apply to the selected GPUs.
 	Runtime *RuntimeState `json:"runtime,omitempty"`
 }
 
-// PolicyTargetRef selects the simulated GPUs a policy applies to. Each listed
+// PolicyTarget selects the simulated GPUs a policy applies to. Each listed
 // axis narrows the one above it, and an omitted axis selects every index. The
 // deepest listed axis is the policy's scope: inventory, rack group, rack, Node,
 // or GPU. A narrower scope overrides a broader one field by field. Every
 // listed rack group must exist in the inventory, and every listed index must
 // exist in at least one selected rack group.
-type PolicyTargetRef struct {
+type PolicyTarget struct {
 	// +kubebuilder:validation:Enum=mokka.nvidia.com
 	// Group is the API group containing the target resource.
 	Group string `json:"group"`
@@ -75,7 +75,7 @@ type PolicyTargetRef struct {
 	// +listType=set
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=64
-	// RackGroups optionally limits the policy to these rack-group IDs.
+	// RackGroups optionally limits the policy to these rack-group names.
 	RackGroups []string `json:"rackGroups,omitempty"`
 
 	// +optional
@@ -104,10 +104,10 @@ type PolicyTargetRef struct {
 }
 
 // SGPURuntimePolicyStatus reports whether the policy is accepted and holds
-// comma-joined denormalizations of spec.targetRef axes for print columns.
+// comma-joined denormalizations of spec.target axes for print columns.
 type SGPURuntimePolicyStatus struct {
 	// +optional
-	// RackGroupsSummary is the comma-separated selected rack-group IDs.
+	// RackGroupsSummary is the comma-separated selected rack-group names.
 	RackGroupsSummary string `json:"rackGroupsSummary,omitempty"`
 
 	// +optional

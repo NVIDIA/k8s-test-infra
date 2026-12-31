@@ -20,7 +20,7 @@ const (
 )
 
 // scopeOf returns the scope of the deepest axis a target lists.
-func scopeOf(target *mokkav1alpha1.PolicyTargetRef) Scope {
+func scopeOf(target *mokkav1alpha1.PolicyTarget) Scope {
 	switch {
 	case len(target.GPUIndexes) > 0:
 		return ScopeGPU

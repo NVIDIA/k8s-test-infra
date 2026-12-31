@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  **Breaking:** Control plane users must recreate SGPUInventory and SGPURuntimePolicy objects. Use `name` and `racks` in each inventory rack group and `spec.target` in each policy.
+time: 2026-12-31T19:20:28Z
+custom:
+  Issue: "1769"

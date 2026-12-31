@@ -19,10 +19,7 @@
       "items": {
        "type": "object",
        "properties": {
-        "count": {
-         "type": "integer"
-        },
-        "id": {
+        "name": {
          "type": "string"
         },
         "nicConfigurations": {
@@ -108,17 +105,20 @@
          "required": [
           "name"
          ]
+        },
+        "racks": {
+         "type": "integer"
         }
        },
        "required": [
-        "count",
-        "id",
-        "profileRef"
+        "name",
+        "profileRef",
+        "racks"
        ]
       },
       "x-kubernetes-list-type": "map",
       "x-kubernetes-list-map-keys": [
-       "id"
+       "name"
       ]
      }
     },
@@ -209,7 +209,7 @@
           "racks"
          ]
         },
-        "id": {
+        "name": {
          "type": "string"
         },
         "profileName": {
@@ -241,14 +241,14 @@
        },
        "required": [
         "capacity",
-        "id",
+        "name",
         "profileName",
         "usage"
        ]
       },
       "x-kubernetes-list-type": "map",
       "x-kubernetes-list-map-keys": [
-       "id"
+       "name"
       ]
      },
      "rackGroupsSummary": {

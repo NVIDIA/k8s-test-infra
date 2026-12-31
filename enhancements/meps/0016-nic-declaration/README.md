@@ -133,7 +133,8 @@ nics:
 ```yaml
 # SGPUInventory: a rack group selects a configuration
 rackGroups:
-  - id: training
+  - name: training
+    racks: 4
     profileRef: {name: gb300}
     nicConfigurations:
       - {slots: [nic0, nic1, nic2, nic3], configuration: eth-multiplane}
@@ -528,7 +529,8 @@ apiVersion: mokka.nvidia.com/v1alpha1
 kind: SGPUInventory
 spec:
   rackGroups:
-    - id: string
+    - name: string
+      racks: integer
       profileRef: {name: string}    # existing
       nicConfigurations:            # new: the configuration each slot runs; a slot not listed runs its profile's default
         - slots: [string]           # at least one, each an existing slot, and each slot in one entry only
@@ -538,8 +540,8 @@ spec:
 ```yaml
 # Example: the Ethernet inventory from Story 1
 rackGroups:
-  - id: training
-    count: 4
+  - name: training
+    racks: 4
     profileRef: {name: gb300}
     nicConfigurations:
       - {slots: [nic0, nic1, nic2, nic3], configuration: eth-multiplane}
@@ -1802,7 +1804,8 @@ spec:
 kind: SGPUInventory
 spec:
   rackGroups:
-    - id: gb300-roce
+    - name: gb300-roce
+      racks: 1
       profileRef: {name: gb300-cx7}
       nicConfigurations:
         - {slots: [nic0, nic1, nic2, nic3], configuration: eth-multiplane}

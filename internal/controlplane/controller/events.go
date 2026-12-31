@@ -193,7 +193,7 @@ func (r *placementRegistry) replace(inventory *mokkav1alpha1.SGPUInventory) {
 	}
 	groups := make(map[allocate.RackGroupKey]labels.Selector, len(inventory.Spec.RackGroups))
 	for _, group := range inventory.Spec.RackGroups {
-		key := groupKey(inventory, group.ID)
+		key := groupKey(inventory, group.Name)
 		selector, err := allocate.CompilePlacementSelector(group.NodeSelector(), group.Node.Type)
 		if err != nil {
 			selector = labels.Nothing()
@@ -454,8 +454,8 @@ func (r *eventRouter) runtimePolicyAdd(object any) {
 		return
 	}
 	zap.L().Debug("Received informer event", eventFields("SGPURuntimePolicy", "add", policy)...)
-	r.routeRuntimePolicies(policy.Spec.TargetRef.Name)
-	r.routeTargetRacks(policy.Spec.TargetRef.Name)
+	r.routeRuntimePolicies(policy.Spec.Target.Name)
+	r.routeTargetRacks(policy.Spec.Target.Name)
 }
 
 func (r *eventRouter) runtimePolicyUpdate(oldObject, newObject any) {
@@ -468,9 +468,9 @@ func (r *eventRouter) runtimePolicyUpdate(oldObject, newObject any) {
 	if runtimePolicyUnchanged(oldPolicy, newPolicy) {
 		return
 	}
-	targets := []string{newPolicy.Spec.TargetRef.Name}
-	if oldPolicy.Spec.TargetRef.Name != newPolicy.Spec.TargetRef.Name {
-		targets = append(targets, oldPolicy.Spec.TargetRef.Name)
+	targets := []string{newPolicy.Spec.Target.Name}
+	if oldPolicy.Spec.Target.Name != newPolicy.Spec.Target.Name {
+		targets = append(targets, oldPolicy.Spec.Target.Name)
 	}
 	// Rack manifests record policy generations, not status, so a status-only
 	// update changes no rack.
@@ -489,8 +489,8 @@ func (r *eventRouter) runtimePolicyDelete(object any) {
 		return
 	}
 	zap.L().Debug("Received informer event", eventFields("SGPURuntimePolicy", "delete", policy)...)
-	r.routeRuntimePolicies(policy.Spec.TargetRef.Name)
-	r.routeTargetRacks(policy.Spec.TargetRef.Name)
+	r.routeRuntimePolicies(policy.Spec.Target.Name)
+	r.routeTargetRacks(policy.Spec.Target.Name)
 }
 
 func (r *eventRouter) routeInventoryKey(inventory placementInventoryKey) {
@@ -865,8 +865,8 @@ func (r *eventRouter) rackDesired(rack *mokkav1alpha1.SGPURack) bool {
 		return false
 	}
 	for _, group := range inventory.Spec.RackGroups {
-		if group.ID == rack.Spec.Identity.RackGroup {
-			return rack.Spec.Identity.RackIndex >= 0 && rack.Spec.Identity.RackIndex < group.Count
+		if group.Name == rack.Spec.Identity.RackGroup {
+			return rack.Spec.Identity.RackIndex >= 0 && rack.Spec.Identity.RackIndex < group.Racks
 		}
 	}
 	return false

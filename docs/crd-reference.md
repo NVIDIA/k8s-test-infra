@@ -899,11 +899,11 @@ _Appears in:_
 | `containers` _[ContainerAllocation](#containerallocation) array_ | Containers with allocations are keyed by their name in the Pod spec. |  |  |
 
 
-#### PolicyTargetRef
+#### PolicyTarget
 
 
 
-PolicyTargetRef selects the simulated GPUs a policy applies to. Each listed
+PolicyTarget selects the simulated GPUs a policy applies to. Each listed
 axis narrows the one above it, and an omitted axis selects every index. The
 deepest listed axis is the policy's scope: inventory, rack group, rack, Node,
 or GPU. A narrower scope overrides a broader one field by field. Every
@@ -920,7 +920,7 @@ _Appears in:_
 | `group` _string_ | Group is the API group containing the target resource. |  | Enum: [mokka.nvidia.com] <br /> |
 | `kind` _string_ | Kind is the target resource kind. |  | Enum: [SGPUInventory] <br /> |
 | `name` _string_ | Name is the name of the target SGPUInventory. |  | MinLength: 1 <br /> |
-| `rackGroups` _string array_ | RackGroups optionally limits the policy to these rack-group IDs. |  | MaxItems: 64 <br />MinItems: 1 <br />Optional: \{\} <br /> |
+| `rackGroups` _string array_ | RackGroups optionally limits the policy to these rack-group names. |  | MaxItems: 64 <br />MinItems: 1 <br />Optional: \{\} <br /> |
 | `rackIndexes` _integer array_ | RackIndexes optionally limits the policy to these rack indexes. |  | MaxItems: 64 <br />MinItems: 1 <br />items:Minimum: 0 <br />Optional: \{\} <br /> |
 | `nodeIndexes` _integer array_ | NodeIndexes optionally limits the policy to these logical Node indexes. |  | MaxItems: 64 <br />MinItems: 1 <br />items:Minimum: 0 <br />Optional: \{\} <br /> |
 | `gpuIndexes` _integer array_ | GPUIndexes optionally limits the policy to these GPU indexes. |  | MaxItems: 64 <br />MinItems: 1 <br />items:Minimum: 0 <br />Optional: \{\} <br /> |
@@ -1025,8 +1025,8 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `id` _string_ | ID uniquely identifies this group within its inventory. |  | MaxLength: 63 <br />MinLength: 1 <br /> |
-| `count` _integer_ | Count is the number of racks to materialize from this group. |  | Maximum: 100000 <br />Minimum: 1 <br /> |
+| `name` _string_ | Name uniquely identifies this group within its inventory. |  | MaxLength: 63 <br />MinLength: 1 <br /> |
+| `racks` _integer_ | Racks is the number of racks to materialize from this group. |  | Maximum: 100000 <br />Minimum: 1 <br /> |
 | `profileRef` _[ProfileReference](#profilereference)_ | ProfileRef names the rack profile used to materialize each rack. |  |  |
 | `node` _[RackGroupNode](#rackgroupnode)_ | Node identifies the kind of Nodes in this group. | \{  \} | Optional: \{\} <br /> |
 | `placement` _[RackPlacement](#rackplacement)_ | Placement optionally restricts the Nodes eligible for this rack group. |  | Optional: \{\} <br /> |
@@ -1062,7 +1062,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `id` _string_ | ID identifies the rack group summarized by this status. |  |  |
+| `name` _string_ | Name identifies the rack group summarized by this status. |  |  |
 | `profileName` _string_ | ProfileName is the name of the profile used to materialize the group. |  |  |
 | `capacity` _[InventoryCapacity](#inventorycapacity)_ | Capacity is the realized capacity for this group. |  |  |
 | `usage` _[InventoryUsage](#inventoryusage)_ | Usage summarizes Node allocation for this group. |  |  |
@@ -1267,7 +1267,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `rackGroupsSummary` _string_ | RackGroupsSummary is a comma-joined rendering of rack-group IDs. |  | Optional: \{\} <br /> |
+| `rackGroupsSummary` _string_ | RackGroupsSummary is a comma-joined rendering of rack-group names. |  | Optional: \{\} <br /> |
 | `capacity` _[InventoryCapacity](#inventorycapacity)_ | Capacity is the total rack, Node, and GPU capacity realized by this inventory. |  | Optional: \{\} <br /> |
 | `usage` _[InventoryUsage](#inventoryusage)_ | Usage summarizes requested and allocated Nodes across the inventory. |  | Optional: \{\} <br /> |
 | `rackGroups` _[RackGroupStatus](#rackgroupstatus) array_ | RackGroups contains per-group capacity and usage summaries. |  | Optional: \{\} <br /> |
@@ -1647,7 +1647,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `targetRef` _[PolicyTargetRef](#policytargetref)_ | TargetRef selects the inventory and optional rack, Node, and GPU subset. |  |  |
+| `target` _[PolicyTarget](#policytarget)_ | Target selects the inventory and optional rack, Node, and GPU subset. |  |  |
 | `runtime` _[RuntimeState](#runtimestate)_ | Runtime contains sparse settings to apply to the selected GPUs. |  | Optional: \{\} <br /> |
 
 
@@ -1656,7 +1656,7 @@ _Appears in:_
 
 
 SGPURuntimePolicyStatus reports whether the policy is accepted and holds
-comma-joined denormalizations of spec.targetRef axes for print columns.
+comma-joined denormalizations of spec.target axes for print columns.
 
 
 
@@ -1665,7 +1665,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `rackGroupsSummary` _string_ | RackGroupsSummary is the comma-separated selected rack-group IDs. |  | Optional: \{\} <br /> |
+| `rackGroupsSummary` _string_ | RackGroupsSummary is the comma-separated selected rack-group names. |  | Optional: \{\} <br /> |
 | `rackIndexesSummary` _string_ | RackIndexesSummary is the comma-separated selected rack indexes. |  | Optional: \{\} <br /> |
 | `nodeIndexesSummary` _string_ | NodeIndexesSummary is the comma-separated selected logical Node indexes. |  | Optional: \{\} <br /> |
 | `gpuIndexesSummary` _string_ | GPUIndexesSummary is the comma-separated selected GPU indexes. |  | Optional: \{\} <br /> |

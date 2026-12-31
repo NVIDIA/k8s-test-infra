@@ -66,15 +66,9 @@ spec:
                   description: RackGroup is a homogeneous group of racks sharing a
                     profile.
                   properties:
-                    count:
-                      description: Count is the number of racks to materialize from
-                        this group.
-                      format: int32
-                      maximum: 100000
-                      minimum: 1
-                      type: integer
-                    id:
-                      description: ID uniquely identifies this group within its inventory.
+                    name:
+                      description: Name uniquely identifies this group within its
+                        inventory.
                       maxLength: 63
                       minLength: 1
                       type: string
@@ -195,16 +189,23 @@ spec:
                       required:
                       - name
                       type: object
+                    racks:
+                      description: Racks is the number of racks to materialize from
+                        this group.
+                      format: int32
+                      maximum: 100000
+                      minimum: 1
+                      type: integer
                   required:
-                  - count
-                  - id
+                  - name
                   - profileRef
+                  - racks
                   type: object
                 maxItems: 64
                 minItems: 1
                 type: array
                 x-kubernetes-list-map-keys:
-                - id
+                - name
                 x-kubernetes-list-type: map
             required:
             - rackGroups
@@ -324,8 +325,8 @@ spec:
                       - nodes
                       - racks
                       type: object
-                    id:
-                      description: ID identifies the rack group summarized by this
+                    name:
+                      description: Name identifies the rack group summarized by this
                         status.
                       type: string
                     profileName:
@@ -364,17 +365,17 @@ spec:
                       type: object
                   required:
                   - capacity
-                  - id
+                  - name
                   - profileName
                   - usage
                   type: object
                 type: array
                 x-kubernetes-list-map-keys:
-                - id
+                - name
                 x-kubernetes-list-type: map
               rackGroupsSummary:
                 description: RackGroupsSummary is a comma-joined rendering of rack-group
-                  IDs.
+                  names.
                 type: string
               usage:
                 description: Usage summarizes requested and allocated Nodes across

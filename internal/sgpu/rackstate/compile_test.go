@@ -19,7 +19,7 @@ import (
 func TestCompileRefusesInputsThePublishedStateDoesNotName(t *testing.T) {
 	t.Parallel()
 
-	hot := runtimePolicy("hot", 1, mokkav1alpha1.PolicyTargetRef{}, celsius(80))
+	hot := runtimePolicy("hot", 1, mokkav1alpha1.PolicyTarget{}, celsius(80))
 	tests := []struct {
 		name   string
 		mutate func(*rackstate.Input)
@@ -107,22 +107,22 @@ func TestCompileAppliesThePublishedPoliciesFromTheInventoryDownToTheGPU(t *testi
 	t.Parallel()
 
 	in := published(t, "gb300-nvl72", 2)
-	inventory := runtimePolicy("inventory-warm", 1, mokkav1alpha1.PolicyTargetRef{}, &mokkav1alpha1.RuntimeState{
+	inventory := runtimePolicy("inventory-warm", 1, mokkav1alpha1.PolicyTarget{}, &mokkav1alpha1.RuntimeState{
 		Telemetry: &mokkav1alpha1.RuntimeTelemetry{
 			Temperature: &mokkav1alpha1.TemperatureTelemetry{GPUCelsius: ptr.To[int32](50)},
 			Power:       &mokkav1alpha1.PowerTelemetry{DrawMilliWatts: ptr.To[int64](300000)},
 		},
 	})
-	rackGroup := runtimePolicy("compute-bursty", 2, mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"compute"}}, bursty())
-	rack := runtimePolicy("rack-0-ecc-off", 3, mokkav1alpha1.PolicyTargetRef{RackGroups: []string{"compute"}, RackIndexes: []int32{0}},
+	rackGroup := runtimePolicy("compute-bursty", 2, mokkav1alpha1.PolicyTarget{RackGroups: []string{"compute"}}, bursty())
+	rack := runtimePolicy("rack-0-ecc-off", 3, mokkav1alpha1.PolicyTarget{RackGroups: []string{"compute"}, RackIndexes: []int32{0}},
 		&mokkav1alpha1.RuntimeState{
 			Modes:     &mokkav1alpha1.RuntimeModes{ECC: "Disabled"},
 			Telemetry: &mokkav1alpha1.RuntimeTelemetry{Temperature: &mokkav1alpha1.TemperatureTelemetry{GPUCelsius: ptr.To[int32](60)}},
 		})
-	node := runtimePolicy("node-1-hot", 4, mokkav1alpha1.PolicyTargetRef{NodeIndexes: []int32{1}}, celsius(80))
-	gpu := runtimePolicy("gpu-2-failed", 5, mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{2}},
+	node := runtimePolicy("node-1-hot", 4, mokkav1alpha1.PolicyTarget{NodeIndexes: []int32{1}}, celsius(80))
+	gpu := runtimePolicy("gpu-2-failed", 5, mokkav1alpha1.PolicyTarget{GPUIndexes: []int32{2}},
 		&mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateFailed})
-	gpuUnpowered := runtimePolicy("gpu-2-unpowered", 6, mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{2}},
+	gpuUnpowered := runtimePolicy("gpu-2-unpowered", 6, mokkav1alpha1.PolicyTarget{GPUIndexes: []int32{2}},
 		&mokkav1alpha1.RuntimeState{Telemetry: &mokkav1alpha1.RuntimeTelemetry{
 			Power: &mokkav1alpha1.PowerTelemetry{DrawMilliWatts: ptr.To[int64](0)},
 		}})
@@ -168,10 +168,10 @@ func TestCompileAppliesOnlyThePoliciesThePublishedStateLists(t *testing.T) {
 	t.Parallel()
 
 	in := published(t, "a100-pcie", 1)
-	listed := runtimePolicy("listed-hot", 1, mokkav1alpha1.PolicyTargetRef{}, celsius(80))
-	deleted := runtimePolicy("deleted-failed", 2, mokkav1alpha1.PolicyTargetRef{},
+	listed := runtimePolicy("listed-hot", 1, mokkav1alpha1.PolicyTarget{}, celsius(80))
+	deleted := runtimePolicy("deleted-failed", 2, mokkav1alpha1.PolicyTarget{},
 		&mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateFailed})
-	unpublished := runtimePolicy("new-ecc-off", 3, mokkav1alpha1.PolicyTargetRef{},
+	unpublished := runtimePolicy("new-ecc-off", 3, mokkav1alpha1.PolicyTarget{},
 		&mokkav1alpha1.RuntimeState{Modes: &mokkav1alpha1.RuntimeModes{ECC: "Disabled"}})
 	publish(in.Rack, listed)
 	in.Policies = []*mokkav1alpha1.SGPURuntimePolicy{deleted, listed, unpublished}
@@ -194,9 +194,9 @@ func TestCompileAppliesAListedSlotOnlyWithinTheProfilesShape(t *testing.T) {
 	// and its Node until the release finishes.
 	in := published(t, "a100-pcie", 2)
 	in.Profile.Spec.Rack.NodesPerRack = 1
-	failed := runtimePolicy("inventory-failed", 1, mokkav1alpha1.PolicyTargetRef{},
+	failed := runtimePolicy("inventory-failed", 1, mokkav1alpha1.PolicyTarget{},
 		&mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateFailed})
-	hot := runtimePolicy("slots-0-1-hot", 2, mokkav1alpha1.PolicyTargetRef{NodeIndexes: []int32{0, 1}}, celsius(80))
+	hot := runtimePolicy("slots-0-1-hot", 2, mokkav1alpha1.PolicyTarget{NodeIndexes: []int32{0, 1}}, celsius(80))
 	publish(in.Rack, failed, hot)
 	in.Policies = []*mokkav1alpha1.SGPURuntimePolicy{failed, hot}
 
@@ -408,13 +408,13 @@ func TestCompileServesARetiringRackOnlyOnceEveryBoundNodeShowsItsRelease(t *test
 	}{
 		{
 			name:   "its rack group was removed",
-			retire: func(in *rackstate.Input) { in.Inventory.Spec.RackGroups[0].ID = "other" },
+			retire: func(in *rackstate.Input) { in.Inventory.Spec.RackGroups[0].Name = "other" },
 		},
 		{
 			name: "its rack group shrank to below its index",
 			retire: func(in *rackstate.Input) {
 				in.Rack.Spec.Identity.RackIndex = 1
-				in.Inventory.Spec.RackGroups[0].Count = 1
+				in.Inventory.Spec.RackGroups[0].Racks = 1
 			},
 		},
 	}
@@ -519,7 +519,7 @@ func TestCompileSharesNoMemoryWithItsInputs(t *testing.T) {
 	t.Parallel()
 
 	in := published(t, "gb300-nvl72", 2)
-	hot := runtimePolicy("hot", 1, mokkav1alpha1.PolicyTargetRef{}, celsius(80))
+	hot := runtimePolicy("hot", 1, mokkav1alpha1.PolicyTarget{}, celsius(80))
 	publish(in.Rack, hot)
 	in.Policies = []*mokkav1alpha1.SGPURuntimePolicy{hot}
 	rackBefore, profileBefore, policyBefore := in.Rack.DeepCopy(), in.Profile.DeepCopy(), hot.DeepCopy()
@@ -547,8 +547,8 @@ func TestCompileDoesNotDependOnTheStoredOrder(t *testing.T) {
 	t.Parallel()
 
 	in := published(t, "l40s", 1)
-	cool := runtimePolicy("cool", 1, mokkav1alpha1.PolicyTargetRef{}, celsius(40))
-	hot := runtimePolicy("gpu-3-hot", 2, mokkav1alpha1.PolicyTargetRef{GPUIndexes: []int32{3}}, celsius(80))
+	cool := runtimePolicy("cool", 1, mokkav1alpha1.PolicyTarget{}, celsius(40))
+	hot := runtimePolicy("gpu-3-hot", 2, mokkav1alpha1.PolicyTarget{GPUIndexes: []int32{3}}, celsius(80))
 	publish(in.Rack, cool, hot)
 	in.Policies = []*mokkav1alpha1.SGPURuntimePolicy{cool, hot}
 	inIndexOrder := make([]rackstate.Slot, 0, len(in.Rack.Spec.Nodes))

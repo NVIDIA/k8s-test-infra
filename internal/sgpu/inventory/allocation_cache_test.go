@@ -509,7 +509,7 @@ func allocationScaleSource(
 	for index := range groupCount {
 		group := fmt.Sprintf("group-%02d", index)
 		inventory.Spec.RackGroups[index] = mokkav1alpha1.RackGroup{
-			ID: group, Count: int32(rackCount),
+			Name: group, Racks: int32(rackCount),
 			ProfileRef: mokkav1alpha1.ProfileReference{Name: profile.Name},
 			Placement: &mokkav1alpha1.RackPlacement{NodeSelector: &mokkav1alpha1.RackNodeSelector{
 				MatchLabels: map[string]string{"pool": group},

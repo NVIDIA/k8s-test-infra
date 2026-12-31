@@ -271,7 +271,7 @@ func TestAllocationRevisionIgnoresOwnedMetadataAndTracksTopologyInputs(t *testin
 	require.Zero(t, invalidations.Load())
 
 	resized := finalized.DeepCopy()
-	resized.Spec.RackGroups[0].Count++
+	resized.Spec.RackGroups[0].Racks++
 	router.inventoryUpdate(finalized, resized)
 	require.EqualValues(t, 1, invalidations.Load())
 
@@ -328,7 +328,7 @@ func TestCapacityTopologyEventsInvalidateAdmissionAndRequeueSurvivors(t *testing
 	require.EqualValues(t, 1, admissionInvalidations.Load())
 
 	resized := second.DeepCopy()
-	resized.Spec.RackGroups[0].Count++
+	resized.Spec.RackGroups[0].Racks++
 	require.NoError(t, inventories.Update(resized))
 	router.inventoryUpdate(second, resized)
 	require.ElementsMatch(t, []string{"inventory", "second"}, drainQueue(queues.inventories))
@@ -372,7 +372,7 @@ func TestSameTimestampInventoryAddQueuesDisplacedAdmissionParticipant(t *testing
 	incumbent.Spec.RackGroups = make([]mokkav1alpha1.RackGroup, sgpuinventory.MaxRackGroups)
 	for index := range incumbent.Spec.RackGroups {
 		incumbent.Spec.RackGroups[index] = mokkav1alpha1.RackGroup{
-			ID: fmt.Sprintf("group-%02d", index), Count: 1,
+			Name: fmt.Sprintf("group-%02d", index), Racks: 1,
 			ProfileRef: mokkav1alpha1.ProfileReference{Name: profile.Name},
 		}
 	}
@@ -388,7 +388,7 @@ func TestSameTimestampInventoryAddQueuesDisplacedAdmissionParticipant(t *testing
 	)
 	allocation := sgpuinventory.NewAllocationCache(snapshot)
 	_, err := allocation.BindingDesired(allocate.Binding{Coordinate: allocate.Coordinate{Group: allocate.RackGroupKey{
-		InventoryName: incumbent.Name, InventoryUID: incumbent.UID, RackGroup: incumbent.Spec.RackGroups[0].ID,
+		InventoryName: incumbent.Name, InventoryUID: incumbent.UID, RackGroup: incumbent.Spec.RackGroups[0].Name,
 	}}})
 	require.NoError(t, err)
 
@@ -414,7 +414,7 @@ func TestSameTimestampInventoryAddQueuesDisplacedAdmissionParticipant(t *testing
 	drainQueue(queues.status)
 
 	_, err = allocation.BindingDesired(allocate.Binding{Coordinate: allocate.Coordinate{Group: allocate.RackGroupKey{
-		InventoryName: newcomer.Name, InventoryUID: newcomer.UID, RackGroup: newcomer.Spec.RackGroups[0].ID,
+		InventoryName: newcomer.Name, InventoryUID: newcomer.UID, RackGroup: newcomer.Spec.RackGroups[0].Name,
 	}}})
 	require.NoError(t, err)
 	queues.addInventories(allocation.CapacityTransitions())
@@ -463,7 +463,7 @@ func TestRackCapacityReleaseQueuesAndPromotesRejectedCandidate(t *testing.T) {
 	)
 	allocation := sgpuinventory.NewAllocationCache(snapshot)
 	binding := allocate.Binding{Coordinate: allocate.Coordinate{Group: allocate.RackGroupKey{
-		InventoryName: candidate.Name, InventoryUID: candidate.UID, RackGroup: candidate.Spec.RackGroups[0].ID,
+		InventoryName: candidate.Name, InventoryUID: candidate.UID, RackGroup: candidate.Spec.RackGroups[0].Name,
 	}}}
 	_, err := allocation.BindingDesired(binding)
 	require.NoError(t, err)
@@ -568,7 +568,7 @@ func TestPlacementRegistryBoundsAggregateRackGroups(t *testing.T) {
 	first.Spec.RackGroups = make([]mokkav1alpha1.RackGroup, sgpuinventory.MaxRackGroups)
 	for index := range first.Spec.RackGroups {
 		group := template
-		group.ID = fmt.Sprintf("group-%02d", index)
+		group.Name = fmt.Sprintf("group-%02d", index)
 		first.Spec.RackGroups[index] = group
 	}
 	blocked := testInventory()
@@ -788,7 +788,7 @@ func TestInventoryEventRoutingDoesNotExpandDesiredRackNames(t *testing.T) {
 	inventory.Spec.RackGroups = make([]mokkav1alpha1.RackGroup, 64)
 	for i := range inventory.Spec.RackGroups {
 		inventory.Spec.RackGroups[i] = mokkav1alpha1.RackGroup{
-			ID: fmt.Sprintf("group-%d", i), Count: 100_000,
+			Name: fmt.Sprintf("group-%d", i), Racks: 100_000,
 			ProfileRef: mokkav1alpha1.ProfileReference{Name: "profile"},
 		}
 	}
@@ -864,7 +864,7 @@ func TestRackConflictWaiterIndexRetainsOnlyCurrentReconciledConflicts(t *testing
 		current = previous.DeepCopy()
 		current.UID = types.UID(fmt.Sprintf("inventory-uid-%d", revision))
 		current.ResourceVersion = strconv.Itoa(revision)
-		current.Spec.RackGroups[0].Count = int32(revision%3 + 1)
+		current.Spec.RackGroups[0].Racks = int32(revision%3 + 1)
 		current.Spec.RackGroups[0].ProfileRef.Name = fmt.Sprintf("profile-%d", revision)
 		require.NoError(t, inventories.Update(current))
 		router.inventoryUpdate(previous, current)
@@ -947,7 +947,7 @@ func TestRackConflictWaitersClearAfterResolutionSpecChangeAndDeletion(t *testing
 	router.waiters.replaceInventory(current, []sgpuinventory.OwnershipConflict{conflict})
 	renamed := current.DeepCopy()
 	renamed.ResourceVersion = "2"
-	renamed.Spec.RackGroups[0].ID = "renamed"
+	renamed.Spec.RackGroups[0].Name = "renamed"
 	require.NoError(t, inventories.Update(renamed))
 	router.inventoryUpdate(current, renamed)
 	drainQueue(queues.inventories)
@@ -1942,7 +1942,7 @@ func testInventory() *mokkav1alpha1.SGPUInventory {
 	return &mokkav1alpha1.SGPUInventory{
 		ObjectMeta: metav1.ObjectMeta{Name: "inventory", UID: "inventory-uid", ResourceVersion: "1"},
 		Spec: mokkav1alpha1.SGPUInventorySpec{RackGroups: []mokkav1alpha1.RackGroup{{
-			ID: "group", Count: 1,
+			Name: "group", Racks: 1,
 			ProfileRef: mokkav1alpha1.ProfileReference{Name: "profile"},
 			Placement:  &mokkav1alpha1.RackPlacement{NodeSelector: &mokkav1alpha1.RackNodeSelector{MatchLabels: map[string]string{"pool": "a"}}},
 		}}},

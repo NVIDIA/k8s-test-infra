@@ -20,7 +20,7 @@ spec:
   scope: Cluster
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .spec.targetRef.name
+    - jsonPath: .spec.target.name
       name: Inventory
       type: string
     - jsonPath: .status.rackGroupsSummary
@@ -266,8 +266,8 @@ spec:
                         type: object
                     type: object
                 type: object
-              targetRef:
-                description: TargetRef selects the inventory and optional rack, Node,
+              target:
+                description: Target selects the inventory and optional rack, Node,
                   and GPU subset.
                 properties:
                   gpuIndexes:
@@ -308,7 +308,7 @@ spec:
                     x-kubernetes-list-type: set
                   rackGroups:
                     description: RackGroups optionally limits the policy to these
-                      rack-group IDs.
+                      rack-group names.
                     items:
                       type: string
                     maxItems: 64
@@ -332,7 +332,7 @@ spec:
                 - name
                 type: object
             required:
-            - targetRef
+            - target
             type: object
           status:
             description: Status summarizes the target scope selected for this policy.
@@ -407,7 +407,7 @@ spec:
                 type: string
               rackGroupsSummary:
                 description: RackGroupsSummary is the comma-separated selected rack-group
-                  IDs.
+                  names.
                 type: string
               rackIndexesSummary:
                 description: RackIndexesSummary is the comma-separated selected rack

@@ -165,7 +165,7 @@ func validFixture(t *testing.T) (options, *mokkav1alpha1.SGPUInventory, *mokkav1
 	inventory := &mokkav1alpha1.SGPUInventory{
 		ObjectMeta: metav1.ObjectMeta{Name: "mokka-kwok", UID: inventoryUID, Generation: 1},
 		Spec: mokkav1alpha1.SGPUInventorySpec{RackGroups: []mokkav1alpha1.RackGroup{{
-			ID: "compute", Count: 1, ProfileRef: mokkav1alpha1.ProfileReference{Name: "mokka-kwok"},
+			Name: "compute", Racks: 1, ProfileRef: mokkav1alpha1.ProfileReference{Name: "mokka-kwok"},
 		}}},
 		Status: mokkav1alpha1.SGPUInventoryStatus{
 			Capacity:   mokkav1alpha1.InventoryCapacity{Racks: 1, Nodes: 1, GPUs: 1},

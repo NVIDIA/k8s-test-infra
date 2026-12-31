@@ -15,19 +15,28 @@ import (
 
 const inventoryCRDFile = "mokka.nvidia.com_sgpuinventories.yaml"
 
-func TestSGPUInventoryCRDRackGroupCountBound(t *testing.T) {
+func TestSGPUInventoryCRDRackGroupFields(t *testing.T) {
 	t.Parallel()
 
 	schema := loadSGPUInventoryCRD(t).Spec.Versions[0].Schema.OpenAPIV3Schema
-	spec := schemaProperty(t, schema, "spec")
-	rackGroups := schemaProperty(t, spec, "rackGroups")
-	require.NotNil(t, rackGroups.Items)
-	require.NotNil(t, rackGroups.Items.Schema)
-	count := schemaProperty(t, rackGroups.Items.Schema, "count")
-	require.NotNil(t, count.Minimum)
-	require.NotNil(t, count.Maximum)
-	require.InDelta(t, 1, *count.Minimum, 0)
-	require.InDelta(t, 100_000, *count.Maximum, 0)
+	for _, section := range []string{"spec", "status"} {
+		groups := schemaProperty(t, schemaProperty(t, schema, section), "rackGroups")
+		require.Equal(t, []string{"name"}, groups.XListMapKeys, section)
+		require.NotNil(t, groups.Items, section)
+		group := groups.Items.Schema
+		require.NotNil(t, group, section)
+		require.Contains(t, group.Required, "name", section)
+		require.NotContains(t, group.Properties, "id", section)
+	}
+
+	group := schemaProperty(t, schemaProperty(t, schema, "spec"), "rackGroups").Items.Schema
+	require.Contains(t, group.Required, "racks")
+	require.NotContains(t, group.Properties, "count")
+	racks := schemaProperty(t, group, "racks")
+	require.NotNil(t, racks.Minimum)
+	require.NotNil(t, racks.Maximum)
+	require.InDelta(t, 1, *racks.Minimum, 0)
+	require.InDelta(t, 100_000, *racks.Maximum, 0)
 }
 
 func TestSGPUInventoryCRDRackGroupNode(t *testing.T) {

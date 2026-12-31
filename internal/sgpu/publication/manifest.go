@@ -95,7 +95,7 @@ func renderedFrom(
 
 	rackGroup := rack.Spec.Identity.RackGroup
 	if switched := slices.IndexFunc(inventory.Spec.RackGroups, func(group mokkav1alpha1.RackGroup) bool {
-		return group.ID == rackGroup && group.ProfileRef.Name != profileRef.Name
+		return group.Name == rackGroup && group.ProfileRef.Name != profileRef.Name
 	}); switched >= 0 {
 		return fmt.Errorf("%w: SGPUInventory %q switched rack group %q from SGPURackProfile %q to %q",
 			ErrStaleInputs, inventoryRef.Name, rackGroup, profileRef.Name,

@@ -37,8 +37,8 @@ func TestCompiledRackStatesMatchTheGoldens(t *testing.T) {
 		{profile: "gb300-nvl72", bound: 2, extras: func(t *testing.T, in *rackstate.Input) {
 			// MEP0008's example: a bursty Node, a failed GPU and a slot being released.
 			policies := []*mokkav1alpha1.SGPURuntimePolicy{
-				runtimePolicy("node-0-bursty", 1, mokkav1alpha1.PolicyTargetRef{NodeIndexes: []int32{0}}, bursty()),
-				runtimePolicy("node-0-gpu-2-failed", 2, mokkav1alpha1.PolicyTargetRef{NodeIndexes: []int32{0}, GPUIndexes: []int32{2}},
+				runtimePolicy("node-0-bursty", 1, mokkav1alpha1.PolicyTarget{NodeIndexes: []int32{0}}, bursty()),
+				runtimePolicy("node-0-gpu-2-failed", 2, mokkav1alpha1.PolicyTarget{NodeIndexes: []int32{0}, GPUIndexes: []int32{2}},
 					&mokkav1alpha1.RuntimeState{DeviceState: mokkav1alpha1.DeviceStateFailed}),
 			}
 			publish(in.Rack, policies...)
@@ -89,7 +89,7 @@ func published(t *testing.T, name string, bound int) rackstate.Input {
 
 	inventoryUID := types.UID(name + "-inventory-uid")
 	group := mokkav1alpha1.RackGroup{
-		ID: "compute", Count: 1, ProfileRef: mokkav1alpha1.ProfileReference{Name: profile.Name},
+		Name: "compute", Racks: 1, ProfileRef: mokkav1alpha1.ProfileReference{Name: profile.Name},
 	}
 	rendered, err := rackrender.RenderRack(rackrender.RackInput{
 		InventoryName: "golden",
@@ -134,7 +134,7 @@ func published(t *testing.T, name string, bound int) rackstate.Input {
 func runtimePolicy(
 	name string,
 	created int64,
-	target mokkav1alpha1.PolicyTargetRef,
+	target mokkav1alpha1.PolicyTarget,
 	runtime *mokkav1alpha1.RuntimeState,
 ) *mokkav1alpha1.SGPURuntimePolicy {
 	target.Group, target.Kind, target.Name = mokkav1alpha1.GroupName, "SGPUInventory", "golden"
@@ -145,7 +145,7 @@ func runtimePolicy(
 			Generation:        1,
 			CreationTimestamp: metav1.NewTime(time.Unix(created, 0)),
 		},
-		Spec: mokkav1alpha1.SGPURuntimePolicySpec{TargetRef: target, Runtime: runtime},
+		Spec: mokkav1alpha1.SGPURuntimePolicySpec{Target: target, Runtime: runtime},
 	}
 }
 

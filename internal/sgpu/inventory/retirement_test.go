@@ -18,7 +18,7 @@ func TestRetirementReasonDecidesWhichOwnedRacksRetire(t *testing.T) {
 	t.Parallel()
 
 	inventory := &mokkav1alpha1.SGPUInventory{ObjectMeta: metav1.ObjectMeta{Name: "inventory", UID: "inventory-uid"}}
-	groups := map[string]resolvedGroup{"group": {group: mokkav1alpha1.RackGroup{ID: "group", Count: 2}}}
+	groups := map[string]resolvedGroup{"group": {group: mokkav1alpha1.RackGroup{Name: "group", Racks: 2}}}
 	unresolved := map[string]struct{}{"unresolved": {}}
 	rack := func(group string, index int32) *mokkav1alpha1.SGPURack {
 		return &mokkav1alpha1.SGPURack{

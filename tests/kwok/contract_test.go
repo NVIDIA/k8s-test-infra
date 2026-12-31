@@ -33,7 +33,7 @@ func TestTemplatesRenderValidScaleResources(t *testing.T) {
 	inventoryData = strings.ReplaceAll(inventoryData, "__RACK_COUNT__", "10")
 	var inventory mokkav1alpha1.SGPUInventory
 	require.NoError(t, yaml.Unmarshal([]byte(inventoryData), &inventory))
-	require.Equal(t, int32(10), inventory.Spec.RackGroups[0].Count)
+	require.Equal(t, int32(10), inventory.Spec.RackGroups[0].Racks)
 	require.Equal(t, "kwok-scale", inventory.Spec.RackGroups[0].Placement.NodeSelector.MatchLabels["mokka.nvidia.com/pool"])
 
 	nodeData := strings.ReplaceAll(readFile(t, "node-resource.yaml"), "__CLUSTER_LABEL__", "owned-cluster")

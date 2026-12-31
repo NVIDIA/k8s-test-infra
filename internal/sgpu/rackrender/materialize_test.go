@@ -209,7 +209,7 @@ func TestRenderRack(t *testing.T) {
 	profile := validProfile()
 	profile.Spec.Node.Topology.GPUSlots[0], profile.Spec.Node.Topology.GPUSlots[1] =
 		profile.Spec.Node.Topology.GPUSlots[1], profile.Spec.Node.Topology.GPUSlots[0]
-	group := mokkav1alpha1.RackGroup{ID: "compute", Count: 4}
+	group := mokkav1alpha1.RackGroup{Name: "compute", Racks: 4}
 
 	rendered, err := RenderRack(RackInput{
 		InventoryName: "inventory-a",
@@ -264,7 +264,7 @@ func TestRenderRack(t *testing.T) {
 func TestRenderKWOKRack(t *testing.T) {
 	rendered, err := RenderRack(RackInput{
 		InventoryName: "inventory", InventoryUID: "inventory-uid", Profile: validProfile(),
-		Group: mokkav1alpha1.RackGroup{ID: "virtual", Count: 1, Node: mokkav1alpha1.RackGroupNode{Type: mokkav1alpha1.NodeTypeKWOK}},
+		Group: mokkav1alpha1.RackGroup{Name: "virtual", Racks: 1, Node: mokkav1alpha1.RackGroupNode{Type: mokkav1alpha1.NodeTypeKWOK}},
 	})
 	require.NoError(t, err)
 	require.Equal(t, mokkav1alpha1.NodeTypeKWOK, rendered.Spec.NodeType)
@@ -275,7 +275,7 @@ func TestRenderRackWithPrecomputedRevisionBindsProfileObservation(t *testing.T) 
 	input := RackInput{
 		InventoryName: "inventory-a",
 		InventoryUID:  types.UID("inventory-uid-a"),
-		Group:         mokkav1alpha1.RackGroup{ID: "compute", Count: 1},
+		Group:         mokkav1alpha1.RackGroup{Name: "compute", Racks: 1},
 		Profile:       profile,
 	}
 	expectedRevision, err := ProfileRevision(profile.Spec)
@@ -301,7 +301,7 @@ func TestRenderRackRejectsInvalidCoordinates(t *testing.T) {
 	base := RackInput{
 		InventoryName: "inventory-a",
 		InventoryUID:  types.UID("inventory-uid-a"),
-		Group:         mokkav1alpha1.RackGroup{ID: "compute", Count: 1},
+		Group:         mokkav1alpha1.RackGroup{Name: "compute", Racks: 1},
 		Profile:       profile,
 	}
 
@@ -322,17 +322,17 @@ func TestRenderRackRejectsInvalidCoordinates(t *testing.T) {
 		},
 		{
 			name:          "empty group",
-			expectedError: "rack group ID must not be empty",
-			mutate:        func(in *RackInput) { in.Group.ID = "" },
+			expectedError: "rack group name must not be empty",
+			mutate:        func(in *RackInput) { in.Group.Name = "" },
 		},
 		{
 			name:          "negative rack index",
-			expectedError: "rack index -1 is outside group count 1",
+			expectedError: "rack index -1 is outside the group's range [0,1)",
 			mutate:        func(in *RackInput) { in.RackIndex = -1 },
 		},
 		{
 			name:          "rack index outside group",
-			expectedError: "rack index 1 is outside group count 1",
+			expectedError: "rack index 1 is outside the group's range [0,1)",
 			mutate:        func(in *RackInput) { in.RackIndex = 1 },
 		},
 		{
@@ -367,7 +367,7 @@ func TestRenderRackWithoutOptionalTopology(t *testing.T) {
 	rendered, err := RenderRack(RackInput{
 		InventoryName: "inventory-a",
 		InventoryUID:  types.UID("inventory-uid-a"),
-		Group:         mokkav1alpha1.RackGroup{ID: "compute", Count: 1},
+		Group:         mokkav1alpha1.RackGroup{Name: "compute", Racks: 1},
 		Profile:       profile,
 	})
 	require.NoError(t, err)
@@ -394,7 +394,7 @@ func TestRenderRackRejectsSpecOverOneMiB(t *testing.T) {
 	_, err := RenderRack(RackInput{
 		InventoryName: "inventory-a",
 		InventoryUID:  types.UID("inventory-uid-a"),
-		Group:         mokkav1alpha1.RackGroup{ID: "compute", Count: 1},
+		Group:         mokkav1alpha1.RackGroup{Name: "compute", Racks: 1},
 		Profile:       profile,
 	})
 	require.ErrorContains(t, err, "exceeding the 1048576-byte limit")
@@ -417,7 +417,7 @@ func TestRenderRackAcceptsRenderedDimensionBoundaries(t *testing.T) {
 			rendered, err := RenderRack(RackInput{
 				InventoryName: "inventory-a",
 				InventoryUID:  types.UID("inventory-uid-a"),
-				Group:         mokkav1alpha1.RackGroup{ID: "compute", Count: 1},
+				Group:         mokkav1alpha1.RackGroup{Name: "compute", Racks: 1},
 				Profile:       profile,
 			})
 			require.NoError(t, err)

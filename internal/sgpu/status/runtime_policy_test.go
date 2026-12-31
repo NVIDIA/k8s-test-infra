@@ -54,9 +54,9 @@ func TestComputeRuntimePolicySummarizesTheTargetInOrder(t *testing.T) {
 	t.Parallel()
 
 	decision := runtimePolicyDecision(sgpupolicy.Accepted)
-	decision.Policy.Spec.TargetRef.RackGroups = []string{"training", "inference"}
-	decision.Policy.Spec.TargetRef.RackIndexes = []int32{10, 2}
-	decision.Policy.Spec.TargetRef.GPUIndexes = []int32{0}
+	decision.Policy.Spec.Target.RackGroups = []string{"training", "inference"}
+	decision.Policy.Spec.Target.RackIndexes = []int32{10, 2}
+	decision.Policy.Spec.Target.GPUIndexes = []int32{0}
 
 	status := ComputeRuntimePolicy(decision, nil, metav1.NewTime(time.Unix(200, 0)))
 
@@ -64,7 +64,7 @@ func TestComputeRuntimePolicySummarizesTheTargetInOrder(t *testing.T) {
 	require.Equal(t, "2,10", status.RackIndexesSummary)
 	require.Empty(t, status.NodeIndexesSummary, "an omitted axis has no summary")
 	require.Equal(t, "0", status.GPUIndexesSummary)
-	require.Equal(t, []string{"training", "inference"}, decision.Policy.Spec.TargetRef.RackGroups,
+	require.Equal(t, []string{"training", "inference"}, decision.Policy.Spec.Target.RackGroups,
 		"the cached target keeps its order")
 }
 
@@ -198,7 +198,7 @@ func runtimePolicyDecision(outcome sgpupolicy.Outcome) sgpupolicy.Decision {
 	return sgpupolicy.Decision{
 		Policy: &mokkav1alpha1.SGPURuntimePolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: "hot-gpus", UID: "hot-gpus-uid", Generation: 3},
-			Spec: mokkav1alpha1.SGPURuntimePolicySpec{TargetRef: mokkav1alpha1.PolicyTargetRef{
+			Spec: mokkav1alpha1.SGPURuntimePolicySpec{Target: mokkav1alpha1.PolicyTarget{
 				Group: mokkav1alpha1.GroupName, Kind: "SGPUInventory", Name: "dev", GPUIndexes: []int32{2},
 			}},
 		},

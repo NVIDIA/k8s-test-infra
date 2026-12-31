@@ -277,9 +277,15 @@ kubectl label node NODE \
   mokka.nvidia.com/pool=example
 ```
 
+Give each entry in `spec.rackGroups` a unique `name` within the inventory.
+Set `racks` to the number of racks in the group. For example, a group with
+`racks: 2` and 18 Nodes per rack has capacity for 36 Nodes. The controller
+reports the group's capacity and usage under the same `name` in
+`status.rackGroups`.
+
 Set `spec.rackGroups[].node.type` to `CPU` (the default) or `KWOK`.
 Each generated rack records the value in `spec.nodeType`. To change the type,
-create a group with a new ID. The API rejects `mokka.nvidia.com/node-type`
+create a group with a new name. The API rejects `mokka.nvidia.com/node-type`
 in placement selectors. The control plane applies the group selector and node type together.
 A node with the `mokka.nvidia.com/node-type=KWOK` label or the
 `kwok.x-k8s.io/node` annotation matches only KWOK groups. CPU groups also
@@ -368,11 +374,12 @@ power draw to zero:
 kubectl apply -f examples/controlplane-crds/sgpu-runtime-policy.yaml
 ```
 
-`spec.targetRef` names the inventory and can narrow the selection with
-`rackGroups`, `rackIndexes`, `nodeIndexes`, and `gpuIndexes`; an omitted list
-selects every index on that axis. The deepest list sets the policy's scope:
+`spec.target.name` names the inventory. To narrow the selection, list group
+names in `spec.target.rackGroups` or set `rackIndexes`, `nodeIndexes`, or
+`gpuIndexes` under `spec.target`. An omitted list selects every index on
+that axis. The deepest list sets the policy's scope.
 
-| Deepest list in `targetRef` | Scope |
+| Deepest list in `target` | Scope |
 | --- | --- |
 | none | Inventory |
 | `rackGroups` | Rack group |

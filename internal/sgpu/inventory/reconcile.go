@@ -344,9 +344,9 @@ func (r *Reconciler) reconcile(ctx context.Context, key string, requestedGroup *
 		result.InventoryAllocation = &inventoryAllocation
 	}
 
-	resolvedByID := make(map[string]resolvedGroup, len(resolved))
+	resolvedByName := make(map[string]resolvedGroup, len(resolved))
 	for _, group := range resolved {
-		resolvedByID[group.group.ID] = group
+		resolvedByName[group.group.Name] = group
 	}
 	unresolved := make(map[string]struct{}, len(issues))
 	for _, issue := range issues {
@@ -366,7 +366,7 @@ func (r *Reconciler) reconcile(ctx context.Context, key string, requestedGroup *
 		if err := admissionCurrent(); err != nil {
 			return result, err
 		}
-		reason, retire := retirementReason(inventory, existing, resolvedByID, unresolved)
+		reason, retire := retirementReason(inventory, existing, resolvedByName, unresolved)
 		if !retire {
 			continue
 		}
@@ -383,14 +383,14 @@ func (r *Reconciler) reconcile(ctx context.Context, key string, requestedGroup *
 	var allocations allocationIndex
 	var changedRackIndices []int32
 	if requestedGroup != nil && len(workGroups) == 1 {
-		changedRackIndices = allocationChangedRacks(allocation, *requestedGroup, workGroups[0].group.Count)
+		changedRackIndices = allocationChangedRacks(allocation, *requestedGroup, workGroups[0].group.Racks)
 		allocations = indexGroupAllocation(allocation, *requestedGroup, changedRackIndices)
 	} else {
-		allocations = indexAllocation(allocation, inventory.UID, resolvedByID)
+		allocations = indexAllocation(allocation, inventory.UID, resolvedByName)
 	}
 	result.Work.AllocationsIndexed = allocations.indexed
 	for _, group := range workGroups {
-		if requestedGroup == nil && growingWorkGroups[group.group.ID] &&
+		if requestedGroup == nil && growingWorkGroups[group.group.Name] &&
 			durableCapacityCleanupPending(result.CleanupNeeded) {
 			sortResult(&result)
 			return result, nil
@@ -410,7 +410,7 @@ func (r *Reconciler) reconcile(ctx context.Context, key string, requestedGroup *
 				Profile:       group.profile,
 			}, group.revision)
 			if err != nil {
-				return fmt.Errorf("render rack group %q index %d: %w", group.group.ID, rackIndex, err)
+				return fmt.Errorf("render rack group %q index %d: %w", group.group.Name, rackIndex, err)
 			}
 			if _, blocked := blockedNames[rendered.Name]; blocked {
 				return nil
@@ -433,7 +433,7 @@ func (r *Reconciler) reconcile(ctx context.Context, key string, requestedGroup *
 				return nil
 			}
 			if existing != nil && !controlledByInventory(existing, inventory) {
-				result.OwnershipConflicts = append(result.OwnershipConflicts, ownershipConflict(existing, group.group.ID))
+				result.OwnershipConflicts = append(result.OwnershipConflicts, ownershipConflict(existing, group.group.Name))
 				return nil
 			}
 
@@ -456,7 +456,7 @@ func (r *Reconciler) reconcile(ctx context.Context, key string, requestedGroup *
 			r.assignGenerations(rendered.Name, rackUID, &targetSpec, cleanup)
 			if err := rackrender.ValidateRackSpec(targetSpec); err != nil {
 				result.ProfileIssues = append(result.ProfileIssues, ProfileIssue{
-					RackGroup: group.group.ID, ProfileName: group.profile.Name, Reason: err.Error(),
+					RackGroup: group.group.Name, ProfileName: group.profile.Name, Reason: err.Error(),
 				})
 				result.ResolvedRefs = false
 				groupMaterializationFailed = true
@@ -477,7 +477,7 @@ func (r *Reconciler) reconcile(ctx context.Context, key string, requestedGroup *
 			if err != nil {
 				if materializationErr, ok := errors.AsType[*profileMaterializationError](err); ok {
 					result.ProfileIssues = append(result.ProfileIssues, ProfileIssue{
-						RackGroup: group.group.ID, ProfileName: group.profile.Name, Reason: materializationErr.Error(),
+						RackGroup: group.group.Name, ProfileName: group.profile.Name, Reason: materializationErr.Error(),
 					})
 					result.ResolvedRefs = false
 					groupMaterializationFailed = true
@@ -505,7 +505,7 @@ func (r *Reconciler) reconcile(ctx context.Context, key string, requestedGroup *
 			}
 			continue
 		}
-		for rackIndex := int32(0); rackIndex < group.group.Count; rackIndex++ {
+		for rackIndex := int32(0); rackIndex < group.group.Racks; rackIndex++ {
 			if err := reconcileRack(rackIndex); err != nil {
 				sortResult(&result)
 				return result, err
@@ -551,7 +551,7 @@ func (r *Reconciler) resolveGroups(inventory *mokkav1alpha1.SGPUInventory) ([]re
 			profile, err = r.cache.Profile(group.ProfileRef.Name)
 			if err != nil {
 				if apierrors.IsNotFound(err) {
-					issues = append(issues, ProfileIssue{RackGroup: group.ID, ProfileName: group.ProfileRef.Name, Reason: "NotFound"})
+					issues = append(issues, ProfileIssue{RackGroup: group.Name, ProfileName: group.ProfileRef.Name, Reason: "NotFound"})
 					continue
 				}
 				return nil, nil, fmt.Errorf("get profile %q from cache: %w", group.ProfileRef.Name, err)
@@ -559,7 +559,7 @@ func (r *Reconciler) resolveGroups(inventory *mokkav1alpha1.SGPUInventory) ([]re
 			profiles[group.ProfileRef.Name] = profile
 		}
 		if err := rackrender.ValidateProfile(profile.Spec); err != nil {
-			issues = append(issues, ProfileIssue{RackGroup: group.ID, ProfileName: group.ProfileRef.Name, Reason: err.Error()})
+			issues = append(issues, ProfileIssue{RackGroup: group.Name, ProfileName: group.ProfileRef.Name, Reason: err.Error()})
 			continue
 		}
 		observation := profileObservation{uid: profile.UID, generation: profile.Generation}
@@ -583,7 +583,7 @@ func (r *Reconciler) resolveGroups(inventory *mokkav1alpha1.SGPUInventory) ([]re
 			group:    group,
 			profile:  profile,
 			revision: observed.revision,
-			key:      allocate.RackGroupKey{InventoryName: inventory.Name, InventoryUID: inventory.UID, RackGroup: group.ID},
+			key:      allocate.RackGroupKey{InventoryName: inventory.Name, InventoryUID: inventory.UID, RackGroup: group.Name},
 		})
 	}
 	return resolved, issues, nil
@@ -640,7 +640,7 @@ func validateGroupMaterialization(
 		}, group.revision)
 		if err != nil {
 			issues = append(issues, ProfileIssue{
-				RackGroup: group.group.ID, ProfileName: group.profile.Name, Reason: err.Error(),
+				RackGroup: group.group.Name, ProfileName: group.profile.Name, Reason: err.Error(),
 			})
 			continue
 		}
@@ -1147,21 +1147,21 @@ func validateInventory(inventory *mokkav1alpha1.SGPUInventory) error {
 	}
 	seen := make(map[string]struct{}, len(inventory.Spec.RackGroups))
 	for _, group := range inventory.Spec.RackGroups {
-		if errs := validation.IsDNS1123Label(group.ID); len(errs) > 0 {
-			return fmt.Errorf("rack group ID %q is invalid: %s", group.ID, errs[0])
+		if errs := validation.IsDNS1123Label(group.Name); len(errs) > 0 {
+			return fmt.Errorf("rack group name %q is invalid: %s", group.Name, errs[0])
 		}
-		if _, exists := seen[group.ID]; exists {
-			return fmt.Errorf("rack group ID %q is duplicated", group.ID)
+		if _, exists := seen[group.Name]; exists {
+			return fmt.Errorf("rack group name %q is duplicated", group.Name)
 		}
-		seen[group.ID] = struct{}{}
-		if group.Count < 1 || int64(group.Count) > MaxInventoryNodes {
-			return fmt.Errorf("rack group %q count is outside [1,%d]", group.ID, MaxInventoryNodes)
+		seen[group.Name] = struct{}{}
+		if group.Racks < 1 || int64(group.Racks) > MaxInventoryNodes {
+			return fmt.Errorf("rack group %q must have between 1 and %d racks", group.Name, MaxInventoryNodes)
 		}
 		if group.ProfileRef.Name == "" {
-			return fmt.Errorf("rack group %q profileRef.name must not be empty", group.ID)
+			return fmt.Errorf("rack group %q profileRef.name must not be empty", group.Name)
 		}
 		if err := allocate.ValidatePlacementSelector(group.NodeSelector(), group.Node.Type); err != nil {
-			return fmt.Errorf("rack group %q selector: %w", group.ID, err)
+			return fmt.Errorf("rack group %q selector: %w", group.Name, err)
 		}
 	}
 	return nil
