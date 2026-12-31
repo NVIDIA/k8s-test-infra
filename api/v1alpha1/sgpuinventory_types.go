@@ -139,8 +139,13 @@ type RackGroupNode struct {
 	Template *NodeTemplate `json:"template,omitempty"`
 }
 
+// NodeType and NodeSource need a MaxLength next to their Enum. When Kubernetes
+// 1.28 estimates the cost of the rules that make them immutable, it ignores the
+// Enum, takes the strings for unbounded, and refuses the CRD.
+
 // NodeType identifies the kind of Node simulated by a rack.
 // +kubebuilder:validation:Enum=CPU;KWOK
+// +kubebuilder:validation:MaxLength=4
 type NodeType string
 
 // Supported rack group node types.
@@ -151,6 +156,7 @@ const (
 
 // NodeSource identifies who creates the Nodes of a rack group.
 // +kubebuilder:validation:Enum=External;Mokka
+// +kubebuilder:validation:MaxLength=8
 type NodeSource string
 
 // Supported rack group node sources.
@@ -180,16 +186,16 @@ type NodeTemplate struct {
 	Taints []corev1.Taint `json:"taints,omitzero"` // omitempty would drop an empty list, and the API server would store the default
 
 	// Capacity is each Node's capacity and allocatable for resources that the
-	// rack profile doesn't define, such as pods and ephemeral-storage. It must
-	// set pods, and left out, it is the kubelet's default of 110 pods. CPU and
-	// memory come from the profile's node.host, and nvidia.com/ resources from
-	// the KWOK data plane.
+	// rack profile doesn't define, such as pods and ephemeral-storage. When it is
+	// set, it must include pods, with a value of at least 1. When it is left out,
+	// it is the kubelet's default of 110 pods. CPU and memory come from the rack
+	// profile's node.host, and nvidia.com/ resources from the KWOK data plane.
 	// +optional
 	// +kubebuilder:default:={pods: "110"}
 	// +kubebuilder:validation:MaxProperties=64
 	// +kubebuilder:validation:XValidation:rule="!('cpu' in self) && !('memory' in self)",message="node template capacity cannot set cpu or memory, which come from the rack profile's node.host"
 	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.startsWith('nvidia.com/'))",message="node template capacity cannot set nvidia.com/ resources, which the KWOK data plane publishes"
-	// +kubebuilder:validation:XValidation:rule="'pods' in self && (type(self.pods) == int ? self.pods >= 1 : int(self.pods) >= 1)",message="node template capacity must set pods to a whole number of at least 1"
+	// +kubebuilder:validation:XValidation:rule="'pods' in self",message="node template capacity must set pods"
 	Capacity map[corev1.ResourceName]resource.Quantity `json:"capacity,omitempty"` // not corev1.ResourceList: controller-gen can't put MaxProperties on it
 }
 

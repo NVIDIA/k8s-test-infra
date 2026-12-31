@@ -89,6 +89,12 @@ func TestValidateInventoryRefusesNodeTemplatesThatNodesCannotCarry(t *testing.T)
 			mutate: addCapacity(map[corev1.ResourceName]string{corev1.ResourcePods: "500m"}),
 			err:    `rack group "group": node.template.capacity[pods]: Invalid value: "500m": must be an integer`,
 		},
+		"no room for Pods": {
+			mutate: addCapacity(map[corev1.ResourceName]string{corev1.ResourcePods: "0"}),
+			err:    `rack group "group": node.template.capacity[pods]: Invalid value: "0": must be at least 1`,
+		},
+		"a thousand Pods":     {mutate: addCapacity(map[corev1.ResourceName]string{corev1.ResourcePods: "1k"})},
+		"a capacity left out": {mutate: func(tmpl *mokkav1alpha1.NodeTemplate) { tmpl.Capacity = nil }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -800,6 +800,7 @@ NodeSource identifies who creates the Nodes of a rack group.
 
 _Validation:_
 - Enum: [External Mokka]
+- MaxLength: 8
 
 _Appears in:_
 - [RackGroupNode](#rackgroupnode)
@@ -826,7 +827,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `labels` _object (keys:string, values:string)_ | Labels are put on each Node, next to the labels that the group's<br />placement selects and the labels Mokka sets. |  | MaxProperties: 64 <br />Optional: \{\} <br /> |
 | `taints` _[Taint](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#taint-v1-core) array_ | Taints are put on each Node. Left out, they default to KWOK's<br />kwok.x-k8s.io/node=fake:NoSchedule, so only Pods that tolerate it run on<br />the Nodes. An empty list leaves the Nodes untainted. | [map[effect:NoSchedule key:kwok.x-k8s.io/node value:fake]] | MaxItems: 64 <br />Optional: \{\} <br /> |
-| `capacity` _object (keys:[ResourceName](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#resourcename-v1-core), values:[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#quantity-resource-api))_ | Capacity is each Node's capacity and allocatable for resources that the<br />rack profile doesn't define, such as pods and ephemeral-storage. It must<br />set pods, and left out, it is the kubelet's default of 110 pods. CPU and<br />memory come from the profile's node.host, and nvidia.com/ resources from<br />the KWOK data plane. | \{ pods:110 \} | MaxProperties: 64 <br />Optional: \{\} <br /> |
+| `capacity` _object (keys:[ResourceName](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#resourcename-v1-core), values:[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#quantity-resource-api))_ | Capacity is each Node's capacity and allocatable for resources that the<br />rack profile doesn't define, such as pods and ephemeral-storage. When it is<br />set, it must include pods, with a value of at least 1. When it is left out,<br />it is the kubelet's default of 110 pods. CPU and memory come from the rack<br />profile's node.host, and nvidia.com/ resources from the KWOK data plane. | \{ pods:110 \} | MaxProperties: 64 <br />Optional: \{\} <br /> |
 
 
 #### NodeType
@@ -837,6 +838,7 @@ NodeType identifies the kind of Node simulated by a rack.
 
 _Validation:_
 - Enum: [CPU KWOK]
+- MaxLength: 4
 
 _Appears in:_
 - [RackGroupNode](#rackgroupnode)
@@ -1083,8 +1085,8 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `type` _[NodeType](#nodetype)_ | Type is fixed for the lifetime of the rack group. | CPU | Enum: [CPU KWOK] <br />Optional: \{\} <br /> |
-| `source` _[NodeSource](#nodesource)_ | Source says who creates the group's Nodes: External, for Nodes created<br />outside Mokka, such as by kwokctl or a CI harness, or Mokka, for KWOK<br />Nodes that the KWOK provisioner creates, as many as the group has slots.<br />Mokka requires type KWOK. Source is fixed for the lifetime of the rack<br />group. | External | Enum: [External Mokka] <br />Optional: \{\} <br /> |
+| `type` _[NodeType](#nodetype)_ | Type is fixed for the lifetime of the rack group. | CPU | Enum: [CPU KWOK] <br />MaxLength: 4 <br />Optional: \{\} <br /> |
+| `source` _[NodeSource](#nodesource)_ | Source says who creates the group's Nodes: External, for Nodes created<br />outside Mokka, such as by kwokctl or a CI harness, or Mokka, for KWOK<br />Nodes that the KWOK provisioner creates, as many as the group has slots.<br />Mokka requires type KWOK. Source is fixed for the lifetime of the rack<br />group. | External | Enum: [External Mokka] <br />MaxLength: 8 <br />Optional: \{\} <br /> |
 | `template` _[NodeTemplate](#nodetemplate)_ | Template shapes the Nodes that the KWOK provisioner creates. It is<br />allowed only with source Mokka. Left out, the Nodes get the defaults of<br />an empty template: KWOK's taint and 110 pods. The inventory is not<br />accepted while Kubernetes would refuse the template's labels, taints or<br />capacity on a Node. |  | Optional: \{\} <br /> |
 
 
@@ -1627,7 +1629,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `nodeType` _[NodeType](#nodetype)_ | NodeType is inherited from the inventory rack group. | CPU | Enum: [CPU KWOK] <br />Optional: \{\} <br /> |
+| `nodeType` _[NodeType](#nodetype)_ | NodeType is inherited from the inventory rack group. | CPU | Enum: [CPU KWOK] <br />MaxLength: 4 <br />Optional: \{\} <br /> |
 | `inventoryRef` _[SGPURackInventoryReference](#sgpurackinventoryreference)_ | InventoryRef pins ownership to an exact inventory instance so a<br />same-name replacement cannot inherit this rack. |  |  |
 | `profileRef` _[SGPURackProfileReference](#sgpurackprofilereference)_ | ProfileRef records the exact profile revision used to render the rack. |  |  |
 | `identity` _[SGPURackIdentity](#sgpurackidentity)_ | Identity is the stable coordinate used by agents and topology consumers. |  |  |

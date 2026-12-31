@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -890,6 +892,24 @@ func TestInvalidInventoryStatusSurfacesStableValidationError(t *testing.T) {
 	materialized := condition(got.Conditions, mokkav1alpha1.InventoryConditionProgrammed)
 	require.Equal(t, metav1.ConditionFalse, materialized.Status)
 	require.Equal(t, ReasonInvalidInventory, materialized.Reason)
+}
+
+// A validation error quotes the values that it refuses, so users decide how long
+// it gets. The API server refuses the whole status over a longer message.
+func TestConditionMessagesFitTheAPIsLimit(t *testing.T) {
+	const limit = 32768 // characters, not bytes
+	input := aggregateInput(t)
+	input.RackResult.Accepted = false
+	message := func() string {
+		return condition(ComputeInventory(input, metav1.Now()).Conditions, mokkav1alpha1.InventoryConditionAccepted).Message
+	}
+
+	input.RackResult.ValidationError = strings.Repeat("é", limit)
+	require.Equal(t, input.RackResult.ValidationError, message())
+
+	input.RackResult.ValidationError += "é"
+	require.Equal(t, limit, utf8.RuneCountInString(message()))
+	require.Regexp(t, `^é+\.\.\. \(truncated\)$`, message())
 }
 
 func TestRackAPIInvalidProfileIssueSurfacesInvalidProfileStatus(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"go.uber.org/zap"
 	corev1 "k8s.io/api/core/v1"
@@ -624,6 +625,21 @@ func inventoryConditions(
 	return []metav1.Condition{accepted, resolved, programmed, requests}
 }
 
+// maxMessageLength is how many characters the API server accepts in a
+// condition's message. It refuses the whole status over a longer one.
+const maxMessageLength = 32768
+
+// fitMessage cuts message to maxMessageLength. A validation error quotes the
+// values that it refuses, so users decide how long it gets.
+func fitMessage(message string) string {
+	if utf8.RuneCountInString(message) <= maxMessageLength {
+		return message
+	}
+
+	const ending = "... (truncated)"
+	return string([]rune(message)[:maxMessageLength-len(ending)]) + ending
+}
+
 func mergeConditions(old, desired []metav1.Condition, generation int64, now metav1.Time) []metav1.Condition {
 	oldByType := make(map[string]metav1.Condition, len(old))
 	for _, condition := range old {
@@ -631,6 +647,7 @@ func mergeConditions(old, desired []metav1.Condition, generation int64, now meta
 	}
 	merged := make([]metav1.Condition, 0, len(desired))
 	for _, condition := range desired {
+		condition.Message = fitMessage(condition.Message)
 		condition.ObservedGeneration = generation
 		condition.LastTransitionTime = now
 		if previous, exists := oldByType[condition.Type]; exists &&

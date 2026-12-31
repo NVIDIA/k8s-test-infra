@@ -20,10 +20,11 @@ import (
 )
 
 // validateNodeTemplate refuses the labels, taints and capacity that the API
-// server would refuse on the Nodes the KWOK provisioner creates from template.
-// The CRD can't check them: at the oldest supported Kubernetes, the regular
-// expressions exceed the CEL cost budget. Labels and capacity are checked in
-// key order, so that the message is the same on every reconcile.
+// server would refuse on the Nodes the KWOK provisioner creates from template,
+// and Nodes without room for a Pod. The CRD can't check them: at the oldest
+// supported Kubernetes, the regular expressions exceed the CEL cost budget, and
+// CEL can't read quantities. Labels and capacity are checked in key order, so
+// that the message is the same on every reconcile.
 func validateNodeTemplate(template *mokkav1alpha1.NodeTemplate) error {
 	if template == nil {
 		return nil
@@ -40,6 +41,9 @@ func validateNodeTemplate(template *mokkav1alpha1.NodeTemplate) error {
 	errs = append(errs, validateNodeTaints(template.Taints, path.Child("taints"))...)
 	for _, name := range slices.Sorted(maps.Keys(template.Capacity)) {
 		errs = append(errs, validateNodeQuantity(name, template.Capacity[name], path.Child("capacity").Key(string(name)))...)
+	}
+	if pods, set := template.Capacity[corev1.ResourcePods]; set && pods.IsZero() {
+		errs = append(errs, field.Invalid(path.Child("capacity").Key("pods"), pods.String(), "must be at least 1"))
 	}
 
 	return errs.ToAggregate()

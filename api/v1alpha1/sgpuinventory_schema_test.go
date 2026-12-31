@@ -110,7 +110,7 @@ func TestSGPUInventoryCRDNodeSourceRules(t *testing.T) {
 		matchLabelsOnly    = "a rack group with node source Mokka selects its Nodes by matchLabels only"
 		cpuOrMemory        = "node template capacity cannot set cpu or memory"
 		gpuCapacity        = "node template capacity cannot set nvidia.com/ resources"
-		pods               = "node template capacity must set pods to a whole number of at least 1"
+		pods               = "node template capacity must set pods"
 		taintEffect        = "node template taints must have the effect NoSchedule, PreferNoSchedule or NoExecute"
 		nodeNameTooLong    = "the inventory name and the ID of a rack group with node source Mokka have at most 56 characters together"
 		external           = NodeSourceExternal
@@ -179,11 +179,6 @@ func TestSGPUInventoryCRDNodeSourceRules(t *testing.T) {
 			mutate: func(_ *SGPUInventory, g *RackGroup) { delete(g.Node.Template.Capacity, corev1.ResourcePods) },
 			err:    pods,
 		},
-		"no pods":             {mutate: setPods("0"), err: pods},
-		"a fraction of a pod": {mutate: setPods("500m"), err: pods},
-		// Kubernetes 1.28 has no quantity() in CEL, so pods must be written out.
-		"pods in thousands": {mutate: setPods("1k"), err: pods},
-		"one pod":           {mutate: setPods("1")},
 		"every taint effect of a Node": {
 			mutate: func(_ *SGPUInventory, g *RackGroup) {
 				g.Node.Template.Taints = []corev1.Taint{
@@ -236,23 +231,24 @@ func TestSGPUInventoryCRDNodeSourceRules(t *testing.T) {
 	}
 }
 
-// TestSGPUInventoryCRDNodeTemplatePodsAsInteger covers pods written as a YAML
-// integer, which reaches the API server as a number rather than a string.
-func TestSGPUInventoryCRDNodeTemplatePodsAsInteger(t *testing.T) {
+// The control plane adds its finalizer with a typed client, which writes every
+// quantity in its shortest form, such as 1k for 1000.
+func TestSGPUInventoryCRDAcceptsTheQuantitiesThatTypedClientsWrite(t *testing.T) {
 	t.Parallel()
 	server := newCRDAPIServer(t, inventoryCRDFile)
 
-	for pods, valid := range map[int64]bool{250: true, 0: false} {
+	for _, pods := range []any{int64(250), int64(1000), "1000", "1000000"} {
 		raw := toUnstructured(t, provisionedInventory())
 		group := raw["spec"].(map[string]any)["rackGroups"].([]any)[0].(map[string]any)
 		group["node"].(map[string]any)["template"].(map[string]any)["capacity"] = map[string]any{"pods": pods}
+		stored, err := server.admit(t, raw, nil)
+		require.NoError(t, err, "pods: %v", pods)
 
-		_, err := server.admit(t, raw, nil)
-		if valid {
-			require.NoError(t, err, "pods: %d", pods)
-			continue
-		}
-		require.ErrorContains(t, err, "node template capacity must set pods to a whole number of at least 1", "pods: %d", pods)
+		var inventory SGPUInventory
+		require.NoError(t, runtime.DefaultUnstructuredConverter.FromUnstructured(stored, &inventory))
+		inventory.Finalizers = []string{"example.com/finalizer"}
+		_, err = server.admit(t, toUnstructured(t, &inventory), stored)
+		require.NoError(t, err, "pods: %v", pods)
 	}
 }
 
@@ -308,12 +304,6 @@ func provisionedInventory() *SGPUInventory {
 				MatchLabels: map[string]string{"run.ai/simulated-gpu-node-pool": "scale"},
 			}},
 		}}},
-	}
-}
-
-func setPods(pods string) func(*SGPUInventory, *RackGroup) {
-	return func(_ *SGPUInventory, g *RackGroup) {
-		g.Node.Template.Capacity[corev1.ResourcePods] = resource.MustParse(pods)
 	}
 }
 

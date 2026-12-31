@@ -182,6 +182,12 @@ API_PKG_PATH := ./api/...
 # is version-stamped, so resolve it here instead of hardcoding the pinned version.
 GO_NVML_MOD  := github.com/NVIDIA/go-nvml
 MOKKA_CODEGEN := ./hack/update-mokka-codegen.sh
+# controller-gen's pattern for a resource.Quantity admits any number as the
+# exponent. But Go can't read a fraction there ("1e1.5"), and while one object has
+# such a quantity, typed clients can't list any object of that kind. Go can read
+# "1e-99999999", but needs tens of seconds. Two digits are enough, since the
+# largest quantity is 2^63-1.
+QUANTITY_PATTERN := ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$$
 
 .PHONY: gen
 gen: tools crd-docs ## Generate machine-controlled code and the Control Plane API reference
@@ -195,6 +201,7 @@ gen: tools crd-docs ## Generate machine-controlled code and the Control Plane AP
 	@$(BIN_DIR)/controller-gen crd:allowDangerousTypes=true \
 		paths="$(API_PKG_PATH)" \
 		output:crd:artifacts:config=$(CRDS_OUT)
+	@QUANTITY_PATTERN='$(QUANTITY_PATTERN)' perl -pi -e 's/^ +pattern: \K.*\[eE\].*/$$ENV{QUANTITY_PATTERN}/' $(CRDS_OUT)/mokka.nvidia.com_*.yaml
 	@echo "Generating Mokka clients, listers, and informers.."
 	@$(MOKKA_CODEGEN)
 
@@ -721,6 +728,20 @@ verify-release: ## Maintainers: verify a published release's runs, images, chart
 helm-crds-tests: ## Lint + template-render the mokka-crds chart
 	helm lint $(CRDS_HELM_CHART_DIR)
 	helm template mokka-crds $(CRDS_HELM_CHART_DIR) > /dev/null
+
+# The oldest Kubernetes that the chart's kubeVersion allows is also the strictest
+# with the CRDs: it refuses CEL rules that it estimates to cost too much, and its
+# estimates are higher than those of later versions.
+CRDS_KIND_NODE_IMAGE   ?= kindest/node:v1.28.0@sha256:b7a4cad12c197af3ba43202d3efe03246b3f0793f162afb40a33c923952d5b31
+CRDS_KIND_CLUSTER_NAME := mokka-crds-install-test
+
+.PHONY: helm-crds-install-test
+helm-crds-install-test: ## Install the mokka-crds chart on the oldest supported Kubernetes, in a throwaway kind cluster
+	@mkdir -p tmp
+	@export KUBECONFIG=$(CURDIR)/tmp/$(CRDS_KIND_CLUSTER_NAME).kubeconfig; \
+	trap 'kind delete cluster --name $(CRDS_KIND_CLUSTER_NAME)' EXIT; \
+	kind create cluster --name $(CRDS_KIND_CLUSTER_NAME) --image $(CRDS_KIND_NODE_IMAGE) && \
+	helm install mokka-crds $(CRDS_HELM_CHART_DIR) --wait
 
 # Unit tests for the e2e harness itself (framework/*). They are behind the `e2e`
 # build tag, so the untagged CI unit-test run skips them, and `make e2e` targets

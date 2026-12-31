@@ -16,6 +16,7 @@ import (
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/defaulting"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/listtype"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apimachinery/pkg/util/version"
@@ -102,20 +103,17 @@ func internalSchema(t *testing.T, crd *apixv1.CustomResourceDefinition) *apiexte
 // and every rule compiles in the environment that Kubernetes 1.28, the charts'
 // kubeVersion floor, gives a new rule. That is its 1.27 environment, without
 // quantity(), optional fields or sets, built here from this module's CEL
-// libraries. CEL cost limits aren't checked.
+// libraries. It can't check the limits on the cost of the rules, which Kubernetes
+// 1.28 estimates differently: make helm-crds-install-test does.
 func TestCRDsInstallOnTheOldestSupportedKubernetes(t *testing.T) {
 	t.Parallel()
 
-	paths, err := filepath.Glob(filepath.Join("..", "..", "deployments", "mokka-crds", "helm", "mokka-crds", "templates", "mokka.nvidia.com_*.yaml"))
-	require.NoError(t, err)
-	require.NotEmpty(t, paths)
-
 	oldest := environment.MustBaseEnvSet(version.MajorMinor(1, 27))
-	for _, path := range paths {
-		t.Run(filepath.Base(path), func(t *testing.T) {
+	for _, file := range crdFiles(t) {
+		t.Run(file, func(t *testing.T) {
 			t.Parallel()
 
-			structural, err := structuralschema.NewStructural(internalSchema(t, loadCRD(t, filepath.Base(path))))
+			structural, err := structuralschema.NewStructural(internalSchema(t, loadCRD(t, file)))
 			require.NoError(t, err)
 
 			errs, err := defaulting.ValidateDefaults(t.Context(), field.NewPath("openAPIV3Schema"), structural, true, true)
@@ -131,6 +129,52 @@ func TestCRDsInstallOnTheOldestSupportedKubernetes(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Typed clients read quantities with Go's parser. One object with a quantity that
+// it can't read would keep them from listing any object of that kind.
+func TestCRDsAdmitOnlyQuantitiesThatGoCanRead(t *testing.T) {
+	t.Parallel()
+
+	var patterns []string
+	for _, file := range crdFiles(t) {
+		structural, err := structuralschema.NewStructural(internalSchema(t, loadCRD(t, file)))
+		require.NoError(t, err)
+		forEachSchema(structural, true, func(s *structuralschema.Structural, _ bool) {
+			if s.XIntOrString && s.ValueValidation.Pattern != "" {
+				patterns = append(patterns, s.ValueValidation.Pattern)
+			}
+		})
+	}
+	require.NotEmpty(t, patterns)
+
+	for _, pattern := range patterns {
+		for _, quantity := range []string{"0", "250", "+1", "-1", "1.", ".5", "1.5Gi", "1Ti", "500m", "100n", "1k", "1e3", "1E+3", "1e-3"} {
+			_, err := resource.ParseQuantity(quantity)
+			require.NoError(t, err, quantity)
+			require.Regexp(t, pattern, quantity)
+		}
+		for _, quantity := range []string{"1e1.5", "1e.5", "1E1.", "1e99999999999999999999"} {
+			_, err := resource.ParseQuantity(quantity)
+			require.Error(t, err, quantity)
+			require.NotRegexp(t, pattern, quantity)
+		}
+		require.NotRegexp(t, pattern, "1e-99999999", "Go can read it, but needs tens of seconds")
+	}
+}
+
+// crdFiles returns the file names of all generated CRDs.
+func crdFiles(t *testing.T) []string {
+	t.Helper()
+
+	files, err := filepath.Glob(filepath.Join("..", "..", "deployments", "mokka-crds", "helm", "mokka-crds", "templates", "mokka.nvidia.com_*.yaml"))
+	require.NoError(t, err)
+	require.NotEmpty(t, files)
+
+	for i, file := range files {
+		files[i] = filepath.Base(file)
+	}
+	return files
 }
 
 // forEachSchema calls visit for s and for every schema below it.

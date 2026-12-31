@@ -126,6 +126,7 @@ spec:
                           enum:
                           - External
                           - Mokka
+                          maxLength: 8
                           type: string
                           x-kubernetes-validations:
                           - message: node source is immutable
@@ -143,16 +144,16 @@ spec:
                                 anyOf:
                                 - type: integer
                                 - type: string
-                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                                 x-kubernetes-int-or-string: true
                               default:
                                 pods: "110"
                               description: |-
                                 Capacity is each Node's capacity and allocatable for resources that the
-                                rack profile doesn't define, such as pods and ephemeral-storage. It must
-                                set pods, and left out, it is the kubelet's default of 110 pods. CPU and
-                                memory come from the profile's node.host, and nvidia.com/ resources from
-                                the KWOK data plane.
+                                rack profile doesn't define, such as pods and ephemeral-storage. When it is
+                                set, it must include pods, with a value of at least 1. When it is left out,
+                                it is the kubelet's default of 110 pods. CPU and memory come from the rack
+                                profile's node.host, and nvidia.com/ resources from the KWOK data plane.
                               maxProperties: 64
                               type: object
                               x-kubernetes-validations:
@@ -162,10 +163,8 @@ spec:
                               - message: node template capacity cannot set nvidia.com/
                                   resources, which the KWOK data plane publishes
                                 rule: self.all(k, !k.startsWith('nvidia.com/'))
-                              - message: node template capacity must set pods to a
-                                  whole number of at least 1
-                                rule: '''pods'' in self && (type(self.pods) == int
-                                  ? self.pods >= 1 : int(self.pods) >= 1)'
+                              - message: node template capacity must set pods
+                                rule: '''pods'' in self'
                             labels:
                               additionalProperties:
                                 type: string
@@ -233,6 +232,7 @@ spec:
                           enum:
                           - CPU
                           - KWOK
+                          maxLength: 4
                           type: string
                           x-kubernetes-validations:
                           - message: node type is immutable
