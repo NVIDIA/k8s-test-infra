@@ -114,6 +114,7 @@ func newAllocationFixture(t *testing.T, saved []api.NodeAllocation, nodeGPUs map
 	rack := &api.SGPURack{ObjectMeta: metav1.ObjectMeta{Name: "rack", UID: "rack-uid"}}
 	rack.Status.Published = &api.SGPURackPublication{Generation: 1}
 	rack.Spec.Identity.RackGroup = "compute"
+	rack.Spec.NodeType = api.NodeTypeKWOK
 	ref := state.RackKey{Name: rack.Name, UID: rack.UID}
 	pods := newShardPods()
 	t.Cleanup(pods.allocations.ShutDown)
@@ -127,9 +128,13 @@ func newAllocationFixture(t *testing.T, saved []api.NodeAllocation, nodeGPUs map
 		members[uid] = name
 		views.owned[rack.Name].bindings[uid] = rackBinding{name: name, index: int32(i), generation: 1}
 		slot := nodeState{confirmed: true, rack: &state.RackState{Rack: state.Rack{Name: ref.Name, UID: ref.UID, PublishedGeneration: 1, Identity: rack.Spec.Identity}}, Slot: state.Slot{Index: int32(i), NodeRef: &api.SGPUNodeReference{Name: name, UID: uid, AssignmentGeneration: 1}}}
-		for _, id := range nodeGPUs[name] {
-			slot.GPUs = append(slot.GPUs, state.GPU{SGPURackGPU: api.SGPURackGPU{UUID: id}})
+		node := api.SGPURackNode{Index: slot.Index, NodeRef: slot.NodeRef}
+		for j, id := range nodeGPUs[name] {
+			gpu := api.SGPURackGPU{Index: int32(j), MinorNumber: int32(j), UUID: id}
+			node.GPUs = append(node.GPUs, gpu)
+			slot.GPUs = append(slot.GPUs, state.GPU{SGPURackGPU: gpu})
 		}
+		rack.Spec.Nodes = append(rack.Spec.Nodes, node)
 		views.nodes[uid] = slot
 
 	}

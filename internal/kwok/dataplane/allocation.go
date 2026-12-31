@@ -88,6 +88,7 @@ func (a *rackAllocator) reconcile(ctx context.Context, name string) error {
 type nodeAllocationPlan struct {
 	name    string
 	slot    nodeState
+	gpus    []api.SGPURackGPU
 	pending map[types.UID]*corev1.Pod
 	kept    []api.PodAllocation
 }
@@ -127,7 +128,7 @@ func (a *rackAllocator) desiredNodes(ctx context.Context, plans []nodeAllocation
 }
 
 func (a *rackAllocator) save(ctx context.Context, rack *api.SGPURack, record *api.SGPURackAllocation, create bool) error {
-	// Check the published generation and shard after reading the allocation.
+	// Both the spec and the publication can change while we read the record.
 	// A lagging watch must not undo a newer writer's view of the rack.
 	current, err := a.rackAPI.Get(ctx, rack.Name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -136,7 +137,7 @@ func (a *rackAllocator) save(ctx context.Context, rack *api.SGPURack, record *ap
 	if err != nil {
 		return err
 	}
-	if current.UID != rack.UID || current.Labels[inventory.KWOKShardLabel] != rack.Labels[inventory.KWOKShardLabel] ||
+	if current.UID != rack.UID || current.Generation != rack.Generation || current.Labels[inventory.KWOKShardLabel] != rack.Labels[inventory.KWOKShardLabel] ||
 		current.Status.Published == nil || current.Status.Published.Generation != rack.Status.Published.Generation {
 		return nil
 	}
@@ -150,31 +151,48 @@ func (a *rackAllocator) save(ctx context.Context, rack *api.SGPURack, record *ap
 	return err
 }
 
-func (item *trackedRack) currentFor(rack *api.SGPURack) bool {
-	return item != nil && item.ref.UID == rack.UID && item.applied > 0 && item.applied == item.wanted &&
-		rack.Status.Published != nil && item.applied == rack.Status.Published.Generation
-}
-
 func (v *rackViews) allocationSlots(rack *api.SGPURack) ([]nodeAllocationPlan, bool) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
 	item := v.owned[rack.Name]
-	if !item.currentFor(rack) {
+	// The informer store can advance before observe processes the new bindings.
+	// Once observed, an unrelated batch fetch must not block confirmed Nodes.
+	if item == nil || item.ref.UID != rack.UID || item.applied == 0 || item.specGeneration != rack.Generation ||
+		rack.Status.Published == nil || item.wanted != rack.Status.Published.Generation {
 		return nil, false
 	}
 	slots := make([]nodeAllocationPlan, 0, len(item.bindings))
-	for uid, binding := range item.bindings {
-		plan := nodeAllocationPlan{name: binding.name}
-		if slot, ok := v.nodes[uid]; ok && rackKey(slot.rack) == item.ref {
-			if slot.Releasing {
+	for i := range rack.Spec.Nodes {
+		node := &rack.Spec.Nodes[i]
+		ref := node.NodeRef
+		if ref == nil || rack.Status.Published.Releasing(ref) {
+			continue
+		}
+		plan := nodeAllocationPlan{name: ref.Name}
+		if slot, ok := v.nodes[ref.UID]; ok && rackKey(slot.rack) == item.ref && slot.Index == node.Index {
+			if slot.Releasing && slot.NodeRef.AssignmentGeneration == ref.AssignmentGeneration+1 {
 				continue
 			}
-			plan.slot = slot
+			if !slot.Releasing && *slot.NodeRef == *ref && slot.rack.Rack.Identity == rack.Spec.Identity {
+				plan.slot = slot
+				plan.gpus = inventoryByIndex(node.GPUs)
+			}
 		}
 		slots = append(slots, plan)
 	}
 	slices.SortFunc(slots, func(x, y nodeAllocationPlan) int { return cmp.Compare(x.name, y.name) })
 	return slots, true
+}
+
+// The latest rack can remove GPUs before the batch response arrives. Keep
+// the batch API's deterministic device order without sorting the shared cache.
+func inventoryByIndex(gpus []api.SGPURackGPU) []api.SGPURackGPU {
+	byIndex := func(a, b api.SGPURackGPU) int { return cmp.Compare(a.Index, b.Index) }
+	if !slices.IsSortedFunc(gpus, byIndex) {
+		gpus = slices.Clone(gpus)
+		slices.SortFunc(gpus, byIndex)
+	}
+	return gpus
 }
 
 // Wake the allocator when a targeted Node read first confirms the watched binding.
@@ -202,7 +220,7 @@ func (a *rackAllocator) retainPods(ctx context.Context, p *nodeAllocationPlan) e
 		return fmt.Errorf("confirm saved Pods for node %s: %w", p.name, err)
 	}
 	inventory := sets.New[string]()
-	for _, gpu := range p.slot.GPUs {
+	for _, gpu := range p.gpus {
 		inventory.Insert(gpu.UUID)
 	}
 	var kept []api.PodAllocation
@@ -277,7 +295,7 @@ func (p *nodeAllocationPlan) assignPending(used sets.Set[string]) {
 	}
 	var free []string
 	seen := sets.New[string]()
-	for _, gpu := range p.slot.GPUs {
+	for _, gpu := range p.gpus {
 		if !used.Has(gpu.UUID) && !seen.Has(gpu.UUID) {
 			free = append(free, gpu.UUID)
 			seen.Insert(gpu.UUID)

@@ -22,6 +22,7 @@ import (
 type trackedRack struct {
 	ref             state.RackKey
 	wanted, applied int64
+	specGeneration  int64
 	rejectedThrough int64
 	members         map[types.UID]string
 	firstRead       chan struct{}
@@ -95,7 +96,14 @@ func (f *rackFetcher) observe(obj any) {
 		f.owned[rack.Name] = item
 	}
 	f.observeBindings(item, rack.Spec.Nodes)
-	if d := rack.Status.Published; d != nil && d.Generation > item.wanted {
+	// A stale write waits for this watch. The spec can advance before
+	// publication, and the batch service can still be preparing the state.
+	d := rack.Status.Published
+	if item.specGeneration != rack.Generation || (d != nil && d.Generation > item.wanted) {
+		item.specGeneration = rack.Generation
+		f.pods.allocations.Add(rack.Name)
+	}
+	if d != nil && d.Generation > item.wanted {
 		f.queueReleases(rack, item)
 		// A pending item already has a queued request, an in-flight request,
 		// or a retry timer. Only the transition from current to pending needs Add.
