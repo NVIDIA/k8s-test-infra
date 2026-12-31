@@ -762,6 +762,8 @@
             "annotations": { "type": "object", "additionalProperties": { "type": "string" } },
             "securityContext": { "type": "object" },
             "resources": { "type": "object" },
+            "kubeAPIQPS": { "$ref": "#/properties/controlPlane/properties/kubeAPIQPS" },
+            "kubeAPIBurst": { "$ref": "#/properties/controlPlane/properties/kubeAPIBurst" },
             "controlPlane": {
               "type": "object",
               "additionalProperties": false,

@@ -74,6 +74,8 @@ spec:
             - --batch-size={{ $batchSize }}
             - --batch-window={{ $client.maxBatchWait | default "1s" }}
             - --max-in-flight={{ dig "maxBatchInFlight" 2 $client }}
+            - --kube-api-qps={{ dig "kubeAPIQPS" 50 $dp }}
+            - --kube-api-burst={{ dig "kubeAPIBurst" 100 $dp }}
           env:
             {{- with include "nvml-mock.featureGates" . }}
             - name: MOKKA_FEATURE_GATES

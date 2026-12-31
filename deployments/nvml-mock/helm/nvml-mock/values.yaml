@@ -747,6 +747,10 @@ kwok:
     annotations: {}
     # -- Override individual container security settings.
     securityContext: {}
+    # -- Sustained Kubernetes API requests per second for each KWOK data-plane client.
+    kubeAPIQPS: 50
+    # -- Maximum request burst for each KWOK data-plane Kubernetes client.
+    kubeAPIBurst: 100
     controlPlane:
       # -- Override the control-plane Service URL. KWOK still requires controlPlane.enabled=true in this release.
       url: ""
