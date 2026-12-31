@@ -39,7 +39,7 @@ func TestPublishGPUCapacity(t *testing.T) {
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "virtual", UID: "node-uid", ResourceVersion: "42"}}
 	node.Status.Capacity = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")}
 	p, kube, applied := capturePublication(t, node)
-	conflict, err := p.publishResources(t.Context(), node, map[string]string{metadata.GPUCountLabel: "8"})
+	_, conflict, err := p.publishResources(t.Context(), node, map[string]string{metadata.GPUCountLabel: "8"})
 	require.NoError(t, err)
 	require.False(t, conflict)
 	require.Len(t, kube.Actions(), 1)
@@ -69,7 +69,7 @@ func TestMatchingSourceTotalsRecheckWithoutWriting(t *testing.T) {
 	// Mokka owns the labels. Both GPU totals came from the Node template.
 	node.ManagedFields[0].FieldsV1 = metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:mokka.nvidia.com/sgpu-published":{},"f:nvidia.com/gpu.count":{}}}}`)
 	p, kube, _ := capturePublication(t, node)
-	recheck, err := p.publishResources(t.Context(), node, map[string]string{metadata.GPUCountLabel: "8"})
+	_, recheck, err := p.publishResources(t.Context(), node, map[string]string{metadata.GPUCountLabel: "8"})
 	require.NoError(t, err)
 	require.True(t, recheck)
 	require.Empty(t, kube.Actions())
@@ -79,11 +79,11 @@ func TestResizeAndReleaseOwnedGPUStatus(t *testing.T) {
 	t.Parallel()
 	node := publishedNode()
 	p, kube, applied := capturePublication(t, node)
-	conflict, err := p.publishResources(t.Context(), node, map[string]string{metadata.GPUCountLabel: "8"})
+	_, conflict, err := p.publishResources(t.Context(), node, map[string]string{metadata.GPUCountLabel: "8"})
 	require.NoError(t, err)
 	require.False(t, conflict)
 	require.Empty(t, kube.Actions())
-	conflict, err = p.publishResources(t.Context(), node, map[string]string{metadata.GPUCountLabel: "4"})
+	_, conflict, err = p.publishResources(t.Context(), node, map[string]string{metadata.GPUCountLabel: "4"})
 	require.NoError(t, err)
 	require.False(t, conflict)
 	require.Len(t, kube.Actions(), 1)
@@ -94,7 +94,7 @@ func TestResizeAndReleaseOwnedGPUStatus(t *testing.T) {
 	node.ManagedFields = append(node.ManagedFields, metav1.ManagedFieldsEntry{Manager: "source", Subresource: "status",
 		FieldsV1: metav1.NewFieldsV1(`{"f:status":{"f:capacity":{"f:nvidia.com/gpu":{}}}}`)})
 	kube.ClearActions()
-	conflict, err = p.publishResources(t.Context(), node, nil)
+	_, conflict, err = p.publishResources(t.Context(), node, nil)
 	require.NoError(t, err)
 	require.False(t, conflict)
 	require.Len(t, kube.Actions(), 1)

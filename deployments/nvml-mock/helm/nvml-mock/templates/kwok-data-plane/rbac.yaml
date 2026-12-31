@@ -20,7 +20,7 @@ rules:
     verbs: ["get", "create", "update"]
   - apiGroups: [""]
     resources: ["nodes"]
-    verbs: ["get"]
+    verbs: ["get", "patch"]
   - apiGroups: [""]
     resources: ["nodes/status"]
     verbs: ["patch"]

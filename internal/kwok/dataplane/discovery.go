@@ -6,6 +6,7 @@ package dataplane
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"go.uber.org/zap"
@@ -35,6 +36,7 @@ type labelTarget struct {
 }
 
 type nodeResourcePublisher struct {
+	slices   *gpuSlices
 	dra      bool
 	nodes    coreclient.NodeInterface
 	views    *rackViews
@@ -90,6 +92,10 @@ func (p *nodeResourcePublisher) processNext(ctx context.Context) bool {
 var errWaitingForAssignment = errors.New("the live assignment and rack slot do not yet match")
 
 func (p *nodeResourcePublisher) reconcile(ctx context.Context, target labelTarget) error {
+	if p.slices != nil {
+		p.slices.mu.Lock()
+		defer p.slices.mu.Unlock()
+	}
 	obj, exists, err := p.racks.GetStore().GetByKey(target.rack.Name)
 	if err != nil || !exists {
 		return err
@@ -121,6 +127,9 @@ func (p *nodeResourcePublisher) reconcileSlot(ctx context.Context, target labelT
 	if err != nil || node == nil {
 		return err
 	}
+	if node.DeletionTimestamp != nil {
+		return nil
+	}
 	a, err := assignment.DecodeAssignment(node.Annotations[metadata.AssignmentAnnotation])
 	if err != nil {
 		return errWaitingForAssignment
@@ -143,14 +152,25 @@ func (p *nodeResourcePublisher) publishBinding(ctx context.Context, target label
 }
 
 func (p *nodeResourcePublisher) publishHardware(ctx context.Context, target labelTarget, node *corev1.Node, n nodeState) error {
+	if p.slices != nil {
+		updated, err := p.markSlice(ctx, node, sliceName(node.UID))
+		if err != nil {
+			return err
+		}
+		node = updated
+	}
 	desired := metadata.DiscoveryLabels(len(n.GPUs), n.rack.Node.GPUs, n.rack.Software)
-	recheck, err := p.publishResources(ctx, node, desired)
-	if err == nil && recheck {
-		// The source can remove its fields without changing the rack. Recheck
-		// only this binding and validate its identity again on the next pass.
+	updated, recheck, err := p.publishResources(ctx, node, desired)
+	if err != nil {
+		return err
+	}
+	if recheck {
 		p.queue.AddAfter(target, time.Minute)
 	}
-	return err
+	if p.slices != nil {
+		return p.slices.publish(ctx, updated, n)
+	}
+	return nil
 }
 
 func matchesBinding(n nodeState, a assignment.Assignment) bool {
@@ -165,7 +185,24 @@ func (p *nodeResourcePublisher) warnDRACapacity(node *corev1.Node) {
 	}
 }
 
-func (p *nodeResourcePublisher) publishResources(ctx context.Context, node *corev1.Node, desired map[string]string) (bool, error) {
+func (p *nodeResourcePublisher) publishResources(ctx context.Context, node *corev1.Node, desired map[string]string) (*corev1.Node, bool, error) {
+	if desired == nil && p.slices != nil {
+		if err := p.slices.remove(ctx, node.Name, node.UID); err != nil {
+			return nil, false, err
+		}
+		var err error
+		node, err = p.markSlice(ctx, node, "")
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	if !p.dra && node.Annotations[gpuSliceKey] != "" {
+		return nil, false, fmt.Errorf("node %s still has a DRA pool: release its rack slot in DRA mode before enabling device-plugin capacity", node.Name)
+	}
+	return p.applyPublication(ctx, node, desired)
+}
+
+func (p *nodeResourcePublisher) applyPublication(ctx context.Context, node *corev1.Node, desired map[string]string) (*corev1.Node, bool, error) {
 	owned, external := publications(node)
 	var next nodePublication
 	var labelsConflict, recheckTotals bool
@@ -179,15 +216,15 @@ func (p *nodeResourcePublisher) publishResources(ctx context.Context, node *core
 	}
 	recheck := labelsConflict || recheckTotals
 	if next.equal(owned) {
-		return recheck, nil
+		return node, recheck, nil
 	}
 	// The marker and GPU fields change together. An empty apply releases
 	// only this manager's fields and leaves source-owned values intact.
-	_, err := p.nodes.ApplyStatus(ctx, next.applyConfig(node), metav1.ApplyOptions{FieldManager: FieldManager})
+	updated, err := p.nodes.ApplyStatus(ctx, next.applyConfig(node), metav1.ApplyOptions{FieldManager: FieldManager})
 	if err == nil {
 		logPublication(node, owned, next)
 	}
-	return recheck, err
+	return updated, recheck, err
 }
 
 // Report only the fields in our apply. The Node may also advertise GPUs
