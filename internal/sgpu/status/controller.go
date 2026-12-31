@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ import (
 
 	mokkav1alpha1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/allocate"
+	sgpuassignment "github.com/NVIDIA/k8s-test-infra/internal/sgpu/assignment"
 	sgpuinventory "github.com/NVIDIA/k8s-test-infra/internal/sgpu/inventory"
 	sgpuprojection "github.com/NVIDIA/k8s-test-infra/internal/sgpu/projection"
 	sgpupublication "github.com/NVIDIA/k8s-test-infra/internal/sgpu/publication"
@@ -78,8 +80,9 @@ type RackInput struct {
 	Racks      []*mokkav1alpha1.SGPURack
 	Nodes      []*corev1.Node
 	Projection []sgpuprojection.Outcome
-	// Manifest lists the inputs of the rack's runtime state. It is nil while
-	// they are stale, which keeps the published state as it is.
+	// Assignments includes recorded Nodes that are no longer eligible for placement.
+	Assignments map[types.UID]sgpuassignment.Assignment
+	// A stale manifest holds the hardware inputs steady while releases continue.
 	Manifest *sgpupublication.Manifest
 }
 
@@ -191,14 +194,13 @@ func (r *Reconciler) ReconcileRack(ctx context.Context, input RackInput) (bool, 
 			r.clearPendingRackStatus(input.Rack.Name, input.Rack.UID)
 			return nil
 		}
-		current := input
-		current.Rack = input.Rack.DeepCopy()
-		current.Rack.Status = latest.Status
 		if latest.Generation != input.Rack.Generation {
-			// The manifest lists a rack spec the API has moved past; the newer
-			// spec's own event publishes its manifest.
-			current.Manifest = nil
+			// The newer spec's event will publish its own bindings. Never copy
+			// a release from this snapshot onto a replacement slot.
+			return nil
 		}
+		current := input
+		current.Rack = latest
 		if manifestBehind(current) {
 			return ErrManifestBehind
 		}
@@ -469,7 +471,9 @@ func ComputeRack(input RackInput, now metav1.Time) mokkav1alpha1.SGPURackStatus 
 		return mokkav1alpha1.SGPURackStatus{}
 	}
 	rack := input.Rack
-	result := mokkav1alpha1.SGPURackStatus{ObservedGeneration: rack.Generation, Published: published(input)}
+	projectionByBinding := indexProjection(input.Projection)
+	releases := activeReleases(input, projectionByBinding)
+	result := mokkav1alpha1.SGPURackStatus{ObservedGeneration: rack.Generation, Published: published(input, releases)}
 	liveNodes := make(map[types.UID]*corev1.Node, len(input.Nodes))
 	for _, node := range input.Nodes {
 		if node != nil && node.UID != "" {
@@ -479,7 +483,6 @@ func ComputeRack(input RackInput, now metav1.Time) mokkav1alpha1.SGPURackStatus 
 	invalid := rack.Spec.InventoryRef.Name == "" || rack.Spec.InventoryRef.UID == "" ||
 		rack.Spec.ProfileRef.Name == "" || rack.Spec.ProfileRef.UID == ""
 	duplicateUIDs := duplicateUIDs(input.Racks)
-	projectionByBinding := indexProjection(input.Projection)
 	var projectedSlots int32
 	hasDuplicate := false
 	seenSlots := make(map[int32]struct{}, len(rack.Spec.Nodes))
@@ -540,12 +543,46 @@ func ComputeRack(input RackInput, now metav1.Time) mokkav1alpha1.SGPURackStatus 
 // never restarts or repeats the generation while that record exists. A rack
 // whose record was lost, for example by a rollback to a release that rewrites
 // the rack status without it, starts again at 1.
-func published(input RackInput) *mokkav1alpha1.SGPURackPublication {
-	if input.Manifest == nil {
-		return input.Rack.Status.Published.DeepCopy()
+func published(input RackInput, releases map[types.UID]int64) *mokkav1alpha1.SGPURackPublication {
+	previous := input.Rack.Status.Published
+	var next *mokkav1alpha1.SGPURackPublication
+	if input.Manifest != nil {
+		next = input.Manifest.Next(previous)
+	} else {
+		next = previous.DeepCopy()
 	}
+	if next == nil {
+		return nil
+	}
+	// A single rack event must wake readers for every changed slot, even
+	// when the hardware manifest has not changed or is temporarily unavailable.
+	if previous != nil && next.Generation == previous.Generation && !maps.Equal(previous.ReleasingNodes, releases) {
+		next.Generation++
+	}
+	next.ReleasingNodes = releases
+	return next
+}
 
-	return input.Manifest.Next(input.Rack.Status.Published)
+// Merge the whole rack on each status retry. Another writer may already have
+// published a different slot since the controller took its snapshot.
+func activeReleases(input RackInput, outcomes map[projectionKey]sgpuprojection.Outcome) map[types.UID]int64 {
+	var releases map[types.UID]int64
+	for i := range input.Rack.Spec.Nodes {
+		slot := &input.Rack.Spec.Nodes[i]
+		ref := slot.NodeRef
+		if ref == nil {
+			continue
+		}
+		pending := outcomes[projectionKeyForBinding(input.Rack, slot)]
+		if input.Rack.Status.Published.Releasing(ref) || input.Assignments[ref.UID].Released(ref.UID, ref.AssignmentGeneration) ||
+			(pending.ReleaseReason != "" && pending.AssignmentGeneration == ref.AssignmentGeneration) {
+			if releases == nil {
+				releases = make(map[types.UID]int64)
+			}
+			releases[ref.UID] = ref.AssignmentGeneration + 1
+		}
+	}
+	return releases
 }
 
 func manifestBehind(input RackInput) bool {

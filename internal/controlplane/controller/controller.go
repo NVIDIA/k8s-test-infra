@@ -52,6 +52,7 @@ var errProjectionCleanupRevisionChanged = errors.New("allocation revision change
 // Options controls worker concurrency and aggregate-status coalescing.
 type Options struct {
 	KWOKShardName string
+	KWOKEnabled   bool
 	Workers       int
 	// StatusDebounce is the quiet period before a final status update.
 	StatusDebounce time.Duration
@@ -291,6 +292,9 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 		options,
 	)
 	projection := sgpuprojection.NewController(snapshot, nodes)
+	if options.KWOKEnabled {
+		projection.EnableKWOKLabelCleanup(nodes)
+	}
 	allocation := sgpuinventory.NewAllocationCache(snapshot)
 	rackReconciler := sgpuinventory.NewReconcilerWithAllocationCache(
 		snapshot,
@@ -359,14 +363,14 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 		for _, cleanup := range result.CleanupNeeded {
 			controller.queues.projections.Add(projectionKey{mode: projectionCleanup, cleanup: cleanup})
 		}
-		if projection.HasAcknowledgedCleanups() {
+		if projection.MayHaveCleanups() {
 			for _, binding := range result.Allocation.Retained {
 				group := binding.Coordinate.Group
 				rackName := rackrender.RackName(
 					group.InventoryName, group.InventoryUID, group.RackGroup, binding.Coordinate.RackIndex,
 				)
-				cleanup, acknowledged := projection.AcknowledgedCleanup(rackName, binding)
-				if acknowledged && cleanup.Reason.Revocable() {
+				cleanup, found := projection.CleanupForBinding(rackName, binding)
+				if found && cleanup.Reason.Revocable() {
 					controller.queues.projections.Add(projectionKey{mode: projectionCleanup, cleanup: cleanup})
 				}
 			}
@@ -522,7 +526,7 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 		case statusInventory:
 			return reconcileInventoryStatus(ctx, snapshot, statusReconciler, projection, results, key)
 		case statusRack:
-			return reconcileRackStatus(ctx, snapshot, runtimePolicies, statusReconciler, projection, key)
+			return reconcileRackStatus(ctx, snapshot, controller.rackStates, statusReconciler, projection, key)
 		case statusRuntimePolicies:
 			return reconcileRuntimePolicyStatus(ctx, runtimePolicies, runtimePolicyStatus, key.name)
 		default:
@@ -537,6 +541,7 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 	)
 	router.waiters = rackWaiters
 	router.capacityWakeup = allocation.CapacityWakeup
+	router.pendingCleanup = projection.PendingCleanup
 	router.observeRackStatus = statusReconciler.ObserveRackStatus
 	router.forgetRackStatus = statusReconciler.ForgetRackStatus
 	controller.informers = []cache.SharedIndexInformer{
@@ -589,6 +594,10 @@ func newForNodes(nodes corev1client.NodeInterface, mokkaClient versioned.Interfa
 					router.nodeDelete(node)
 				},
 			},
+		},
+		{
+			informer: recordedNodeInformer,
+			handler:  router.recordedNodeHandler(),
 		},
 		{
 			informer: runtimePolicyInformer,

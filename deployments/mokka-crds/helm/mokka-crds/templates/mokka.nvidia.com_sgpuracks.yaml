@@ -459,6 +459,15 @@ spec:
                     format: int64
                     minimum: 1
                     type: integer
+                  releasingNodes:
+                    additionalProperties:
+                      format: int64
+                      type: integer
+                    description: |-
+                      ReleasingNodes records the release generation of each binding that
+                      is being released, keyed by Node UID. The slot keeps its binding
+                      until cleanup completes.
+                    type: object
                 required:
                 - generation
                 - inventoryRef

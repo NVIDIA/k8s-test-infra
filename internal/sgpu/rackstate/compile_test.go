@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 
 	mokkav1alpha1 "github.com/NVIDIA/k8s-test-infra/api/v1alpha1"
@@ -448,6 +449,21 @@ func TestCompileServesARetiringRackOnlyOnceEveryBoundNodeShowsItsRelease(t *test
 				t.Helper()
 				in.Assignments["node-0-uid"] = tombstoneOf(t, "node-0-uid", 4)
 				delete(in.Assignments, "node-1-uid")
+			},
+		},
+		{
+			name: "the rack records both releases after the Nodes disappear",
+			release: func(_ *testing.T, in *rackstate.Input) {
+				in.Assignments = nil
+				in.Rack.Status.Published.ReleasingNodes = map[types.UID]int64{"node-0-uid": 4, "node-1-uid": 3}
+			},
+			served: true,
+		},
+		{
+			name: "one rack release marker belongs to an earlier binding",
+			release: func(_ *testing.T, in *rackstate.Input) {
+				in.Assignments = nil
+				in.Rack.Status.Published.ReleasingNodes = map[types.UID]int64{"node-0-uid": 4, "node-1-uid": 2}
 			},
 		},
 		{

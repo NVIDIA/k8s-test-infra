@@ -27,6 +27,7 @@ import (
 	sgpuprojection "github.com/NVIDIA/k8s-test-infra/internal/sgpu/projection"
 	sgpupublication "github.com/NVIDIA/k8s-test-infra/internal/sgpu/publication"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/rackrender"
+	sgpurelease "github.com/NVIDIA/k8s-test-infra/internal/sgpu/release"
 )
 
 func TestComputeInventoryStatusExactAggregateMathAndConditions(t *testing.T) {
@@ -553,6 +554,58 @@ func TestRackStatusUpdateKeepsPublishedRecord(t *testing.T) {
 	require.Equal(t, 1, writer.updates)
 	require.Equal(t, published, writer.object.Status.Published,
 		"a status update that dropped the record would let the published generation restart")
+}
+
+func TestRackStatusBatchesReleases(t *testing.T) {
+	t.Parallel()
+	input := singleProjectedRackInput(t)
+	rack := input.Rack
+	rack.Spec.NodeType = mokkav1alpha1.NodeTypeKWOK
+	rack.Spec.Nodes = nil
+	input.Projection = nil
+	want := make(map[types.UID]int64)
+	for i := range int32(18) {
+		name := fmt.Sprintf("node-%d", i)
+		uid := types.UID(name)
+		slot := mokkav1alpha1.SGPURackNode{
+			Index: i, NodeRef: &mokkav1alpha1.SGPUNodeReference{Name: name, UID: uid, AssignmentGeneration: 4},
+		}
+		rack.Spec.Nodes = append(rack.Spec.Nodes, slot)
+		outcome := projectedOutcomeFor(rack, &slot)[0]
+		outcome.AssignmentGeneration = 4
+		outcome.State, outcome.ReleaseReason = sgpuprojection.StatePending, sgpurelease.InventoryDeleting
+		input.Projection = append(input.Projection, outcome)
+		want[uid] = 5
+	}
+	manifest := testManifest(rack)
+	rack.Status.Published = manifest.Publication(12)
+	writer := &fakeRackWriter{object: rack.DeepCopy()}
+	reconciler := NewReconciler(nil, writer, nil)
+	// A missing manifest during retirement must not block the release.
+	changed, err := reconciler.ReconcileRack(t.Context(), input)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, 1, writer.gets)
+	require.Equal(t, 1, writer.updates)
+	require.EqualValues(t, 13, writer.object.Status.Published.Generation)
+	require.Equal(t, want, writer.object.Status.Published.ReleasingNodes)
+	require.Empty(t, rack.Status.Published.ReleasingNodes)
+
+	input.Rack = writer.object.DeepCopy()
+	input.Manifest = &manifest
+	changed, err = reconciler.ReconcileRack(t.Context(), input)
+	require.NoError(t, err)
+	require.False(t, changed)
+	require.Equal(t, 1, writer.updates)
+
+	// An old cleanup for the same Node cannot release its new assignment.
+	input.Rack.Spec.Nodes[0].NodeRef.AssignmentGeneration = 6
+	input.Rack.Generation++
+	manifest.RackSpecGeneration++
+	next := ComputeRack(input, metav1.Now())
+	require.NotContains(t, next.Published.ReleasingNodes, types.UID("node-0"))
+	require.Len(t, next.Published.ReleasingNodes, 17)
+	require.EqualValues(t, 14, next.Published.Generation)
 }
 
 func TestRackStatusPublishesAChangedManifestUnderTheNextGeneration(t *testing.T) {

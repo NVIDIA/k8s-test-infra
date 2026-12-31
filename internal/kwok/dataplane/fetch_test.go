@@ -77,7 +77,7 @@ func testFetcher(t *testing.T, opts BatchConfig) (*rackFetcher, <-chan batchCall
 	t.Cleanup(server.Close)
 	pods := newShardPods()
 	t.Cleanup(pods.backfills.ShutDown)
-	f, err := newRackFetcher(Config{ControlPlaneURL: server.URL + "/mokka/", Batch: opts}, newRackViews(pods))
+	f, err := newRackFetcher(Config{ControlPlaneURL: server.URL + "/mokka/", Batch: opts}, newRackViews(pods, func(labelTarget) {}))
 	require.NoError(t, err)
 	f.retries = workqueue.NewTypedItemExponentialFailureRateLimiter[*trackedRack](20*time.Millisecond, 100*time.Millisecond)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -334,6 +334,36 @@ func TestReplyAheadOfRackWatch(t *testing.T) {
 	}, time.Second, time.Millisecond)
 }
 
+func TestLateRackReplyAfterNodeReplacement(t *testing.T) {
+	t.Parallel()
+	f, calls := testFetcher(t, BatchConfig{1, time.Millisecond, 1})
+	rack := watchedRack("rack", 1)
+	f.observe(rack)
+	call := nextBatch(t, calls)
+	call.reply <- batchReply{results: []state.BatchEntry{rackResult(call.racks[0], 1)}}
+	require.Eventually(t, func() bool { _, ok := f.node("worker-uid"); return ok }, time.Second, time.Millisecond)
+	f.observe(watchedRack("rack", 2))
+	delayed := nextBatch(t, calls)
+	// A targeted GET can discover the missing UID before the control plane
+	// removes it. A previous batch cannot reintroduce that UID.
+	f.nodeGone(labelTarget{rack: state.RackKey{Name: rack.Name, UID: rack.UID}, uid: "worker-uid"})
+	delayed.reply <- batchReply{results: []state.BatchEntry{rackResult(delayed.racks[0], 1)}}
+	require.Eventually(t, func() bool {
+		f.mu.RLock()
+		defer f.mu.RUnlock()
+		_, cached := f.nodes["worker-uid"]
+		return f.owned[rack.Name].applied == 2 && !cached
+	}, time.Second, time.Millisecond)
+	replacement := watchedRack("rack", 3)
+	replacement.Spec.Nodes[0].NodeRef.UID = "replacement"
+	f.observe(replacement)
+	retry := nextBatch(t, calls)
+	result := rackResult(retry.racks[0], 1)
+	result.State.Nodes[0].NodeRef.UID = "replacement"
+	retry.reply <- batchReply{results: []state.BatchEntry{result}}
+	require.Eventually(t, func() bool { _, ok := f.node("replacement"); return ok }, time.Second, time.Millisecond)
+}
+
 func TestRejectedBatchWaitsForNewInput(t *testing.T) {
 	t.Parallel()
 	f, calls := testFetcher(t, BatchConfig{2, 50 * time.Millisecond, 1})
@@ -359,4 +389,63 @@ func TestRejectedBatchWaitsForNewInput(t *testing.T) {
 	require.Equal(t, "b", advanced.racks[0].Name)
 	require.EqualValues(t, 2, advanced.racks[0].MinPublishedGeneration)
 	advanced.reply <- batchReply{results: []state.BatchEntry{rackResult(advanced.racks[0], 2)}}
+}
+
+func TestRackWatchQueuesEachReleaseOnce(t *testing.T) {
+	t.Parallel()
+	var notified []labelTarget
+	views := newRackViews(newShardPods(), func(target labelTarget) { notified = append(notified, target) })
+	t.Cleanup(views.pods.backfills.ShutDown)
+	f := &rackFetcher{rackViews: views, queue: workqueue.NewTypedDelayingQueue[*trackedRack]()}
+	t.Cleanup(f.queue.ShutDown)
+	rack := watchedRack("rack", 1)
+	rack.Status.Published.ReleasingNodes = map[types.UID]int64{"worker-uid": 2}
+	want := labelTarget{rack: state.RackKey{Name: rack.Name, UID: rack.UID}, uid: "worker-uid"}
+	f.observe(rack)
+	require.Equal(t, []labelTarget{want}, notified)
+
+	// A policy change must not restart cleanup while the batch API is unavailable.
+	next := rack.DeepCopy()
+	next.Status.Published.Generation++
+	notified = nil
+	f.observe(next)
+	require.Empty(t, notified)
+
+	// The same Node can be released again after a new assignment.
+	rebound := next.DeepCopy()
+	rebound.Spec.Nodes[0].NodeRef.AssignmentGeneration = 3
+	rebound.Status.Published.Generation++
+	rebound.Status.Published.ReleasingNodes["worker-uid"] = 4
+	f.observe(rebound)
+	require.Equal(t, []labelTarget{want}, notified)
+}
+
+func TestRackUpdateQueuesOnlyAffectedNodes(t *testing.T) {
+	t.Parallel()
+	var notified []string
+	views := newRackViews(newShardPods(), func(target labelTarget) { notified = append(notified, string(target.uid)) })
+	t.Cleanup(views.pods.backfills.ShutDown)
+	item := &trackedRack{ref: state.RackKey{Name: "rack", UID: "rack-uid"}, bindings: map[types.UID]rackBinding{"a-uid": {name: "a", generation: 1}, "b-uid": {name: "b", generation: 1, index: 1}}}
+	publish := func(generation int64, slots []state.Slot, software *api.SGPUSoftware, want ...string) {
+		t.Helper()
+		notified = nil
+		views.apply(item, &state.RackState{Rack: state.Rack{Name: item.ref.Name, UID: item.ref.UID, PublishedGeneration: generation}, Nodes: slots, Software: software})
+		require.ElementsMatch(t, want, notified)
+		require.Equal(t, generation, item.applied)
+	}
+	a := state.Slot{NodeRef: &api.SGPUNodeReference{Name: "a", UID: "a-uid", AssignmentGeneration: 1}, GPUs: make([]state.GPU, 1)}
+	b := state.Slot{Index: 1, NodeRef: &api.SGPUNodeReference{Name: "b", UID: "b-uid", AssignmentGeneration: 1}, GPUs: make([]state.GPU, 1)}
+	publish(1, []state.Slot{a, b}, nil, "a-uid", "b-uid")
+	a.GPUs = []state.GPU{{Runtime: api.RuntimeState{DeviceState: api.DeviceStateDegraded}}}
+	publish(2, []state.Slot{a, b}, nil)
+	a.GPUs = make([]state.GPU, 2)
+	publish(3, []state.Slot{a, b}, nil, "a-uid")
+	software := &api.SGPUSoftware{DriverVersion: "580.65.06"}
+	publish(4, []state.Slot{a, b}, software, "a-uid", "b-uid")
+	b.Releasing = true
+	b.NodeRef = b.NodeRef.DeepCopy()
+	b.NodeRef.AssignmentGeneration++
+	// The rack watch already queued the release before the batch arrived.
+	publish(5, []state.Slot{a, b}, software)
+	publish(6, []state.Slot{a}, software)
 }

@@ -296,14 +296,9 @@ Placement selectors cannot reference `mokka.nvidia.com/sgpu-assigned`,
 those labels are derived from placement. Such an inventory is rejected without changing its
 last materialized racks or bindings.
 
-For KWOK rack groups, placement selectors also exclude GPU discovery labels,
-including:
-
-- `nvidia.com/gpu.product`
-- `nvidia.com/gpu.count`
-- `nvidia.com/gpu.memory`
-- `nvidia.com/mig.strategy`
-- `feature.node.kubernetes.io/pci-10de.present`
+KWOK rack groups also exclude the data plane's [hardware discovery
+labels](components/mokka-kwok.md#hardware-discovery-labels) from placement
+selectors.
 
 A rack group must select a Node before the data plane can publish GPU labels
 on it. Use a label set when the Node is created, such as `mokka.nvidia.com/pool`,
@@ -349,6 +344,12 @@ change from what the rack and the Node store. An assignment generation never
 repeats or goes down while the Node keeps the annotation;
 [Disable or uninstall safely](#disable-or-uninstall-safely) removes it once the
 control plane is gone.
+
+While a rack slot still holds a released binding, the control plane records
+the Node UID and release generation in `status.published.releasingNodes`.
+The rack status controller publishes pending releases together. A CPU Node
+can finish cleanup without a KWOK data plane. On a KWOK Node, the control
+plane waits for the data plane to release its discovery labels.
 
 ## Override runtime state
 

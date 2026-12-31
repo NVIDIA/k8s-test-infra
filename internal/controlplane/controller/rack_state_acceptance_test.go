@@ -33,13 +33,19 @@ func TestReplicasServeAReleasingNodeThatLostTheEligibleLabel(t *testing.T) {
 	plane.rackSpecUpdatesFail.Store(true)
 	plane.nodes.update("node", func(node *corev1.Node) { delete(node.Labels, allocate.EligibleNodeLabel) })
 	waitForRelease(t, plane.nodes, "node", 2)
+	require.Eventually(t, func() bool {
+		rack := getAcceptanceRack(t.Context(), t, plane.mokka, plane.compute)
+		p := rack.Status.Published
+		return p != nil && p.ReleasingNodes["node-uid"] == 2
+	}, 10*time.Second, 20*time.Millisecond, "CPU releases are published without a KWOK data plane")
 	waitForRackState(t, replica, request, func(state rackstate.RackState) bool {
 		slot := state.Nodes[0]
 		return slot.Releasing && slot.NodeRef.UID == "node-uid" && slot.NodeRef.AssignmentGeneration == 2
 	}, "the replica serves the slot as releasing, though the eligible Node watch dropped the Node")
 
 	plane.rackSpecUpdatesFail.Store(false)
-	waitForPublishedRack(t, plane.mokka, plane.compute, acceptanceInventory().Generation, "")
+	free := waitForPublishedRack(t, plane.mokka, plane.compute, acceptanceInventory().Generation, "")
+	require.Empty(t, free.Status.Published.ReleasingNodes)
 	waitForRackState(t, replica, request, func(state rackstate.RackState) bool { return state.Nodes[0].NodeRef == nil },
 		"the release ends, and the replica serves the free slot")
 }

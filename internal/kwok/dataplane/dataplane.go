@@ -23,13 +23,14 @@ import (
 
 	"github.com/NVIDIA/k8s-test-infra/internal/health"
 	"github.com/NVIDIA/k8s-test-infra/internal/sgpu/inventory"
+	sgpumetadata "github.com/NVIDIA/k8s-test-infra/internal/sgpu/metadata"
 	mokkaclient "github.com/NVIDIA/k8s-test-infra/pkg/generated/clientset/versioned"
 	mokkainformers "github.com/NVIDIA/k8s-test-infra/pkg/generated/informers/externalversions/api/v1alpha1"
 )
 
 // FieldManager names the data plane in its API requests. All replicas share it,
 // so a replica that gains a rack can take over the fields another one applied.
-const FieldManager = "mokka-kwok-data-plane"
+const FieldManager = sgpumetadata.KWOKFieldManager
 
 const rackUIDIndex = "rackUID"
 
@@ -41,6 +42,7 @@ type Replica struct {
 	pods       *shardPods
 	podClient  coreclient.PodInterface
 	podWatch   *cache.Reflector
+	discovery  *labelPublisher
 	fetcher    *rackFetcher
 }
 
@@ -92,7 +94,9 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 	}
 	pods := newShardPods()
 	podWatch := cache.NewReflectorWithOptions(cache.ToListWatcherWithWatchListSemantics(lw, kube), &corev1.Pod{}, pods, cache.ReflectorOptions{Name: "bound Pods"})
-	views := newRackViews(pods)
+	discovery := newLabelPublisher(kube, racks)
+	views := newRackViews(pods, discovery.queue.Add)
+	discovery.views = views
 	fetcher, err := newRackFetcher(c, views)
 	if err != nil {
 		return nil, err
@@ -111,6 +115,7 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 		pods:      pods,
 		podClient: client,
 		podWatch:  podWatch,
+		discovery: discovery,
 	}, nil
 }
 
@@ -118,6 +123,7 @@ func newReplica(mokka mokkaclient.Interface, kube kubernetes.Interface, c Config
 func (r *Replica) Run(ctx context.Context) error {
 	group, ctx := errgroup.WithContext(ctx)
 
+	group.Go(func() error { return r.discovery.run(ctx) })
 	group.Go(func() error { return r.fetcher.run(ctx) })
 	group.Go(func() error { r.racks.RunWithContext(ctx); return nil })
 	group.Go(func() error {

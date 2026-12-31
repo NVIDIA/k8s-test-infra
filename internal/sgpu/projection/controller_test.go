@@ -15,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -23,6 +24,8 @@ import (
 	sgpuassignment "github.com/NVIDIA/k8s-test-infra/internal/sgpu/assignment"
 	sgpumetadata "github.com/NVIDIA/k8s-test-infra/internal/sgpu/metadata"
 	sgpurelease "github.com/NVIDIA/k8s-test-infra/internal/sgpu/release"
+	kubefake "k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 )
 
 // legacyAssignment publishes testRack's binding in the format written before
@@ -1211,13 +1214,13 @@ func TestRevokeCleanupRemovesOnlyExactAcknowledgement(t *testing.T) {
 	_, err := controller.Cleanup(t.Context(), cleanup)
 	require.NoError(t, err)
 	require.True(t, controller.Ready(cleanup))
-	acknowledged, ready := controller.AcknowledgedCleanup(rack.Name, cleanup.Binding)
+	acknowledged, ready := controller.CleanupForBinding(rack.Name, cleanup.Binding)
 	require.True(t, ready)
 	require.Equal(t, cleanup, acknowledged)
 
 	other := cleanup
 	other.Binding.Node.UID = "other-node-uid"
-	_, ready = controller.AcknowledgedCleanup(rack.Name, other.Binding)
+	_, ready = controller.CleanupForBinding(rack.Name, other.Binding)
 	require.False(t, ready)
 	controller.RevokeCleanup(other)
 	require.True(t, controller.Ready(cleanup), "a different exact binding must not consume the acknowledgement")
@@ -1572,4 +1575,74 @@ func assertStateIndexesExact(t *testing.T, controller *Controller) {
 		require.True(t, exists)
 		require.Equal(t, coordinate, coordinateKeyForBinding(key))
 	}
+}
+
+func TestReleaseCanResumeDuringLiveRead(t *testing.T) {
+	t.Parallel()
+	rack := testRack()
+	rack.Spec.NodeType = mokkav1alpha1.NodeTypeKWOK
+	needed := cleanupFor(rack)
+	needed.Reason = sgpurelease.NodeGone
+	c := NewController(&fakeCache{racks: map[string]*mokkav1alpha1.SGPURack{rack.Name: rack}}, nil)
+	kube := kubefake.NewSimpleClientset()
+	c.EnableKWOKLabelCleanup(kube.CoreV1().Nodes())
+	kube.PrependReactor("get", "nodes", func(clienttesting.Action) (bool, runtime.Object, error) {
+		work, ok := c.PendingCleanup(cleanupFor(rack))
+		require.True(t, ok, "a delete event during the read must wake the worker")
+		require.Equal(t, needed, work)
+		return false, nil, nil
+	})
+	_, err := c.Cleanup(t.Context(), needed)
+	require.NoError(t, err)
+	_, ok := c.PendingCleanup(needed)
+	require.False(t, ok)
+}
+
+func TestKWOKReleaseSurvivesRestartUntilLabelsAreGone(t *testing.T) {
+	t.Parallel()
+	rack := testRack()
+	rack.Spec.NodeType = mokkav1alpha1.NodeTypeKWOK
+	needed := cleanupFor(rack)
+	needed.Reason = sgpurelease.InventoryDeleting
+	node := testNode("node", "node-uid")
+	raw, err := sgpuassignment.EncodeTombstone(node.UID, 5)
+	require.NoError(t, err)
+	node.Annotations = map[string]string{sgpumetadata.AssignmentAnnotation: raw}
+	node.Labels = map[string]string{sgpumetadata.GPUCountLabel: "8"}
+	setManagedFields(node, sgpumetadata.KWOKFieldManager, []string{sgpumetadata.GPUCountLabel}, nil)
+	nodes := kubefake.NewSimpleClientset(node).CoreV1().Nodes()
+	projector := func() *Controller {
+		c := NewController(&fakeCache{racks: map[string]*mokkav1alpha1.SGPURack{rack.Name: rack}}, nil)
+		c.EnableKWOKLabelCleanup(nodes)
+		return c
+	}
+	c := projector()
+	outcome, err := c.Cleanup(t.Context(), needed)
+	require.NoError(t, err)
+	require.Equal(t, StatePending, outcome.State)
+	require.False(t, c.Ready(needed))
+	_, err = c.Project(t.Context(), rack.Name, 0)
+	require.NoError(t, err)
+	pending, ok := c.PendingCleanup(cleanupFor(rack))
+	require.True(t, ok)
+	require.Equal(t, needed, pending)
+	stale := needed
+	stale.AssignmentGeneration++
+	_, ok = c.PendingCleanup(stale)
+	require.False(t, ok)
+	restarted := projector()
+	outcome, err = restarted.Cleanup(t.Context(), needed)
+	require.NoError(t, err)
+	require.Equal(t, StatePending, outcome.State)
+	require.Len(t, restarted.OutcomesForRack(rack.Name, rack.UID), 1)
+	node.ManagedFields = nil
+	delete(node.Labels, sgpumetadata.GPUCountLabel)
+	_, err = nodes.Update(t.Context(), node, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	_, err = restarted.Cleanup(t.Context(), needed)
+	require.NoError(t, err)
+	require.True(t, restarted.Ready(needed))
+	_, ok = restarted.PendingCleanup(needed)
+	require.False(t, ok)
+	require.Empty(t, restarted.OutcomesForRack(rack.Name, rack.UID))
 }
