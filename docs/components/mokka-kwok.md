@@ -92,7 +92,7 @@ table start at the root of the `SGPURackProfile` resource.
 | `nvidia.com/gpu.count` | Number of GPU devices in the assigned rack slot. The profile configures this count with `.spec.node.gpus.count`. | `8` |
 | `nvidia.com/gpu.memory` | `.spec.node.gpus.memory.capacity` of one GPU, converted to MiB | `40960` for `40Gi` |
 | `feature.node.kubernetes.io/pci-10de.present` | `.spec.node.gpus.pci.vendorID` identifies NVIDIA, or that ID is absent and `.spec.node.gpus.model.vendor` is NVIDIA | `true` |
-| `nvidia.com/gpu.family` | With a known compute capability, Mokka uses `.spec.node.gpus.model.architecture`. If the architecture is unknown, Mokka derives the family from the compute capability. | `ampere` |
+| `nvidia.com/gpu.family` | Mokka uses `.spec.node.gpus.model.architecture` even when the compute capability is absent. If the architecture is missing or unknown, Mokka uses `.spec.node.gpus.model.computeCapability` when available. | `ampere` |
 | `nvidia.com/gpu.compute.major`, `nvidia.com/gpu.compute.minor` | `.spec.node.gpus.model.computeCapability.major` and `.spec.node.gpus.model.computeCapability.minor` | `8`, `0` |
 | `nvidia.com/gpu.mode`, `nvidia.com/gpu.replicas`, `nvidia.com/gpu.sharing-strategy` | Fixed whole-GPU settings | `compute`, `1`, `none` |
 | `nvidia.com/mig.capable` | `.spec.node.gpus.capabilities.mig.supported`. Defaults to false when absent. | `true` |
