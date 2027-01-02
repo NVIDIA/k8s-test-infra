@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  **Breaking:** With `controlPlane.enabled=true`, the node DaemonSet requires `mokka.nvidia.com/sgpu-node=true` alongside your `nodeSelector`. Label each intended node before upgrading to keep its daemon running.
+time: 2027-01-02T12:46:16Z
+custom:
+  Issue: "1290"

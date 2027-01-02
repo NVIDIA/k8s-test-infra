@@ -18,6 +18,18 @@ provide GPUs to workloads by itself.
 
 ## Install
 
+With `controlPlane.enabled=true`, the node DaemonSet runs only on Nodes
+labeled `mokka.nvidia.com/sgpu-node=true` that also match the top-level
+`nodeSelector`. The chart rejects a conflicting value for this label.
+The daemon can start before a rack binds the Node.
+
+Before upgrading an existing release, label each Node that should keep
+its daemon. Kubernetes removes the daemon from unlabeled Nodes.
+
+```bash
+kubectl label node NODE mokka.nvidia.com/sgpu-node=true
+```
+
 Install the CRDs, then enable the control plane in the existing chart:
 
 ```bash
@@ -246,8 +258,9 @@ For example, replace `REAL_WORKER` with a real node name and run:
 kubectl label node REAL_WORKER example.com/mokka-host=true
 ```
 
-Apply these Helm values to select those workers for the data plane, control
-plane, and node daemon. Set the label only on real workers.
+Apply these Helm values to restrict the data plane and control plane to
+those workers. The node daemon also requires the `mokka.nvidia.com/sgpu-node=true`
+label on each worker where it should run.
 
 ```yaml
 nodeSelector:

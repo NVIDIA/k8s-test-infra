@@ -166,7 +166,7 @@ hic: []
 #  - id: 0
 #    firmwareVersion: "1.2.3.4"
 
-# -- Existing node labels required to schedule the mock DaemonSet.
+# -- Node labels required by the mock DaemonSet. With controlPlane.enabled, nodes must also have mokka.nvidia.com/sgpu-node=true.
 nodeSelector: {}
 # -- Pod tolerations for the mock DaemonSet.
 tolerations:

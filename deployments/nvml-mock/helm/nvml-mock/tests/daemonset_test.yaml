@@ -454,8 +454,39 @@ tests:
         mokka.nvidia.com/type: sgpu
     asserts:
       - equal:
-          path: spec.template.spec.nodeSelector["mokka.nvidia.com/type"]
-          value: sgpu
+          path: spec.template.spec.nodeSelector
+          value:
+            mokka.nvidia.com/type: sgpu
+
+  - it: should require the sGPU opt-in label when the control plane is enabled
+    set:
+      controlPlane.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.nodeSelector
+          value:
+            mokka.nvidia.com/sgpu-node: "true"
+
+  - it: should require both the sGPU opt-in label and the user's node selector
+    set:
+      controlPlane.enabled: true
+      nodeSelector:
+        example.com/pool: workers
+    asserts:
+      - equal:
+          path: spec.template.spec.nodeSelector
+          value:
+            example.com/pool: workers
+            mokka.nvidia.com/sgpu-node: "true"
+
+  - it: should reject a node selector that conflicts with the control plane opt-in
+    set:
+      controlPlane.enabled: true
+      nodeSelector:
+        mokka.nvidia.com/sgpu-node: "false"
+    asserts:
+      - failedTemplate:
+          errorMessage: 'nodeSelector conflicts with the required mokka.nvidia.com/sgpu-node=true label'
 
   - it: should apply custom tolerations
     set:

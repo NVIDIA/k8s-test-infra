@@ -80,7 +80,8 @@ so a mistyped key fails fast rather than deploying a broken DaemonSet.
   Without it, containerd 2.0 and later have NRI on; on containerd 1.7, enable
   it or set `nri.enabled=false`
 - `controlPlane.enabled` requires Kubernetes >= 1.30.0 for its
-  `ValidatingAdmissionPolicy`
+  `ValidatingAdmissionPolicy`. Label the nodes that should run the DaemonSet
+  with `mokka.nvidia.com/sgpu-node=true` in addition to any `nodeSelector` labels.
 - `nodeAgent.containerRuntime` (on by default) requires containerd 1.7 or later,
   restarted through systemd unless `restartMode: none`, and writable
   `/usr/bin`, `/usr/local` and `/etc` on the node. Nodes without containerd,

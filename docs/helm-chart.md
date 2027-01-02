@@ -6,7 +6,8 @@ NVIDIA hardware required.
 
 ## What It Does
 
-Deploys a DaemonSet that creates on every node:
+The DaemonSet prepares each selected node with these components.
+
 - Mock `libnvidia-ml.so` shared library at `/var/lib/nvml-mock/driver/usr/lib64/`
 - Mock device nodes at `/var/lib/nvml-mock/driver/dev/nvidia{N,ctl,-uvm,-uvm-tools}` (consumers see them at `/dev/nvidia*` via CDI bind-mount)
 - GPU configuration at `/var/lib/nvml-mock/driver/config/config.yaml`
@@ -908,7 +909,7 @@ namespace, on the pod IP where the kubelet reaches it.
 | `driverVersion` | `""` (auto) | NVIDIA driver version to mock. When empty, read from `system.driver_version` of the resolved GPU config (the selected `gpu.profile` file, or `gpu.customConfig` if set), so the profile is the single source of truth (the shipped profiles pin `580.65.06`, except `vrnvl72`, which pins `615.71.09`). Set explicitly to override the profile — the version also decides which NVML functions exist, since the mock refuses the ones its declared driver predates. |
 | `driverBranch` | `""` (derived) | Branch `nvmlSystemGetDriverBranch` reports. Derived from the driver version when empty (`580.65.06` → `r580_00`); set it to model a point-release branch such as `r570_40` |
 | `hic` | `[]` | Host interface cards `nvmlSystemGetHicVersion` reports, which is what `nvidia-smi -q -u` prints. Entries are `{id, firmwareVersion}`. Real HICs only exist on the retired S-class enclosures, so no profile configures any. |
-| `nodeSelector` | `{}` | Node selector for DaemonSet |
+| `nodeSelector` | `{}` | Labels required by the DaemonSet. With [the control plane](control-plane.md#install) enabled, nodes must also have `mokka.nvidia.com/sgpu-node=true`. |
 | `tolerations` | `[{operator: Exists}]` | Pod tolerations (default: tolerate all) |
 | `priorityClassName` | `""` | PriorityClass for the node DaemonSet pods. The node agent stands in for its node's GPU driver, so `system-node-critical` keeps it from being starved or evicted before the workloads that depend on it. |
 | `affinity` | `{}` | Pod affinity for the node DaemonSet pods |
