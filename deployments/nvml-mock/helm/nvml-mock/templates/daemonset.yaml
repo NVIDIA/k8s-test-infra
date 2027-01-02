@@ -136,7 +136,15 @@ spec:
       # Restoring saved NUMA state needs systemd access even when all setup
       # options are disabled in the replacement pod.
       hostPID: true
-      {{- with .Values.nodeSelector }}
+      {{- $nodeSelector := .Values.nodeSelector | default dict }}
+      {{- if .Values.controlPlane.enabled }}
+        {{- $optIn := "mokka.nvidia.com/sgpu-node" }}
+        {{- if and (hasKey $nodeSelector $optIn) (ne (get $nodeSelector $optIn | toString) "true") }}
+          {{- fail (printf "nodeSelector conflicts with the required %s=true label" $optIn) }}
+        {{- end }}
+        {{- $nodeSelector = merge (dict $optIn "true") $nodeSelector }}
+      {{- end }}
+      {{- with $nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
